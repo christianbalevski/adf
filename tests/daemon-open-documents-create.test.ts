@@ -4,6 +4,7 @@
  * answer, review summary and accept parity, TEMPLATE_CHECK_REVIEW parity,
  * MODELS_LIST for a file, discovery `force`.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -77,7 +78,7 @@ function makeDaemon(opts: { discovered?: (args?: { force?: boolean }) => unknown
   const settings = new FileSettingsStore(settingsPath)
   const identity = new DaemonIdentity({ settings, settingsPath, encKey: ensureDaemonEncKey(h.userDataDir), backend: fakeKeychain() })
   setWorkspaceIdentityHooks(identity.workspaceHooks())
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime })
   const server = createDaemonHttpApi(runtime, {
     settingsStore: settings,
@@ -163,7 +164,7 @@ describe('POST /agents/create without load (FILE_CREATE, FILE_CREATE_QUICK, MESH
 describe('review parity (FILE_CHECK_REVIEW, FILE_REVIEW_ACCEPT, TEMPLATE_CHECK_REVIEW)', () => {
   function foreignAgent(dir: string, name: string) {
     const filePath = join(dir, `${name}.adf`)
-    const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name } })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name } })
     const id = created.workspace.getAgentConfig().id
     created.dispose()
     return { filePath: realpathSync.native(filePath), id }
@@ -188,7 +189,7 @@ describe('review parity (FILE_CHECK_REVIEW, FILE_REVIEW_ACCEPT, TEMPLATE_CHECK_R
     await runtime.openDocument(agent.filePath, { holder: S1 })
     const unknownModel = await call(server, 'POST', '/agents/review/accept', { filePath: agent.filePath, model: { provider: 'nope', model_id: 'm' } })
     expect(unknownModel).toMatchObject({ status: 400, body: { code: 'provider_unknown' } })
-    const accepted = await call(server, 'POST', '/agents/review/accept', { filePath: agent.filePath, claim: true, model: { provider: 'local', model_id: 'm-1' } })
+    const accepted = await call(server, 'POST', '/agents/review/accept', { filePath: agent.filePath, digest: review.body.summary.digest, claim: true, model: { provider: 'local', model_id: 'm-1' } })
     expect(accepted.status).toBe(200)
     expect(accepted.body).toMatchObject({ agentId: agent.id, reviewed: true, claimed: true })
     expect(accepted.body.did).toMatch(/^did:key:z/)
@@ -211,9 +212,10 @@ describe('review parity (FILE_CHECK_REVIEW, FILE_REVIEW_ACCEPT, TEMPLATE_CHECK_R
     ws.setPassword('pw-1')
     ws.close()
     await runtime.openDocument(agent.filePath, { holder: S1 })
-    expect((await call(server, 'POST', '/agents/review/accept', { filePath: agent.filePath, claim: true })).body.code).toBe('password_required')
+    const digest = async () => (await call(server, 'GET', `/agents/review?filePath=${encodeURIComponent(agent.filePath)}`)).body.summary.digest
+    expect((await call(server, 'POST', '/agents/review/accept', { filePath: agent.filePath, digest: await digest(), claim: true })).body.code).toBe('password_required')
     expect((await call(server, 'POST', `/agents/${agent.id}/identity/password/unlock`, { password: 'pw-1' })).status).toBe(200)
-    expect((await call(server, 'POST', '/agents/review/accept', { filePath: agent.filePath, claim: true })).status).toBe(200)
+    expect((await call(server, 'POST', '/agents/review/accept', { filePath: agent.filePath, digest: await digest(), claim: true })).status).toBe(200)
     expect(runtime.getOpenDocument(agent.id)).toMatchObject({ needsPassword: false })
     expect((await call(server, 'GET', `/agents/${agent.id}/identity/password`)).body).toMatchObject({ needsPassword: false, unlocked: false })
   })
@@ -243,7 +245,7 @@ describe('MODELS_LIST for a file, discovery force', () => {
     const dir = join(root, 'agents')
     mkdirSync(dir)
     const filePath = join(dir, 'agent-1.adf')
-    const created = createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() })
     created.workspace.setAgentConfig({
       ...created.workspace.getAgentConfig(),
       providers: [{ id: 'own', type: 'chatgpt-subscription', name: 'Own' } as never],
@@ -257,7 +259,11 @@ describe('MODELS_LIST for a file, discovery force', () => {
     await runtime.openDocument(filePath, { holder: S1 })
     expect((await call(server, 'GET', `/runtime/models?provider=own&filePath=${q}`)).body.models.length).toBeGreaterThan(0)
     expect((await call(server, 'GET', '/runtime/models?provider=own&filePath=relative.adf')).status).toBe(400)
-    // Opening it surfaced its own provider in settings (Studio's FILE_OPEN), keyless, stored in the agent.
+    // Accepting its review surfaces its own provider in settings, keyless, stored in the agent.
+    expect((settings.get('providers') as unknown[] | undefined) ?? []).toEqual([])
+    await call(server, 'POST', '/identity/create', {})
+    const { digest } = (await call(server, 'GET', `/agents/review?filePath=${q}`)).body.summary
+    expect((await call(server, 'POST', '/agents/review/accept', { filePath, digest, claim: true })).status).toBe(200)
     expect((settings.get('providers') as Array<Record<string, unknown>>).find(p => p.id === 'own')).toMatchObject({ apiKey: '', credentialStorage: 'agent' })
   })
 

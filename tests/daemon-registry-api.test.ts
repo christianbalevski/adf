@@ -2,6 +2,7 @@
 // the routes return what the same services return in Studio for the same
 // bundled dir, cache dir and fetch results. remoteCatalogsEnabled: false
 // keeps both registries off the network; every fetch here is a stub.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -35,7 +36,7 @@ function setup(settingsData: Record<string, unknown> = {}) {
   const settings = { get: (key: string) => data[key] }
   const agentFetchFn = vi.fn(async (): Promise<GuardedFetchResult> => ({ error: 'offline' }))
   const mcpFetchFn = vi.fn(async () => { throw new Error('offline') }) as unknown as typeof fetch
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
     settingsStore: settings,
     version: '0.6.3',
     agentFactory: { defaultDirectory: () => agentsDir } as never,

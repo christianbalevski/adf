@@ -38,6 +38,7 @@ import type { PendingNotification, TrackedDirEntry } from '../../../shared/types
 import type { RuntimeView } from '../../../shared/types/connection.types'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
 import { agentKey } from '../../../shared/types/agent-ref'
+import { OWNER_LOCKED_SHORT_TEXT, OWNER_LOCKED_TEXT } from '../../../shared/utils/review-text'
 import { apiFor, openApi } from '../../utils/runtime-api'
 import { agentFileMoved } from '../../utils/agent-file-moved'
 import { runtimeHeader, useMultiRuntime, useRuntimes } from '../../stores/runtimes.store'
@@ -368,7 +369,8 @@ function useStableMap<V>(entries: [string, V][]): Map<string, V> {
   return mapRef.current!
 }
 
-export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; onNavigate?: () => void }) {
+/** `preview`: the phone's list during an edge swipe that may still be cancelled. */
+export function Sidebar({ overlay = false, preview = false, onNavigate }: { overlay?: boolean; preview?: boolean; onNavigate?: () => void }) {
   const storedCollapsed = useAppStore((s) => s.sidebarCollapsed)
   const collapsed = !overlay && storedCollapsed
   const toggleSidebar = useAppStore((s) => s.toggleSidebar)
@@ -392,9 +394,10 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
 
   useAutoRefresh()
 
+  // The phone's list mounts on every open, and as a preview on every edge swipe; the desktop sidebar once.
   useEffect(() => {
-    loadDirectories()
-  }, [])
+    if (!preview) void loadDirectories()
+  }, [preview, loadDirectories])
 
   const foregroundAgentState = useAgentStore((s) => s.state)
 
@@ -1738,6 +1741,7 @@ const AgentFileRow = memo(function AgentFileRow({
     // The whole row opens the agent, not just the name: the avatar, the gap
     // and the markers are all part of the same target. Only the run button
     // (and its placeholder) opt out.
+    <>
     <div
       {...shareDrag}
       onClick={handleOpen}
@@ -1765,6 +1769,7 @@ const AgentFileRow = memo(function AgentFileRow({
         stopping={(toggling && isRunning) || isStopping}
         waiting={waiting}
         needsReview={needsReview}
+        problem={file.problem}
       />
 
       {/* The full path is the hint; a native title never renders in this
@@ -1873,6 +1878,14 @@ const AgentFileRow = memo(function AgentFileRow({
         )}
       </span>
     </div>
+    {file.problem && (
+      // The avatar's tooltip has the full text.
+      <div data-agent-problem="" onClick={handleOpen} className="cursor-pointer pb-1 pr-1.5 text-[10px] leading-snug text-[var(--adf-ui-warning)]"
+        style={{ paddingLeft: `${34 + depth * 16}px` }}>
+        <p className="m-0 line-clamp-2 break-words">{file.problem === OWNER_LOCKED_TEXT ? OWNER_LOCKED_SHORT_TEXT : file.problem}</p>
+      </div>
+    )}
+    </>
   )
 })
 
@@ -2007,7 +2020,8 @@ const AgentAvatar = memo(function AgentAvatar({
   starting,
   stopping,
   waiting = null,
-  needsReview = false
+  needsReview = false,
+  problem
 }: {
   name: string
   seed: string | null
@@ -2021,7 +2035,10 @@ const AgentAvatar = memo(function AgentAvatar({
   waiting?: 'approval' | 'ask' | null
   /** Not reviewed: an amber shield takes the avatar's place, with the same tip. */
   needsReview?: boolean
+  /** The file cannot be used: the same shield, with the reason as the tip. */
+  problem?: string
 }) {
+  const shield = needsReview || !!problem
   const busy = starting || stopping
   const showBadge = busy || state !== 'not_participating'
   const emoji = useAgentAvatarMode() === 'emoji'
@@ -2030,13 +2047,13 @@ const AgentAvatar = memo(function AgentAvatar({
     : `transition-opacity ${running || busy ? '' : 'opacity-70'}`
   const compact = useContext(CompactRows)
   const waitingTip = waitingLabel(waiting)
-  const tip = [needsReview ? 'Not reviewed' : null, waitingTip].filter(Boolean).join(' · ')
+  const tip = [problem ?? (needsReview ? 'Not reviewed' : null), waitingTip].filter(Boolean).join(' · ')
   const avatar = (
     <span data-agent-avatar={compact || undefined} className="relative shrink-0 w-4 h-4 flex items-center justify-center">
       {waitingTip && (
         <span className="absolute -inset-0.5 rounded-full ring-2 ring-amber-400 dark:ring-amber-400 animate-pulse" aria-hidden />
       )}
-      {needsReview ? (
+      {shield ? (
         // Full strength, never faded like a stopped avatar: it is a warning.
         <span data-review-shield="" className="flex text-[var(--adf-ui-warning)]">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2071,8 +2088,8 @@ const AgentAvatar = memo(function AgentAvatar({
       <span
         role="img"
         aria-label={tip}
-        tabIndex={needsReview ? 0 : undefined}
-        className={needsReview ? 'flex rounded outline-none focus-visible:ring-1 focus-visible:ring-[var(--adf-ui-focus)]' : 'flex'}
+        tabIndex={shield ? 0 : undefined}
+        className={shield ? 'flex rounded outline-none focus-visible:ring-1 focus-visible:ring-[var(--adf-ui-focus)]' : 'flex'}
       >
         {avatar}
       </span>

@@ -10,6 +10,12 @@ export const AGENT_3_ID = '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f'
 export interface FleetMockOptions {
   /** Files that fail a review-gated load until accepted. */
   unreviewed?: string[]
+  /** The identity part of the review summary. */
+  reviewIdentity?: Record<string, unknown>
+  /** The daemon's sentence when it refuses to accept a review. */
+  refuseAccept?: string
+  /** The file changes once after its first review. */
+  changesOnce?: boolean
   trackedDirectories?: string[]
   unread?: Record<string, number>
 }
@@ -29,6 +35,7 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
   const reviewed = new Set<string>()
   const unreviewed = new Set(options.unreviewed ?? [])
   const base = next
+  let version = 1
 
   const handler = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
@@ -67,10 +74,13 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
     }
     if (method === 'GET' && path === '/agents/review') {
       const filePath = url.searchParams.get('filePath') ?? ''
-      return json(200, { agentId: AGENT_3_ID, filePath, reviewed: reviewed.has(filePath) || !unreviewed.has(filePath), summary: { name: 'agent-3' } })
+      return json(200, { agentId: AGENT_3_ID, filePath, reviewed: reviewed.has(filePath) || !unreviewed.has(filePath), summary: { digest: `v${version}`, name: 'agent-3', description: `Version ${version}`, identity: options.reviewIdentity } })
     }
     if (method === 'POST' && path === '/agents/review/accept') {
       const filePath = String(body.filePath ?? '')
+      if (options.refuseAccept) return json(409, { error: options.refuseAccept, code: 'identity_not_ready' })
+      if (options.changesOnce && version === 1) version = 2
+      if (body.digest !== `v${version}`) return json(409, { error: 'The file changed.', code: 'review_changed' })
       reviewed.add(filePath)
       return json(200, { agentId: AGENT_3_ID, filePath, reviewed: true, summary: { name: 'agent-3' } })
     }

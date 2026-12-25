@@ -1,9 +1,10 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
+import { AdfDatabase } from '../../src/main/adf/adf-database'
 import { AdfWorkspace } from '../../src/main/adf/adf-workspace'
-import { SKILLS_REGISTRY_PATH, SKILLS_STATE_PATH } from '../../src/main/adf/skill-indexer'
+import { buildSkillRegistry, isSkillManifestPath, SKILLS_REGISTRY_PATH, SKILLS_ROOT, SKILLS_STATE_PATH } from '../../src/main/adf/skill-indexer'
 import { FsWriteTool } from '../../src/main/tools/built-in/fs-write.tool'
 import { FsDeleteTool } from '../../src/main/tools/built-in/fs-delete.tool'
 
@@ -82,6 +83,29 @@ describe('skill indexing at the workspace write choke point', () => {
     workspace.writeFile('notes.md', 'hello')
     await settle()
     expect(catalogs).toHaveLength(2)
+  })
+
+  it('lists skills/ only, and catalogs what it would from the whole file list', () => {
+    const workspace = newWorkspace()
+    const manifest = (name: string) => MANIFEST.replaceAll('alpha', name)
+    // Written out of path order; near misses are not manifests.
+    workspace.writeFile('skills/beta/SKILL.md', manifest('beta'))
+    workspace.writeFile('skills/Upper/SKILL.md', manifest('Upper'))
+    workspace.writeFile('skills/alpha/SKILL.md', MANIFEST)
+    for (const path of ['Skills/a/SKILL.md', './skills/a/SKILL.md', '/skills/a/SKILL.md', 'skills\\a\\SKILL.md', 'skills//SKILL.md', 'skills/a/skill.md', 'skills/a/b/SKILL.md', 'my/skills/a/SKILL.md', 'skills0/a/SKILL.md']) {
+      workspace.writeFile(path, manifest('a'))
+    }
+    const all = workspace.listFiles()
+    expect(all.filter((f) => isSkillManifestPath(f.path)).every((f) => f.path.startsWith(SKILLS_ROOT))).toBe(true)
+    const expected = buildSkillRegistry(all.map((f) => ({ ...f, content: workspace.readFile(f.path) })), null)
+
+    const listFiles = vi.spyOn(AdfDatabase.prototype, 'listFiles')
+    try {
+      workspace.refreshSkillIndex()
+      expect(listFiles).not.toHaveBeenCalled()
+    } finally { listFiles.mockRestore() }
+    expect(expected.skillCount).toBe(2)
+    expect(workspace.readFile(SKILLS_REGISTRY_PATH)).toBe(expected.json)
   })
 
   it('drops a skill from the catalog when its package is deleted', async () => {

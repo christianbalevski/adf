@@ -234,7 +234,9 @@ Pick one:
   once the work is queued, not when it finishes. Watch [events](#the-event-stream).
 - **Secrets never come back.** Credential and API-key reads return metadata;
   provider keys in `GET /settings` read `"__redacted__"` (writing that
-  placeholder back keeps the stored key).
+  placeholder back keeps the stored key). Not covered: `GET /settings` returns
+  the `env` values and `headers` of `mcpServers` entries and the `params` of
+  providers as stored.
 
 ## Agents and files
 
@@ -252,14 +254,14 @@ has passed review on this machine.
 | Loaded agents | `GET /agents` (summaries), `GET /agents/:id/status` (`runtimeState`, `degraded`, …) |
 | Overview card (Studio's agent vitals) | `GET /agents/:id/vitals[?force=1]`: header facts (context, next wake, 7-day cost, model, age) and the Reach, Access, Autonomy and Experience stats. Works for a loaded agent and for a tracked agent that is not loaded (by agent id or handle). Cached; `force=1` rereads |
 | Overview activity (Studio's agent overview, lower sections) | `GET /agents/:id/activity[?force=1]`: the next three timer wakes, 14 local days of messages and cost per day (read from the file; compacted history estimated), and what the file holds (`mind/` files and skills with approximate tokens, `local_*` tables with rows). Resolves `:id` like `/vitals`. Cached; `force=1` rereads |
-| Every agent on disk, loaded or not | `GET /tracked-dirs/agents/all`: each tracked folder with its agents and a `status`: `loaded`, `stopped` (should run, did not: `error` says why), `not_autostart`, `needs_review`, `password_protected`, `unreadable` |
+| Every agent on disk, loaded or not | `GET /tracked-dirs/agents/all`: each tracked folder with its agents and a `status`: `loaded`, `stopped` (should run, did not: `error` says why), `not_autostart`, `needs_review`, `owner_locked` (reviewed, but only the locked owner key can check it: `error` says what to do), `password_protected`, `unreadable` |
 | Track / untrack a folder | `POST /tracked-dirs {path}` (loads its autostart agents at once; unreviewed ones come back in `needsReview`), `DELETE /tracked-dirs?path=…&unload=true` |
-| Load a file | `POST /agents/load {filePath}` (bypasses review unless `requireReview: true`) |
+| Load a file | `POST /agents/load {filePath}` (an unreviewed one is refused with 403, unless `requireReview: false`) |
 | Start | `POST /agents/:id/start`: loads the agent if needed (by id, handle or name found in tracked folders, or an `.adf` path), then fires its startup turn when `start_in_state` is `active`. Returns `{loaded, startupTriggered, agent}` |
 | Stop | `POST /agents/:id/stop` (alias `/unload`): unloads, with a five-second grace for in-flight work |
 | End a turn, keep working | `POST /agents/:id/interrupt[?loop=]`: the loop goes `idle` and keeps taking chats, timers and triggers. Use this for "Esc" |
 | Hard stop a turn | `POST /agents/:id/abort[?loop=]`: that loop's executor stays `stopped` until the agent is reloaded |
-| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath}` |
+| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath, digest, claim}` (`digest`: the `summary.digest` of the review you showed, else 409 `review_changed`: show the new review; `claim: true` when the summary's `identity.needsClaim` is set, else 409 `claim_required`) |
 
 Agents a folder scan skips are listed in the autostart report (`skipped` with
 a `reason`, `failed` with an `error`), and `GET /tracked-dirs/agents/all` keeps
@@ -300,9 +302,9 @@ e.g. a `consolidator` that tidies memory every hour. Design:
 
 Loop changes go through the same checks as the agent's own `loop_manage` tool:
 an owner lock on `loops` (`409`), unknown or never-grantable tools (`400`), the
-loop cap. Chatting to a disabled loop is refused (`409`) before anything is
-queued. Events from an inner loop carry `event.loop`; events from `main` have
-no `loop` field.
+loop cap. Chatting to a loop that does not run (e.g. disabled) is refused
+(`409`) before anything is queued. Events from an inner loop carry `event.loop`;
+events from `main` have no `loop` field.
 
 ## Chat turns and reading results
 
@@ -782,7 +784,7 @@ Templates are ordinary `.adf` files in the daemon's templates folder, managed
 with `POST /templates`, `GET|PATCH|DELETE /templates/:id` and the
 `/templates/:id/{default,reset,review,review/accept,config,files}` routes
 (Studio's Settings > Agent templates). Someone else's template must be accepted
-(`POST /templates/:id/review/accept`) before agents can be made from it.
+(`POST /templates/:id/review/accept`, with the `summary.digest` of the review you showed) before agents can be made from it.
 
 ## Skills
 
@@ -863,8 +865,8 @@ from Fastify as `{statusCode, code, error, message}`.
 | `403` | Refused by a guard or policy | `host_not_allowed`, `cross_origin`, `loopback_only`, `setting_not_writable`, `wrong_passphrase`, `wrong_password`, `AGENT_REVIEW_REQUIRED` |
 | `404` | Unknown agent (or not loaded), loop, task, file, template, ask | `not_found`, `ask_not_found`, `template_missing` |
 | `405` | Read-only settings store, operation not available | `read_only`, `not_supported` |
-| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `nothing_to_unlock`, `agent_leased` (another runtime on this machine runs the file), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
-| `422` | Accepted input, but the result could not be produced | `template_unreviewed`, `load_failed` |
+| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `nothing_to_unlock`, `agent_leased` (another runtime on this machine runs the file), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, `owner_locked` (the agent waits for the owner identity: unlock it), `review_changed` (the file is not the one whose review was shown), `file_damaged` (no review of a damaged file), and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
+| `422` | Accepted input, but the result could not be produced | `schema_altered` (an agent file whose database structure is not one that ADF makes), `config_unreadable` (an agent file whose config is not a JSON object, is nested too deep, or has an id or a name that is not text), `template_unreviewed`, `load_failed`, `saved_not_in_effect` (a config save, also by adding or removing an agent's provider: saved, but the provider of its new model can't be built, so requests still go to the old model; see [Saved models that are not in effect](#saved-models-that-are-not-in-effect)) |
 | `502` | An upstream model call failed | (compaction) |
 | `503` | That service is not configured on this daemon | `unavailable` |
 | `500` | Unexpected runtime error | `internal_error` |
@@ -898,6 +900,29 @@ writes nothing; show the user both versions. A write without a base replaces
 whatever is there, as before. `mustNotExist` (or `If-None-Match: *`) on
 `PUT …/files/content` creates only. Details:
 [design D5.2](../design/daemon-backend.md#d52-revisions-and-write-conflicts-w3-f).
+
+## Saved models that are not in effect
+
+A config can name a model whose provider cannot be used, for example because it
+was deleted. The config is saved, but a running agent keeps the model it had. As
+long as that is so, `GET` and `PUT /agents/:id/config`, `/status`, `/batch` and
+the client stream's `config_changed` carry `modelNotInEffect`, one entry per
+loop:
+
+```json
+{ "modelNotInEffect": [{ "loop": "main", "fix": "retry",
+  "text": "The saved model new (P) is not in use: … Requests still go to old (P).",
+  "inUse": { "provider": "p", "model_id": "old" } }] }
+```
+
+`loop` is `main` or a loop with its own model; `text` is ready to show. Without
+`inUse` the loop does not run. The field is absent when every loop runs its
+saved model, and when the agent stops. The save that caused it
+answers `422 saved_not_in_effect` with the same field and the new `revision`;
+later saves answer 200 and still carry it. With `fix: "retry"`, fix the provider
+and save the same config again: that builds the provider again for main and
+every loop. With `fix: "provider"` the saved provider does not exist: save
+another one.
 
 ## Versioning and compatibility
 

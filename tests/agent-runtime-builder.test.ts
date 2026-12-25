@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -52,7 +53,7 @@ describe('AgentRuntimeBuilder', () => {
   it('reloads enabled tools on the next LLM step after sys_update_config', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-hot-reload-'))
     const filePath = join(dir, 'hot-reload-agent.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'hot-reload-agent',
       provider: new MockLLMProvider(),
@@ -71,7 +72,7 @@ describe('AgentRuntimeBuilder', () => {
     ensureUmbilicalBus(workspace.getAgentConfig().id).subscribe(event => {
       if (event.event_type === 'llm.completed') llmEvents.push(event.payload)
     })
-    const builder = new AgentRuntimeBuilder()
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks() })
     const agent = await builder.build({
       workspace,
       filePath,
@@ -116,7 +117,7 @@ describe('AgentRuntimeBuilder', () => {
   it('builds daemon agents with code and compute tools under plain Node', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-'))
     const filePath = join(dir, 'builder-agent.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'builder-agent',
       provider: new MockLLMProvider(),
@@ -131,7 +132,7 @@ describe('AgentRuntimeBuilder', () => {
 
     const workspace = AdfWorkspace.open(filePath)
     const config = workspace.getAgentConfig()
-    const builder = new AgentRuntimeBuilder({
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       codeSandboxService: new CodeSandboxService(),
       podmanService: null,
     })
@@ -159,12 +160,12 @@ describe('AgentRuntimeBuilder', () => {
   it('requires both global and agent approval before exposing host compute', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-host-gate-'))
     const filePath = join(dir, 'host-gate-agent.adf')
-    const created = createHeadlessAgent({ filePath, name: 'host-gate-agent', provider: new MockLLMProvider() })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'host-gate-agent', provider: new MockLLMProvider() })
     created.dispose()
     const workspace = AdfWorkspace.open(filePath)
     workspace.setAgentConfig({ ...workspace.getAgentConfig(), compute: { enabled: false, host_access: true } })
 
-    const builder = new AgentRuntimeBuilder({
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       settings: { get: (key: string) => key === 'compute' ? { hostAccessEnabled: false } : undefined },
     })
     const agent = await builder.build({
@@ -183,10 +184,10 @@ describe('AgentRuntimeBuilder', () => {
     }
   })
 
-  it('skips unregistered MCP servers and disables their enabled tools', async () => {
+  it('skips unregistered MCP servers: their tools are not offered, and need approval from then on', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-mcp-'))
     const filePath = join(dir, 'mcp-agent.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'mcp-agent',
       provider: new MockLLMProvider(),
@@ -205,19 +206,23 @@ describe('AgentRuntimeBuilder', () => {
     created.dispose()
 
     const workspace = AdfWorkspace.open(filePath)
-    const builder = new AgentRuntimeBuilder({
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       settings: { get: () => [] },
     })
+    // A config write during the start is not overwritten.
+    const config = workspace.getAgentConfig()
+    workspace.setAgentConfig({ ...config, description: 'written during the start' })
 
     const agent = await builder.build({
       workspace,
       filePath,
-      config: workspace.getAgentConfig(),
+      config,
       provider: new MockLLMProvider({ tokensPerResponse: 120 }),
     })
 
     try {
-      expect(workspace.getAgentConfig().tools.find(t => t.name === 'mcp_ghost_ping')?.enabled).toBe(false)
+      expect(workspace.getAgentConfig().tools.find(t => t.name === 'mcp_ghost_ping')).toMatchObject({ enabled: true, restricted: true })
+      expect(workspace.getAgentConfig().description).toBe('written during the start')
       expect(agent.registry.get('mcp_ghost_ping')).toBeUndefined()
     } finally {
       await agent.disposeAsync()
@@ -227,7 +232,7 @@ describe('AgentRuntimeBuilder', () => {
   it('loads and unloads a compute-enabled agent without starting a container', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-compute-dispose-'))
     const filePath = join(dir, 'compute-agent.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'compute-agent',
       provider: new MockLLMProvider(),
@@ -246,7 +251,7 @@ describe('AgentRuntimeBuilder', () => {
 
     const workspace = AdfWorkspace.open(filePath)
     workspace.setAgentConfig({ ...workspace.getAgentConfig(), compute: { enabled: true } })
-    const builder = new AgentRuntimeBuilder({ podmanService })
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(), podmanService })
     const agent = await builder.build({
       workspace,
       filePath,
@@ -262,7 +267,7 @@ describe('AgentRuntimeBuilder', () => {
   it('skips unknown channel adapters without failing agent build', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-adapter-'))
     const filePath = join(dir, 'adapter-agent.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'adapter-agent',
       provider: new MockLLMProvider(),
@@ -278,7 +283,7 @@ describe('AgentRuntimeBuilder', () => {
     created.dispose()
 
     const workspace = AdfWorkspace.open(filePath)
-    const builder = new AgentRuntimeBuilder({
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       settings: { get: () => [] },
     })
 
@@ -299,7 +304,7 @@ describe('AgentRuntimeBuilder', () => {
   it('treats built-in channel adapters as registered by default', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-builtin-adapter-'))
     const filePath = join(dir, 'builtin-adapter-agent.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'builtin-adapter-agent',
       provider: new MockLLMProvider(),
@@ -315,7 +320,7 @@ describe('AgentRuntimeBuilder', () => {
     created.dispose()
 
     const workspace = AdfWorkspace.open(filePath)
-    const builder = new AgentRuntimeBuilder({
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       settings: { get: () => [] },
     })
 
@@ -337,7 +342,7 @@ describe('AgentRuntimeBuilder', () => {
   it('does not start globally registered adapters unless the agent enables them', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-adapter-opt-in-'))
     const filePath = join(dir, 'adapter-opt-in-agent.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'adapter-opt-in-agent',
       provider: new MockLLMProvider(),
@@ -345,7 +350,7 @@ describe('AgentRuntimeBuilder', () => {
     created.dispose()
 
     const workspace = AdfWorkspace.open(filePath)
-    const builder = new AgentRuntimeBuilder({
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       settings: {
         get: (key: string) => key === 'adapters'
           ? [{ id: 'telegram', type: 'telegram', env: [{ key: 'TELEGRAM_BOT_TOKEN', value: 'fake-token' }] }]
@@ -372,7 +377,7 @@ describe('AgentRuntimeBuilder', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-trigger-'))
     const filePath = join(dir, 'trigger-agent.adf')
     const provider = new MockLLMProvider({ tokensPerResponse: 120 })
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'trigger-agent',
       provider,
@@ -388,7 +393,7 @@ describe('AgentRuntimeBuilder', () => {
     created.dispose()
 
     const workspace = AdfWorkspace.open(filePath)
-    const builder = new AgentRuntimeBuilder()
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks() })
     const agent = await builder.build({
       workspace,
       filePath,

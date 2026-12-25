@@ -485,6 +485,7 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.COMPUTE_CONTAINER_DETAIL, args),
   computeExecLog: (args: { name?: string }) =>
     ipcRenderer.invoke(IPC.COMPUTE_EXEC_LOG, args),
+  computeCheckNetwork: (rule: import('./utils/agent-network').NetworkRule) => ipcRenderer.invoke(IPC.COMPUTE_CHECK_NETWORK, rule),
   computeTestExecutionTarget: (target: import('../shared/types/compute.types').ExecutionTarget) =>
     ipcRenderer.invoke(IPC.COMPUTE_TEST_EXECUTION_TARGET, target),
   onBrowserSession: (callback) => {
@@ -673,7 +674,7 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
   // Agent review (file open flow)
   checkAgentReview: () =>
     ipcRenderer.invoke(IPC.FILE_CHECK_REVIEW),
-  acceptAgentReview: (args: { claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string } }) =>
+  acceptAgentReview: (args: { digest: string | undefined; claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string } }) =>
     ipcRenderer.invoke(IPC.FILE_REVIEW_ACCEPT, args),
 
   // ChatGPT Subscription Auth

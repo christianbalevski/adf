@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { createProvider } from '../../../src/main/providers/provider-factory'
@@ -27,7 +28,7 @@ describe('live model media policy changes', () => {
       requests.push(structuredClone(options.messages))
       return { id: 'reply', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 1 } }
     })
-    const agent = createHeadlessAgent({ name: 'agent-1', provider, profile: 'benchmark', registerTools() {} })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), name: 'agent-1', provider, profile: 'benchmark', registerTools() {} })
     const events: Array<{ category?: string; content?: string }> = []
     agent.executor.on('event', (event: { type: string; payload: { category?: string; content?: string } }) => {
       if (event.type === 'context_injected' && event.payload.category === 'status') events.push(event.payload)
@@ -92,7 +93,7 @@ describe('live model media policy changes', () => {
     }))
     const cfg: ProviderConfig = { id: 'provider-1', type: 'anthropic', name: 'Anthropic', apiKey: 'test-key', baseUrl: '' }
     const provider = createProvider({ model: { provider: cfg.id, model_id: 'claude-sonnet-4-20250514' } } as AgentConfig, { getProvider: () => cfg })
-    const agent = createHeadlessAgent({ name: 'agent-1', provider, profile: 'benchmark', registerTools() {} })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), name: 'agent-1', provider, profile: 'benchmark', registerTools() {} })
     try {
       const config = agent.executor.getConfig()
       agent.executor.updateConfig({ ...config, model: { ...config.model, multimodal: { image: true, audio: false, video: true } } })

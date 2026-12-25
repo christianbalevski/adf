@@ -16,6 +16,7 @@
  * protection override.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 import { ownerWrote } from '../../../src/main/runtime/owner-refusals'
@@ -68,7 +69,7 @@ function makeExecutor(executeTool = vi.fn()) {
     triggers: {},
     limits: {},
   } as unknown as AgentConfig
-  const executor = new AgentExecutor(config, {} as never, { get: () => undefined, executeTool } as never, session)
+  const executor = new AgentExecutor(config, {} as never, { get: () => undefined, executeTool } as never, session, undefined, undefined, undefined, undefined, new AgentNetworks())
   const events: AgentExecutionEvent[] = []
   executor.on('event', (e: AgentExecutionEvent) => events.push(e))
   const requestIds = () => events

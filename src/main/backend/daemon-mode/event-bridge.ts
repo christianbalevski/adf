@@ -88,6 +88,8 @@ export interface BridgeOutput {
   send(channel: string, ...args: unknown[]): void
   /** webContents.send on every window. */
   sendAll(channel: string, ...args: unknown[]): void
+  /** Browser tabs: resolves once the client took every frame so far. A resync waits for it before each chat, so chats never pile up. */
+  drained?: () => Promise<void>
 }
 
 export interface BatcherLike {
@@ -503,6 +505,12 @@ export class EventBridge {
     this.log.warn(`[Backend] The client event stream lost frames (${gap.reason}${gap.dropped !== undefined ? `, ${gap.dropped} dropped` : ''}); resyncing`)
     // A wait whose end was among the lost frames settles when its loop is not busy (resync reads it, or the next state change says so).
     for (const w of this.waiters) w.lenient = true
+    return this.resyncAnew()
+  }
+
+  /** A resync that starts after this call: one already running may have sent frames that were lost since. */
+  async resyncAnew(): Promise<void> {
+    if (this.resyncing) await this.resyncing
     return this.resync()
   }
 
@@ -961,6 +969,7 @@ export class EventBridge {
         const { loops } = await client.request<{ loops: Array<{ name: string }> }>('GET', `/agents/${encodeURIComponent(focusedId)}/loops`)
           .catch(() => ({ loops: [{ name: 'main' }] }))
         for (const { name } of loops) {
+          await this.deps.output.drained?.()
           // A turn still streaming repaints itself; a chat_updated now would
           // replace the live entries.
           // Its frames were lost, though: refresh once the turn settles.
@@ -973,9 +982,9 @@ export class EventBridge {
         }
       })
       await this.resyncStep('focused config', async () => {
-        const { config, revision } = await client.request<{ config: unknown; revision?: number }>('GET', `/agents/${encodeURIComponent(focusedId)}/config`)
+        const { agentId: _id, ...read } = await client.config(focusedId)
         // W3-F: the revision the config panel saves over from now on (a resync names no writer).
-        this.deps.output.send(IPC.DOC_AGENT_CONFIG_CHANGED, { filePath: focusedPath, config, ...(revision !== undefined ? { revision } : {}) })
+        this.deps.output.send(IPC.DOC_AGENT_CONFIG_CHANGED, { filePath: focusedPath, ...read })
       })
     } else if (focusedPath) {
       this.log.warn('[Backend] Resync: the open file has no agent id in the daemon; its chat and config are read when it opens again')

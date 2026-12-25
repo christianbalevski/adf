@@ -7,6 +7,7 @@
  * test drives alf-mcp's real discovery and wire code against the runtime's
  * real routes, and the runtime's real directory client against alf-mcp.
  */
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
@@ -64,7 +65,7 @@ beforeAll(async () => {
 
   const dir = mkdtempSync(join(tmpdir(), 'alf-mcp-contract-agent-'))
   agentFilePath = join(dir, `${HANDLE}.adf`)
-  agent = createHeadlessAgent({
+  agent = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath: agentFilePath,
     name: HANDLE,
     provider: new MockLLMProvider(),
@@ -73,7 +74,7 @@ beforeAll(async () => {
       messaging: { mode: 'respond_only', visibility: 'localhost' as Visibility, receive: true } as never,
     },
   })
-  mesh = new MeshManager([dir])
+  mesh = new MeshManager([dir], new AgentNetworks())
   mesh.enableMesh()
   mesh.registerServableAgent(agentFilePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
   server = new MeshServer(new CodeSandboxService(), { get: (k: string) => (k === 'meshPort' ? MESH_PORT : undefined) })

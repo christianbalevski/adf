@@ -27,7 +27,8 @@ each tool with enabled, shown, approval required and locked:
 |---|---|
 | `Space`, `Enter` | Enable / disable (on a group header: the whole group, locked tools skipped) |
 | `v` | Show / hide in the agent's tool list (hidden tools stay callable from code) |
-| `r` | Require approval: a model call waits for you |
+| `r` | Require approval: a model call waits for you. On the header of an MCP server, off also lifts the server's own setting |
+| `s` | On a row of an MCP server: require approval for the whole server, whatever its tools' own setting is |
 | `l` | Lock / unlock a built-in tool for the agent |
 | `/` | Filter |
 
@@ -57,6 +58,12 @@ compacts the selected loop now. What fills the context: [Context](context.md).
 loop it sets that loop's override (`/model inherit` clears it). See
 [Models and providers](models-and-providers.md).
 
+A saved model whose provider can't be used is not in use: requests still go to
+the old model. The app says so after the save, in the picker, in Loops and in
+Inspect › Config. The status bar names the model in use. Fix the provider, then
+`/model retry`. If the provider was deleted, choose one again with `/model`,
+also when you added it again.
+
 ## Config
 
 Inspect › Config (`/config`) shows the full agent config as a tree, or JSON
@@ -64,7 +71,8 @@ with `/json on`. `e` (or `/config edit`) opens it in your external editor;
 on save it is validated against the schema and the changed keys are shown for
 you to confirm.
 
-One-shot: `adf config <agent>` prints it.
+One-shot: `adf config <agent>` prints it. `adf status <agent>` says when a saved
+model is not in use; `adf config <agent> retry` tries again.
 
 ## Other Inspect tabs
 

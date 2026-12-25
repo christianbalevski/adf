@@ -4,14 +4,16 @@ import { useTheme } from '../../app/theme'
 import { useKeys } from '../../app/keys'
 import { useActions } from '../../state/store'
 import { useAgent } from '../../state/hooks'
+import { notInEffectText } from '../../state/model'
 import type { AgentConfig } from '../../api/types'
 import type { TuiActions } from '../../state/store'
 import { LinesView } from './LinesView'
-import { valueLines } from './format'
+import { plain, valueLines } from './format'
+import { wrapText } from '../../ui/text'
 import { useInspectState } from './state'
 import { editText, editorLabel, type EditResult } from '../../util/editor'
 import { changedKeysBetween, checkConfigText } from './config-edit'
-import { revisionOf, writeOver } from '../../util/revisions'
+import { revisionOf } from '../../util/revisions'
 import { writeOverConflicts } from '../files/editor'
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -90,12 +92,10 @@ export async function editConfigFlow(agentId: string, label: string, actions: Tu
       await fs.writeFile(file, result.text ?? '', 'utf-8')
       return file
     }
-    const saved = await writeOverConflicts(actions, `Config of ${label}`, keepCopy, base => actions.run('Save config', c => writeOver(() =>
-      c.request('PUT', `/agents/${encodeURIComponent(agentId)}/config`, { body: check.config as AgentConfig, ...(base !== undefined ? { query: { baseRevision: base } } : {}) }))), baseRevision)
+    const saved = await writeOverConflicts(actions, `Config of ${label}`, keepCopy, base => actions.saveConfig('Save config', agentId, check.config as AgentConfig, base), baseRevision)
     if (saved === 'reloaded') { await actions.loadConfig(agentId); return 'discarded' }
     if (!saved) return 'failed'
     actions.toast(`Config of ${label} saved (${check.changedKeys.join(', ')})`, 'success')
-    await actions.loadConfig(agentId)
     return 'saved'
   }
 }
@@ -132,6 +132,7 @@ export function ConfigTab({ agentId, label, width, height, focused }: { agentId:
   }, { layer: 'main', active: focused })
 
   const loops = config?.loops ?? []
+  const failed = agent?.modelNotInEffect ?? []
   return (
     <Box flexDirection="column" width={width} height={height}>
       <Text wrap="truncate-end" color={theme.color.muted}>
@@ -139,7 +140,7 @@ export function ConfigTab({ agentId, label, width, height, focused }: { agentId:
         {busy ? `  ${theme.glyph.sep} editing in ${editorLabel()}…` : ''}
       </Text>
       <LinesView
-        lines={config ? valueLines(config, inspect.json) : []}
+        lines={config ? [...failed.flatMap(f => wrapText(notInEffectText(f), width)).map(line => plain(line, 'warn')), ...valueLines(config, inspect.json)] : []}
         width={width}
         height={Math.max(1, height - 2)}
         active={focused && !busy}

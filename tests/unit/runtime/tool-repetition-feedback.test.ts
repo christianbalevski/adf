@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { createHeadlessAgent, type HeadlessAgent } from '../../../src/main/runtime/headless'
@@ -74,7 +75,7 @@ function harness(options: {
       }
     },
   }
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     provider, profile: 'benchmark', basePrompt: '', toolPrompts: {},
     createOptions: {
       autonomous: options.autonomous ?? true,

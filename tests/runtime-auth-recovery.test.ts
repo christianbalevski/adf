@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -52,7 +53,7 @@ describe('RuntimeService.recoverAuthErroredAgents', () => {
 
   it('recovers only loops bricked on auth for the signed-in provider type; other errors stay', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-auth-recovery-'))
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     runtimes.push(runtime)
     const make = (name: string, provider: LLMProvider) =>
       runtime.createAgent({ filePath: join(dir, `${name}.adf`), name, provider })

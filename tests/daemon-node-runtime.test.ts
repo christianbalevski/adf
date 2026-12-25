@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,7 +11,7 @@ describe('daemon runtime under plain Node', () => {
   it('autostarts an active agent without an Electron app object', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-node-'))
     const filePath = join(dir, 'plain-node.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'plain-node',
       provider: new MockLLMProvider(),
@@ -20,7 +21,7 @@ describe('daemon runtime under plain Node', () => {
     created.dispose()
 
     const provider = new MockLLMProvider({ tokensPerResponse: 120 })
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: {
         get: key => key === 'reviewedAgents' ? [agentId] : undefined,
       },

@@ -1,24 +1,24 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFile, realpath } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
-import { gzip } from 'node:zlib'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { ServerResponse } from 'node:http'
 import WebSocket from 'ws'
 import { pipeWebSockets } from '../../services/ws-pipe'
 import { isLoopbackName, type DaemonRequestGuard } from '../request-guard'
-import { hasProxyHeaders, isLoopbackAddress, LOCAL_PROOF_HEADER } from '../local-access'
+import { LOCAL_PROOF_HEADER } from '../local-access'
+import { acceptsGzip, gzipBytes, gzipJsonAnswer } from '../gzip-json'
 import { tokensEqual } from '../daemon-token'
 import { APPROVED_COLLECT_MS } from '../remote-access/pairing'
+import { BROWSER_REMEMBER_MS } from '../remote-access/device-store'
 import { cleanDisplayName } from '../remote-access/config'
 import type { RemoteAccessService } from '../remote-access/service'
-import { remoteListenerOf } from '../remote-access/listeners'
+import { isDirectLocal, remoteListenerOf } from '../remote-access/listeners'
 import { CHAT_BODY_LIMIT_BYTES } from '../../../shared/constants/chat-limits'
 import { IPC } from '../../../shared/constants/ipc-channels'
 import type { WebTab, WebTabOptions } from './context'
-import { findWebRoot } from './assets'
+import { findWebRoot, isWebAssetPath } from './assets'
 import { BrowserPush, type PushOptions } from './push'
+import { TabStream } from './tab-stream'
 import { approvalHub } from '../../runtime/approval-hub'
 export { findWebRoot } from './assets'
 
@@ -26,30 +26,37 @@ const COOKIE = 'adf_web_session'
 const TICKET_MS = 60_000
 const PAIR_COOKIE = 'adf_web_pair'
 const DEVICE_COOKIE = 'adf_web_device'
-const DEVICE_COOKIE_SECONDS = 30 * 24 * 60 * 60
+const DEVICE_COOKIE_SECONDS = BROWSER_REMEMBER_MS / 1000
 const SESSION_MS = 8 * 60 * 60_000
 const TAB_IDLE_MS = 5 * 60_000
 const MAX_SESSIONS = 128
 const MAX_TABS = 16
+/** Kept for a tab while it has no event stream. */
 const MAX_PENDING_BYTES = 1024 * 1024
+const GZIP_MIN_BYTES = 1024
+/**
+ * /web/invoke channels whose answers are gzipped: reads of agent, fleet and
+ * catalog content. Any other channel is sent uncompressed; credentials,
+ * identity, sign-in, settings, pairing and MCP server administration stay that
+ * way (see gzipJsonAnswer).
+ */
+const GZIP_CHANNELS = new Set<unknown>([
+  IPC.DOC_GET_DOCUMENT, IPC.DOC_GET_AGENT_CONFIG, IPC.DOC_GET_CHAT, IPC.DOC_GET_CHAT_OLDER, IPC.DOC_GET_CHAT_ARCHIVED,
+  IPC.DOC_GET_INBOX, IPC.DOC_GET_INBOX_MESSAGE, IPC.DOC_GET_OUTBOX, IPC.DOC_GET_BATCH, IPC.DOC_GET_HEADER,
+  IPC.DOC_GET_TIMERS, IPC.DOC_GET_FILES, IPC.DOC_READ_INTERNAL_FILE, IPC.DOC_GET_LOGS, IPC.DOC_GET_LOGS_AFTER, IPC.DOC_GET_TASKS,
+  IPC.DOC_LIST_LOCAL_TABLES, IPC.DOC_QUERY_LOCAL_TABLE, IPC.CONTEXT_BREAKDOWN_GET, IPC.AGENT_VITALS, IPC.AGENT_ACTIVITY,
+  IPC.APPROVALS_LIST, IPC.APPROVALS_HISTORY, IPC.APPROVALS_GET_INPUT,
+  IPC.TRACKED_DIRS_SCAN, IPC.REMOTE_FS_BROWSE, IPC.AGENT_REGISTRY_GET, IPC.BACKGROUND_AGENT_STATUS,
+  IPC.MESH_STATUS, IPC.MESH_FLEET_STATUS, IPC.MESH_MAP_POLL, IPC.MESH_TOKEN_BURN, IPC.MESH_GET_RECENT_TOOLS,
+  IPC.DASHBOARD_QUICK_STATS, IPC.DASHBOARD_AGENT_STATS, IPC.TOKEN_USAGE_GET, IPC.TOOLS_DESCRIPTIONS, IPC.MODELS_LIST,
+  IPC.TEMPLATES_LIST, IPC.TEMPLATE_GET_CONTENTS, IPC.SKILLS_CATALOG_GET, IPC.SKILLS_PACKAGE_GET, IPC.MCP_REGISTRY_GET,
+])
 const CLIENT_ID = /^[a-zA-Z0-9_-]{16,128}$/
 const BUILD_ASSET = /^assets\/[^/]+-[a-zA-Z0-9_-]{8}\.(?:js|css|wasm|woff2?)$/
-const gzipBytes = promisify(gzip)
-
-function acceptsGzip(header: string | undefined): boolean {
-  if (!header) return false
-  return header.split(',').some(value => {
-    const [encoding, ...params] = value.split(';')
-    if (encoding.trim().toLowerCase() !== 'gzip') return false
-    const quality = params.map(param => param.trim()).find(param => /^q\s*=/i.test(param))
-    return quality === undefined || Number(quality.slice(quality.indexOf('=') + 1)) > 0
-  })
-}
-
 interface TabEntry {
   generation: string
   tab: Promise<WebTab>
-  responses: Set<ServerResponse>
+  streams: Set<TabStream>
   pending: string[]
   bytes: number
   needsResync: boolean
@@ -131,7 +138,7 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon', '.woff': 'font/woff', '.woff2': 'font/woff2', '.webp': 'image/webp', '.wasm': 'application/wasm',
 }
 
-/** Master tokens stay server-side. Paired device credentials use HttpOnly cookies only. */
+/** Master and device tokens stay server-side: cookies hold values only this module resolves. */
 export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestGuard, options: WebStudioOptions = {}): void {
   if (options.enabled === false) return
   const sessions = new Map<string, BrowserSession>()
@@ -139,6 +146,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   // after the browser clears its cookie. Keep logout tombstones for its full
   // cookie lifetime and invalidate all sessions renewed from that principal.
   // This is browser logout only, not revocation of the daemon's device token.
+  // The device store keeps it across restarts (forgetBrowser).
   const signedOutDevices = new Map<string, number>()
   const deviceSignedOut = (id: string | null): boolean => id !== null && (signedOutDevices.get(id) ?? 0) > Date.now()
   let pairClaimsInFlight = 0
@@ -161,8 +169,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   const endTab = (entry: TabEntry): void => {
     if (entry.closed) return
     entry.closed = true
-    for (const response of entry.responses) response.end()
-    entry.responses.clear()
+    for (const stream of entry.streams) stream.end()
+    entry.streams.clear()
     entry.pending = []; entry.bytes = 0
     entry.closing = entry.tab.then(tab => tab.close()).catch(() => {})
   }
@@ -189,11 +197,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
       const verdict = guard.authenticate('POST', '/web/invoke', { authorization: `Bearer ${session.token}`, host: loopbackHost() }, { remoteListener: session.remote })
       if (session.expires <= now || deviceSignedOut(session.deviceId) || verdict.rejection) { endSession(id); continue }
       for (const [key, entry] of session.tabs) {
-        if (entry.responses.size === 0 && entry.lastUsed + TAB_IDLE_MS < now) { session.tabs.delete(key); endTab(entry) }
-        else for (const response of entry.responses) {
-          if (response.writableLength > MAX_PENDING_BYTES) response.destroy()
-          else response.write(': heartbeat\n\n')
-        }
+        if (entry.streams.size === 0 && entry.lastUsed + TAB_IDLE_MS < now) { session.tabs.delete(key); endTab(entry) }
+        else for (const stream of entry.streams) stream.heartbeat()
       }
       for (const desktop of session.desktops) {
         if (unanswered.has(desktop)) { desktop.terminate(); continue }
@@ -279,13 +284,11 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   function sendTab(entry: TabEntry, channel: string, ...args: unknown[]): void {
     if (entry.closed) return
     const data = `data: ${JSON.stringify({ channel, args })}\n\n`
-    const bytes = Buffer.byteLength(data)
-    if (entry.responses.size > 0) {
-      for (const response of entry.responses) {
-        if (response.writableLength + bytes > MAX_PENDING_BYTES) { entry.needsResync = true; response.destroy(); continue }
-        response.write(data)
-      }
+    if (entry.streams.size > 0) {
+      // A stream cut here loses the frame; its close makes the next one resynchronize.
+      for (const stream of entry.streams) stream.write(data)
     } else {
+      const bytes = Buffer.byteLength(data)
       if (entry.bytes + bytes > MAX_PENDING_BYTES) { entry.pending = []; entry.bytes = 0; entry.needsResync = true }
       if (bytes <= MAX_PENDING_BYTES) { entry.pending.push(data); entry.bytes += bytes }
     }
@@ -295,10 +298,11 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     let entry = session.tabs.get(clientId)
     if (!entry) {
       if (session.tabs.size >= MAX_TABS) { reject(reply, 429, 'Too many Studio tabs. Close unused tabs and try again.', 'too_many_tabs'); return null }
-      const created: TabEntry = { generation: randomBytes(16).toString('hex'), tab: null!, responses: new Set(), pending: [], bytes: 0, needsResync: false, lastUsed: Date.now(), closed: false }
+      const created: TabEntry = { generation: randomBytes(16).toString('hex'), tab: null!, streams: new Set(), pending: [], bytes: 0, needsResync: false, lastUsed: Date.now(), closed: false }
       created.tab = createTab({
         baseUrl: `http://${loopbackHost()}`, token: session.token, version: options.version ?? process.env.ADF_VERSION ?? '0.0.0', settings: session.settings,
         send: (channel, ...args) => sendTab(created, channel, ...args),
+        drained: async () => { await Promise.all([...created.streams].map(stream => stream.drained())) },
         appearanceChanged: (changed) => {
           if (created.closed) return
           if (session.deviceId && typeof changed.finishedNotificationsEnabled === 'boolean') {
@@ -338,10 +342,10 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
 
   server.get('/studio', async (_request, reply) => reply.redirect('/studio/'))
   server.get('/studio/*', async (request, reply) => {
-    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; media-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; media-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
     if (!root) return reject(reply, 503, 'Browser Studio has not been built. Run npm run build:web and restart the daemon.', 'web_build_missing')
     const path = (request.params as { '*': string })['*'] || 'index.html'
-    if (path.includes('\0') || path.includes('\\') || path.split('/').includes('..')) return reject(reply, 404, 'Not found.', 'not_found')
+    if (!isWebAssetPath(path)) return reject(reply, 404, 'Not found.', 'not_found')
     try {
       const rootPath = await realpath(root)
       const file = await realpath(resolve(rootPath, path))
@@ -375,10 +379,11 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (++attempts.count > 20) { reply.header('Retry-After', '60'); reject(reply, 429, 'Too many sign-in attempts. Try again in one minute.', 'web_rate_limited'); return false }
     return true
   }
-  function directLocal(request: FastifyRequest): boolean {
-    return isLoopbackAddress(request.raw.socket.remoteAddress) && remoteListenerOf(request.raw.socket) === null && !hasProxyHeaders(request.headers)
+  /** The cookie value that remembers this device's browser; null when it cannot be stored (the sign-in still works). */
+  function rememberBrowser(token: string): string | null {
+    try { return store?.rememberBrowser(token) ?? null } catch { console.warn('[Studio] Could not remember the paired browser.'); return null }
   }
-  function createSession(request: FastifyRequest, reply: FastifyReply, token: string, remote: boolean, kind: 'launch' | 'paired' | 'remembered' = 'launch'): FastifyReply {
+  function createSession(request: FastifyRequest, reply: FastifyReply, token: string, remote: boolean, kind: 'launch' | 'paired' | 'remembered' = 'launch', replaceCookie = kind === 'paired'): FastifyReply {
     const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${token}` }, { remoteListener: remote })
     if (verdict.rejection) return reject(reply, verdict.rejection.status, verdict.rejection.body.error, verdict.rejection.body.code)
     if (kind !== 'launch' && verdict.auth.kind !== 'device') return reject(reply, 401, 'Pair this browser with Studio again.', 'invalid_device')
@@ -401,15 +406,18 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     sessions.set(id, { deviceId, storageScope, recoveryScope, token, expires: Date.now() + SESSION_MS, remote, tabs: new Map(), settings: push?.preferences(deviceId) ?? {}, requests: { remaining: 120, at: Date.now() }, inFlight: 0, desktops: new Set() })
     const existing = reply.getHeader('Set-Cookie')
     const cookies = existing === undefined ? [] : Array.isArray(existing) ? existing.map(String) : [String(existing)]
-    if (kind === 'paired') cookies.push(cookie(request, token, DEVICE_COOKIE_SECONDS, DEVICE_COOKIE))
-    else if (kind === 'launch') cookies.push(cookie(request, '', 0, DEVICE_COOKIE))
+    const remembered = replaceCookie ? rememberBrowser(token) : null
+    if (remembered) {
+      const left = kind === 'paired' || !deviceId ? DEVICE_COOKIE_SECONDS : Math.ceil(((store?.browserExpiry(deviceId) ?? 0) - Date.now()) / 1000)
+      cookies.push(cookie(request, remembered, Math.max(1, left), DEVICE_COOKIE))
+    } else if (kind === 'launch') cookies.push(cookie(request, '', 0, DEVICE_COOKIE))
     return reply.header('Set-Cookie', [...cookies, cookie(request, id, SESSION_MS / 1000)]).send({ state: 'approved', authenticated: true, storageScope, recoveryScope })
   }
   server.post('/web/launch', { bodyLimit: 1024 }, async (request, reply) => {
     const verdict = guard.authenticate('POST', '/web/launch', request.headers, { remoteListener: remoteListenerOf(request.raw.socket) !== null })
     if (verdict.rejection) return reject(reply, verdict.rejection.status, verdict.rejection.body.error, verdict.rejection.body.code)
     const proof = request.headers[LOCAL_PROOF_HEADER]
-    if (verdict.auth.kind !== 'master' || !directLocal(request) || request.headers.origin !== undefined || typeof proof !== 'string' || !options.localProof || !tokensEqual(proof.trim(), options.localProof)) {
+    if (verdict.auth.kind !== 'master' || !isDirectLocal(request.raw) || request.headers.origin !== undefined || typeof proof !== 'string' || !options.localProof || !tokensEqual(proof.trim(), options.localProof)) {
       return reject(reply, 403, 'Open browser Studio from the desktop app on this computer.', 'loopback_only')
     }
     const origin = new URL(`http://${request.headers.host}`)
@@ -428,7 +436,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) return reject(reply, 400, 'Open Studio from the desktop app or pair this browser.', 'invalid_ticket')
     const launch = tickets.get(ticket)
     if (!launch || launch.expires <= Date.now()) { tickets.delete(ticket); return reject(reply, 401, 'This browser link expired or was already used. Open it again from Studio.', 'ticket_expired') }
-    if (!directLocal(request) || launch.authority !== (request.headers.host ?? '').toLowerCase()) return reject(reply, 403, 'This browser link belongs to another address.', 'ticket_origin_mismatch')
+    if (!isDirectLocal(request.raw) || launch.authority !== (request.headers.host ?? '').toLowerCase()) return reject(reply, 403, 'This browser link belongs to another address.', 'ticket_origin_mismatch')
     tickets.delete(ticket)
     return createSession(request, reply, launch.token, false)
   })
@@ -488,11 +496,15 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const current = id ? sessions.get(id) : undefined
     if (!current || current.expires <= Date.now()) {
       if (id) endSession(id)
-      const token = cookieValue(request, DEVICE_COOKIE)
-      if (token) {
-        const remote = remoteListenerOf(request.raw.socket) !== null
-        const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${token}` }, { remoteListener: remote })
-        if (!verdict.rejection && verdict.auth.kind === 'device') return createSession(request, reply, token, remote, 'remembered')
+      const value = cookieValue(request, DEVICE_COOKIE)
+      if (value) {
+        const remembered = store?.resolveBrowser(value)
+        if (remembered) {
+          const remote = remoteListenerOf(request.raw.socket) !== null
+          const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${remembered.token}` }, { remoteListener: remote })
+          // A cookie from before the opaque form holds the token itself: it signs in and is replaced.
+          if (!verdict.rejection && verdict.auth.kind === 'device') return createSession(request, reply, remembered.token, remote, 'remembered', remembered.legacy)
+        }
         reply.header('Set-Cookie', cookie(request, '', 0, DEVICE_COOKIE))
       }
     }
@@ -507,13 +519,11 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const deviceIds = new Set<string>()
     const current = id ? sessions.get(id) : undefined
     if (current?.deviceId) deviceIds.add(current.deviceId)
-    const remembered = cookieValue(request, DEVICE_COOKIE)
-    if (remembered) {
-      const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${remembered}` }, { remoteListener: remoteListenerOf(request.raw.socket) !== null })
-      if (!verdict.rejection && verdict.auth.kind === 'device') deviceIds.add(verdict.auth.deviceId)
-    }
+    const remembered = store?.resolveBrowser(cookieValue(request, DEVICE_COOKIE) ?? '')
+    if (remembered) deviceIds.add(remembered.deviceId)
     for (const deviceId of deviceIds) {
       signedOutDevices.set(deviceId, Date.now() + DEVICE_COOKIE_SECONDS * 1000)
+      try { store?.forgetBrowser(deviceId) } catch { console.warn('[Studio] Could not persist browser sign-out.') }
       try { push?.remove(deviceId) } catch { console.warn('[Studio] Could not persist push sign-out.') }
     }
     if (id) endSession(id)
@@ -522,7 +532,14 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (pairId) pairs.delete(pairId)
     return reply.header('Set-Cookie', [cookie(request, '', 0), cookie(request, '', 0, DEVICE_COOKIE), cookie(request, '', 0, PAIR_COOKIE)]).send({ authenticated: false })
   })
-  server.post('/web/invoke', { bodyLimit: CHAT_BODY_LIMIT_BYTES }, async (request, reply) => {
+  server.post('/web/invoke', {
+    bodyLimit: CHAT_BODY_LIMIT_BYTES,
+    onSend: (request, reply, payload, done) => {
+      const channel = (request.body as { channel?: unknown } | null | undefined)?.channel
+      if (GZIP_CHANNELS.has(channel)) gzipJsonAnswer(request, reply, payload, GZIP_MIN_BYTES).then(body => done(null, body), done)
+      else done(null, payload)
+    },
+  }, async (request, reply) => {
     const session = authorize(request, reply, true)
     if (!session) return reply
     if (!takeRequest(session, reply)) return reply
@@ -642,21 +659,22 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     }
     if (reply.raw.destroyed) return reply
     // A browser tab owns one stream. A reconnect supersedes the old socket.
-    if (entry.responses.size > 0) entry.needsResync = true
-    for (const response of entry.responses) response.end()
-    entry.responses.clear()
+    if (entry.streams.size > 0) entry.needsResync = true
+    for (const old of entry.streams) old.end()
+    entry.streams.clear()
     reply.hijack()
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff' })
-    entry.responses.add(reply.raw)
+    const stream = new TabStream(reply.raw)
+    entry.streams.add(stream)
     streamTab.setConnected?.(true)
-    reply.raw.write(': connected\n\n')
-    reply.raw.write(`data: ${JSON.stringify({ channel: 'web:tab-generation', args: [entry.generation] })}\n\n`)
-    for (const pending of entry.pending) reply.raw.write(pending)
+    stream.write(': connected\n\n')
+    stream.write(`data: ${JSON.stringify({ channel: 'web:tab-generation', args: [entry.generation] })}\n\n`)
+    for (const pending of entry.pending) stream.write(pending)
     entry.pending = []; entry.bytes = 0
     request.raw.on('close', () => {
       // A successful write only queues bytes: the last frames may never have
       // reached the browser. Reconcile on every reconnect, not just overflow.
-      if (entry.responses.delete(reply.raw) && !entry.closed) {
+      if (entry.streams.delete(stream) && !entry.closed) {
         entry.needsResync = true
         streamTab.setConnected?.(false)
       }

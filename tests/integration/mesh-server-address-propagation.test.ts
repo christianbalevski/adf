@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -30,11 +31,11 @@ describe('MeshServer → MeshManager address propagation', () => {
   it('propagates the bound port to a manager attached after start()', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-addr-'))
     const filePath = join(dir, 'riff.adf')
-    const agent = createHeadlessAgent({
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath, name: 'riff', provider: new MockLLMProvider(),
       createOptions: { handle: 'riff', messaging: { mode: 'respond_only', visibility: 'localhost', receive: true } as never }
     })
-    const mesh = new MeshManager([dir])
+    const mesh = new MeshManager([dir], new AgentNetworks())
     mesh.enableMesh()
     mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
 

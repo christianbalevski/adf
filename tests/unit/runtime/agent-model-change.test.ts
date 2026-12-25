@@ -7,6 +7,7 @@
  * the config naming the new model proves nothing.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,6 +15,7 @@ import { join } from 'node:path'
 
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
+import { subscribeAgentRuntimeSignals } from '../../../src/main/runtime/agent-runtime-signals'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 import { createProvider, resolveAgentProviderConfig } from '../../../src/main/providers/provider-factory'
 import { createHeadlessAgent } from '../../../src/main/runtime/headless'
@@ -116,7 +118,7 @@ afterEach(async () => {
 async function startAgent(edit: (config: AgentConfig) => void = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-model-change-'))
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'model-change', provider: new RecordingProvider('anthropic', 'model-old') }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'model-change', provider: new RecordingProvider('anthropic', 'model-old') }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.model = { ...config.model, provider: 'anthropic', model_id: 'model-old' }
@@ -126,7 +128,7 @@ async function startAgent(edit: (config: AgentConfig) => void = () => {}) {
   }
   edit(config)
   workspace.setAgentConfig(config)
-  const agent = await new AgentRuntimeBuilder({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
     codeSandboxService: new CodeSandboxService(),
     sandboxPackagesService: {} as SandboxPackagesService,
   }).build({
@@ -214,8 +216,7 @@ describe('a model change whose provider cannot be built', () => {
     expect(workspace.getAgentConfig().model.model_id).toBe('model-broken')
     const result = updateCalls(requests[1]).results[0]
     expect(result.is_error).toBe(true)
-    expect(result.content).toContain('Saved model.model_id. Requests still go to model-old: ' +
-      'the provider for anthropic/model-broken could not be built (no API key is configured for anthropic).')
+    expect(result.content).toContain('Saved model.model_id. The saved model model-broken (recording) is not in use: no API key is configured for anthropic. Requests still go to model-old (recording).')
   })
 })
 
@@ -234,10 +235,21 @@ describe('a failed build result with keys set', () => {
     script = [updateConfig('model.provider', 'nowhere'), text('noted')]
     await turn('switch', 2)
     const result = updateCalls(requests[1]).results[0]
-    expect(String(result.content)).toContain('could not be built (Provider "nowhere" not found')
+    expect(result.is_error).toBe(true)
+    expect(String(result.content)).toContain('The saved model model-old (nowhere) is not in use: the provider does not exist. Requests still go to model-old (recording).')
     expect(JSON.stringify(result)).not.toContain(appKey)
     expect(JSON.stringify(result)).not.toContain(fileKey)
     expect(JSON.stringify(result)).not.toMatch(/sk-ant-/)
+  })
+})
+
+describe('a provider that exists but cannot be built', () => {
+  it('is named as the app\'s settings name it, by the real provider factory', async () => {
+    const broken = { id: 'custom:ddd333', type: 'openai-compatible', name: 'Delta', baseUrl: 'http://127.0.0.1:9/v1', params: 7 }
+    hostFactory = (c) => createProvider(c, { getProvider: (id: string) => (id === broken.id ? broken as never : undefined) })
+    const { ownerSave } = await startAgent()
+    const failed = ownerSave(c => { c.model = { provider: broken.id, model_id: 'gamma-2' } as never })
+    expect(failed).toMatchObject({ fix: 'retry', text: expect.stringMatching(/^The saved model gamma-2 \(Delta\) is not in use: .* is not iterable\. /) })
   })
 })
 
@@ -285,11 +297,32 @@ describe('owner saves through the choke point', () => {
     expect(built).toEqual(['anthropic/model-new'])
   })
 
+  it('applying the config again tells the clients only when a model came into effect, or no longer is', async () => {
+    unbuildable.add('model-new')
+    const { agent, workspace } = await startAgent()
+    let told = 0
+    subscribeAgentRuntimeSignals(workspace, { onConfigChanged: () => { told++ } })
+    // As an MCP server's reconnect does.
+    const again = () => agent.applyConfigChange(workspace.getAgentConfig(), { notifyHost: false })
+    again()
+    expect(told).toBe(0)
+    const config = workspace.getAgentConfig()
+    workspace.setAgentConfig({ ...config, model: { ...config.model, model_id: 'model-new' } })
+    told = 0
+    again()
+    again()
+    expect(told).toBe(1)
+    unbuildable.clear()
+    again()
+    again()
+    expect(told).toBe(2)
+  })
+
   it('return the build error, leaving the old provider in place', async () => {
     unbuildable.add('model-broken')
     const { agent, ownerSave } = await startAgent()
-    const error = ownerSave(c => { c.model = { ...c.model, model_id: 'model-broken' } })
-    expect(error?.message).toContain('could not be built (no API key is configured for anthropic)')
+    const failed = ownerSave(c => { c.model = { ...c.model, model_id: 'model-broken' } })
+    expect(failed).toMatchObject({ loop: 'main', fix: 'retry', inUse: { provider: 'anthropic', model_id: 'model-old' } })
     expect(agent.executor.getProvider()!.modelId).toBe('model-old')
   })
 })

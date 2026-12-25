@@ -15,6 +15,7 @@ import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolRegistry } from '../tool-registry'
 import type { AgentConfig } from '@shared/types/adf-v02.types'
 import type { McpClientManager } from '../../services/mcp-client-manager'
+import { missingMcpTool } from '../../services/mcp-tool-sync'
 import { parse, ParseError } from './parser/parser'
 import { executeNode, type ExecutorContext } from './executor/pipeline-executor'
 import { EnvironmentResolver } from './executor/environment'
@@ -94,7 +95,7 @@ Full guide: ${DOCS_GUIDES_URL}/tools.md`
     this.workspace = workspace
     this.getConfig = typeof config === 'function' ? config : () => config
     this.mcpClientManager = mcpClientManager ?? null
-    this.env = new EnvironmentResolver(this.getConfig(), workspace)
+    this.env = new EnvironmentResolver(this.getConfig(), workspace, () => this.getConfig())
   }
 
   /** Set trigger context for current turn (called per-turn by executor) */
@@ -171,6 +172,7 @@ Full guide: ${DOCS_GUIDES_URL}/tools.md`
       const gate: ShellGate = {
         command,
         getConfig,
+        missingTool: (tool, live) => missingMcpTool(tool, live, this.toolRegistry),
         onApprovalRequired: this.onApprovalRequired ? pauseTimeout(this.onApprovalRequired) : undefined,
         onProtectionBlocked: this.onProtectionBlocked ? pauseTimeout(this.onProtectionBlocked) : undefined,
         onToolCallIntercepted: this.onToolCallIntercepted,

@@ -26,16 +26,28 @@ export interface ContainsPathOptions {
  * don't exist (yet).
  */
 export function canonicalizePath(p: string): string {
+  return resolveLinks(p, realpathSync.native)
+}
+
+/**
+ * The path Node's module loader gives a file, for its permission check. Unlike
+ * canonicalizePath, a mapped network drive keeps its letter.
+ */
+export function moduleLoaderPath(p: string): string {
+  return resolveLinks(p, realpathSync)
+}
+
+function resolveLinks(p: string, realpath: (path: string) => string): string {
   const abs = nodePath.resolve(p)
   try {
-    return realpathSync.native(abs)
+    return realpath(abs)
   } catch {
     // Path doesn't exist (yet): canonicalize the nearest existing ancestor
     // and re-append the remainder, so symlinks and Windows 8.3 short names
     // in the existing portion still resolve consistently.
     const parent = nodePath.dirname(abs)
     if (parent === abs) return abs // filesystem root
-    return nodePath.join(canonicalizePath(parent), nodePath.basename(abs))
+    return nodePath.join(resolveLinks(parent, realpath), nodePath.basename(abs))
   }
 }
 

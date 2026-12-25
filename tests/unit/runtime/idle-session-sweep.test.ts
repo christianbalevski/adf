@@ -3,6 +3,7 @@
  * adf_loop stream keeps them. A release that loses anything truncates the next
  * request without an error, so these tests compare what the model is sent.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -55,6 +56,14 @@ function fill(session: AgentSession, count = HISTORY): void {
 const textOf = (m: LLMMessage): string =>
   Array.isArray(m.content) ? m.content.map(b => ('text' in b && b.text) || '').join('') : String(m.content)
 
+/** Minute by minute: with several agents a pass yields between two of them. */
+async function pass(minutes: number): Promise<void> {
+  for (let i = 0; i < minutes; i++) {
+    vi.advanceTimersByTime(MINUTE)
+    for (let j = 0; j < 5; j++) await new Promise(resolve => setImmediate(resolve))
+  }
+}
+
 const idleSweep = (): unknown => (runtime as unknown as { idleSweep: unknown }).idleSweep
 
 beforeAll(() => {
@@ -72,7 +81,7 @@ beforeEach(() => {
   RuntimeGate._resetForTests()
   // Only the sweep's clock: turns and teardown keep real timeouts.
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
-  runtime = new RuntimeService({ enforceReviewGate: false, agentLeases: null })
+  runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, agentLeases: null })
 })
 
 afterEach(async () => {
@@ -137,7 +146,7 @@ describe('RuntimeService idle session sweep', () => {
     expect(agent.session.getMessages()).toHaveLength(0)
   })
 
-  it('keeps a session whose queued context or unwritten rows exist only in memory', () => {
+  it('keeps a session whose queued context or unwritten rows exist only in memory', async () => {
     const notice = load('notice')
     fill(notice.session)
     // loop_inject accepts category 'loop'; its row is never replayed.
@@ -151,14 +160,14 @@ describe('RuntimeService idle session sweep', () => {
     const append = vi.spyOn(unwritten.workspace, 'appendToLoop').mockImplementation(() => { throw new Error('db busy') })
     unwritten.session.addMessage({ role: 'user', content: [{ type: 'text', text: 'not on disk' }] })
 
-    vi.advanceTimersByTime(6 * MINUTE)
+    await pass(6)
     expect(notice.session.getMessages()).toHaveLength(HISTORY)
     expect(notice.session.hasPendingContextInjections()).toBe(true)
     expect(unwritten.session.getMessages()).toHaveLength(HISTORY + 1)
 
     // Once the write succeeds the session can go.
     append.mockRestore()
-    vi.advanceTimersByTime(MINUTE)
+    await pass(1)
     expect(unwritten.session.getMessages()).toHaveLength(0)
     expect(textOf(unwritten.workspace.getLoopMessages().at(-1)!)).toBe('not on disk')
   })
@@ -219,15 +228,57 @@ describe('RuntimeService idle session sweep', () => {
     expect(onLog.mock.calls.filter(c => c[2] === 'session_released')).toHaveLength(0)
   })
 
-  it('sweeps the other agents when one throws', () => {
+  it('sweeps the other agents when one throws', async () => {
     const broken = load('broken')
     const fine = load('fine')
     fill(fine.session)
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.spyOn(broken.pool, 'sweepIdle').mockImplementation(() => { throw new Error('boom') })
-    vi.advanceTimersByTime(6 * MINUTE)
+    await pass(6)
     expect(fine.session.getMessages()).toHaveLength(0)
     expect(error).toHaveBeenCalled()
+  })
+
+  it('releases one agent at a time, and looks at each again when its turn comes', async () => {
+    const [first, busy, gone, last] = ['first', 'busy', 'gone', 'last'].map(load)
+    for (const agent of [first, busy, gone, last]) fill(agent.session)
+    await pass(4)
+    const sweepGone = vi.spyOn(gone.pool, 'sweepIdle')
+
+    const order: string[] = []
+    const { sweepIdle } = first.pool
+    vi.spyOn(first.pool, 'sweepIdle').mockImplementation((...args) => {
+      // Queued before the sweep yields, so it runs before the next agent's turn.
+      setImmediate(() => {
+        order.push('other work')
+        expect(last.session.getMessages()).toHaveLength(HISTORY)
+        vi.spyOn(busy.executor, 'isTurnActive').mockReturnValue(true)
+        void runtime.unloadAgent(gone.id, { mode: 'immediate' })
+        // A second tick does not start a second pass.
+        vi.advanceTimersByTime(MINUTE)
+      })
+      const released = sweepIdle.apply(first.pool, args)
+      order.push(`first ${released}`)
+      return released
+    })
+    vi.advanceTimersByTime(MINUTE)
+    expect(first.session.getMessages()).toHaveLength(0)
+    await vi.waitFor(() => expect(last.session.getMessages()).toHaveLength(0))
+    expect(order).toEqual(['first 1', 'other work'])
+    expect(busy.session.getMessages()).toHaveLength(HISTORY)
+    expect(sweepGone).not.toHaveBeenCalled()
+  })
+
+  it('stops a pass that shutdown interrupts', async () => {
+    const [first, second] = ['first', 'second'].map(load)
+    for (const agent of [first, second]) fill(agent.session)
+    await pass(4)
+    const sweep = vi.spyOn(second.pool, 'sweepIdle')
+    vi.advanceTimersByTime(MINUTE)
+    expect(first.session.getMessages()).toHaveLength(0)
+    const stopped = runtime.shutdownAll({ mode: 'immediate' })
+    await stopped
+    expect(sweep).not.toHaveBeenCalled()
   })
 
   it('runs its timer only while an agent is loaded, and clears it on shutdown', async () => {

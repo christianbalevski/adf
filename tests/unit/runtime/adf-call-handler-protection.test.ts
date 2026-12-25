@@ -11,6 +11,7 @@
  *    must be stripped from unauthorized calls before dispatch.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { withAuthorization } from '../../../src/main/runtime/authorization-context'
@@ -47,7 +48,7 @@ function makeHandler(loopName?: string) {
     ...(loopName ? { metadata: { loop_name: loopName } } : {}),
   } as unknown as AgentConfig
 
-  const handler = new AdfCallHandler({
+  const handler = new AdfCallHandler({ networks: new AgentNetworks(),
     toolRegistry: toolRegistry as never,
     workspace: workspace as never,
     config,

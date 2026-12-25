@@ -1,4 +1,5 @@
 import { ChildProcess, execFile } from 'child_process'
+import { windowsTool } from './windows-tool'
 
 /**
  * Process-wide registry of long-lived child processes so shutdown can
@@ -58,7 +59,7 @@ export function killTree(child: ChildProcess): void {
   if (pid == null) return
   if (process.platform === 'win32') {
     try {
-      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
+      execFile(windowsTool('taskkill'), ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => {})
     } catch { /* ignore */ }
     return
   }

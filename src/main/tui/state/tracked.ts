@@ -82,10 +82,31 @@ export interface TrackedState {
 
 export const EMPTY_TRACKED: TrackedState = { folders: [], stopped: [], errors: {}, busy: {}, at: 0 }
 
+/** The daemon cannot load this file now, and `error` is why. */
+export function cannotLoad(a: FolderAgent): boolean {
+  return a.status === 'unreadable' || a.status === 'owner_locked'
+}
+
+/** The label of a file ADF refuses or cannot read. */
+export const CANNOT_OPEN = "can't open"
+
+/** What `cannotLoad` means for this agent; its `error` says why. */
+export function cannotLoadText(a: FolderAgent): string {
+  return a.status === 'owner_locked'
+    ? 'Reviewed, but it waits for the owner identity to be unlocked.'
+    : "ADF can't open this file."
+}
+
+/** The message box for an agent that a message cannot start, or null. */
+export function cannotStartPlaceholder(a: FolderAgent): string | null {
+  return cannotLoad(a) || a.status === 'password_protected' ? `${a.name} can't start · / for commands` : null
+}
+
 /** Where a not-loaded agent stands, in two words (sidebar / table state column). */
 export function stoppedLabel(entry: TrackedAgent, errors: Record<string, string> = {}): string {
   const a = entry.agent
-  if (a.status === 'unreadable') return 'unreadable'
+  if (a.status === 'unreadable') return CANNOT_OPEN
+  if (a.status === 'owner_locked') return 'waits for unlock'
   if (a.error || errors[a.filePath]) return 'load error'
   switch (a.status) {
     case 'needs_review': return 'needs review'

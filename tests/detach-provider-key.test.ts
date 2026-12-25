@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,7 +35,7 @@ const entry = (id: string) => ({ id, type: 'openai-compatible' as const, name: i
 function seed(): { root: string; filePath: string } {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-detach-key-')))
   const filePath = join(root, 'agent-1.adf')
-  createHeadlessAgent({
+  createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name: 'agent-1',
     provider: new MockLLMProvider(),
@@ -60,7 +61,7 @@ function setup(root: string, appProviders: Array<ReturnType<typeof entry> & { ap
     update: (values: Record<string, unknown>) => { Object.assign(data, values) },
     getProvider: (id: string) => appProviders.find(p => p.id === id) as never,
   }
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings,
     providerFactory: (config, _filePath, context) => createProvider(
       config,
@@ -105,7 +106,7 @@ describe('removing the selected provider deletes its stored key', () => {
       await runtime.unloadAgent(ref.id, { mode: 'immediate' })
       const after = reopen(filePath)
       expect(res.statusCode).toBeGreaterThanOrEqual(400)
-      expect(res.json().error).toMatch(/Provider "acme" not found/)
+      expect(res.json().error).toMatch(/the provider does not exist\. Requests still go to m \(acme\)\./)
       expect(after.providers).toEqual(['acme-2', 'other'])
       expect(after.keys).toEqual(['provider:acme-2:apiKey', 'provider:other:apiKey'])
     })

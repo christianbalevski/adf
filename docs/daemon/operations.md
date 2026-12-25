@@ -237,7 +237,11 @@ curl -s -H "$H" -X POST $ADF/compute/start      # also /compute/stop, /compute/c
 - **MCP servers** are declared per agent (`mcp.servers`); daemon-wide
   registrations in `mcpServers` and managed packages supply how to run them. A
   newly attached server connects at the next agent start, or at once with
-  `POST /agents/:id/mcp/servers/:name/restart`. A declared server that is not
+  `POST /agents/:id/mcp/servers/:name/restart`. After that, a server on the
+  host whose tools are known starts with the first call to one of them; its
+  status is `stopped` until then
+  ([When a server starts](../guides/mcp-integration.md#when-a-server-starts)).
+  A declared server that is not
   registered and has no source is skipped, and the agent loads without it. In
   the terminal app: `/mcp`.
 
@@ -328,7 +332,8 @@ agent's `on_inbox` trigger: inbound messages wake it only with an enabled
 agent-scope target.
 
 **MCP tools are missing.** `adf mcp <agent>` shows each server's state and
-error. Check the registration or source, credentials, package install, `uvx`,
+error; `adf mcp <agent> restart <server>` connects one anew. Check the
+registration or source, credentials, package install, `uvx`,
 and container routing in the log.
 
 **`Unable to read ADF boot status` (source checkout).** Start through

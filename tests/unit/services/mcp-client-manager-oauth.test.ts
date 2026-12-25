@@ -96,6 +96,21 @@ describe('McpClientManager http OAuth', () => {
     await mgr.disconnect('remote')
   })
 
+  it('reports the caller\'s sign-in message, in the status and the log, when one is given', async () => {
+    h.MockClient.instances = []
+    h.MockClient.connectError = new UnauthorizedError('missing token')
+    const mgr = new TestManager(() => ({ __oauth: true } as unknown as ReturnType<McpOAuthProviderFactory>))
+
+    await mgr.connect(httpOAuthConfig(), { signInMessage: 'Sign in here' })
+
+    const state = mgr.getServerState('remote')
+    expect(state?.error).toBe('Sign in here')
+    expect(state?.logs.map(l => l.message)).toContain('Sign in here')
+    expect(JSON.stringify(state?.logs)).not.toContain('Settings')
+
+    await mgr.disconnect('remote')
+  })
+
   it('self-heals a rejected token: invalidates stored tokens (not the client registration) on an oauth 401', async () => {
     h.MockClient.instances = []
     h.MockClient.connectError = new UnauthorizedError('missing token')

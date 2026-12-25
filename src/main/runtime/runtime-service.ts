@@ -1,3 +1,5 @@
+import { AgentNetworks } from '../services/agent-network'
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
 import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import { EventEmitter } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -7,10 +9,12 @@ import { existsSync, realpathSync, renameSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
+import { AgentConfigUnreadableError } from '../adf/agent-config-read'
 import { scanAdfFiles } from '../utils/adf-file-scan'
 import { atomicBatchFailure, commitFileBatch, type AgentFileBatchResult } from './file-batch'
 import { readArchivedChatPage, type ArchivedChatPage } from '../adf/archived-loop-page'
 import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
+import { mcpToolPrefix, restrictingMcpServer } from '../../shared/utils/tool-declarations'
 import { removeMcpServerHome } from '../services/mcp-server-home'
 import { teardownRemovedLoopsOffline } from '../adf/loop-teardown'
 import { resolveDefaultProvider } from '../adf/apply-default-provider'
@@ -18,7 +22,7 @@ import { canProvisionWorkspaceIdentity, ensureWorkspaceIdentity, unlockWorkspace
 import { encrypt } from '../crypto/identity-crypto'
 import { envelopeFromAlgo } from '../crypto/envelope-crypto'
 import { lockedCredentialWrite, replaceLockedCredential, type LockedCredential } from '../services/locked-credential'
-import { buildConfigSummary, deriveReviewIdentity, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
+import { AgentReviews, unlistedFileProviders } from '../services/agent-review'
 import { withDeadline } from '../utils/concurrency'
 import type { LLMProvider } from '../providers/provider.interface'
 import {
@@ -53,6 +57,7 @@ import type {
 } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import { providerSelectionChanged } from '../providers/provider-selection'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import type { AdapterInstanceConfig, AdapterState } from '../../shared/types/channel-adapter.types'
 import type { AgentConfigSummary, AgentExecutionEvent, AgentState as DisplayAgentState, ProviderConfig } from '../../shared/types/ipc.types'
 import type { AgentState } from './agent-executor'
@@ -62,6 +67,8 @@ import {
   createDispatch,
   createEvent,
 } from '../../shared/types/adf-event.types'
+import { readProviderCopy } from '../../shared/utils/agent-config-problem'
+import { OWNER_LOCKED_TEXT } from '../../shared/utils/review-text'
 import { parseLoopToDisplay } from '../../shared/utils/loop-parser'
 import {
   createHeadlessAgent,
@@ -70,7 +77,7 @@ import {
   type HeadlessAgent,
 } from './headless'
 import { CREDENTIALS_UNLOCK_HINT, detectLockedEnvelopes, type AgentRuntimePrompts, type AgentRuntimeBuilder } from './agent-runtime-builder'
-import { emitAgentDerivedKeyChanged } from './agent-runtime-signals'
+import { emitAgentConfigChanged, emitAgentDerivedKeyChanged } from './agent-runtime-signals'
 import { applyBackgroundEvent, type BackgroundMappingState } from './background-event-mapping'
 import { deriveHandle } from '../utils/handle'
 import { toDisplayState } from '../../shared/utils/display-state'
@@ -88,7 +95,7 @@ import { KILL_IN_PROGRESS_ERROR, RuntimeGate } from './runtime-gate'
 import { currentAgentId, currentTurnId, withSource } from './execution-context'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { getUmbilicalReplayBuffer } from './umbilical-replay-buffer'
-import { issueOwnerAttestation, readAdfAttestations, verifyAttestation } from '../services/attestation.service'
+import { issueOwnerAttestation } from '../services/attestation.service'
 import { mapWithConcurrency } from '../utils/concurrency'
 import { buildToolDiscovery, type ToolDiscoveryEntry } from '../tools/built-in/sys-get-config.tool'
 import { AGENT_LEASED_CODE, processAgentLeases, type AgentLeaseRegistry } from './agent-lease'
@@ -178,6 +185,7 @@ export type RuntimeProviderFactory = (
 
 export interface RuntimeServiceOptions {
   settings?: RuntimeSettingsStore
+  networks: AgentNetworks
   providerFactory?: RuntimeProviderFactory
   /**
    * Fallback prompts. Each start reads `globalSystemPrompt`, `toolPrompts`
@@ -218,6 +226,7 @@ interface StartProviderPreflight {
 }
 
 interface PendingRuntimeLoad {
+  agentId?: string
   done: Promise<RuntimeAgentRef>
   providerPreflight?: StartProviderPreflight
 }
@@ -326,6 +335,7 @@ export interface RuntimeAgentBatch extends RuntimeAgentHeader {
   /** W3-F: the revisions of `agentConfig` and `document`, the base of the client's next save (a file switch reads them; the header, read every turn end, does not hash). */
   configRevision: number
   documentRevision: number
+  modelNotInEffect?: ModelNotInEffect[]
   lastTokens: LoopTokenUsage | undefined
   contextBaseline: unknown
   chat: { version: number; uiLog: unknown[]; llmMessages: unknown[]; earlierCount: number; total: number }
@@ -437,7 +447,7 @@ export interface RuntimeLoadedAgent {
   derivedKey: Buffer | null
 }
 
-export interface RuntimeCreateAgentOptions extends CreateHeadlessAgentOptions {
+export interface RuntimeCreateAgentOptions extends Omit<CreateHeadlessAgentOptions, 'networks'> {
   id?: string
 }
 
@@ -473,6 +483,7 @@ export interface RuntimeAgentStatus extends RuntimeAgentSummary {
   loopCount: number
   /** Set when the agent loaded but cannot function fully (e.g. envelope-sealed credentials remain locked). */
   degraded?: string
+  modelNotInEffect?: ModelNotInEffect[]
 }
 
 export interface RuntimeAgentStartResult {
@@ -497,7 +508,7 @@ const KILL_STOPPED_AUTOSTART = 'A Kill stopped this autostart. Start the agent a
 
 export class RuntimeLoopError extends Error {
   /** `details`: extra fields for the HTTP error body (e.g. `candidates`). */
-  constructor(message: string, readonly statusCode: 400 | 403 | 404 | 409 | 502 | 503, readonly code?: string, readonly details?: Record<string, unknown>) {
+  constructor(message: string, readonly statusCode: 400 | 403 | 404 | 409 | 422 | 502 | 503, readonly code?: string, readonly details?: Record<string, unknown>) {
     super(message)
     this.name = 'RuntimeLoopError'
   }
@@ -693,7 +704,7 @@ export interface RuntimeAgentAdaptersDiagnostics {
 
 export interface RuntimeAgentMcpDiagnostics {
   agentId: string
-  configured: Array<{ name: string; transport?: string; command?: string; args?: string[]; toolCount: number }>
+  configured: Array<{ name: string; transport?: string; command?: string; args?: string[]; toolCount: number; restricted?: boolean }>
   states: McpServerState[]
 }
 
@@ -769,6 +780,7 @@ export type RuntimeAutostartSkipReason =
   | 'not_autostart'
   | 'password_protected'
   | 'unreviewed'
+  | 'owner_locked'
   | 'leased_elsewhere'
 
 export interface RuntimeAutostartSkipped {
@@ -776,7 +788,7 @@ export interface RuntimeAutostartSkipped {
   name: string
   reason: RuntimeAutostartSkipReason
   agentId?: string
-  /** leased_elsewhere: which process runs it and what to do. */
+  /** leased_elsewhere: which process runs it and what to do. owner_locked: what it waits for. */
   message?: string
 }
 
@@ -832,10 +844,13 @@ interface AgentTarget {
   readonly config: AgentConfig
 }
 
+/** The review of this file waits for the owner key (AgentReviews.stateOf). */
+export const OWNER_LOCKED_CODE = 'owner_locked'
+
 export class RuntimeReviewRequiredError extends Error {
   readonly code = 'AGENT_REVIEW_REQUIRED'
   constructor(readonly agentId: string, readonly filePath: string) {
-    super('Agent must be reviewed before loading into the runtime.')
+    super(`${basename(filePath)} has not been reviewed here yet, so it does not run. Review it in ADF Studio (open the file), or in the terminal app: run adf, then /load ${filePath}`)
     this.name = 'RuntimeReviewRequiredError'
   }
 }
@@ -848,13 +863,17 @@ const IDLE_SWEEP_INTERVAL_MS = 60_000
 const IDLE_MEMORY_THRESHOLD_MS = 5 * 60_000
 
 export class RuntimeService extends EventEmitter {
+  readonly networks: AgentNetworks
   private readonly settings?: RuntimeSettingsStore
+  private readonly reviews: AgentReviews
   private readonly providerFactory?: RuntimeProviderFactory
   private readonly basePrompt: string
   private readonly toolPrompts: Record<string, string>
   private readonly compactionPrompt?: string
   private readonly agentRuntimeBuilder?: AgentRuntimeBuilder
   private readonly enforceReviewGate: boolean
+  /** Autostart files that wait for the owner key, with the Kills begun when they were found. */
+  private readonly waitingForOwner = new Map<string, number>()
   private readonly agents = new Map<string, ManagedRuntimeAgent>()
   private readonly filePathToAgentId = new Map<string, string>()
   /**
@@ -886,12 +905,15 @@ export class RuntimeService extends EventEmitter {
   private holderSweep: ReturnType<typeof setInterval> | null = null
   /** Runs while an agent is loaded. */
   private idleSweep: ReturnType<typeof setInterval> | null = null
+  private idleSweepRunning = false
   private readonly documentHoldTtlMs: number
   private childTemplatePath: (() => string | undefined) | null = null
 
-  constructor(opts: RuntimeServiceOptions = {}) {
+  constructor(opts: RuntimeServiceOptions) {
     super()
     this.settings = opts.settings
+    this.reviews = new AgentReviews(opts.settings)
+    this.networks = opts.networks
     this.providerFactory = opts.providerFactory
     this.basePrompt = opts.basePrompt ?? ''
     this.toolPrompts = opts.toolPrompts ?? {}
@@ -1042,11 +1064,19 @@ export class RuntimeService extends EventEmitter {
       // runtime runs (same id, another file) is refused (W5-D3).
       const fileConfig = workspace.getAgentConfig() as AgentConfig
       progress.agentId = fileConfig.id
+      // The gate above reads the file before this open and passes one it
+      // cannot read: what was opened decides.
+      this.assertConfigReviewed(fileConfig, canonicalPath, opts.enforceReviewGate ?? this.enforceReviewGate)
       this.assertNoDuplicateId(fileConfig.id, canonicalPath)
+      // Reserve the ID before yielding to the lease, provider or builder. The
+      // existing load slot is removed on both success and failure.
+      const slot = this.inFlightLoads.get(canonicalPath)
+      if (slot) slot.agentId = fileConfig.id
       if (lease?.ok) {
         const idLease = await this.agentLeases?.noteAgentId(canonicalPath, fileConfig.id)
         if (idLease && !idLease.ok) throw new RuntimeLoopError(idLease.message, 409, AGENT_LEASED_CODE, { holder: idLease.record.holder })
       }
+      this.networks.bind(fileConfig.id, workspace.readFile(NETWORK_FILE))
       // Opened read-only while another runtime ran it: this start holds the
       // lease now, so the open steps it skipped run first (the name they
       // adopt from the file is the one this start reports).
@@ -1115,8 +1145,8 @@ export class RuntimeService extends EventEmitter {
       if (doc && doc.configWrites !== writesBefore) {
         const fresh = workspace.getAgentConfig() as AgentConfig
         console.log(`[RuntimeService] ${fresh.name}: adopting the config written while it was starting`)
-        const providerError = built.applyConfigChange(fresh)
-        if (providerError) console.warn(`[RuntimeService] ${fresh.name}: ${providerError.message}`)
+        const failed = built.applyConfigChange(fresh)
+        if (failed) console.warn(`[RuntimeService] ${fresh.name}: ${failed.text}`)
         config = fresh
       }
       const ref = this.registerAgent(built, canonicalPath, config, undefined, keyCell)
@@ -1221,6 +1251,14 @@ export class RuntimeService extends EventEmitter {
         { agentId, filePath, loadedFilePath: loaded.filePath },
       )
     }
+    for (const [path, pending] of this.inFlightLoads) {
+      if (path !== filePath && pending.agentId === agentId) {
+        throw new RuntimeLoopError(
+          `${filePath ?? 'This agent'} has the same agent id (${agentId}) as ${path}, which is starting. Wait for that start to finish or clone the file.`,
+          409, DUPLICATE_AGENT_ID_CODE, { agentId, filePath, loadedFilePath: path },
+        )
+      }
+    }
     const open = filePath ? this.documents.withId(agentId, filePath) : undefined
     if (open) {
       throw new RuntimeLoopError(
@@ -1259,6 +1297,7 @@ export class RuntimeService extends EventEmitter {
     const prompts = this.currentPrompts()
     const agent = createHeadlessAgent({
       ...opts,
+      networks: this.networks,
       basePrompt: opts.basePrompt ?? prompts.basePrompt,
       toolPrompts: opts.toolPrompts ?? prompts.toolPrompts,
       compactionPrompt: opts.compactionPrompt ?? prompts.compactionPrompt,
@@ -1444,6 +1483,7 @@ export class RuntimeService extends EventEmitter {
         }
       }
       const mcpRestartNeeded = mcpServersWithSealedCredentials(workspace)
+        .filter(name => !managed.agent.mcpManager?.awaitsFirstCall(name))
       const message = `Credentials unlocked for ${managed.config.name} (${reason}); degraded cleared.` +
         (adaptersRestarted.length ? ` Restarted adapters: ${adaptersRestarted.join(', ')}.` : '') +
         (mcpRestartNeeded.length
@@ -1541,6 +1581,13 @@ export class RuntimeService extends EventEmitter {
     if (missing) throw new RuntimeLoopError(missing, 400, 'file_not_found')
     const error = executor?.mediaInputError(content)
     if (error) throw new RuntimeLoopError(error, 400, 'media_unsupported')
+  }
+
+  /** Refuse work for a loop that does not exist (404) or does not run (409), with the reason. */
+  assertLoopRuns(agentId: string, loop: string): void {
+    const managed = this.requireAgent(agentId)
+    const { loopPool } = managed.agent
+    if (loopPool.notRunning(this.requireLoopName(managed, loop))) throw new RuntimeLoopError(loopPool.notRunningText(loop), 409)
   }
 
   async sendChat(agentId: string, text: string, loop = 'main', opts: { turnId?: string; content?: ContentBlock[]; echoOrigin?: string } = {}): Promise<void> {
@@ -1716,7 +1763,7 @@ export class RuntimeService extends EventEmitter {
       return
     }
     const runtime = managed.agent.loopPool.getRuntime(loopName)
-    if (!runtime) throw new RuntimeLoopError(`Loop "${loopName}" has no running executor (it is disabled or stopping).`, 409)
+    if (!runtime) throw new RuntimeLoopError(managed.agent.loopPool.notRunningText(loopName), 409)
     runtime.executor.abort()
   }
 
@@ -1754,10 +1801,26 @@ export class RuntimeService extends EventEmitter {
   ): Promise<RuntimeAutostartReport> {
     // A scan requested during a Kill must still refuse to start agents if
     // the Kill finishes before the scan does. Later Kills change the epoch.
-    const killEpoch = RuntimeGate.killEpoch
-    const requestedDuringKill = RuntimeGate.killing
+    const killEpoch = RuntimeGate.killing ? null : RuntimeGate.killEpoch
     RuntimeGate.resume()
-    const files = await this.scanAdfFilesAsync(trackedDirs, opts.maxDepth ?? 5)
+    return this.autostartFiles(await this.scanAdfFilesAsync(trackedDirs, opts.maxDepth ?? 5), killEpoch)
+  }
+
+  /** Whether an agent set to autostart waits for the owner key. */
+  hasWaitingAgents(): boolean {
+    return this.waitingForOwner.size > 0
+  }
+
+  /** Start what waited for the owner key, now that it is readable. What a Kill stopped since stays stopped, as does what `wanted` leaves out. */
+  async autostartWaiting(wanted: (filePath: string) => boolean): Promise<RuntimeAutostartReport> {
+    const files = [...this.waitingForOwner].filter(([filePath, epoch]) => !RuntimeGate.killedSince(epoch) && wanted(filePath)).map(([filePath]) => filePath)
+    this.waitingForOwner.clear()
+    return this.autostartFiles(files)
+  }
+
+  /** Load and start each file that is set to autostart and may run. `killEpoch`: the Kills begun when the start was asked for, null during one. */
+  async autostartFiles(files: string[], killEpoch: number | null = RuntimeGate.killEpoch): Promise<RuntimeAutostartReport> {
+    const killed = () => killEpoch === null || RuntimeGate.killedSince(killEpoch)
     const report: RuntimeAutostartReport = {
       scanned: files.length,
       started: [],
@@ -1772,13 +1835,8 @@ export class RuntimeService extends EventEmitter {
 
     const evaluate = async (filePath: string): Promise<AutostartOutcome> => {
       const name = basename(filePath, '.adf')
-
-      if (this.filePathToAgentId.has(filePath)) {
-        return {
-          kind: 'skipped',
-          entry: { filePath, name, reason: 'already_loaded', agentId: this.filePathToAgentId.get(filePath) },
-        }
-      }
+      const loadedId = this.filePathToAgentId.get(this.canonicalFilePath(filePath))
+      if (loadedId) return { kind: 'skipped', entry: { filePath, name, reason: 'already_loaded', agentId: loadedId } }
 
       const bootResult = AdfDatabase.peekBootStatusDetailed(filePath)
       const boot = bootResult.status
@@ -1803,21 +1861,10 @@ export class RuntimeService extends EventEmitter {
         return { kind: 'skipped', entry: { filePath, name, reason: 'password_protected', agentId: boot.agentId } }
       }
 
-      // Review check happens exactly once, from the config the boot peek
-      // already parsed in the same readonly open.
-      const reviewed = isConfigReviewed(this.settings?.get('reviewedAgents'), bootResult.config)
-      if (!reviewed) {
-        return { kind: 'skipped', entry: { filePath, name, reason: 'unreviewed', agentId: boot.agentId } }
-      }
-
       try {
-        if (requestedDuringKill || RuntimeGate.killedSince(killEpoch)) {
-          throw new RuntimeLoopError(KILL_STOPPED_AUTOSTART, 409, 'kill_in_progress')
-        }
-        // Review verified above — disable loadAgent's own gate so the file is
-        // opened exactly once more (the real open): 2 opens per candidate.
-        const ref = await this.loadAgent(filePath, { enforceReviewGate: false, autostart: true })
-        if (RuntimeGate.killedSince(killEpoch)) {
+        if (killed()) throw new RuntimeLoopError(KILL_STOPPED_AUTOSTART, 409, 'kill_in_progress')
+        const ref = await this.loadAgent(filePath, { enforceReviewGate: true, autostart: true })
+        if (killed()) {
           await this.unloadAgent(ref.id, { mode: 'immediate' })
           throw new RuntimeLoopError(KILL_STOPPED_AUTOSTART, 409, 'kill_in_progress')
         }
@@ -1828,6 +1875,11 @@ export class RuntimeService extends EventEmitter {
       } catch (err) {
         if (err instanceof RuntimeReviewRequiredError) {
           return { kind: 'skipped', entry: { filePath, name, reason: 'unreviewed', agentId: err.agentId } }
+        }
+        if (err instanceof RuntimeLoopError && err.code === OWNER_LOCKED_CODE) {
+          this.waitingForOwner.set(filePath, RuntimeGate.killEpoch)
+          console.warn(`[RuntimeService] Autostart waits: ${err.message}`)
+          return { kind: 'skipped', entry: { filePath, name, reason: 'owner_locked', agentId: boot.agentId, message: err.message } }
         }
         if (err instanceof RuntimeLoopError && err.code === AGENT_LEASED_CODE) {
           console.warn(`[RuntimeService] Autostart skipped: ${err.message}`)
@@ -1861,57 +1913,6 @@ export class RuntimeService extends EventEmitter {
     }
 
     return report
-  }
-
-  private buildReviewSummary(workspace: AdfWorkspace, config: AgentConfig): AgentConfigSummary {
-    const owner = this.settings?.getOwnerIdentity?.()
-    const settingsDid = (key: string): string => {
-      const value = this.settings?.get(key)
-      return typeof value === 'string' ? value : ''
-    }
-    const agentDid = workspace.getDid()
-    const ownerAttestation = readAdfAttestations(workspace)
-      .find((attestation) => attestation.role === 'owner' && verifyAttestation(attestation, agentDid ? { expectedSubject: agentDid } : undefined))
-    return buildConfigSummary(config, deriveReviewIdentity({
-      agentDid,
-      fileOwnerDid: ownerAttestation?.issuer ?? workspace.getMeta('adf_owner_did') ?? null,
-      fileRuntimeDid: workspace.getMeta('adf_runtime_did') ?? null,
-      localOwnerDid: owner?.getOwnerDid() ?? settingsDid('ownerDid'),
-      localRuntimeDid: owner?.getRuntimeDid() ?? settingsDid('runtimeDid'),
-      identityEnvelope: workspace.getEnvelopeState('identity'),
-      credentialsEnvelope: workspace.getEnvelopeState('credentials'),
-      sharePasswordSet: (workspace.readEnvelopeSlots('credentials') ?? []).some((slot) => slot.type === 'password'),
-      filePasswordProtected: workspace.isPasswordProtected(),
-      ownerKeyAvailable: owner?.hasOwnerKey?.() ?? false,
-    }), this.settings && { compute: this.settings.get('compute'), mcpServers: this.settings.get('mcpServers') })
-  }
-
-  getReviewInfo(filePath: string): RuntimeReviewInfo {
-    return this.withAgentFile(filePath, (workspace, canonicalPath) => {
-      const config = workspace.getAgentConfig() as AgentConfig
-      return {
-        agentId: config.id,
-        filePath: canonicalPath,
-        reviewed: isConfigReviewed(this.settings?.get('reviewedAgents'), config),
-        summary: this.buildReviewSummary(workspace, config),
-      }
-    })
-  }
-
-  acceptReview(filePath: string): RuntimeReviewInfo {
-    if (!this.settings?.set) {
-      throw new Error('RuntimeService: settings store is read-only; cannot accept agent review.')
-    }
-    return this.withAgentFile(filePath, (workspace, canonicalPath) => {
-      const config = workspace.getAgentConfig() as AgentConfig
-      this.settings!.set!('reviewedAgents', markConfigReviewed(this.settings!.get('reviewedAgents'), config))
-      return {
-        agentId: config.id,
-        filePath: canonicalPath,
-        reviewed: true,
-        summary: this.buildReviewSummary(workspace, config),
-      }
-    })
   }
 
   /**
@@ -2073,6 +2074,7 @@ export class RuntimeService extends EventEmitter {
       } else {
         ({ config: fresh, nameChangedFrom } = this.runDocumentOpenSteps(workspace, canonicalPath))
       }
+      this.networks.bind(fresh.id, workspace.readFile(NETWORK_FILE))
       const doc: OpenDocument = {
         agentId: fresh.id,
         filePath: canonicalPath,
@@ -2097,7 +2099,7 @@ export class RuntimeService extends EventEmitter {
     unlockWorkspaceEnvelopes(workspace)
     const config = workspace.getAgentConfig() as AgentConfig
     this.assertNoDuplicateId(config.id, canonicalPath)
-    const reviewed = isConfigReviewed(this.settings?.get('reviewedAgents'), config)
+    const reviewed = this.reviews.covers(config, canonicalPath)
     try {
       this.documentOpenHooks.onOpen?.(workspace, { filePath: canonicalPath, reviewed })
     } catch (err) {
@@ -2105,7 +2107,7 @@ export class RuntimeService extends EventEmitter {
     }
     const fresh = workspace.getAgentConfig() as AgentConfig
     const nameChangedFrom = this.adoptFileName(workspace, fresh, canonicalPath)
-    this.surfaceFileProviders(fresh)
+    if (reviewed) this.surfaceFileProviders(fresh)
     this.sweepOrphanedWal(dirname(canonicalPath))
     return { config: fresh, nameChangedFrom }
   }
@@ -2133,15 +2135,14 @@ export class RuntimeService extends EventEmitter {
   /**
    * Studio's FILE_OPEN surfaces an agent's own providers in app settings
    * (no key; `credentialStorage: 'agent'`) so the provider pickers list them.
+   * Only of a reviewed agent: on open, else when its review is accepted.
    */
-  private surfaceFileProviders(config: AgentConfig): void {
+  surfaceFileProviders(config: AgentConfig): void {
     if (!config.providers?.length || !this.settings?.set) return
-    const appProviders = [...((this.settings.get('providers') as ProviderConfig[] | undefined) ?? [])]
-    const known = new Set(appProviders.map(p => p.id))
-    const added = config.providers.filter(p => !known.has(p.id))
+    const appProviders = (this.settings.get('providers') as ProviderConfig[] | undefined) ?? []
+    const added = unlistedFileProviders(config, appProviders)
     if (added.length === 0) return
-    for (const entry of added) appProviders.push({ ...(entry as unknown as ProviderConfig), apiKey: '', credentialStorage: 'agent' } as ProviderConfig)
-    this.settings.set('providers', appProviders)
+    this.settings.set('providers', [...appProviders, ...added])
     console.log(`[RuntimeService] Added ${config.name}'s own provider${added.length === 1 ? '' : 's'} to settings: ${added.map(p => p.id).join(', ')}`)
   }
 
@@ -2284,7 +2285,7 @@ export class RuntimeService extends EventEmitter {
 
   private ensureIdleSweep(): void {
     if (this.idleSweep) return
-    this.idleSweep = setInterval(() => { this.sweepIdleSessions() }, IDLE_SWEEP_INTERVAL_MS)
+    this.idleSweep = setInterval(() => { void this.sweepIdleSessions() }, IDLE_SWEEP_INTERVAL_MS)
     this.idleSweep.unref?.()
   }
 
@@ -2297,15 +2298,27 @@ export class RuntimeService extends EventEmitter {
    * Drop the in-memory messages of every idle loop of every loaded agent.
    * The agents stay loaded and keep their triggers. Runs for any number of
    * agents: one long-lived agent can hold most of the memory, and a release
-   * costs one read of its loop on the next turn.
+   * costs one read of its loop on the next turn. A release reads and compares
+   * the whole loop, so other work runs between two agents; sweepIdle decides
+   * from each agent's state at its own turn.
    */
-  private sweepIdleSessions(): void {
-    for (const managed of this.agents.values()) {
-      try {
-        managed.agent.loopPool.sweepIdle(IDLE_MEMORY_THRESHOLD_MS)
-      } catch (err) {
-        console.error(`[RuntimeService] Idle sweep failed for ${managed.filePath ?? managed.id}:`, err)
+  private async sweepIdleSessions(): Promise<void> {
+    if (this.idleSweepRunning) return
+    this.idleSweepRunning = true
+    try {
+      for (const [i, managed] of [...this.agents.values()].entries()) {
+        if (i > 0) await new Promise<void>(resolve => setImmediate(resolve))
+        // The timer is gone once the runtime shuts down or its last agent is unloaded.
+        if (!this.idleSweep) return
+        if (this.agents.get(managed.id) !== managed) continue
+        try {
+          managed.agent.loopPool.sweepIdle(IDLE_MEMORY_THRESHOLD_MS)
+        } catch (err) {
+          console.error(`[RuntimeService] Idle sweep failed for ${managed.filePath ?? managed.id}:`, err)
+        }
       }
+    } finally {
+      this.idleSweepRunning = false
     }
   }
 
@@ -2518,6 +2531,7 @@ export class RuntimeService extends EventEmitter {
       ...this.getAgentHeader(target.id),
       configRevision: configRevision(workspace).revision,
       documentRevision: documentRevision(workspace).revision,
+      modelNotInEffect: target.managed?.agent.modelNotInEffect(),
       // lastTokens is the newest assistant row's billing breakdown; the gauge
       // shows contextBaseline (after a compaction the two disagree, and the
       // baseline wins), as Studio's DOC_GET_BATCH.
@@ -2616,7 +2630,8 @@ export class RuntimeService extends EventEmitter {
     const pool = managed.agent.loopPool
     if (!input || typeof input.name !== 'string') throw new RuntimeLoopError('name is required', 400)
     if (input.name === MAIN_LOOP) throw new RuntimeLoopError('"main" is the implicit host loop and cannot be created.', 409)
-    if (pool.hasLoop(input.name)) throw new RuntimeLoopError(`A loop named "${input.name}" already exists.`, 409)
+    // For a loop that is being removed, createLoop refuses with that reason.
+    if (pool.hasLoop(input.name) && !pool.isBeingRemoved(input.name)) throw new RuntimeLoopError(`A loop named "${input.name}" already exists.`, 409)
     const host = managed.agent.workspace.getAgentConfig()
     const available = new Set(listAvailableLoopTools(host))
     const candidate = {
@@ -2747,13 +2762,13 @@ export class RuntimeService extends EventEmitter {
     }
   }
 
-  getAgentConfig(agentId: string): { agentId: string; config: AgentConfig; revision: number } {
+  getAgentConfig(agentId: string): { agentId: string; config: AgentConfig; revision: number; modelNotInEffect?: ModelNotInEffect[] } {
     const target = this.requireTarget(agentId)
     if (target.managed) {
       // One read: the revision is that of the content handed out, so a save
       // with it as baseRevision never lands over a change it did not see.
       const config = this.syncManagedConfig(target.managed, { reread: true })
-      return { agentId: target.id, config, revision: configRevisionOf(target.workspace, config).revision }
+      return { agentId: target.id, config, revision: configRevisionOf(target.workspace, config).revision, modelNotInEffect: target.managed.agent.modelNotInEffect() }
     }
     const revision = configRevision(target.workspace).revision
     // An open document's config is the file's (another handle may have written it).
@@ -2771,15 +2786,19 @@ export class RuntimeService extends EventEmitter {
    *
    * `baseRevision` (W3-F): save only over that revision of the config; any
    * other current revision refuses the save with `409 stale_revision`.
-   * Without it the save replaces whatever is there (last write wins).
+   * Without it the save replaces whatever is there (last write wins), a
+   * config that can't be read only with `replaceUnreadable`: a caller that
+   * changes one part of the agent's config would otherwise lose the rest.
    */
-  async setAgentConfig(agentId: string, config: AgentConfig, opts: { baseRevision?: number } = {}): Promise<{ agentId: string; success: true; config: AgentConfig; revision: number; filePath?: string; renameDeferred?: boolean; renameError?: string }> {
+  async setAgentConfig(agentId: string, config: AgentConfig, opts: { baseRevision?: number; replaceUnreadable?: boolean } = {}): Promise<{ agentId: string; success: true; config: AgentConfig; revision: number; filePath?: string; renameDeferred?: boolean; renameError?: string; modelNotInEffect?: ModelNotInEffect[] }> {
     const target = this.requireTarget(agentId)
-    this.assertBaseRevision('config', configRevision(target.workspace), opts.baseRevision, null)
+    const readCurrent = () => configRevision(target.workspace)
+    const current = opts.replaceUnreadable && opts.baseRevision === undefined ? ifReadable(readCurrent) : readCurrent()
+    if (current) this.assertBaseRevision('config', current, opts.baseRevision, null)
     if (!target.managed) {
       const doc = target.doc!
       stripLoopNameMarker(config)
-      const previousConfig = doc.workspace.getAgentConfig()
+      const previousConfig = ifReadable(() => doc.workspace.getAgentConfig()) ?? doc.config
       doc.workspace.setAgentConfig(config)
       // Not running, so no pool reconciles a removed loop: archive its stream
       // and drop its timers here, as the pool would.
@@ -2816,16 +2835,17 @@ export class RuntimeService extends EventEmitter {
     // Taken before the change fans out, so its config_changed frame names this write's writer.
     const revision = configRevision(managed.agent.workspace, currentResourceWriter()).revision
     // A change of model or provider rebuilds main's provider in there too.
-    // The save is kept when that fails. Only a save that itself changed the
-    // selection rejects with the reason; any other save that retried a
-    // failing build succeeds and logs it.
-    const providerError = managed.agent.applyConfigChange(config)
-    if (providerError) {
-      if (providerSelectionChanged(before, config)) throw providerError
-      console.warn(`[RuntimeService] ${config.name}: ${providerError.message}`)
+    // The save is kept when that fails: an error if this save changed the
+    // selection, else (any other change, or the same config again) a success
+    // that says so. 422, not 500: a client that retries a 5xx would repeat the
+    // save and read that success.
+    const failed = managed.agent.applyConfigChange(config)
+    const modelNotInEffect = managed.agent.modelNotInEffect()
+    if (failed) {
+      console.warn(`[RuntimeService] ${config.name}: ${failed.text}`)
+      if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(failed.text, 422, 'saved_not_in_effect', { revision, modelNotInEffect })
     }
-
-    return { agentId: managed.id, success: true, config, revision }
+    return { agentId: managed.id, success: true, config, revision, modelNotInEffect }
   }
 
   /**
@@ -3284,7 +3304,7 @@ export class RuntimeService extends EventEmitter {
     if (loop !== undefined) {
       const loopName = this.requireLoopName(managed, loop)
       targets = executors.filter(entry => entry.loop === loopName)
-      if (targets.length === 0) throw new RuntimeLoopError(`Loop "${loopName}" has no running executor (it is disabled or stopping).`, 409)
+      if (targets.length === 0) throw new RuntimeLoopError(managed.agent.loopPool.notRunningText(loopName), 409)
     }
     let approved = 0
     let skippedProtection = 0
@@ -3402,7 +3422,7 @@ export class RuntimeService extends EventEmitter {
     const managed = this.requireAgent(agentId)
     const loopName = this.requireLoopName(managed, loop)
     const executor = loopName === MAIN_LOOP ? managed.agent.executor : managed.agent.loopPool.getRuntime(loopName)?.executor
-    if (!executor) throw new RuntimeLoopError(`Loop "${loopName}" has no running executor (it is disabled or stopping).`, 409)
+    if (!executor) throw new RuntimeLoopError(managed.agent.loopPool.notRunningText(loopName), 409)
     const result = await executor.compactNow(`manual: owner /compact${loopName === MAIN_LOOP ? '' : ` (${loopName})`}`)
     if (!result.success) {
       const error = result.error ?? 'Compaction failed.'
@@ -3540,6 +3560,8 @@ export class RuntimeService extends EventEmitter {
   /** After an unlock: loops on main's provider take its new one, and a loop's own locked provider is rebuilt. */
   private refreshLoopProviders(managed: ManagedRuntimeAgent): void {
     managed.agent.loopPool.refreshProviders(provider => lockedKeyProviders.has(provider))
+    // No save tells the clients of it, and the models may be in effect now.
+    emitAgentConfigChanged(managed.agent.workspace, managed.config)
   }
 
   /** @deprecated Whole-file password creation is removed; the method stays so daemon callers fail loudly. */
@@ -3578,9 +3600,17 @@ export class RuntimeService extends EventEmitter {
 
   wipeAgentIdentity(agentId: string): { agentId: string; success: true } {
     const target = this.requireTarget(agentId)
-    target.workspace.wipeAllIdentity()
+    this.keepingReview(target, () => target.workspace.wipeAllIdentity())
     this.dropDerivedKey(target)
     return { agentId: target.id, success: true }
+  }
+
+  /** The owner's own change of the agent's identity: a reviewed agent stays reviewed. */
+  private keepingReview<T>(target: AgentTarget, change: () => T): T {
+    const reviewed = target.filePath !== null && this.reviews.covers(target.config, target.filePath)
+    const result = change()
+    if (reviewed) this.reviews.accept(target.config, target.filePath!)
+    return result
   }
 
   getAgentDid(agentId: string): { agentId: string; did: string | null } {
@@ -3602,7 +3632,7 @@ export class RuntimeService extends EventEmitter {
       const provisioned = workspace.getDid()
       if (provisioned) return { agentId: target.id, success: true, did: provisioned }
     }
-    const result = workspace.generateIdentityKeys(target.keyCell.current)
+    const result = this.keepingReview(target, () => workspace.generateIdentityKeys(target.keyCell.current))
     // Fresh agent DID under this app's ownership → issue delegation attestations.
     const ownerIdentity = this.settings?.getOwnerIdentity?.()
     if (ownerIdentity) {
@@ -3632,20 +3662,14 @@ export class RuntimeService extends EventEmitter {
     providerId: string
     credentials: Record<string, RuntimeIdentityMeta>
     providerConfig?: Pick<AdfProviderConfig, 'defaultModel' | 'params' | 'requestDelayMs'>
+    problem?: string
   } {
     const target = this.requireTarget(agentId)
-    const providerConfig = target.config.providers?.find(provider => provider.id === providerId)
     return {
       agentId: target.id,
       providerId,
       credentials: this.describeCredentials(target, `provider:${providerId}:`),
-      ...(providerConfig
-        ? { providerConfig: {
-            defaultModel: providerConfig.defaultModel,
-            params: providerConfig.params,
-            requestDelayMs: providerConfig.requestDelayMs,
-          } }
-        : {}),
+      ...readProviderCopy(target.config.providers?.find(provider => provider.id === providerId)),
     }
   }
 
@@ -3662,8 +3686,10 @@ export class RuntimeService extends EventEmitter {
 
   async detachAgentProvider(agentId: string, providerId: string): Promise<{ agentId: string; providerId: string; success: true; deletedCredentials: number; config: AgentConfig }> {
     const target = this.requireTarget(agentId)
-    const providers = (target.config.providers ?? []).filter(provider => provider.id !== providerId)
-    const nextConfig: AgentConfig = { ...target.config, providers }
+    // From the file: one that can't be read is refused here, before its key goes.
+    const { config } = this.getAgentConfig(target.id)
+    const providers = (config.providers ?? []).filter(provider => provider.id !== providerId)
+    const nextConfig: AgentConfig = { ...config, providers }
     if (providers.length === 0) delete nextConfig.providers
     // Keys first: the rebuild after the save can throw (no provider of that id
     // here), and the removed entry's key must not outlive it in the file.
@@ -3772,7 +3798,7 @@ export class RuntimeService extends EventEmitter {
     const connect = mcpConnectorFor(managed.agent.mcpManager)
     if (!connect) throw new RuntimeLoopError('The agent is not running here: start it, and its MCP servers connect.', 409)
     const outcome = await connect(serverName, 'Owner restart')
-    return { agentId: managed.id, serverName, success: outcome.toolsDiscovered > 0 && !outcome.error, ...outcome }
+    return { agentId: managed.id, serverName, success: !outcome.error, ...outcome }
   }
 
   /** The owner's host approvals changed: stop, in every agent, the servers that ran on the host by one that is gone. */
@@ -3892,6 +3918,7 @@ export class RuntimeService extends EventEmitter {
         command: server.command,
         args: server.args,
         toolCount: server.available_tools?.length ?? 0,
+        restricted: restrictingMcpServer(mcpToolPrefix(server.name), target.config) !== undefined,
       })),
       states: target.managed?.agent.mcpManager?.getServerStates() ?? [],
     }
@@ -3993,6 +4020,7 @@ export class RuntimeService extends EventEmitter {
       workspace = AdfWorkspace.open(filePath)
     }
     try {
+      if (!managed && filePath) this.assertConfigReviewed(workspace.getAgentConfig(), filePath, this.enforceReviewGate)
       // The agent's own provider key may be envelope-sealed (the load path's unlock).
       if (!managed && !doc) unlockWorkspaceEnvelopes(workspace)
       const check = await this.checkProviderForStart(workspace.getAgentConfig(), filePath, workspace, derivedKey, this.providerFactory)
@@ -4191,6 +4219,7 @@ export class RuntimeService extends EventEmitter {
         if (existsSync(`${filePath}-wal`) || existsSync(`${filePath}-shm`)) {
           return { error: 'WAL sidecars could not be checkpointed — rename aborted to avoid losing unflushed data.' }
         }
+        AdfDatabase.assertUsable(filePath)
         if (caseOnly) {
           // Through a temporary name, so the new spelling sticks on every case-insensitive filesystem.
           const temp = `${filePath}.${process.pid}-${Date.now()}.renaming`
@@ -4497,14 +4526,17 @@ export class RuntimeService extends EventEmitter {
    * read only when its stamp moved: a config write through this connection
    * (configWriteCount) or a commit by another one (`PRAGMA data_version`).
    * An unchanged file costs two counter reads, no table read. `reread`
-   * reads it regardless (getAgentConfig, which hands out a revision too).
+   * reads it regardless (getAgentConfig, which hands out a revision too) and
+   * throws when the config there can't be read.
    */
   private syncManagedConfig(managed: ManagedRuntimeAgent, opts: { reread?: boolean } = {}): AgentConfig {
     const workspace = managed.agent.workspace
     const dataVersion = workspace.dataVersion()
     const seen = managed.configSeen
     if (!opts.reread && seen && seen.writes === workspace.configWriteCount() && seen.dataVersion === dataVersion) return managed.config
-    const onDisk = workspace.getAgentConfig() as AgentConfig
+    // An unreadable one: the agent stays on the config it runs on, so that it
+    // can still be stopped or given a new config.
+    const onDisk = opts.reread ? workspace.getAgentConfig() : ifReadable(() => workspace.getAgentConfig()) ?? managed.config
     if (JSON.stringify(onDisk) !== JSON.stringify(managed.config)) managed.config = onDisk
     // Counted after the read: a write the read itself made (getConfig's
     // merges) is in `onDisk`. data_version is the one from before the read,
@@ -4548,10 +4580,7 @@ export class RuntimeService extends EventEmitter {
     } | undefined
     if (!createAdfTool) return
 
-    createAdfTool.onChildCreated = (_childPath, childConfig) => {
-      if (!this.settings?.set) return
-      this.settings.set('reviewedAgents', markConfigReviewed(this.settings.get('reviewedAgents'), childConfig))
-    }
+    createAdfTool.onChildCreated = (childPath, childConfig) => this.reviews.accept(childConfig, childPath)
     createAdfTool.onAutostartChild = async (childPath) => this.startCreatedChildAgent(childPath)
     createAdfTool.getDefaultProvider = () => {
       const providers = (this.settings?.get('providers') as ProviderConfig[] | undefined) ?? []
@@ -4681,6 +4710,7 @@ export class RuntimeService extends EventEmitter {
       targetState: managed.agent.executor.getLastTargetState(),
       loopCount: managed.agent.workspace.getLoopCount(),
       ...(managed.degraded ? { degraded: managed.degraded } : {}),
+      modelNotInEffect: managed.agent.modelNotInEffect(),
     }
   }
 
@@ -4774,6 +4804,7 @@ export class RuntimeService extends EventEmitter {
     }
 
     return createHeadlessAgentFromWorkspace(workspace, {
+      networks: this.networks,
       provider,
       ...prompts,
       restoreLoop: true,
@@ -4796,24 +4827,22 @@ export class RuntimeService extends EventEmitter {
     }
   }
 
-  private assertReviewGate(filePath: string, enforce: boolean): void {
+  /** Refuses the config of an opened file that is not a reviewed agent. */
+  private assertConfigReviewed(config: AgentConfig, filePath: string, enforce: boolean): void {
     if (!enforce) return
-    const boot = AdfDatabase.peekBootStatus(filePath)
-    if (!boot) return
-
-    if (!this.isFileConfigReviewed(filePath)) {
-      throw new RuntimeReviewRequiredError(boot.agentId, filePath)
-    }
+    const state = this.reviews.stateOf(config, filePath)
+    if (state === 'unreviewed') throw new RuntimeReviewRequiredError(config.id, filePath)
+    if (state === 'owner_locked') throw new RuntimeLoopError(`${basename(filePath)} does not run yet. ${OWNER_LOCKED_TEXT}`, 409, OWNER_LOCKED_CODE)
   }
 
-  private isFileConfigReviewed(filePath: string): boolean {
-    const workspace = AdfWorkspace.open(filePath)
-    try {
-      const config = workspace.getAgentConfig() as AgentConfig
-      return isConfigReviewed(this.settings?.get('reviewedAgents'), config)
-    } finally {
-      workspace.dispose()
-    }
+  /**
+   * Refuses an unreviewed file before anything is announced or leased. A file
+   * that cannot be read passes, so its load reports why; assertConfigReviewed
+   * checks what the open then returns.
+   */
+  private assertReviewGate(filePath: string, enforce: boolean): void {
+    const config = enforce && AdfDatabase.peekBootStatusDetailed(filePath).config
+    if (config) this.assertConfigReviewed(config, filePath, enforce)
   }
 
   /** The .adf files under `dirs` (see utils/adf-file-scan). */
@@ -5004,9 +5033,8 @@ async function buildTimerMutation(opts: RuntimeTimerMutationOptions): Promise<{ 
       break
     case 'cron': {
       if (!opts.cron) throw new Error('Cron expression required')
-      const { CronExpressionParser } = await import('cron-parser')
-      const interval = CronExpressionParser.parse(opts.cron, { currentDate: new Date(now) })
-      nextWakeAt = interval.next().getTime()
+      const { parseCron } = await import('../utils/cron')
+      nextWakeAt = parseCron(opts.cron, now).next().getTime()
       schedule = {
         mode: 'cron',
         cron: opts.cron,
@@ -5031,12 +5059,20 @@ function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 }
 
+/** What `read` returns; undefined when the agent's config can't be read. */
+function ifReadable<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  } catch (err) {
+    if (err instanceof AgentConfigUnreadableError) return undefined
+    throw err
+  }
+}
+
 function matchesAgentIdentifier(config: AgentConfig, identifier: string): boolean {
   const normalized = identifier.toLowerCase()
-  return config.id === identifier
-    || config.id.toLowerCase() === normalized
-    || config.name.toLowerCase() === normalized
-    || (config.handle?.toLowerCase() === normalized)
+  // A file may have no id or name.
+  return [config.id, config.name, config.handle].some(value => value?.toLowerCase() === normalized)
 }
 
 function isTextLike(mimeType: string | null | undefined, path: string): boolean {

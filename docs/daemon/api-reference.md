@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 360 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 361 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -45,7 +45,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Tracked folders](#tag-tracked-folders) (6)
 - [Runtime](#tag-runtime) (18)
 - [Network](#tag-network) (15)
-- [Compute](#tag-compute) (21)
+- [Compute](#tag-compute) (22)
 - [Admin](#tag-admin) (16)
 - [Settings](#tag-settings) (4)
 - [Fleet](#tag-fleet) (13)
@@ -388,7 +388,7 @@ Example 200 (`application/json`):
 
 **Load an agent from an .adf file**
 
-Loading an already-loaded file returns its existing reference. Direct loads bypass the review gate unless `requireReview` is true. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.
+Loading an already-loaded file returns its existing reference. An agent that is not reviewed here is refused (403), unless `requireReview` is false. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.
 
 Operation `loadAgent` · bearer token
 
@@ -397,7 +397,7 @@ Operation `loadAgent` · bearer token
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes | Absolute path of the .adf file |
-| `requireReview` | boolean |  | Enforce the review gate for this load (direct loads bypass it by default) |
+| `requireReview` | boolean |  | false loads a file that nobody reviewed on this machine. Default true |
 
 ```json
 {
@@ -413,7 +413,8 @@ Operation `loadAgent` · bearer token
 | 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
-| 409 | [ErrorResponse](#schema-errorresponse) | Not loaded: another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own) |
+| 409 | [ErrorResponse](#schema-errorresponse) | Not loaded: the review of the agent can only be checked with the owner key, which is locked (`owner_locked`), another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own) |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -631,7 +632,7 @@ Example 200 (`application/json`):
 
 **Review information for an .adf file**
 
-Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace.
+Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace. 409 `file_damaged` when SQLite finds the file damaged.
 
 Operation `getAgentReview` · bearer token
 
@@ -649,6 +650,8 @@ Operation `getAgentReview` · bearer token
 | 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -659,6 +662,7 @@ Example 200 (`application/json`):
   "filePath": "string",
   "reviewed": true,
   "summary": {
+    "digest": "string",
     "name": "string",
     "description": "string",
     "icon": "string",
@@ -804,7 +808,7 @@ Example 200 (`application/json`):
 
 **Mark an .adf file's agent as reviewed**
 
-Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. Move an untracked file into the agents folder afterwards with POST /files/relocate. Refused with 409 `agent_leased` while another runtime runs the file.
+Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more; show its review again. Refused with 409 `agent_leased` while another runtime runs the file.
 
 Operation `acceptAgentReview` · bearer token
 
@@ -813,14 +817,17 @@ Operation `acceptAgentReview` · bearer token
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes |  |
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
-| `model` | object |  | The model chosen in the review dialog (provider must be configured; 400 provider_unknown) |
+| `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
 | `model.model_id` | string | yes |  |
 
 ```json
 {
-  "filePath": "/home/me/agents/agent-2.adf"
+  "filePath": "/home/me/agents/agent-2.adf",
+  "digest": "q1oN7VZs0b3kXn5u0m6mA3yqj2Zb9d8Lx1hYw4cKf2E",
+  "claim": true
 }
 ```
 
@@ -833,6 +840,7 @@ Operation `acceptAgentReview` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -843,6 +851,7 @@ Example 200 (`application/json`):
   "filePath": "string",
   "reviewed": true,
   "summary": {
+    "digest": "string",
     "name": "string",
     "description": "string",
     "icon": "string",
@@ -1397,7 +1406,8 @@ Operation `startAgent` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
-| 409 | [AmbiguousAgentResponse](#schema-ambiguousagentresponse) \| [ErrorResponse](#schema-errorresponse) | The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`) |
+| 409 | [AmbiguousAgentResponse](#schema-ambiguousagentresponse) \| [ErrorResponse](#schema-errorresponse) | The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), its review can only be checked with the locked owner key (`owner_locked`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`) |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -1741,7 +1751,18 @@ Example 200 (`application/json`):
     ],
     "metadata": {}
   },
-  "revision": 0
+  "revision": 0,
+  "modelNotInEffect": [
+    {
+      "loop": "string",
+      "text": "The saved model beta-2 (Beta) is not in use: the provider does not exist. Requests still go to beta-1 (Beta).",
+      "fix": "retry",
+      "inUse": {
+        "provider": "string",
+        "model_id": "string"
+      }
+    }
+  ]
 }
 ```
 
@@ -1751,7 +1772,7 @@ Example 200 (`application/json`):
 
 **Replace the agent config**
 
-Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route.
+Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route. Without a base revision, the save also replaces a stored config that cannot be read.
 
 Operation `setAgentConfig` · bearer token
 
@@ -1887,6 +1908,7 @@ Operation `setAgentConfig` · bearer token
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [StaleRevisionError](#schema-stalerevisionerror) | W3-F: the resource changed since the write's base revision (`stale_revision`); nothing was written. A write to a document another runtime holds answers 409 `agent_leased` (or `file_moving` during a move) instead. |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -1972,6 +1994,17 @@ Example 200 (`application/json`):
   "filePath": "string",
   "renameDeferred": true,
   "renameError": "string",
+  "modelNotInEffect": [
+    {
+      "loop": "string",
+      "text": "The saved model beta-2 (Beta) is not in use: the provider does not exist. Requests still go to beta-1 (Beta).",
+      "fix": "retry",
+      "inUse": {
+        "provider": "string",
+        "model_id": "string"
+      }
+    }
+  ],
   "revision": 0
 }
 ```
@@ -2727,7 +2760,18 @@ Example 200 (`application/json`):
     "total": 0
   },
   "configRevision": 0,
-  "documentRevision": 0
+  "documentRevision": 0,
+  "modelNotInEffect": [
+    {
+      "loop": "string",
+      "text": "The saved model beta-2 (Beta) is not in use: the provider does not exist. Requests still go to beta-1 (Beta).",
+      "fix": "retry",
+      "inUse": {
+        "provider": "string",
+        "model_id": "string"
+      }
+    }
+  ]
 }
 ```
 
@@ -3227,7 +3271,7 @@ Example 200 (`application/json`):
 
 **Compact one loop's history now**
 
-Summarize-and-replace on demand for main, or the named inner loop. Emits loop.compacted; triggers queue and chats replay after it. 409 mid-turn, already compacting, nothing to compact, or a disabled loop; 502 when summarization fails (history preserved).
+Summarize-and-replace on demand for main, or the named inner loop. Emits loop.compacted; triggers queue and chats replay after it. 409 mid-turn, already compacting, nothing to compact, or a loop that does not run (e.g. disabled); 502 when summarization fails (history preserved).
 
 Operation `compactAgentLoop` · bearer token
 
@@ -3417,7 +3461,7 @@ Example 200 (`application/json`):
 
 **Queue a user chat turn**
 
-The owner's voice into main or any inner loop. Answers 202 at once (scheduling, not completion); follow the turn on GET /events, …/status or …/loop. An unknown loop answers 404 and a disabled one 409, before anything is queued. Content with a modality the loop's model cannot take (turned off in its model settings, or not carried by its provider) answers 400 `media_unsupported`, and a `file_ref` to a file the agent does not have answers 400 `file_not_found`, also before anything is queued. Match the returned `turnId` against `event.turn_id` on GET /events to follow this request's turn. Chats sent while the loop is busy queue in arrival order and none is ever dropped, and a working turn is never cut off: in a tool loop they join the running turn after the current tool results (`chat.delivered` with `delivery: 'next_step'`); otherwise the oldest queued chat runs as the next turn (its own `turnId`) and the others join it as consecutive user rows before its first model call, listed right away on a `chat.delivered` event (`payload.turn_ids`). A chat to a loop waiting on the owner (approval, ask, suspend) ends that wait and restarts the turn; /interrupt is the hard stop. Every `turnId` ends on a `turn.completed` (as its `turn_id` or in `absorbed_turn_ids`) or an `agent.error`; only /abort, unload or an `off` transition discard queued chats, announced by `chat.discarded`. An open document that is not running answers 409 `agent_not_running`.
+The owner's voice into main or any inner loop. Answers 202 at once (scheduling, not completion); follow the turn on GET /events, …/status or …/loop. An unknown loop answers 404 and one that does not run (e.g. disabled) 409, before anything is queued. Content with a modality the loop's model cannot take (turned off in its model settings, or not carried by its provider) answers 400 `media_unsupported`, and a `file_ref` to a file the agent does not have answers 400 `file_not_found`, also before anything is queued. Match the returned `turnId` against `event.turn_id` on GET /events to follow this request's turn. Chats sent while the loop is busy queue in arrival order and none is ever dropped, and a working turn is never cut off: in a tool loop they join the running turn after the current tool results (`chat.delivered` with `delivery: 'next_step'`); otherwise the oldest queued chat runs as the next turn (its own `turnId`) and the others join it as consecutive user rows before its first model call, listed right away on a `chat.delivered` event (`payload.turn_ids`). A chat to a loop waiting on the owner (approval, ask, suspend) ends that wait and restarts the turn; /interrupt is the hard stop. Every `turnId` ends on a `turn.completed` (as its `turn_id` or in `absorbed_turn_ids`) or an `agent.error`; only /abort, unload or an `off` transition discard queued chats, announced by `chat.discarded`. An open document that is not running answers 409 `agent_not_running`.
 
 Operation `chatAgent` · bearer token
 
@@ -3434,7 +3478,7 @@ Operation `chatAgent` · bearer token
 | `text` | string |  |  |
 | `content` | object[] |  | The message as content blocks (Studio's AGENT_INVOKE `content`): `text`, `file_ref` ({path}: a file in the agent's Files, for example one uploaded with PUT /agents/{id}/files/raw?unique=true; the runtime takes its type and size from the file; a path that names no file answers 400 `file_not_found`), `image_url` ({url}: a data URI), `input_audio` ({data, format}), `video_url` ({url}). Inline media is saved to the agent's `loop-upload/` folder and the message keeps a `file_ref` to it. Body limit 128 MiB. |
 | `content[].type` | `"text"` \| `"file_ref"` \| `"image_url"` \| `"input_audio"` \| `"video_url"` | yes |  |
-| `loop` | string |  | Cognition loop to talk to; absent = main. Unknown loop: 404; disabled loop: 409. |
+| `loop` | string |  | Cognition loop to talk to; absent = main. Unknown loop: 404; a loop that does not run (e.g. disabled): 409. |
 | `echoed` | boolean |  | `true`: the sending client session (`X-ADF-Client-Session`) already shows the message (Studio's AGENT_INVOKE), so that session's stream skips the turn's `trigger_message`. Every other client still gets it. Without the header it has no effect. |
 
 ```json
@@ -6210,7 +6254,8 @@ Example 200 (`application/json`):
       }
     ],
     "requestDelayMs": 0
-  }
+  },
+  "problem": "string"
 }
 ```
 
@@ -6574,6 +6619,7 @@ Example 200 (`application/json`):
       "populatedKeys": [
         "string"
       ],
+      "otherAddress": "string",
       "providerConfig": {
         "defaultModel": "string",
         "params": [
@@ -6583,7 +6629,8 @@ Example 200 (`application/json`):
           }
         ],
         "requestDelayMs": 0
-      }
+      },
+      "problem": "string"
     }
   ]
 }
@@ -7094,7 +7141,8 @@ Example 200 (`application/json`):
       "args": [
         "string"
       ],
-      "toolCount": 0
+      "toolCount": 0,
+      "restricted": true
     }
   ],
   "states": [
@@ -7154,7 +7202,8 @@ Example 200 (`application/json`):
       "args": [
         "string"
       ],
-      "toolCount": 0
+      "toolCount": 0,
+      "restricted": true
     }
   ],
   "states": [
@@ -8652,6 +8701,7 @@ Operation `attachAgentProvider` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -8764,6 +8814,7 @@ Operation `detachAgentProvider` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -10330,7 +10381,7 @@ Example 200 (`application/json`):
 
 **The review summary of a template**
 
-Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary.
+Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary. 409 `file_damaged` when SQLite finds the file damaged.
 
 Operation `getTemplateReview` · bearer token
 
@@ -10349,6 +10400,7 @@ Operation `getTemplateReview` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [AgentCreateErrorResponse](#schema-agentcreateerrorresponse) | Unknown template (`template_missing`) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 | 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
 
@@ -10360,6 +10412,7 @@ Example 200 (`application/json`):
   "needsReview": true,
   "reviewed": true,
   "summary": {
+    "digest": "string",
     "name": "string",
     "description": "string",
     "icon": "string",
@@ -10427,7 +10480,7 @@ Example 200 (`application/json`):
 
 **Accept a template: claim it under this owner and mark it reviewed**
 
-Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable.
+Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more.
 
 Operation `acceptTemplateReview` · bearer token
 
@@ -10441,10 +10494,12 @@ Operation `acceptTemplateReview` · bearer token
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `password` | string |  | For a password-protected template file |
 
 ```json
 {
+  "digest": "string",
   "password": "string"
 }
 ```
@@ -10986,7 +11041,7 @@ Example 200 (`application/json`):
 
 **The agents of one tracked folder and what each needs**
 
-`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).
+`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); owner_locked (reviewed, but only the locked owner key can check it: `error` says what to do); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).
 
 Operation `listTrackedDirAgents` · bearer token
 
@@ -11114,6 +11169,8 @@ Example 200 (`application/json`):
       "agentId": "string",
       "icon": "string",
       "did": "string",
+      "reviewed": true,
+      "problem": "string",
       "isDirectory": true,
       "children": [
         {}
@@ -11744,7 +11801,8 @@ Example 200 (`application/json`):
         "args": [
           "string"
         ],
-        "toolCount": 0
+        "toolCount": 0,
+        "restricted": true
       }
     ],
     "states": [
@@ -12974,6 +13032,7 @@ The Podman compute environment and its containers.
 | POST | [`/compute/containers/{name}/destroy`](#op-destroycomputecontainer) | Destroy one container |
 | POST | [`/compute/containers/{name}/rebuild`](#op-rebuildcomputecontainer) | Rebuild a container |
 | POST | [`/compute/execution-targets/test`](#op-testexecutiontarget) | Probe an external execution target |
+| POST | [`/compute/network/check`](#op-checknetworklimit) | Check a network limit |
 | GET | [`/compute/browser-info`](#op-getcomputebrowserinfo) | Container phase and noVNC port of an agent |
 | POST | [`/agents/{id}/compute/transfer`](#op-transferagentcomputefile) | Copy a file between an agent’s compute environments |
 | POST | [`/compute/shared/stop`](#op-stopsharedcomputecontainer) | Stop the shared container |
@@ -13435,6 +13494,47 @@ Example 200 (`application/json`):
   "success": true,
   "error": "string"
 }
+```
+
+<a id="op-checknetworklimit"></a>
+
+### POST `/compute/network/check`
+
+**Check a network limit**
+
+What the runtime would save for a limit that the owner enters. Changes nothing.
+
+Operation `checkNetworkLimit` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `mode` | `"offline"` \| `"allowlist"` | yes |  |
+| `domains` | string[] |  |  |
+
+```json
+{
+  "mode": "offline",
+  "domains": [
+    "string"
+  ]
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | object | The limit, with its sites sorted and in lower case. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+
+Example 200 (`application/json`):
+
+```json
+{}
 ```
 
 <a id="op-getcomputebrowserinfo"></a>
@@ -16155,7 +16255,7 @@ Example 200 (`application/json`):
 
 **Clone an agent file**
 
-Copies the selected tables into `<name>_clone.adf` next to the source, with a new config.id, a fresh identity unless adf_identity is kept, and the source as parent (clone-fixup). The clone is marked reviewed; an untracked folder becomes tracked. 409 `identity_not_ready` while the owner identity is not set up.
+Copies the selected tables into `<name>_clone.adf` next to the source, with a new config.id, a fresh identity unless adf_identity is kept, and the source as parent (clone-fixup). The clone is marked reviewed when the source is reviewed or the owner's; an untracked folder becomes tracked. 409 `identity_not_ready` while the owner identity is not set up.
 
 Operation `cloneAgentFile` · bearer token
 
@@ -16637,7 +16737,7 @@ Example 200 (`application/json`):
 
 **Store the app provider's key as an agent file's provider key**
 
-Studio's "Copy app key": the app provider with this id (Settings → Providers) gives its API key, which a client only ever sees as `__redacted__`, and the daemon stores it as `provider:{providerId}:apiKey` in the file. Same locked-envelope rules as PUT /files/agent/providers/{providerId}/credential (409 `credentials_locked`, `replace: true`); a file that is not loaded is refused with 409 `agent_leased` while another runtime runs it. 409 `no_app_key` when the app provider is unknown or has no key.
+Studio's "Copy app key": the app provider with this id (Settings → Providers) gives its API key, which a client only ever sees as `__redacted__`, and the daemon stores it as `provider:{providerId}:apiKey` in the file. Same locked-envelope rules as PUT /files/agent/providers/{providerId}/credential (409 `credentials_locked`, `replace: true`); a file that is not loaded is refused with 409 `agent_leased` while another runtime runs it. 409 `no_app_key` when the app provider is unknown or has no key. 409 `provider_endpoint_differs`, and nothing is stored, when the file's own entry for the provider has another type or base URL than the app provider.
 
 Operation `copyAppProviderKeyToAgentFile` · bearer token
 
@@ -16730,6 +16830,7 @@ Example 200 (`application/json`):
     ],
     "requestDelayMs": 0
   },
+  "problem": "string",
   "filePath": "string",
   "loaded": true
 }
@@ -16778,6 +16879,7 @@ Operation `attachAgentFileProvider` · bearer token
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -16894,6 +16996,7 @@ Operation `detachAgentFileProvider` · bearer token
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -20001,6 +20104,7 @@ The agent's ADF v0.2 config (adf_config). Only the most used fields are listed; 
 | `agentId` | string | yes | Agent id |
 | `config` | [AgentConfig](#schema-agentconfig) | yes |  |
 | `revision` | integer |  | W3-F: the resource's revision (monotonic per agent and resource; never reused across daemon restarts). Pass it as `baseRevision` (or `If-Match`) on the next write. |
+| `modelNotInEffect` | [ModelNotInEffect](#schema-modelnotineffect)[] |  | Running agent only: the loops that do not run their saved model. Absent when all do |
 
 <a id="schema-agentconfigupdateresponse"></a>
 
@@ -20014,7 +20118,32 @@ The agent's ADF v0.2 config (adf_config). Only the most used fields are listed; 
 | `filePath` | string |  | Open document only: the file followed a name change to this path |
 | `renameDeferred` | boolean |  | Open document only: a start is building; the file is renamed when it stops |
 | `renameError` | string |  | Open document only: why the file did not follow the name change (saved anyway) |
+| `modelNotInEffect` | [ModelNotInEffect](#schema-modelnotineffect)[] |  | Running agent only: the loops that do not run their saved model. Absent when all do |
 | `revision` | integer |  | W3-F: the resource's revision (monotonic per agent and resource; never reused across daemon restarts). Pass it as `baseRevision` (or `If-Match`) on the next write. |
+
+<a id="schema-modelnotineffect"></a>
+
+### ModelNotInEffect
+
+A loop of a running agent that does not run its saved model.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `loop` | string | yes | `main`, or a loop with its own model |
+| `text` | string | yes | What is saved, why it is not in use, and where requests go now |
+| `fix` | `"retry"` \| `"provider"` |  | `retry`: after the provider is fixed, save the same config again. `provider`: the saved provider does not exist, so save another one. Absent when neither helps |
+| `inUse` | [ModelRef](#schema-modelref) |  | Where requests go now. Absent when the loop does not run |
+
+<a id="schema-modelref"></a>
+
+### ModelRef
+
+A model of a provider.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `provider` | string | yes |  |
+| `model_id` | string | yes |  |
 
 <a id="schema-agentcontextresponse"></a>
 
@@ -20109,6 +20238,7 @@ Type: [AgentSummary](#schema-agentsummary)[]
 | `configured[].command` | string |  |  |
 | `configured[].args` | string[] |  |  |
 | `configured[].toolCount` | integer | yes |  |
+| `configured[].restricted` | boolean |  | The server needs approval as a whole: each call of its tools waits for the owner, whatever the tool's own setting is |
 | `states` | [McpServerState](#schema-mcpserverstate)[] | yes |  |
 
 <a id="schema-agentproviderconfig"></a>
@@ -20171,6 +20301,7 @@ A provider carried in the agent's own config. Its API key is a credential (PUT �
 | `targetState` | string \| null | yes |  |
 | `loopCount` | integer | yes | Persisted entries in main's loop stream |
 | `degraded` | string |  | Set when the agent loaded but cannot fully function (CREDENTIALS_LOCKED: its credentials envelope is locked); cleared once the owner identity unlocks it |
+| `modelNotInEffect` | [ModelNotInEffect](#schema-modelnotineffect)[] |  | Running agent only: the loops that do not run their saved model. Absent when all do |
 | `running` | boolean |  | GET /agents/{id}/status: false for an open document that is not running (runtimeState `stopped`). |
 | `sessionId` | string |  | GET /agents/{id}/status of a running agent: its runtime session id (Studio's AGENT_START answers it). |
 | `loopStates` | map<string, string> |  | GET /agents/{id}/status of a running agent: each inner loop's display state (active, idle, suspended, error, off), keyed by loop name. Main is not in it (runtimeState is main's). A loop that accepted a dispatch but has not started thinking reads active. |
@@ -20372,9 +20503,9 @@ One question of an ask form. No `options` = free text; with `options` = one pick
 | `skipped` | object[] | yes |  |
 | `skipped[].filePath` | string | yes |  |
 | `skipped[].name` | string | yes |  |
-| `skipped[].reason` | `"already_loaded"` \| `"not_autostart"` \| `"password_protected"` \| `"unreviewed"` \| `"leased_elsewhere"` | yes |  |
+| `skipped[].reason` | `"already_loaded"` \| `"not_autostart"` \| `"password_protected"` \| `"unreviewed"` \| `"owner_locked"` \| `"leased_elsewhere"` | yes |  |
 | `skipped[].agentId` | string |  |  |
-| `skipped[].message` | string |  | leased_elsewhere: which process on this machine runs the agent and what to do. |
+| `skipped[].message` | string |  | leased_elsewhere: which process on this machine runs the agent and what to do. owner_locked: what it waits for; it starts by itself once the owner identity is unlocked. |
 | `failed` | object[] | yes |  |
 | `failed[].filePath` | string | yes |  |
 | `failed[].name` | string | yes |  |
@@ -20391,7 +20522,7 @@ One question of an ask form. No `options` = free text; with `options` = one pick
 | `text` | string |  |  |
 | `content` | object[] |  | The message as content blocks (Studio's AGENT_INVOKE `content`): `text`, `file_ref` ({path}: a file in the agent's Files, for example one uploaded with PUT /agents/{id}/files/raw?unique=true; the runtime takes its type and size from the file; a path that names no file answers 400 `file_not_found`), `image_url` ({url}: a data URI), `input_audio` ({data, format}), `video_url` ({url}). Inline media is saved to the agent's `loop-upload/` folder and the message keeps a `file_ref` to it. Body limit 128 MiB. |
 | `content[].type` | `"text"` \| `"file_ref"` \| `"image_url"` \| `"input_audio"` \| `"video_url"` | yes |  |
-| `loop` | string |  | Cognition loop to talk to; absent = main. Unknown loop: 404; disabled loop: 409. |
+| `loop` | string |  | Cognition loop to talk to; absent = main. Unknown loop: 404; a loop that does not run (e.g. disabled): 409. |
 | `echoed` | boolean |  | `true`: the sending client session (`X-ADF-Client-Session`) already shows the message (Studio's AGENT_INVOKE), so that session's stream skips the turn's `trigger_message`. Every other client still gets it. Without the header it has no effect. |
 
 <a id="schema-chatclearresponse"></a>
@@ -20900,10 +21031,10 @@ One of content / content_base64 is required.
 | `filePath` | string | yes |  |
 | `name` | string | yes |  |
 | `agentId` | string |  |  |
-| `status` | `"loaded"` \| `"needs_review"` \| `"not_autostart"` \| `"stopped"` \| `"password_protected"` \| `"unreadable"` | yes |  |
+| `status` | `"loaded"` \| `"needs_review"` \| `"owner_locked"` \| `"not_autostart"` \| `"stopped"` \| `"password_protected"` \| `"unreadable"` | yes |  |
 | `autostart` | boolean | yes |  |
 | `reviewed` | boolean | yes |  |
-| `error` | string |  | Load error or why the file is unreadable |
+| `error` | string |  | Load error, or why the file is unreadable or waits |
 
 <a id="schema-folderagentslist"></a>
 
@@ -21296,7 +21427,7 @@ Whose runtime identity the daemon uses. `adopted`: ADF Studio's, from a verified
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes | Absolute path of the .adf file |
-| `requireReview` | boolean |  | Enforce the review gate for this load (direct loads bypass it by default) |
+| `requireReview` | boolean |  | false loads a file that nobody reviewed on this machine. Default true |
 
 <a id="schema-logentry"></a>
 
@@ -21589,7 +21720,7 @@ At least one field. `null` clears model / compact_threshold. Loops cannot be ren
 |---|---|---|---|
 | `agentId` | string | yes | Agent id |
 | `serverName` | string | yes |  |
-| `success` | boolean | yes | Connected with at least one tool |
+| `success` | boolean | yes | Connected, with or without tools |
 | `toolsDiscovered` | integer | yes |  |
 | `location` | string |  |  |
 | `error` | string |  |  |
@@ -21633,7 +21764,7 @@ At least one field. `null` clears model / compact_threshold. Loops cannot be ren
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `name` | string | yes |  |
-| `status` | `"stopped"` \| `"connecting"` \| `"connected"` \| `"error"` \| `"installing"` \| `"needs_sign_in"` \| `"needs_compute"` \| `"needs_approval"` | yes | `needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready. `needs_approval`: a server of the settings that the owner has not allowed for this agent (`GET /mcp-access`). |
+| `status` | `"stopped"` \| `"connecting"` \| `"connected"` \| `"error"` \| `"installing"` \| `"needs_sign_in"` \| `"needs_compute"` \| `"needs_approval"` | yes | `stopped`: not running and nothing wrong; a local server whose tools are known starts with the first call to one of them. `needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready. `needs_approval`: a server of the settings that the owner has not allowed for this agent (`GET /mcp-access`). |
 | `error` | string |  |  |
 | `hostDenied` | string |  | Why the server does not run on the host though its config asks for it, and how the owner allows it. |
 | `connectedAt` | integer |  |  |
@@ -21934,6 +22065,7 @@ Attach adds a provider copy that takes a per-agent API key. Subscription types s
 | `providerConfig.params[].key` | string | yes |  |
 | `providerConfig.params[].value` | string | yes |  |
 | `providerConfig.requestDelayMs` | integer |  |  |
+| `problem` | string |  | Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type |
 
 <a id="schema-providercredentialwriteresponse"></a>
 
@@ -22038,8 +22170,9 @@ An app-level provider as clients see it: never the key.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes |  |
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
-| `model` | object |  | The model chosen in the review dialog (provider must be configured; 400 provider_unknown) |
+| `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
 | `model.model_id` | string | yes |  |
 
@@ -22080,6 +22213,7 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `digest` | string |  | Names exactly what this review is about: what it shows and all the file holds (for a running agent: its config). Send it back when accepting. Absent when the file is reviewed already. |
 | `name` | string | yes |  |
 | `description` | string | yes |  |
 | `icon` | string |  |  |
@@ -22587,6 +22721,7 @@ Type: `"pending"` \| `"pending_approval"` \| `"running"` \| `"completed"` \| `"f
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `password` | string |  | For a password-protected template file |
 
 <a id="schema-templatereviewacceptresponse"></a>
@@ -23319,12 +23454,14 @@ Claude sign-in as reported by the Claude Code CLI on the daemon host.
 | `fileName` | string | yes |  |
 | `hasCredentials` | boolean | yes |  |
 | `populatedKeys` | string[] | yes | Names of the stored keys; never their values |
+| `otherAddress` | string |  | Where the copy sends requests, when that is not where the provider in the settings does: an address without a login or query, or the type of a provider with a fixed address |
 | `providerConfig` | object |  | The agent's copy of the provider, without secrets |
 | `providerConfig.defaultModel` | string |  |  |
 | `providerConfig.params` | object[] |  |  |
 | `providerConfig.params[].key` | string |  |  |
 | `providerConfig.params[].value` | string |  |  |
 | `providerConfig.requestDelayMs` | number |  |  |
+| `problem` | string |  | Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type |
 
 <a id="schema-providercredentialfilesresponse"></a>
 
@@ -24031,7 +24168,7 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `loaded` | boolean | yes |  |
 | `tracked` | boolean | yes | Under a tracked folder |
 | `pendingName` | string |  | A rename waiting for the running agent to stop |
-| `reviewed` | boolean |  | Not loaded: the agent's id is in reviewedAgents (Studio's background-start review gate) |
+| `reviewed` | boolean |  | Not loaded: the agent was reviewed on this machine (Studio's background-start review gate) |
 | `passwordProtected` | boolean |  | Not loaded: the file has a legacy whole-file password (Studio's background-start password gate) |
 | `error` | string |  | Why the file could not be read |
 
@@ -24261,6 +24398,8 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `agentId` | string |  |  |
 | `icon` | string |  |  |
 | `did` | string |  |  |
+| `reviewed` | boolean |  | Reviewed on this machine. Absent when the file has no readable config |
+| `problem` | string |  | Why the file cannot be used, when it cannot |
 | `isDirectory` | boolean | yes |  |
 | `children` | [TrackedTreeEntry](#schema-trackedtreeentry)[] |  |  |
 
@@ -24336,6 +24475,7 @@ Studio's DOC_GET_BATCH: the header, the token figures and main's last 200 displa
 | `chat.total` | integer | yes |  |
 | `configRevision` | integer |  | W3-F: the revision of `agentConfig` |
 | `documentRevision` | integer |  | W3-F: the revision of `document` |
+| `modelNotInEffect` | [ModelNotInEffect](#schema-modelnotineffect)[] |  | Running agent only: the loops that do not run their saved model. Absent when all do |
 
 <a id="schema-opendocument"></a>
 

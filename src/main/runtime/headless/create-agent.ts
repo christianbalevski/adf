@@ -2,6 +2,8 @@ import { AdfWorkspace } from '../../adf/adf-workspace'
 import { ToolRegistry } from '../../tools/tool-registry'
 import { registerBuiltInTools } from '../../tools/built-in/register-built-in-tools'
 import type { LLMProvider } from '../../providers/provider.interface'
+import type { AgentNetworks } from '../../services/agent-network'
+import { NETWORK_FILE } from '../../../shared/utils/agent-network'
 import type { AgentConfig, CreateAgentOptions } from '../../../shared/types/adf-v02.types'
 import { assembleAgent, type AssembledAgent } from '../assemble-agent'
 
@@ -25,8 +27,9 @@ export interface CreateHeadlessAgentOptions {
   basePrompt?: string
   toolPrompts?: Record<string, string>
   compactionPrompt?: string
+  networks: AgentNetworks
   /** Override tool registration. Defaults to registerBuiltInTools. Pass `() => {}` for an empty registry. */
-  registerTools?: (registry: ToolRegistry) => void
+  registerTools?: (registry: ToolRegistry, networks: AgentNetworks) => void
   /** Live agents poll timers; the benchmark profile explicitly disables polling. */
   profile?: HeadlessProfile
 }
@@ -39,8 +42,9 @@ export interface OpenHeadlessAgentOptions {
   basePrompt?: string
   toolPrompts?: Record<string, string>
   compactionPrompt?: string
+  networks: AgentNetworks
   /** Override tool registration. Defaults to registerBuiltInTools. Pass `() => {}` for an empty registry. */
-  registerTools?: (registry: ToolRegistry) => void
+  registerTools?: (registry: ToolRegistry, networks: AgentNetworks) => void
   profile?: HeadlessProfile
 }
 
@@ -50,8 +54,9 @@ export interface CreateHeadlessAgentFromWorkspaceOptions {
   basePrompt?: string
   toolPrompts?: Record<string, string>
   compactionPrompt?: string
+  networks: AgentNetworks
   /** Override tool registration. Defaults to registerBuiltInTools. Pass `() => {}` for an empty registry. */
-  registerTools?: (registry: ToolRegistry) => void
+  registerTools?: (registry: ToolRegistry, networks: AgentNetworks) => void
   /** Restore persisted loop rows into the session before constructing the executor. */
   restoreLoop?: boolean
   profile?: HeadlessProfile
@@ -91,10 +96,11 @@ export function createHeadlessAgentFromWorkspace(
   opts: CreateHeadlessAgentFromWorkspaceOptions,
 ): HeadlessAgent {
   const registry = new ToolRegistry()
-  ;(opts.registerTools ?? registerBuiltInTools)(registry)
+  ;(opts.registerTools ?? registerBuiltInTools)(registry, opts.networks)
 
   const config = workspace.getAgentConfig()
   if (!config) throw new Error('createHeadlessAgent: workspace produced no config')
+  opts.networks.bind(config.id, workspace.readFile(NETWORK_FILE))
 
   const profile = opts.profile ?? 'headlessLive'
   const agent = assembleAgent({
@@ -103,6 +109,7 @@ export function createHeadlessAgentFromWorkspace(
     config,
     provider: opts.provider,
     registry,
+    networks: opts.networks,
     restoreLoop: opts.restoreLoop,
     basePrompt: opts.basePrompt,
     toolPrompts: opts.toolPrompts,

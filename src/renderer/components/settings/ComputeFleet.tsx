@@ -1,8 +1,11 @@
+import { AgentNetworkEditor } from './AgentNetworkEditor'
+import { describeNetwork, effectiveNetwork, networkLabel } from '../../../shared/utils/agent-network'
+import { useSettingsSave } from './settings-save'
 import { useState } from 'react'
 import { useAdfFile } from '../../hooks/useAdfFile'
 import { useAppStore } from '../../stores/app.store'
 import { environmentSearch, matchesInventory, type Environment } from '../../../shared/utils/compute-inventory'
-import type { ComputeAgent } from '../../../shared/types/compute.types'
+import type { ComputeAgent, UnreadableAgent } from '../../../shared/types/compute.types'
 import { useSettingsApi, useSettingsRuntimeId } from './settings-runtime'
 import { Button, SegmentedControl, Select, TextInput } from '../ui'
 import { containerStopConfirmation, type ContainerDestroyRequest } from './ContainerDestroyDialog'
@@ -12,6 +15,7 @@ const PAGE_SIZE = 15
 type Props = {
   rows: Environment[]
   agents: ComputeAgent[]
+  unreadable?: UnreadableAgent[]
   active: string[]
   refresh: () => void
   inspect: (id: string) => void
@@ -21,8 +25,10 @@ type Props = {
   busyName?: string | null
 }
 
-export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, advisory, busyName }: Props) {
+export function ComputeFleet({ rows, agents, unreadable = [], active, refresh, inspect, destroy, advisory, busyName }: Props) {
   const api = useSettingsApi()
+  const { commit } = useSettingsSave()
+  const [editing, setEditing] = useState('')
   const runtime = useSettingsRuntimeId()
   const { openFile } = useAdfFile()
   const [confirmation, confirm] = useConfirm()
@@ -42,9 +48,10 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
   const names = new Map(rows.map(r => [r.external?.id ?? r.name, r.external?.name ?? r.name]))
   const filtered = rows.filter(r => matchesInventory(environmentSearch(r), state(r), query, filter))
     .sort((a, b) => (sort === 'state' ? state(a).localeCompare(state(b)) : 0) || a.name.localeCompare(b.name, undefined, { numeric: true }))
-  const people = agents.filter(a => matchesInventory([a.name, a.workspace, a.id, ...a.targets.map(t => names.get(t) ?? t)].join(' '), state(managed.get(a.workspace)), query, filter))
+  const people = agents.filter(a => matchesInventory([a.name, a.workspace, a.id, networkLabel(a.activeNetwork), ...a.targets.map(t => names.get(t) ?? t)].join(' '), state(managed.get(a.workspace)), query, filter))
     .sort((a, b) => (sort === 'state' ? state(managed.get(a.workspace)).localeCompare(state(managed.get(b.workspace))) : 0) || a.name.localeCompare(b.name, undefined, { numeric: true }))
-  const count = environments ? filtered.length : people.length
+  const broken = environments ? [] : unreadable.filter(a => matchesInventory([a.name, a.problem].join(' '), 'unreadable', query, filter))
+  const count = environments ? filtered.length : people.length + broken.length
   const last = Math.max(0, Math.ceil(count / PAGE_SIZE) - 1)
   const start = Math.min(last, page) * PAGE_SIZE
   const selected = filtered.filter(r => r.managed && r.state !== 'failed' && r.name !== busyName && checked.includes(r.id))
@@ -113,7 +120,7 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
   return <div className="space-y-3 text-xs">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <SegmentedControl ariaLabel="Compute inventory" value={view} onChange={v => { setPage(0); setView(v); setMenu('') }}
-        options={[{ value: 'environments', label: 'Environments (' + rows.length + ')' }, { value: 'agents', label: 'Agents (' + agents.length + ')' }]} />
+        options={[{ value: 'environments', label: 'Environments (' + rows.length + ')' }, { value: 'agents', label: 'Agents (' + (agents.length + unreadable.length) + ')' }]} />
       <span className={muted}>{rows.filter(r => state(r) === 'running').length} running · {rows.filter(r => state(r) === 'failed').length} failed</span>
       <Button size="compact" onClick={refresh}>Refresh</Button>
     </div>
@@ -163,18 +170,35 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
         </div>
       }) : people.slice(start, start + PAGE_SIZE).map(a => {
         const workspace = managed.get(a.workspace)
+        const pending = describeNetwork(effectiveNetwork(a.savedNetwork, a.templateNetwork)) !== describeNetwork(a.activeNetwork)
         return <div key={a.id} className={line}>
           <div className="min-w-28 flex-1"><strong className="block truncate font-medium" title={a.id}>{a.name}</strong><span className={muted}>{a.closed ? 'Closed · ' : ''}{a.locked ? 'Locked' : 'Self-managed'}{a.host ? ' · Host grant' : ''}</span></div>
           {status(workspace)}
-          <div className="flex min-w-36 flex-1 flex-wrap gap-1">
+          <div className="flex min-w-28 flex-1 flex-wrap gap-1">
             {[...new Set([a.workspace, ...a.targets.map(t => t === 'isolated' ? a.workspace : t === 'shared' ? 'adf-mcp' : t)])].map(key => {
               const target = managed.get(key) ?? rows.find(r => r.external?.id === key)
               return <button key={key} className={link + ' max-w-full truncate rounded bg-[var(--adf-ui-accent-subtle)] px-1.5 py-0.5'} disabled={!target} onClick={() => target && inspect(target.id)}>{names.get(key) ?? key}</button>
             })}
           </div>
-          {a.filePath && <button className={link} aria-label={'Configure ' + a.name} onClick={() => configure(a.filePath!)}>Configure</button>}
+          <div className="flex gap-3 whitespace-nowrap">
+            <button className={link} aria-expanded={editing === a.id} aria-label={'Network limit for ' + a.name}
+              onClick={() => setEditing(editing === a.id ? '' : a.id)}>
+              Network · {networkLabel(a.activeNetwork)}{pending && ' · Restart pending'}
+            </button>
+            {a.filePath && <button className={link} aria-label={'Configure ' + a.name} onClick={() => configure(a.filePath!)}>Configure</button>}
+          </div>
+          {editing === a.id && <AgentNetworkEditor key={JSON.stringify(a.savedNetwork)} active={a.activeNetwork}
+            inherited={a.templateNetwork} saved={a.savedNetwork} save={async rule => {
+              if (await commit({ compute: { networkEdit: { agentId: a.id, rule } } })) refresh()
+            }} />}
         </div>
       })}
+      {broken.slice(Math.max(0, start - people.length), Math.max(0, start + PAGE_SIZE - people.length)).map(a => <div key={a.filePath ?? a.name} className={line}>
+        <div className="min-w-0 flex-1">
+          <strong className="block truncate font-medium" title={a.filePath ?? undefined}>{a.name}</strong>
+          <span className="block break-words text-[11px] text-[var(--adf-ui-danger)]">{a.problem}</span>
+        </div>
+      </div>)}
       {!count && <p className="py-6 text-center text-[var(--adf-ui-text-muted)]">{query || filter !== 'all' ? 'No matches.' : environments ? 'No environments yet.' : 'No agents on this runtime.'}</p>}
     </div>
     {last > 0 && <div className="flex items-center justify-end gap-2">

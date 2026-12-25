@@ -511,6 +511,7 @@ export interface McpConfig {
 // =============================================================================
 
 /**
+ * `stopped`: not running and nothing wrong: a local server whose tools are known starts with the first call to one of them.
  * `needs_sign_in`: an http+oauth server with no token whose interactive sign-in is waiting for the agent's next turn.
  * `needs_compute`: a containerized server that can't start because the compute environment (Podman) is not set up.
  * `needs_approval`: a server of the runtime's settings that the owner has not allowed for this agent, or not with the variables it sets.

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -49,7 +50,7 @@ describe('tool visibility → provider request', () => {
   it('stops sending tool schemas after visibility is turned off mid-session', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-vis-'))
     const filePath = join(dir, 'vis.adf')
-    const created = createHeadlessAgent({ filePath, name: 'vis', provider: new MockLLMProvider() })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'vis', provider: new MockLLMProvider() })
     created.dispose()
     const workspace = AdfWorkspace.open(filePath)
 
@@ -59,7 +60,7 @@ describe('tool visibility → provider request', () => {
     workspace.setAgentConfig(config)
 
     const provider = new CapturingProvider()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),

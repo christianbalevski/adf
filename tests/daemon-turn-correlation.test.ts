@@ -3,6 +3,7 @@
  * `turn_id` of every umbilical event of the turn that runs it — including a
  * chat that interrupted a running turn and was replayed.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
@@ -38,7 +39,7 @@ afterAll(async () => { for (const r of runtimes) await r.shutdownAll({ mode: 'im
 function setup(latencyMs: number | (() => number) = 0) {
   const bus = new DaemonEventBus(2000)
   registerDaemonEventBus(bus)
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
   const ref = runtime.createAgent({ name: 'agent-1', provider: new MockLLMProvider({ tokensPerResponse: 20, latencyMs }) })
   const server = createDaemonHttpApi(runtime, { eventBus: bus })
   cleanups.push(() => server.close())

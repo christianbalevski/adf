@@ -9,7 +9,7 @@ import type { ArgumentNode } from '../parser/ast'
 import { shellReadFile, shellReadFileRow, isTextRow, isTextMime } from './fs-read-helper'
 import { runApplet } from './wasi-applet-adapter'
 import type { RegexMatch, SelectResult } from './regex-worker'
-import { execLines, mayBacktrack, selectLines, OFFLOAD_MIN_BYTES } from './regex-worker'
+import { execLines, matchNames, selectLines, shouldOffload } from './regex-worker'
 
 /** Exit codes for a regex that was killed off-thread — same convention as the
  *  WASM applets (124 timeout, 130 aborted). */
@@ -197,11 +197,11 @@ const grepHandler: CommandHandler = {
       return err(`grep: invalid pattern: ${e instanceof Error ? e.message : String(pattern)}`)
     }
 
-    const globToRe = (g?: string) => g
-      ? new RegExp('^' + g.replace(/\./g, '\\.').replace(/\*/g, '.*').replace(/\?/g, '.') + '$')
+    const globToRe = (g: unknown) => typeof g === 'string' && g
+      ? '^' + g.replace(/\./g, '\\.').replace(/\*+/g, '.*').replace(/\?/g, '.') + '$'
       : undefined
-    const includeRe = globToRe(typeof ctx.flags.include === 'string' ? ctx.flags.include : undefined)
-    const excludeRe = globToRe(typeof ctx.flags.exclude === 'string' ? ctx.flags.exclude : undefined)
+    const includeRe = globToRe(ctx.flags.include)
+    const excludeRe = globToRe(ctx.flags.exclude)
 
     const noFilename = !!ctx.flags.h   // -h: suppress filename prefix
     const forceFilename = !!ctx.flags.H // -H: force filename prefix
@@ -212,12 +212,11 @@ const grepHandler: CommandHandler = {
     // pattern can backtrack or the input is large; see regex-worker.
     const reFlags = ignoreCase ? 'i' : ''
     const wantPieces = onlyMatching && !listFiles && !quiet && !count
-    const offloadPattern = mayBacktrack(src)
     const timeoutMs = ctx.config.limits?.execution_timeout_ms
 
     /** Select matching line indices (plus -o pieces), inline or off-thread. */
     const select = async (lines: string[], bytes: number): Promise<SelectResult | { failure: CommandResult }> => {
-      if (!offloadPattern && bytes <= OFFLOAD_MIN_BYTES) {
+      if (!shouldOffload(src, lines, bytes)) {
         const idx: number[] = []
         const pieces: string[][] | null = wantPieces ? [] : null
         for (let i = 0; i < lines.length && idx.length < maxCount; i++) {
@@ -253,8 +252,12 @@ const grepHandler: CommandHandler = {
       let files = recursive
         ? (startPath ? all.filter(f => f.path.startsWith(startPath)) : all)
         : all.filter(f => explicitPaths?.has(f.path))
-      if (includeRe) files = files.filter(f => includeRe.test(f.path.split('/').pop() ?? f.path))
-      if (excludeRe) files = files.filter(f => !excludeRe.test(f.path.split('/').pop() ?? f.path))
+      for (const [glob, keep] of [[includeRe, true], [excludeRe, false]] as const) {
+        if (!glob) continue
+        const r = await matchNames(glob, files.map(f => f.path.split('/').pop() ?? f.path), { timeoutMs, signal: ctx.signal })
+        if (!r.ok) return regexFailure('grep', r.reason, r.message)
+        files = files.filter((_, i) => r.value[i] === keep)
+      }
 
       // Filename prefix: on by default in multi-file/recursive; -h suppresses.
       const withName = forceFilename || !noFilename
@@ -388,6 +391,20 @@ function applySedMatches(line: string, matches: RegexMatch[], template: string):
   return out + line.slice(pos)
 }
 
+/** Split `s<delim>pattern<delim>replacement<delim>flags`, in one pass. */
+function parseSubstitution(expr: string): { pattern: string; replacement: string; flags: string } | null {
+  if (expr[0] !== 's' || /[\n\r\u2028\u2029]/.test(expr)) return null
+  const delim = expr[1]
+  const mid = delim === undefined ? -1 : expr.indexOf(delim, 3)
+  if (mid === -1) return null
+  // The last delimiter: only flags may follow it.
+  let tail = expr.length
+  while (expr[tail - 1] === 'g' || expr[tail - 1] === 'i') tail--
+  const end = expr.indexOf(delim, Math.max(mid + 1, tail - 1))
+  if (end === -1) return null
+  return { pattern: expr.slice(2, mid), replacement: expr.slice(mid + 1, end), flags: expr.slice(end + 1) }
+}
+
 const SED_KNOWN_FLAGS = new Set(['i', 'E', 'r'])
 
 const sedHandler: CommandHandler = {
@@ -415,11 +432,10 @@ const sedHandler: CommandHandler = {
     const inPlace = !!ctx.flags.i
     const expr = ctx.args[0]
 
-    // Parse s<delim>pattern<delim>replacement<delim>flags
-    const match = expr.match(/^s(.)(.+?)\1(.*?)\1([gi]*)$/)
+    const match = parseSubstitution(expr)
     if (!match) return err(`sed: unsupported expression "${expr}" — only s/old/new/[gi] is supported`)
 
-    const [, , pattern, rawReplacement, flags] = match
+    const { pattern, replacement: rawReplacement, flags } = match
     const reFlags = (flags.includes('i') ? 'i' : '') + (flags.includes('g') ? 'g' : '')
     let regex: RegExp
     try {
@@ -447,7 +463,7 @@ const sedHandler: CommandHandler = {
     // preempt it. Small inputs with a safe pattern stay inline.
     const lines = text.split('\n')
     let result: string
-    if (!mayBacktrack(pattern) && text.length <= OFFLOAD_MIN_BYTES) {
+    if (!shouldOffload(pattern, lines, text.length)) {
       result = lines.map(line => line.replace(regex, replacer as never)).join('\n')
     } else {
       const r = await execLines(
@@ -838,7 +854,8 @@ const xargsHandler: CommandHandler = {
       depth: (ctx.depth ?? 0) + 1,
     }
 
-    // -I mode: one invocation per LINE, placeholder substituted (unchanged).
+    // -I mode: one invocation per LINE, placeholder substituted. Each argument
+    // is single-quoted, so a line is data, as in the default mode below.
     if (ctx.flags.I !== undefined) {
       const placeholder = typeof ctx.flags.I === 'string' ? ctx.flags.I : '{}'
       const lines = text.split('\n').filter(l => l)
@@ -846,7 +863,7 @@ const xargsHandler: CommandHandler = {
 
       for (const line of lines) {
         const resolvedArgs = cmdArgs.map(a => a === placeholder ? line : a.split(placeholder).join(line))
-        const fullCmd = `${cmdName} ${resolvedArgs.map(a => `"${a}"`).join(' ')}`
+        const fullCmd = [cmdName, ...resolvedArgs].map(shellQuote).join(' ')
         const ast = parse(fullCmd)
         const result = await executeNode(ast, '', subCtx)
         if (ctx.signal?.aborted) return err('xargs: aborted', 130)
@@ -877,7 +894,7 @@ const xargsHandler: CommandHandler = {
     for (let i = 0; i < items.length; i += size) {
       if (ctx.signal?.aborted) return err('xargs: aborted', 130)
       const batch = items.slice(i, i + size)
-      const fullCmd = [cmdName, ...cmdArgs.map(shellQuote), ...batch.map(shellQuote)].join(' ')
+      const fullCmd = [cmdName, ...cmdArgs, ...batch].map(shellQuote).join(' ')
       const ast = parse(fullCmd)
       const result = await executeNode(ast, '', subCtx)
       if (ctx.signal?.aborted) return err('xargs: aborted', 130)

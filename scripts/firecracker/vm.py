@@ -155,9 +155,21 @@ def execute(sock, request):
         process.stderr.close()
 
 
-def idle():
+def idle(relay=None):
+    ignored = {1, os.getpid()}
+    if relay:
+        # The gateway has one dedicated guest exec handler. Do not exempt
+        # any other Node process or any children the gateway launches.
+        gateway = Path("/proc") / str(int(relay))
+        try:
+            if (gateway / "cmdline").read_bytes().rstrip(b"\0") != b"adf-https":
+                return False
+            parent = next(line for line in (gateway / "status").read_text().splitlines() if line.startswith("PPid:"))
+            ignored.update((int(relay), int(parent.split()[1])))
+        except (OSError, StopIteration, ValueError):
+            return False
     for proc in Path("/proc").glob("[0-9]*"):
-        if int(proc.name) in (1, os.getpid()):
+        if int(proc.name) in ignored:
             continue
         try:
             if (proc / "cmdline").read_bytes():
@@ -203,7 +215,7 @@ def serve(sock):
         elif op == "get":
             send_tree(sock, Path(request["path"]))
         elif op == "idle":
-            send(sock, b"O", b"idle" if idle() else b"busy")
+            send(sock, b"O", b"idle" if idle(request.get("relay")) else b"busy")
         elif op == "ready":
             send(sock, b"O", b"ready")
         elif op == "halt":
@@ -256,10 +268,10 @@ def connect():
         raise
 
 
-def probe(op, timeout=2):
+def probe(op, timeout=2, **options):
     with connect() as sock, sock.makefile("rb") as reader:
         sock.settimeout(timeout)
-        sock.sendall(json.dumps({"op": op}).encode() + b"\n")
+        sock.sendall(json.dumps({"op": op, **options}).encode() + b"\n")
         kind, data = receive(reader)
         if kind != b"O":
             raise ValueError("Guest probe failed")
@@ -445,7 +457,7 @@ def client(op, *args):
                 raise TimeoutError("Guest readiness timed out")
             time.sleep(0.1)
     if op == "idle":
-        print(probe(op))
+        print(probe(op, relay=int(args[0]) if args else None))
         return
     with connect() as sock, sock.makefile("rb") as reader:
         sock.settimeout(None)

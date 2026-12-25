@@ -12,10 +12,12 @@
 // refused (409) instead of allowed unseen.
 
 import { createHmac, randomBytes } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import type { McpAccessChange, McpAccessList, McpAccessRow } from '../../../shared/types/mcp-access.types'
 import { adoptExisting, agentServerUses, hasVariables } from '../../services/mcp-access'
 import { McpAccessGrants } from '../../services/mcp-access-grants'
+import { AgentReviews } from '../../services/agent-review'
 import { canonicalizePath } from '../../utils/tracked-paths'
 import { identityOf } from '../mcp-access-owner'
 import { agentFileLister, pickAgentFiles, reasonOf, type AgentFile } from './agent-files'
@@ -34,8 +36,8 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
 
   const rowsOf = ({ config, filePath }: AgentFile, grants: McpAccessGrants): Array<{ row: McpAccessRow; content: string }> => {
     const who = { agentId: config.id, filePath }
-    const uses = agentServerUses(config, settings?.get('mcpServers'), settings?.get('compute'), identityOf(runtime, filePath))
-    adoptExisting(grants, who, () => uses)
+    const uses = agentServerUses(config, settings?.get('mcpServers'), settings?.get('compute'), identityOf(runtime, filePath), runtime.networks.get(config.id))
+    adoptExisting(grants, who, () => new AgentReviews(settings).covers(config, filePath), () => uses)
     return uses.map((use) => {
       const base = { agentId: config.id, agentName: config.name, filePath, server: use.server, details: use.details }
       // What cannot be read cannot be compared: the last answer of the owner stands, for the list.
@@ -74,7 +76,8 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
 
   server.get<{ Querystring: { agent?: string } }>('/mcp-access', async (request, reply) => {
     if (!settings) return unavailable(reply, 'Settings store is not configured.')
-    const picked = pickAgentFiles(await allAgents(), stringParam(request.query.agent))
+    const wanted = stringParam(request.query.agent)
+    const picked = pickAgentFiles(await allAgents(wanted && isAbsolute(wanted) ? wanted : undefined), wanted)
     if ('error' in picked) return reply.code(picked.status).send({ error: picked.error, ...(picked.code ? { code: picked.code } : {}) })
     const grants = McpAccessGrants.for(settings)
     const list: McpAccessList = { servers: [], unchecked: [...picked.unchecked] }
@@ -96,7 +99,7 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
     }
     const grants = McpAccessGrants.for(settings)
     const find = async (): Promise<{ agent: AgentFile; found: ReturnType<typeof rowsOf>[number] | undefined } | null> => {
-      const agent = (await allAgents()).agents.find(a => a.config.id === agentId && canonicalizePath(a.filePath) === canonicalizePath(filePath!))
+      const agent = (await allAgents(filePath)).agents.find(a => a.config.id === agentId && canonicalizePath(a.filePath) === canonicalizePath(filePath!))
       return agent ? { agent, found: rowsOf(agent, grants).find(r => r.row.server === name) } : null
     }
     try {

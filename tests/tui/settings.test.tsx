@@ -141,7 +141,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     })
     const row = { id: 'host', on: true } as never
     await actOnSetting(store.actions, AGENT_1_ID, row, config() as never)
-    expect(messages[0]).toContain('agent-1: from host to shared')
+    expect(messages[0]).toContain('agent-1: from the host to the shared container')
     expect(inspect.configPuts).toHaveLength(0)
     await actOnSetting(store.actions, AGENT_1_ID, row, config() as never)
     stop()
@@ -189,6 +189,12 @@ describe('Inspect › Settings against the mock daemon', () => {
     await tui.press(KEY.down)
     await tui.press(KEY.down)
     await tui.waitFor('Comment on an issue')
+    // s: approval for the server as a whole, from any row of it.
+    await tui.press('s')
+    await tui.waitFor(f => f.includes('server needs approval') && f.includes('MCP server github needs your approval for each call (s changes it)'))
+    expect((lastPut().mcp as { servers: Array<{ restricted?: boolean }> }).servers[0].restricted).toBe(true)
+    await tui.press('s')
+    await tui.waitFor(f => !f.includes('server needs approval'))
     await tui.press(KEY.esc)
     await tui.press(KEY.esc)
     await tui.waitFor(() => !store.getState().overlays.some(o => o.kind === 'inspect.tools'))

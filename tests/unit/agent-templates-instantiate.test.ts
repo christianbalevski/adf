@@ -1,3 +1,6 @@
+import { NETWORK_FILE } from '../../src/shared/utils/agent-network'
+import { AdfWorkspace } from '../../src/main/adf/adf-workspace'
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { describe, it, expect, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, existsSync } from 'fs'
 import { join } from 'path'
@@ -164,6 +167,25 @@ describe('instantiateTemplateFile', () => {
     }
   })
 
+  it('holds no trigger or view of the template on built-in tables, and none has run', async () => {
+    const dir = workdir()
+    const template = join(dir, 'tmpl.adf')
+    const dest = join(dir, 'steady-fern.adf')
+    buildTemplate(template)
+    const raw = new BetterSqlite3(template)
+    raw.exec(`CREATE TABLE local_seen (v);
+      CREATE VIEW v_keys AS SELECT value FROM adf_identity;
+      CREATE TRIGGER t_config AFTER UPDATE ON adf_config BEGIN INSERT INTO local_seen VALUES ('config'); END;
+      CREATE TRIGGER t_keys BEFORE DELETE ON adf_identity BEGIN INSERT INTO local_seen VALUES (old.value); END;`)
+    raw.close()
+    await instantiateTemplateFile({ templateFile: template, destPath: dest, name: 'steady-fern', appProviders: providers, defaultProvider: providers[0] })
+    const db = open(dest)
+    try {
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')").all()).toEqual([])
+      expect(db.prepare('SELECT * FROM local_seen').all()).toEqual([])
+    } finally { db.close() }
+  })
+
   it('gives the instance a fresh config id and the new name', async () => {
     const dir = workdir()
     const template = join(dir, 'tmpl.adf')
@@ -301,6 +323,39 @@ describe('AgentTemplatesService', () => {
     })
     return { service, folder: join(dir, 'templates') }
   }
+
+  it('copies protected network limits to new IDs and retains them after the template changes', async () => {
+    const { service, folder } = makeService(new Map())
+    await service.create({ name: 'Limited' })
+    const file = { id: 'limited', path: NETWORK_FILE }
+    const network = { mode: 'allowlist', domains: ['api.example.org', 'example.org'] }
+    expect(service.setFile({ ...file, content: '{"mode":"allowlist","domains":["*"]}' }).success).toBe(false)
+    expect(service.setFile({ ...file, content: JSON.stringify(network) })).toEqual({ success: true })
+    expect(service.getContents(file.id).contents?.network).toEqual(network)
+    const destPath = join(folder, '..', 'child.adf')
+    await instantiateTemplateFile({ templateFile: join(folder, 'limited.adf'), destPath,
+      name: 'child', appProviders: providers, defaultProvider: providers[0] })
+    expect(service.removeFile(file)).toEqual({ success: true })
+    expect(service.getContents(file.id).contents?.network).toBeUndefined()
+    expect(JSON.parse(AdfDatabase.peekBootStatusDetailed(destPath).networkFile!)).toEqual(network)
+    const child = AdfWorkspace.open(destPath)
+    try {
+      const id = child.getAgentConfig().id
+      expect(child.getFileProtection(NETWORK_FILE)).toBe('read_only')
+      child.writeFile('other.json', '{}')
+      for (const change of [
+        () => child.setFileProtection(NETWORK_FILE, 'none'),
+        () => child.deleteFile(NETWORK_FILE, { force: true }),
+        () => child.renameInternalFile(NETWORK_FILE, 'moved'),
+        () => child.renameInternalFile('other.json', NETWORK_FILE),
+        () => child.renameFolder('adf', 'moved'),
+        () => child.writeFile(NETWORK_FILE, '{}'),
+      ]) expect(change).toThrow(/Only the owner/)
+      const networks = new AgentNetworks()
+      networks.bind(id, child.readFile(NETWORK_FILE))
+      expect(networks.get(id)).toEqual(network)
+    } finally { child.close() }
+  })
 
   it('saves a template whose instructions are empty', async () => {
     const { service, folder } = makeService(new Map())

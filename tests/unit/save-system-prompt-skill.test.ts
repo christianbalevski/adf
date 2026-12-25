@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -48,7 +49,7 @@ afterEach(async () => { while (cleanup.length) await cleanup.pop()!() })
 async function startAgent() {
   const dir = mkdtempSync(join(tmpdir(), 'adf-save-prompt-'))
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new TextProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new TextProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.instructions = 'Be terse.'
@@ -57,7 +58,7 @@ async function startAgent() {
   const provider = new TextProvider()
   // The shipped defaults: the base prompt embeds {{soul.md}} and {{mind.md}},
   // and the skills section embeds {{skills-registry.json}}.
-  const agent = await new AgentRuntimeBuilder({ basePrompt: DEFAULT_BASE_PROMPT, toolPrompts: DEFAULT_TOOL_PROMPTS }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), basePrompt: DEFAULT_BASE_PROMPT, toolPrompts: DEFAULT_TOOL_PROMPTS }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
   cleanup.push(async () => {
     try { await agent.disposeAsync() } catch { /* cleanup */ }
     try { rmSync(dir, { recursive: true, force: true }) } catch { /* cleanup */ }
@@ -76,7 +77,7 @@ async function turn(agent: Awaited<ReturnType<typeof startAgent>>['agent']) {
 function lambda(workspace: AdfWorkspace) {
   const tools = {
     db_query: new DbQueryTool(), fs_read: new FsReadTool(), fs_write: new FsWriteTool(),
-    sys_get_config: new SysGetConfigTool(), sys_update_config: new SysUpdateConfigTool(),
+    sys_get_config: new SysGetConfigTool(), sys_update_config: new SysUpdateConfigTool(new AgentNetworks()),
   }
   const onAdfCall = async (method: string, args: unknown): Promise<AdfCallResult> => {
     const tool = tools[method as keyof typeof tools]
@@ -126,7 +127,7 @@ describe('save-system-prompt skill', () => {
 
     // The owner switches the mode; the next turn's prompt carries the same runtime text.
     const before = (await recordedPrompts(workspace)).at(-1)!
-    await new SysUpdateConfigTool().execute({ path: 'include_base_prompt', value: false }, workspace)
+    await new SysUpdateConfigTool(new AgentNetworks()).execute({ path: 'include_base_prompt', value: false }, workspace)
     // The host fans a config change out to the running executor; this harness
     // calls the tools on the workspace directly, so do that step here.
     agent.executor.updateConfig(workspace.getAgentConfig())

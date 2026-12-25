@@ -23,6 +23,8 @@
 import { basename } from 'node:path'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
+import { readAgentConfig } from '../adf/agent-config-read'
+import { readProviderCopy } from '../../shared/utils/agent-config-problem'
 import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
 import { removeMcpServerHome } from '../services/mcp-server-home'
 import { AdapterInstanceConfigSchema } from '../adf/adf-schema'
@@ -135,7 +137,7 @@ function peekCredentials(filePath: string, prefix: string): { config: AgentConfi
         .all(prefix.length, prefix) as IdentityRowPeek[]
     } catch { /* no identity table in an old file */ }
     for (const row of rows) credentials[row.purpose.slice(prefix.length)] = describeRow(row)
-    return { config: JSON.parse(configRow.config_json) as AgentConfig, credentials }
+    return { config: readAgentConfig(configRow.config_json), credentials }
   })
 }
 
@@ -291,13 +293,19 @@ export class PathAgentOps {
 
   // --- providers ---
 
-  async setProviderCredential(input: unknown, providerId: string, body: unknown) {
+  /** `checkEntry` sees the file's own provider entry (undefined = none) before anything is written; it throws to refuse. */
+  async setProviderCredential(input: unknown, providerId: string, body: unknown, checkEntry?: (entry: AdfProviderConfig | undefined) => void) {
     const t = await this.target(input, true)
     const value = isRecord(body) ? body.value : undefined
     if (typeof value !== 'string') throw new FileOpError('value is required', 400, 'bad_request')
     const replace = isRecord(body) && body.replace === true
-    if (t.loadedId) return { ...this.runtime.setAgentProviderCredential(t.loadedId, providerId, value, { replace }), filePath: t.filePath, loaded: true }
+    const check = (config: AgentConfig): void => checkEntry?.(config.providers?.find(p => p.id === providerId))
+    if (t.loadedId) {
+      if (checkEntry) check(this.runtime.getAgentConfig(t.loadedId).config)
+      return { ...this.runtime.setAgentProviderCredential(t.loadedId, providerId, value, { replace }), filePath: t.filePath, loaded: true }
+    }
     return this.writeClosed(t, ws => {
+      check(ws.getAgentConfig())
       const replaced = setCredentialIn(ws, `provider:${providerId}:apiKey`, value, { replace })
       return { agentId: ws.getAgentConfig().id, providerId, success: true as const, ...(replaced ? { replaced } : {}), filePath: t.filePath, loaded: false }
     })
@@ -307,12 +315,11 @@ export class PathAgentOps {
     const t = await this.target(input)
     if (t.loadedId) return { ...this.runtime.getAgentProviderCredentials(t.loadedId, providerId), filePath: t.filePath, loaded: true }
     const { config, credentials } = peekCredentials(t.filePath, `provider:${providerId}:`)
-    const entry = config.providers?.find(p => p.id === providerId)
     return {
       agentId: config.id,
       providerId,
       credentials,
-      ...(entry ? { providerConfig: { defaultModel: entry.defaultModel, params: entry.params, requestDelayMs: entry.requestDelayMs } } : {}),
+      ...readProviderCopy(config.providers?.find(p => p.id === providerId)),
       filePath: t.filePath,
       loaded: false,
     }

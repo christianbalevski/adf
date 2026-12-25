@@ -54,8 +54,9 @@ code at `POST /web/pair` and wait for approval in desktop Studio or the
 The `/web/invoke`, `/web/events`, `/web/desktop`, `/web/file`, and `/web/snapshot` transport
 authenticates with HttpOnly, SameSite=Strict session cookies and validates the
 current session scope. Active sessions last eight hours. Paired browsers also
-receive an HttpOnly device-credential cookie lasting 30 days, allowing a new
-session after expiry or a daemon restart if the device remains authorized.
+receive an HttpOnly cookie lasting 30 days, allowing a new session after expiry
+or a daemon restart if the device remains authorized. It holds an opaque value
+that only the `/web` routes accept, not the device token.
 The master token stays server-side. Sign-out clears these cookies; host-side
 device revocation invalidates the paired credential.
 

@@ -13,6 +13,7 @@
  * the "private address" 192.168.77.10 is bound on 127.0.0.1 through the
  * service's bindAddress seam, on its own port.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingMessage } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -100,7 +101,7 @@ interface Harness {
   logs: string[]
   requestShutdown: ReturnType<typeof vi.fn>
   /** The fake network: eth0's address, its gateway identity, what the OS says (shown only), and the slow OS read (after `gate`, if set). */
-  network: { osCategory?: 'private' | 'public'; addr: string; gateway: string; gate: Promise<void> | null; reads: number; down?: boolean; onBind?: () => void }
+  network: { meshLan?: boolean; osCategory?: 'private' | 'public'; addr: string; gateway: string; gate: Promise<void> | null; reads: number; down?: boolean; onBind?: () => void }
   dir: string
   sessions(): ClientSessionRegistry
   whoisCalls: string[]
@@ -172,10 +173,11 @@ async function harness(opts: { allowed?: boolean; osCategory?: 'private' | 'publ
     // As daemon/index.ts wires it: the client push topic.
     emit: (event) => { events.push(event); sessions().publishPush('remote_access', event) },
     sessions,
+    meshLan: () => network.meshLan ?? false,
     ...(opts.alias ? { runtimeAlias: { get: () => opts.alias!.value, set: (name: string) => { opts.alias!.value = name } } } : {}),
   })
   const requestShutdown = vi.fn()
-  server = createDaemonHttpApi(opts.runtime ?? new RuntimeService({ enforceReviewGate: false }), {
+  server = createDaemonHttpApi(opts.runtime ?? new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
     routes: { remoteAccess: service, startedBy: opts.startedBy ?? 'studio', ...(opts.computeTransfer && { computeTransfer: opts.computeTransfer }) },
     security: { token: TOKEN, localProof: PROOF },
     eventBus: new DaemonEventBus(100),
@@ -319,7 +321,7 @@ describe('tokens on the remote listener (§4.4)', () => {
 
   it('a compute file copy takes the same callers as the other compute writes', async () => {
     const { MockLLMProvider } = await import('../src/main/runtime/headless')
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const agent = runtime.createAgent({ name: 'research', provider: new MockLLMProvider() })
     const computeTransfer = vi.fn<ComputeTransfer>(async () => ({ content: '{"dest_path":"a.md"}', isError: false }))
     const h = await harness({ runtime, computeTransfer })
@@ -778,7 +780,11 @@ describe('quit with devices connected (§3.6, owner decision O3)', () => {
     const h = await harness()
     const reads = h.network.reads
     const status = await h.server.inject({ method: 'GET', url: '/remote-access?refresh=0', headers: managed })
-    expect(status.json()).toMatchObject({ enabled: false, devices: [] })
+    expect(status.json()).toMatchObject({ enabled: false, meshLan: false, devices: [] })
+    // Studio's idle check asks this way whether the mesh waits for a network.
+    h.network.meshLan = true
+    const mesh = await h.server.inject({ method: 'GET', url: '/remote-access?refresh=0', headers: managed })
+    expect(mesh.json()).toMatchObject({ enabled: false, meshLan: true })
     expect(h.network.reads).toBe(reads)
 
     const settings = await h.server.inject({ method: 'GET', url: '/remote-access', headers: managed })
@@ -958,6 +964,22 @@ describe('security review item 3: forwarded headers name nobody', () => {
     const view = (await h.server.inject({ method: 'GET', url: '/remote-access', headers: managed })).json().pairing.claim
     expect(view).toMatchObject({ address: '127.0.0.1', via: 'proxy', tailnetLogin: 'agent-2@example.test' })
     expect(h.whoisCalls).toEqual([])
+  })
+
+  it('whois runs only for a claim that an open window and the rate limits let through', async () => {
+    const h = await harness({ tailnet: true, allowed: false })
+    await turnOn(h)
+    expect((await h.server.inject({ method: 'POST', url: '/remote-access/networks', headers: managed, payload: { id: TAILNET } })).statusCode).toBe(200)
+    const claim = (code: string) => remote(h, 'POST', '/pair/claim', {}, { code, deviceName: 'agent-2 laptop', clientKind: 'cli' })
+    expect((await claim('123456')).json.code).toBe('pairing_closed')
+    expect((await claim('123456')).json.code).toBe('rate_limited')
+    expect(h.whoisCalls).toEqual([])
+    await new Promise(r => setTimeout(r, 2_050))
+    const code = (await h.server.inject({ method: 'POST', url: '/remote-access/pairing', headers: managed })).json().code as string
+    expect((await claim(code)).status).toBe(202)
+    expect(h.whoisCalls).toEqual(['127.0.0.1'])
+    expect((await claim(code)).json.code).toBe('rate_limited')
+    expect(h.whoisCalls).toHaveLength(1)
   })
 
   it('without proxy mode the Tailscale-User-Login header is ignored', async () => {

@@ -12,6 +12,8 @@ import { withDeadline } from './utils/concurrency'
 import { installMainLogFile } from './utils/main-log-file'
 import { startStallMonitor, stopStallMonitor } from './utils/stall-monitor'
 import { resolveLoginShellPath } from './utils/login-shell-path'
+import { skipCurrentFolderLookup } from './utils/windows-tool'
+import { fileUrlLeavesComputer, folderFileUrl } from '../shared/utils/file-url'
 import { showOrCreateMainWindow } from './utils/main-window'
 import { askBeforeUnload, QuitQuestions, settleUnsavedEdits } from './utils/unsaved-edits'
 import { BootDialogDismissedError, closeBootWindow, dismissBootDialogs, noteMainWindowClosed } from './utils/boot-window'
@@ -24,6 +26,8 @@ import { IPC } from '../shared/constants/ipc-channels'
 import { initAppUpdater } from './services/app-updater.service'
 import { initSpellcheckDictionaries } from './services/spellcheck-dictionaries.service'
 import { getUserDataPath } from './utils/user-data-path'
+import { desktopFrameHandler } from './desktop-frame'
+import { DESKTOP_FRAME_SCHEME } from '../shared/desktop-frame'
 import { backendConfigPath, resolveBootBackend, type BackendSettingsStore } from './backend/backend-config'
 import { registerBackendSettingsHandlers, safeStorageCodec } from './backend/backend-settings-ipc'
 import { grantLocalOpen } from './backend/local-open-grants'
@@ -71,6 +75,9 @@ process.stderr?.on('error', () => {})
 // or zlib call — is early enough. Respect an operator override if already set.
 process.env.UV_THREADPOOL_SIZE ||= '8'
 
+// Before anything is started: the folder an .adf was opened from is no place to look for programs.
+skipCurrentFolderLookup()
+
 // Register adf-file:// as a privileged scheme so it can be used in <img src>
 // Must be called before app.whenReady()
 protocol.registerSchemesAsPrivileged([
@@ -87,7 +94,9 @@ protocol.registerSchemesAsPrivileged([
     // `corsEnabled` aren't needed.
     // secure, supportFetchAPI, stream: shared with the real-Electron test of the window header (adf-file-window.json).
     privileges: ADF_FILE_WINDOW.privileges
-  }
+  },
+  // standard: each host is its own origin, and so its own process.
+  { scheme: DESKTOP_FRAME_SCHEME, privileges: { standard: true, secure: true } }
 ])
 
 // Fix PATH for packaged macOS/Linux apps launched from Finder/desktop.
@@ -393,9 +402,7 @@ function studioWindowOptions(): Electron.BrowserWindowConstructorOptions {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
       contextIsolation: true,
-      nodeIntegration: false,
-      // Agent browser viewer tabs embed noVNC pages via <webview>
-      webviewTag: true
+      nodeIntegration: false
     }
   }
 }
@@ -569,7 +576,7 @@ function notifyQueueHandover(): void {
   mainWindow.webContents.send(IPC.QUEUE_HANDOVER_READY)
 }
 
-/** What every Studio window registers: webview and navigation rules, text context menu, renderer log, fullscreen and title bar colours. */
+/** What every Studio window registers: navigation rules, text context menu, renderer log, fullscreen and title bar colours. */
 /** The main window and the agent windows. */
 const studioWindows = new Set<BrowserWindow>()
 
@@ -583,16 +590,6 @@ function prepareStudioWindow(win: BrowserWindow): void {
   askBeforeUnload(win, dialog.showMessageBoxSync, () => !!shutdownCleanup || quitQuestions.settled)
   studioWindows.add(win)
   win.once('closed', () => studioWindows.delete(win))
-  // Webview guests may only load the local agent-browser (noVNC) pages, with
-  // no preload and no node access.
-  win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
-    delete (webPreferences as { preload?: string }).preload
-    webPreferences.nodeIntegration = false
-    webPreferences.contextIsolation = true
-    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(params.src ?? '')) {
-      event.preventDefault()
-    }
-  })
 
   const notifyFullscreenChanged = (): void => {
     if (win.isDestroyed() || win.webContents.isDestroyed()) return
@@ -627,17 +624,27 @@ function prepareStudioWindow(win: BrowserWindow): void {
       ? "connect-src 'self' ws: wss: http://localhost:* http://127.0.0.1:*"
       : "connect-src 'self' ws://localhost:* wss://localhost:* http://localhost:* http://127.0.0.1:*",
     "media-src 'self' adf-file: blob:",
-    "frame-src 'none'",
+    // The Computer tab's display (shared/desktop-frame.ts), nothing else.
+    `frame-src ${DESKTOP_FRAME_SCHEME}:`,
     "object-src 'none'",
     "base-uri 'self'"
   ]
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    // The display page has its own (main/desktop-frame.ts).
+    if (details.url.startsWith(`${DESKTOP_FRAME_SCHEME}:`)) { callback({}); return }
     callback({
       responseHeaders: {
         ...details.responseHeaders,
         'Content-Security-Policy': [cspDirectives.join('; ')]
       }
     })
+  })
+
+  // For a file: page, 'self' covers file: on every host. Only when Studio itself runs from a
+  // share does it load files from there. A session has one such listener: combine here.
+  const ownFolder = folderFileUrl(join(__dirname, '../renderer'))
+  session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+    callback({ cancel: fileUrlLeavesComputer(details.url, ownFolder) })
   })
 
   // External links open in default browser (safe protocols only)
@@ -675,19 +682,6 @@ function prepareStudioWindow(win: BrowserWindow): void {
     console.log(`[Renderer ${levelStr}] ${message} (${sourceId}:${line})`)
   })
 }
-
-// Harden webview guests (agent-browser noVNC pages): no popups, no navigation
-// off host loopback.
-app.on('web-contents-created', (_event, contents) => {
-  if (contents.getType() !== 'webview') return
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  contents.on('will-navigate', (event, url) => {
-    if (!/^http:\/\/127\.0\.0\.1:\d+\//.test(url)) {
-      event.preventDefault()
-      console.warn(`[App] Blocked webview navigation to: ${url}`)
-    }
-  })
-})
 
 /** The secret-storage question (secret-storage-launch.ts) on the boot window. Closing Studio while asked quits. */
 async function askSecretStorage(): Promise<LaunchOutcome> {
@@ -1029,6 +1023,9 @@ app.whenReady().then(async () => {
 
   // The open agent's files via adf-file:// URLs, from the daemon's raw file route (daemon-mode/adf-file.ts).
   protocol.handle('adf-file', daemonMode.adfFile)
+  // The page that shows an agent's desktop. Its frame is held by Studio's page: a file, or the dev server's.
+  protocol.handle(DESKTOP_FRAME_SCHEME, desktopFrameHandler(join(__dirname, '../desktop-frame'),
+    process.env.ELECTRON_RENDERER_URL ? new URL(process.env.ELECTRON_RENDERER_URL).origin : 'file:'))
 
   initSpellcheckDictionaries({
     isAllowed: () => clientSettings.get('spellcheckDownloadsEnabled') === true,

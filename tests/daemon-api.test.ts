@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -76,7 +77,7 @@ afterEach(async () => {
 
 describe('daemon HTTP API', () => {
   it('stops gracefully on POST /daemon/shutdown from this machine only', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     let requested = 0
     const server = createDaemonHttpApi(runtime, { requestShutdown: () => { requested++ } })
     servers.push(server)
@@ -93,7 +94,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('serves the static OpenAPI document', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
 
@@ -128,7 +129,7 @@ describe('daemon HTTP API', () => {
       trackedDirectories: ['/tmp/agents'],
       meshEnabled: true,
     }
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const server = createDaemonHttpApi(runtime, {
       settingsStore: {
         filePath: '/tmp/adf-settings.json',
@@ -177,7 +178,7 @@ describe('daemon HTTP API', () => {
     const data: Record<string, unknown> = { meshEnabled: true }
     const set = vi.fn((key: string, value: unknown) => { data[key] = value })
     const update = vi.fn((values: Record<string, unknown>) => { Object.assign(data, values) })
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const server = createDaemonHttpApi(runtime, {
       settingsStore: {
         filePath: '/tmp/adf-settings.json',
@@ -220,6 +221,18 @@ describe('daemon HTTP API', () => {
     expect(set).not.toHaveBeenCalled()
     expect(data.secretStoragePolicy).toBeUndefined()
 
+    // Owner and daemon identity state that only the daemon's own code records.
+    for (const key of ['ownerSeedBackupConfirmed', 'daemonLegacyRuntimeDids']) {
+      const put = await server.inject({ method: 'PUT', url: `/settings/${key}`, payload: { value: true } })
+      const patch = await server.inject({ method: 'PATCH', url: '/settings', payload: { [key]: true } })
+      for (const refused of [put, patch]) {
+        expect(refused.statusCode, key).toBe(403)
+        expect(refused.json().code, key).toBe('setting_not_writable')
+      }
+    }
+    expect(set).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+
     // Bulk PATCH containing any denied key is rejected wholesale — no
     // partial application of the allowed keys.
     const bulk = await server.inject({
@@ -250,7 +263,7 @@ describe('daemon HTTP API', () => {
     }
     let stopAllCalled = 0
     const containerActions: string[] = []
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const server = createDaemonHttpApi(runtime, {
       computeService: {
         getStatus: () => status,
@@ -319,7 +332,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('exposes network mesh and mesh server admin surfaces', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const calls: string[] = []
     let meshEnabled = false
     let serverRunning = false
@@ -377,7 +390,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('exposes package admin surfaces for mcp, adapters, and sandbox packages', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const mcpPackages: Record<string, { package: string; version: string; command: string; installPath: string; installedAt: number; runtime?: 'npm' | 'uvx' }> = {}
     const pythonPackages: typeof mcpPackages = {}
     const adapterPackages: typeof mcpPackages = {}
@@ -486,7 +499,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('exposes ChatGPT subscription auth status', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
 
@@ -498,7 +511,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('exposes Grok subscription auth status', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
 
@@ -518,7 +531,7 @@ describe('daemon HTTP API', () => {
 
     it('reports status, also under /runtime/auth', async () => {
       claudeAuth.state.status = { authenticated: true, installed: true, version: '2.1.250', email: 'user@example.test', plan: 'max' }
-      const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }))
+      const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }))
       servers.push(server)
       const status = await server.inject({ method: 'GET', url: '/auth/claude/status' })
       expect(status.statusCode).toBe(200)
@@ -528,7 +541,7 @@ describe('daemon HTTP API', () => {
     })
 
     it('start answers the fallback URL; a code reaches Claude Code; completion recovers auth-errored loops', async () => {
-      const runtime = new RuntimeService({ enforceReviewGate: false })
+      const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
       const recover = vi.spyOn(runtime, 'recoverAuthErroredAgents')
       const server = createDaemonHttpApi(runtime)
       servers.push(server)
@@ -549,7 +562,7 @@ describe('daemon HTTP API', () => {
 
     it('start is 409 with the install URL when Claude Code is missing; code without a flow is 400', async () => {
       claudeAuth.state.status = { authenticated: false, installed: false, installUrl: 'https://code.claude.com/docs/en/setup' }
-      const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }))
+      const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }))
       servers.push(server)
       const start = await server.inject({ method: 'POST', url: '/auth/claude/start' })
       expect(start.statusCode).toBe(409)
@@ -561,7 +574,7 @@ describe('daemon HTTP API', () => {
     })
 
     it('cancels and signs out', async () => {
-      const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }))
+      const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }))
       servers.push(server)
       expect((await server.inject({ method: 'POST', url: '/auth/claude/cancel' })).json()).toEqual({ success: true })
       expect((await server.inject({ method: 'POST', url: '/auth/claude/logout' })).json()).toEqual({ success: true })
@@ -570,7 +583,7 @@ describe('daemon HTTP API', () => {
 
     it('lists the plan models for a claude-subscription provider and refuses it as a key provider', async () => {
       const data: Record<string, unknown> = { providers: [{ id: 'claude-sub', type: 'claude-subscription', name: 'Claude', baseUrl: '', apiKey: '' }] }
-      const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
+      const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
         settingsStore: {
           filePath: '/tmp/adf-settings.json',
           get: key => data[key],
@@ -594,7 +607,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('POST /agents/:id/chat with echoed names the sending client session as the echo origin, never marks the dispatch; a non-boolean is refused', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'agent-1', provider: new MockLLMProvider() })
     const sendChat = vi.spyOn(runtime, 'sendChat').mockResolvedValue(undefined)
     const server = createDaemonHttpApi(runtime)
@@ -614,7 +627,7 @@ describe('daemon HTTP API', () => {
 
   it('exposes health, agent listing, and async chat acknowledgement', async () => {
     const provider = new MockLLMProvider({ tokensPerResponse: 120 })
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'api-agent', provider })
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
@@ -688,7 +701,7 @@ describe('daemon HTTP API', () => {
 
   it('accepts a generic trigger dispatch into an agent loop', async () => {
     const provider = new MockLLMProvider({ tokensPerResponse: 120 })
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'trigger-agent', provider })
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
@@ -734,7 +747,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('refuses trigger dispatches that claim the owner voice', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'privileged-trigger-agent', provider: new MockLLMProvider() })
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
@@ -776,7 +789,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('resets executor context state when the chat is cleared', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'clear-chat-agent', provider: new MockLLMProvider() })
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
@@ -792,7 +805,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('sets the agent display state', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'state-agent', provider: new MockLLMProvider() })
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
@@ -823,7 +836,7 @@ describe('daemon HTTP API', () => {
     tokenUsage.recordUsage('mock-provider', 'mock-model', 5, 7)
     tokenUsage.recordUsage('other-provider', 'other-model', 3, 4)
 
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
 
@@ -845,7 +858,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('counts tokens and reports model list errors through runtime utility endpoints', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({
       name: 'utility-agent',
       provider: new MockLLMProvider(),
@@ -893,7 +906,7 @@ describe('daemon HTTP API', () => {
   it('exposes daemon and per-agent diagnostics', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-diagnostics-'))
     const filePath = join(dir, 'diagnostics-agent.adf')
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({
       filePath,
       name: 'diagnostics-agent',
@@ -1012,7 +1025,7 @@ describe('daemon HTTP API', () => {
       maxDirectoryScanDepth: 4,
       autoCompactThreshold: 123456,
     }
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({
       name: 'runtime-diag-agent',
       provider: new MockLLMProvider(),
@@ -1117,7 +1130,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('stops by unloading and exposes abort as current-turn cancellation', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const stopRef = runtime.createAgent({
       name: 'stop-agent',
       provider: new MockLLMProvider(),
@@ -1150,7 +1163,7 @@ describe('daemon HTTP API', () => {
   it('starts an unloaded tracked agent by handle', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-start-tracked-'))
     const filePath = join(dir, 'agent-1.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'agent-1',
       provider: new MockLLMProvider(),
@@ -1159,7 +1172,7 @@ describe('daemon HTTP API', () => {
     const agentId = created.workspace.getAgentConfig().id
     created.dispose()
 
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: {
         get: key => {
           if (key === 'reviewedAgents') return [agentId]
@@ -1189,7 +1202,7 @@ describe('daemon HTTP API', () => {
   it('exposes and resolves agent tasks', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-tasks-'))
     const filePath = join(dir, 'task-agent.adf')
-    const seeded = createHeadlessAgent({
+    const seeded = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'task-agent',
       provider: new MockLLMProvider(),
@@ -1205,7 +1218,7 @@ describe('daemon HTTP API', () => {
     seeded.workspace.updateTaskStatus('task_orphan_running', 'running')
     seeded.dispose()
 
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       enforceReviewGate: false,
       providerFactory: () => new MockLLMProvider(),
     })
@@ -1277,7 +1290,7 @@ describe('daemon HTTP API', () => {
   it('exposes read-only persistent resources by id or handle', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-resources-'))
     const filePath = join(dir, 'resource-agent.adf')
-    const seeded = createHeadlessAgent({
+    const seeded = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'resource-agent',
       provider: new MockLLMProvider(),
@@ -1317,7 +1330,7 @@ describe('daemon HTTP API', () => {
     const agentId = seeded.workspace.getAgentConfig().id
     seeded.dispose()
 
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       enforceReviewGate: false,
       providerFactory: () => new MockLLMProvider(),
     })
@@ -1436,7 +1449,7 @@ describe('daemon HTTP API', () => {
 
   it('pages lightweight inbox and outbox previews, searches full bodies and reads one sent message', async () => {
     const filePath = join(mkdtempSync(join(tmpdir(), 'adf-mail-pages-')), 'mail.adf')
-    const seeded = createHeadlessAgent({ filePath, name: 'mail', provider: new MockLLMProvider() })
+    const seeded = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'mail', provider: new MockLLMProvider() })
     const content = 'x'.repeat(500) + 'héllo%_'
     const incoming: string[] = []
     const outgoing: string[] = []
@@ -1451,7 +1464,7 @@ describe('daemon HTTP API', () => {
       }))
     }
     seeded.dispose()
-    const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
     const ref = await runtime.loadAgent(filePath)
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
@@ -1484,7 +1497,7 @@ describe('daemon HTTP API', () => {
   it('mutates persistent ADF resources through daemon endpoints', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-crud-'))
     const filePath = join(dir, 'crud-agent.adf')
-    const seeded = createHeadlessAgent({
+    const seeded = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'crud-agent',
       provider: new MockLLMProvider(),
@@ -1495,7 +1508,7 @@ describe('daemon HTTP API', () => {
     seeded.workspace.executeSQL('INSERT INTO local_items (name) VALUES (?)', ['one'])
     seeded.dispose()
 
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       enforceReviewGate: false,
       providerFactory: () => new MockLLMProvider(),
     })
@@ -1609,7 +1622,7 @@ describe('daemon HTTP API', () => {
   })
 
   it('manages identity and agent-scoped credentials through daemon endpoints', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({
       name: 'credential-agent',
       provider: new MockLLMProvider(),
@@ -1780,10 +1793,10 @@ describe('daemon HTTP API', () => {
     expect(providerDetach.json()).toEqual(expect.objectContaining({ deletedCredentials: 1 }))
   })
 
-  it('loads directly by default but can enforce review for stricter clients', async () => {
+  it('loads only a reviewed file unless the caller says otherwise', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-load-'))
     const filePath = join(dir, 'unreviewed.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'unreviewed',
       provider: new MockLLMProvider(),
@@ -1791,7 +1804,7 @@ describe('daemon HTTP API', () => {
     const agentId = created.workspace.getAgentConfig().id
     created.dispose()
 
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: () => [] },
       providerFactory: () => new MockLLMProvider(),
     })
@@ -1801,7 +1814,7 @@ describe('daemon HTTP API', () => {
     const directLoad = await server.inject({
       method: 'POST',
       url: '/agents/load',
-      payload: { filePath },
+      payload: { filePath, requireReview: false },
     })
     expect(directLoad.statusCode).toBe(200)
     expect(directLoad.json()).toEqual(expect.objectContaining({ id: agentId }))
@@ -1811,7 +1824,7 @@ describe('daemon HTTP API', () => {
     const strictLoad = await server.inject({
       method: 'POST',
       url: '/agents/load',
-      payload: { filePath, requireReview: true },
+      payload: { filePath },
     })
 
     expect(strictLoad.statusCode).toBe(403)
@@ -1824,24 +1837,25 @@ describe('daemon HTTP API', () => {
   it('returns review info and can accept review through the API', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-review-'))
     const filePath = join(dir, 'review-me.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'review-me',
       provider: new MockLLMProvider(),
     })
     const agentId = created.workspace.getAgentConfig().id
+    created.workspace.setMeta('adf_owner_did', 'did:key:owner-1')
     created.dispose()
 
     const settings = {
       reviewedAgents: [] as string[],
       get(key: string): unknown {
-        return key === 'reviewedAgents' ? this.reviewedAgents : undefined
+        return key === 'ownerDid' ? 'did:key:owner-1' : key === 'reviewedAgents' ? this.reviewedAgents : undefined
       },
       set(key: string, value: unknown): void {
         if (key === 'reviewedAgents') this.reviewedAgents = value as string[]
       },
     }
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings,
       providerFactory: () => new MockLLMProvider(),
     })
@@ -1862,7 +1876,7 @@ describe('daemon HTTP API', () => {
     const accepted = await server.inject({
       method: 'POST',
       url: '/agents/review/accept',
-      payload: { filePath },
+      payload: { filePath, digest: before.json().summary.digest },
     })
     expect(accepted.statusCode).toBe(200)
     expect(accepted.json()).toEqual(expect.objectContaining({ agentId, reviewed: true }))
@@ -1882,8 +1896,8 @@ describe('daemon HTTP API', () => {
     // "no owner (unclaimed)" — including ones owned by someone else.
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-review-identity-'))
     const filePath = join(dir, 'owned.adf')
-    const created = createHeadlessAgent({ filePath, name: 'owned', provider: new MockLLMProvider() })
-    created.workspace.setMeta('adf_did', 'did:key:z6MkAgent')
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'owned', provider: new MockLLMProvider() })
+    const agentDid = created.workspace.getDid() ?? created.workspace.generateIdentityKeys(null).did
     created.workspace.setMeta('adf_owner_did', 'did:key:z6MkOwner')
     created.workspace.setMeta('adf_runtime_did', 'did:key:z6MkRuntime')
     created.dispose()
@@ -1895,7 +1909,7 @@ describe('daemon HTTP API', () => {
     })
     const reviewVia = async (opts: { identity?: ReturnType<typeof identityOf>; settings?: ConstructorParameters<typeof RuntimeService>[0]['settings'] }) => {
       const server = createDaemonHttpApi(
-        new RuntimeService({ providerFactory: () => new MockLLMProvider(), settings: opts.settings }),
+        new RuntimeService({ networks: new AgentNetworks(), providerFactory: () => new MockLLMProvider(), settings: opts.settings }),
         opts.identity ? { identity: { isReady: () => true, service: opts.identity } as never } : {},
       )
       servers.push(server)
@@ -1905,7 +1919,7 @@ describe('daemon HTTP API', () => {
     }
 
     expect(await reviewVia({ identity: identityOf('did:key:z6MkOwner') })).toEqual(expect.objectContaining({
-      agentDid: 'did:key:z6MkAgent',
+      agentDid,
       fileOwnerDid: 'did:key:z6MkOwner',
       ownerIsYou: true,
       scenario: 'mine',
@@ -1924,7 +1938,7 @@ describe('daemon HTTP API', () => {
   it('reports the umbilical replay window as unavailable when the agent has not opted in', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-umbilical-off-'))
     const filePath = join(dir, 'agent-1.adf')
-    const seeded = createHeadlessAgent({
+    const seeded = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'agent-1',
       provider: new MockLLMProvider(),
@@ -1932,7 +1946,7 @@ describe('daemon HTTP API', () => {
     })
     seeded.dispose()
 
-    const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
     await runtime.loadAgent(filePath)
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
@@ -1950,7 +1964,7 @@ describe('daemon HTTP API', () => {
   it('serves umbilical catch-up events from since_seq out of the replay window', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-umbilical-'))
     const filePath = join(dir, 'agent-1.adf')
-    const seeded = createHeadlessAgent({
+    const seeded = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'agent-1',
       provider: new MockLLMProvider(),
@@ -1962,7 +1976,7 @@ describe('daemon HTTP API', () => {
     })
     seeded.dispose()
 
-    const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
     const ref = await runtime.loadAgent(filePath)
     const server = createDaemonHttpApi(runtime)
     servers.push(server)

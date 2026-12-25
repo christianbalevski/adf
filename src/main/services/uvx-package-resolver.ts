@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs
 import type { McpInstalledPackage } from '../../shared/types/adf-v02.types'
 import type { UvManager } from './uv-manager'
 import { getUserDataPath } from '../utils/user-data-path'
+import { assertPypiSpec } from '../utils/pypi-spec'
 
 /** A recorded command is usable only if it points at an actual file — uv's
  *  tool root holds one directory per tool, and spawning one yields EACCES. */
@@ -76,6 +77,8 @@ export class UvxPackageResolver {
     version?: string,
     onProgress?: (message: string) => void
   ): Promise<McpInstalledPackage> {
+    assertPypiSpec(packageName, version)
+
     // Ensure uv + Python are available
     onProgress?.('Checking Python runtime...')
     await this.uvManager.ensureUv()

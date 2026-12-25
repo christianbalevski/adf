@@ -3,6 +3,7 @@
  * code, from the shell, as a task, or by declaring it) reaches the owner, on
  * the runtime as it is really assembled.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -75,7 +76,7 @@ const bind = (name = 'ran', env?: Record<string, string>) => ({
 
 async function build(provider: LLMProvider = new MockLLMProvider()) {
   const filePath = join(dir, 'agent.adf')
-  if (!existsSync(filePath)) createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  if (!existsSync(filePath)) createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   const names = ['stream_bind', 'adf_shell', 'sys_update_config']
@@ -83,7 +84,7 @@ async function build(provider: LLMProvider = new MockLLMProvider()) {
   config.stream_bind = { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1' }] } as never
   workspace.setAgentConfig(config)
   const codeSandboxService = new CodeSandboxService()
-  const agent = await new AgentRuntimeBuilder({ codeSandboxService, settings: { get: () => undefined } as never })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService, settings: { get: () => undefined } as never })
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
   dispose = async () => {
     await agent.dispose?.()

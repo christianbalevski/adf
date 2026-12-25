@@ -12,7 +12,7 @@
  * and package are enough. Shared by the runtime (container-routing.ts), Studio
  * (mcp-host-placement.ts) and the CLI.
  */
-import type { McpServerConfig } from '../types/adf-v02.types'
+import type { AgentConfig, McpServerConfig } from '../types/adf-v02.types'
 import { isCodeLoadingEnv, isSecretEnv } from './mcp-host-env'
 import { cleanText } from './review-text'
 import { sha256Hex } from './sha256'
@@ -125,10 +125,28 @@ export function describeHostCommand(server: McpServerConfig): string[] {
   ]
 }
 
-/** The terminal command that shows and approves a server. A name from the file that a shell could read is left out. */
+/** A name from the file as a word of a terminal command; one that a shell could read is left out. */
+const plain = (value: string, placeholder: string): string => (/^\w[\w.@-]*$/.test(value) ? value : placeholder)
+
+/** The terminal command that shows and approves a server. */
 export function approveCommand(agentId: string, serverName: string): string {
-  const plain = (value: string, placeholder: string): string => (/^\w[\w.@-]*$/.test(value) ? value : placeholder)
   return `adf compute approve ${plain(agentId, 'AGENT_ID')} ${plain(serverName, 'SERVER')}`
+}
+
+/** The terminal command that restarts a server. */
+export function restartCommand(agentId: string, serverName: string): string {
+  return `adf mcp ${plain(agentId, 'AGENT_ID')} restart ${plain(serverName, 'SERVER')}`
+}
+
+/**
+ * How a server is started again, for a message: "If not, …". ADF Studio has no
+ * restart for a server of an agent: the start of the agent starts it, if it is
+ * registered in the runtime or the agent installed it (its entry has a `source`).
+ */
+export function restartWays({ id, tools, mcp }: Pick<AgentConfig, 'id' | 'tools' | 'mcp'>, serverName: string): string {
+  const add = mcp?.servers?.find(s => s.name === serverName)?.source ? '' : 'chooses "Add to runtime" in the server\'s menu, if it is there, and then '
+  return `the owner can start it with /mcp in the terminal app or with "${restartCommand(id, serverName)}". In ADF Studio, the owner ${add}stops and starts the agent.${
+    tools.some(t => t.name === 'mcp_restart' && t.enabled) ? ' The agent can also start it with its tool mcp_restart.' : ''}`
 }
 
 /** `name` or `name@version` of a registry package. npm and uv also read paths, archives, URLs and git here. */

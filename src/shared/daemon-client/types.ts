@@ -7,6 +7,7 @@
 // folder (tests/daemon-client/portable.test.ts).
 
 import type { AskQuestion } from '../utils/ask-form'
+import type { ModelNotInEffect } from '../utils/model-not-in-effect'
 import type {
   RuntimeAgentLoopInfo,
   RuntimeAgentLoopPage,
@@ -157,6 +158,16 @@ export interface ChatHistory {
 export interface AgentConfigResult {
   agentId: string
   config: AgentConfig
+  revision?: number
+  /** A running agent's loops whose requests still go to the model before the saved one. */
+  modelNotInEffect?: ModelNotInEffect[]
+}
+
+export interface AgentConfigSaved extends AgentConfigResult {
+  success: true
+  /** An open document whose name changed: the file moved here, or moves when a start in progress ends. */
+  filePath?: string
+  renameDeferred?: boolean
 }
 
 /** GET /agents/:id/tools: one catalog entry (same shape sys_get_config gives the agent). */
@@ -556,9 +567,18 @@ export class DaemonError extends Error {
 
 /** 409 `credentials_locked`: the agent's credentials envelope is locked here (saving needs unlock or an explicit replace). */
 export function isCredentialsLocked(err: unknown): boolean {
+  return isConflict(err, 'credentials_locked')
+}
+
+/** 409 `review_changed`: the file is not the one whose review was shown; nothing was accepted. */
+export function isReviewChanged(err: unknown): boolean {
+  return isConflict(err, 'review_changed')
+}
+
+function isConflict(err: unknown, code: string): boolean {
   if (!(err instanceof DaemonError) || err.status !== 409) return false
   const body = err.body as { code?: unknown } | null
-  return !!body && typeof body === 'object' && body.code === 'credentials_locked'
+  return !!body && typeof body === 'object' && body.code === code
 }
 
 /** One stored credential as the daemon describes it: never its value. */

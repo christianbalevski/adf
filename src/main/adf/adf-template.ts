@@ -12,6 +12,8 @@ import { join } from 'path'
 import { isDeepStrictEqual } from 'util'
 import { writeFileSync, unlinkSync } from 'fs'
 import { AdfDatabase } from './adf-database'
+import { readAgentConfig } from './agent-config-read'
+import { actsOnSystemTables } from './schema-guard'
 import { UNSAFE_KEYS } from '../../shared/utils/unsafe-keys'
 import type { AdfWorkspace } from './adf-workspace'
 import type {
@@ -142,7 +144,7 @@ function readTemplateFromDb(db: Database.Database): TemplateData {
   if (!configRow) {
     throw new Error('Template is not a valid .adf file')
   }
-  const config = JSON.parse(configRow.config_json) as AgentConfig
+  const config = readAgentConfig(configRow.config_json)
 
   // Read files
   const fileRows = db
@@ -201,7 +203,8 @@ function readTemplateFromDb(db: Database.Database): TemplateData {
     )
     .all() as Array<{ name: string; sql: string }>
 
-  const customTables: TemplateCustomTable[] = tableRows.map((t) => {
+  // The DDL is replayed into the new file: only what involves local_* tables goes along.
+  const customTables: TemplateCustomTable[] = tableRows.filter((t) => !actsOnSystemTables(t.sql)).map((t) => {
     const rows = db
       .prepare(`SELECT * FROM "${t.name}"`)
       .all() as Record<string, unknown>[]
@@ -217,7 +220,7 @@ function readTemplateFromDb(db: Database.Database): TemplateData {
     )
   .all() as Array<{ sql: string }>
 
-  return { config, files, identityRows: filteredIdentity, customTables, customIndexes: indexRows.map((r) => r.sql) }
+  return { config, files, identityRows: filteredIdentity, customTables, customIndexes: indexRows.filter((r) => !actsOnSystemTables(r.sql)).map((r) => r.sql) }
 }
 
 // ---------------------------------------------------------------------------

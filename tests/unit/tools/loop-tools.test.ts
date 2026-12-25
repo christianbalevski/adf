@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { SetTimerTool } from '../../../src/main/tools/built-in/sys-set-timer.tool'
 import { LoopSendTool, LOOP_SEND_MAX_CHARS } from '../../../src/main/tools/built-in/loop-send.tool'
@@ -16,6 +17,7 @@ import type {
   LoopCreateResult,
   LoopDeleteResult,
   LoopInfo,
+  LoopNotRunning,
   LoopPoolApi,
   LoopSendResult,
 } from '../../../src/main/adf/loop-pool.types'
@@ -62,6 +64,7 @@ interface FakePoolOptions {
   loops?: LoopConfig[]
   statuses?: Record<string, 'idle' | 'running'>
   sendResult?: LoopSendResult
+  notRunning?: LoopNotRunning
   createResult?: LoopCreateResult | undefined
 }
 
@@ -96,6 +99,9 @@ function fakePool(options: FakePoolOptions = {}): LoopPoolApi & {
     getLoop(name: string): LoopConfig | undefined {
       return loops.find(l => l.name === name)
     },
+    modelNotInEffect: () => undefined,
+    notRunning: () => options.notRunning,
+    isBeingRemoved: () => false,
     async sendToLoop(from, to, content, wake): Promise<LoopSendResult> {
       calls.send.push([from, to, content, wake])
       return options.sendResult ?? { delivered: true, woke: wake }
@@ -413,16 +419,16 @@ describe('LoopConfigSchema', () => {
 // ===========================================================================
 
 describe('loop_manage', () => {
-  const poollessTool = new LoopManageTool(() => null)
+  const poollessTool = new LoopManageTool(() => null, new AgentNetworks())
 
   it('offers no `list` action — that is loop_list, an ordinary tool main holds', () => {
-    const schema = new LoopManageTool(() => null).toProviderFormat()
+    const schema = new LoopManageTool(() => null, new AgentNetworks()).toProviderFormat()
       .input_schema as { properties: { action: { enum: string[] } } }
     expect(schema.properties.action.enum).toEqual(['create', 'get', 'update', 'delete'])
   })
 
   function make(pool: LoopPoolApi): LoopManageTool {
-    return new LoopManageTool(() => pool)
+    return new LoopManageTool(() => pool, new AgentNetworks())
   }
 
   describe('called from a side loop', () => {
@@ -751,13 +757,13 @@ describe('loop_manage', () => {
     })
 
     it('reports when the kickoff was delivered but did not wake', async () => {
-      const pool = fakePool({ sendResult: { delivered: true, woke: false, reason: 'loop disabled' } })
+      const pool = fakePool({ sendResult: { delivered: true, woke: false, reason: 'loop "reflector" is disabled' } })
       const result = await make(pool).execute(
         { action: 'create', config: { name: 'reflector', goal: 'reflect' } },
         fakeWorkspace(),
       )
       expect(result.isError).toBe(false)
-      expect(result.content).toMatch(/has not started \(loop disabled\)/)
+      expect(result.content).toMatch(/has not started \(loop "reflector" is disabled\)/)
     })
 
     it('carries compact_threshold through to the pool', async () => {
@@ -981,29 +987,31 @@ describe('loop_send', () => {
     expect(result.content).toMatch(/running a turn now/)
   })
 
-  describe('a disabled target is delivered but never read', () => {
+  describe('a target that does not run is delivered but not read', () => {
+    const notRunning = { reason: 'loop "reflector" is disabled', fix: 'It has to be enabled first.' }
     it('does not claim it will be read on the next run', async () => {
       const pool = fakePool({
         loops: [sideLoop('reflector', { enabled: false })],
-        sendResult: { delivered: true, woke: false, reason: 'loop disabled' },
+        sendResult: { delivered: true, woke: false, reason: notRunning.reason },
+        notRunning,
       })
       const result = await make(pool).execute({ to_loop: 'reflector', content: 'hi' }, fakeWorkspace())
       expect(result.isError).toBe(false)
-      expect(result.content).toMatch(/DISABLED/)
-      expect(result.content).toMatch(/re-enabled/)
+      expect(result.content).toContain('It will not read this for now: loop "reflector" is disabled. It has to be enabled first. The message waits in its stream.')
       expect(result.content).not.toMatch(/read this on its next run/)
     })
 
     it('says the same thing when a wake was requested', async () => {
       const pool = fakePool({
         loops: [sideLoop('reflector', { enabled: false })],
-        sendResult: { delivered: true, woke: false, reason: 'loop disabled' },
+        sendResult: { delivered: true, woke: false, reason: notRunning.reason },
+        notRunning,
       })
       const result = await make(pool).execute(
         { to_loop: 'reflector', content: 'hi', wake: true },
         fakeWorkspace(),
       )
-      expect(result.content).toMatch(/DISABLED/)
+      expect(result.content).toContain('is disabled. It has to be enabled first.')
       expect(result.content).not.toMatch(/read this on its next run/)
     })
 
@@ -1011,7 +1019,7 @@ describe('loop_send', () => {
       const pool = fakePool({ loops: [sideLoop('reflector')] })
       const result = await make(pool).execute({ to_loop: 'reflector', content: 'hi' }, fakeWorkspace())
       expect(result.content).toMatch(/read this on its next run/)
-      expect(result.content).not.toMatch(/DISABLED/)
+      expect(result.content).not.toMatch(/will not read/)
     })
   })
 

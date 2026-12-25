@@ -1,6 +1,7 @@
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import type { HostBindingDetail } from '../../shared/utils/host-stream-bindings'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import { accessContent, agentVariables, describeAccess, needsAccess, type AgentVariable } from '../../shared/utils/mcp-access'
 import { mcpCredentialRef, pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
 import { hostSafeEnv } from '../../shared/utils/mcp-host-env'
@@ -57,10 +58,10 @@ export function serverUse(
   }
 }
 
-/** Every local server of the settings that `config` lists. */
-export function agentServerUses(config: AgentConfig, registrations: unknown, compute: unknown, identity: AgentIdentity): AgentServerUse[] {
+/** Every local server of the settings that `config` lists. `network`: the agent's limit, which decides where it runs. */
+export function agentServerUses(config: AgentConfig, registrations: unknown, compute: unknown, identity: AgentIdentity, network: NetworkRule | undefined): AgentServerUse[] {
   const registered = Array.isArray(registrations) ? registrations as McpServerRegistration[] : []
-  const routing = computeRoutingSettings(compute)
+  const routing = computeRoutingSettings(compute, network)
   const seen = new Set<string>()
   const uses: AgentServerUse[] = []
   for (const entry of config.mcp?.servers ?? []) {
@@ -69,7 +70,7 @@ export function agentServerUses(config: AgentConfig, registrations: unknown, com
     seen.add(entry.name)
     const registration = registered.find(r => r?.name === entry.name)
     if (!registration || registration.type === 'http' || registration.url) continue
-    const used = pinServerConfigToRegistration(entry, registration, shouldIsolate(config))
+    const used = pinServerConfigToRegistration(entry, registration, shouldIsolate(config, network))
     const onHost = !shouldContainerize(used.name, used, config, { ...routing, registeredServers: [used.name] })
     const passed = (env: Record<string, string>): Record<string, string> => (onHost ? hostSafeEnv(env).env : env)
     uses.push(serverUse(used, registration, onHost, passed(used.env ?? {}), passed(resolveMcpEnvVars(used, identity.read)), identity))
@@ -77,10 +78,14 @@ export function agentServerUses(config: AgentConfig, registrations: unknown, com
   return uses
 }
 
-/** An agent accepted before approvals existed keeps the servers it uses without variables of its own. */
-export function adoptExisting(grants: McpAccessGrants, agent: McpAccessAgent, uses: () => AgentServerUse[]): void {
+/**
+ * An agent accepted before approvals existed keeps the servers it uses without
+ * variables of its own. `reviewed`: whether this file is that agent (AgentReviews).
+ */
+export function adoptExisting(grants: McpAccessGrants, agent: McpAccessAgent, reviewed: () => boolean, uses: () => AgentServerUse[]): void {
   if (!grants.isPending(agent.agentId)) return
   try {
+    if (!reviewed()) return
     grants.adopt(agent, uses().filter(use => !hasVariables(use)).map(use => use.server), NO_VARIABLES)
   } catch (err) {
     console.error(`[McpAccess] Agent ${agent.agentId}:`, err instanceof Error ? err.message : err)

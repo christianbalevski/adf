@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -66,7 +67,7 @@ describe('output limit reached before any reply', () => {
   it('is reported in the loop instead of ending quietly', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-output-limit-'))
     const filePath = join(dir, 'agent-1.adf')
-    createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     const config = workspace.getAgentConfig()
     const provider: LLMProvider = {
@@ -74,7 +75,7 @@ describe('output limit reached before any reply', () => {
       createMessage: async () => ({ id: 'r', content: [{ type: 'thinking', thinking: 'hmm…' }], stop_reason: 'max_tokens', usage: { input_tokens: 10, output_tokens: 4096 } }),
       validateConfig: async () => ({ valid: true }),
     }
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider })
     try {
       await agent.executor.executeTurn(chat('hello'))
       expect(JSON.stringify(workspace.getLoop())).toMatch(/reached the output limit/)
@@ -91,12 +92,12 @@ describe('chat while the agent is working', () => {
   it.each([true, false])('is delivered with the tool results without interrupting (image input enabled: %s)', async (imageEnabled) => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-chat-next-step-'))
     const filePath = join(dir, 'agent-1.adf')
-    createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     const config = workspace.getAgentConfig()
     config.model.multimodal = { image: imageEnabled }
     const provider = new ToolThenAnswerProvider()
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider })
     const events: Array<{ event_type: string; turn_id?: string; payload: Record<string, unknown> }> = []
     ensureUmbilicalBus(config.id).subscribe((e) => { events.push(e as never) })
 
@@ -136,12 +137,12 @@ describe('chat while the agent is working', () => {
   it('records the prompt context of a step before the chats it delivers', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-chat-audit-order-'))
     const filePath = join(dir, 'agent-1.adf')
-    createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     const config = workspace.getAgentConfig()
     config.messaging = { ...config.messaging, receive: true }
     const provider = new ToolThenAnswerProvider()
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider })
     const peers = [{ handle: 'agent-2', description: 'existing collaborator' }]
     agent.executor.setMeshContext(() => peers)
     provider.onFirstCall = () => {

@@ -172,13 +172,15 @@ async function daemonSubcommand(sub: string, args: string[]): Promise<number> {
       const at = rest.findIndex(a => a === '-n' || a === '--lines')
       const lines = at >= 0 ? Number(rest[at + 1]) || 50 : 50
       const file = control.daemonPaths(target.port).logFile
+      const { styledTerminalText } = await import('../services/peer-text')
+      const show = (text: string) => out(process.stdout.isTTY ? styledTerminalText(text) : text)
       if (!follow) {
         const tail = control.tailLines(file, lines)
-        out(tail ? `${tail}\n` : `No log yet at ${file} (it is written by a daemon adf started in the background).\n`)
+        show(tail ? `${tail}\n` : `No log yet at ${file} (it is written by a daemon adf started in the background).\n`)
         return 0
       }
       out(`${file} (Ctrl+C stops following)\n`)
-      await control.followLog(file, { lines, follow: true, write: out })
+      await control.followLog(file, { lines, follow: true, write: show })
       return 0
     }
   }

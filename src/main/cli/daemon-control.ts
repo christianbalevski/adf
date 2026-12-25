@@ -18,6 +18,7 @@ import { promisify } from 'node:util'
 import { DEFAULT_DAEMON_PORT, DEFAULT_DAEMON_URL, isLocalDaemonUrl, localDaemonToken, localProofHeaders } from './daemon-url'
 import { defaultUserDataPath } from '../utils/user-data-path'
 import { rotateLogFile } from '../utils/log-rotation'
+import { windowsTool } from '../utils/windows-tool'
 import { leaseDir, listRuntimeHosts, listStudioClients } from '../runtime/agent-lease'
 
 export { DEFAULT_DAEMON_PORT }
@@ -165,7 +166,7 @@ const execFileAsync = promisify(execFile)
 async function studioProcessRunning(): Promise<boolean> {
   const run = (file: string, args: string[]) => execFileAsync(file, args, { encoding: 'utf-8', windowsHide: true, timeout: 4000 })
   try {
-    if (process.platform === 'win32') return /"ADF Studio\.exe"/i.test((await run('tasklist', ['/FI', 'IMAGENAME eq ADF Studio.exe', '/NH', '/FO', 'CSV'])).stdout)
+    if (process.platform === 'win32') return /"ADF Studio\.exe"/i.test((await run(windowsTool('tasklist'), ['/FI', 'IMAGENAME eq ADF Studio.exe', '/NH', '/FO', 'CSV'])).stdout)
     // pgrep exits non-zero (a rejection) when nothing matches.
     await run('pgrep', process.platform === 'darwin' ? ['-x', 'ADF Studio'] : ['-f', 'adf-studio'])
     return true
@@ -288,8 +289,8 @@ export async function waitHealthy(
   while (Date.now() < start + timeoutMs) {
     if (await isHealthy(url, fetchImpl, 1000)) return true
     if (!alive()) return false
-    // A daemon is often up within the first second: look often until then.
-    await sleep(Date.now() < start + 1000 ? 50 : 250)
+    // Most daemons are up within ten seconds: look often until then.
+    await sleep(Date.now() < start + 10_000 ? 50 : 250)
   }
   return false
 }

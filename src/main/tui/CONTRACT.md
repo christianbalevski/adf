@@ -212,9 +212,9 @@ at most every `ms`: firehose views like the event tail) · `useDaemonEvents(onEv
 `shallowEqual`, `useStore()`, `useActions()`, `useClient()` from
 `state/store.tsx`.
 
-Actions (`TuiActions`): `refreshAgents · refreshAgent · refreshLoops ·
-refreshHil · loadConfig · startAgent · stopAgent · interrupt(agentId?, loop?) · abort(agentId?, loop?) ·
-setDisplayState · loadAgentFile · selectAgent · selectLoop · setView ·
+Actions (`TuiActions`): `refreshAgents(changedIds?) · refreshAgent · refreshLoops ·
+refreshHil · loadConfig · saveConfig(label, agentId, config, baseRevision?) (every config save goes through it) · startAgent · stopAgent · interrupt(agentId?, loop?) · abort(agentId?, loop?) ·
+setDisplayState · selectAgent · selectLoop · setView ·
 setFocus · pushOverlay · popOverlay · confirm · toast · dismissToast ·
 setViewState · prefillPrompt · ensureTranscript · loadTranscript · loadOlder ·
 sendChat(text, {agentId?, loop?}) · clearLoopHistory · compactLoop ·
@@ -357,8 +357,8 @@ track the real shapes.
   respondSuspend`
 - tracked folders: `trackedDirs trackDir(path) untrackDir(path, {unload?})
   folderAgents(path)` (GET /tracked-dirs/agents: each agent's status —
-  loaded, needs_review, not_autostart, stopped + error, password_protected,
-  unreadable) · `trackedAgents()` (GET /tracked-dirs/agents/all: every
+  loaded, needs_review, owner_locked + error, not_autostart, stopped + error,
+  password_protected, unreadable) · `trackedAgents()` (GET /tracked-dirs/agents/all: every
   folder with its agents; falls back to per-folder reads on older daemons)
 - tools: `agentTools(id)` (GET /agents/:id/tools: built-in + MCP + declared
   tools with declared state, source and description; read-only, writes go
@@ -375,7 +375,7 @@ track the real shapes.
   updateTemplate(id, {name?, description?, warning?}) (a rename returns the
   new id) deleteTemplate(id) (moves the file to the daemon's templates-trash)
   setDefaultTemplate(id) resetTemplate(id) templateReview(id)
-  acceptTemplateReview(id, password?) putTemplateConfig(id, config)
+  acceptTemplateReview(id, { digest, password }) putTemplateConfig(id, config)
   putTemplateFile(id, path, content) removeTemplateFile(id, path)`
 - channels (per agent; "channel adapters" in the API): `setAdapterCredential(id,
   type, envKey, value, {replace?})` (sealed in the agent's identity store) ·

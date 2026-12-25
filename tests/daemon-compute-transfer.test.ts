@@ -3,6 +3,7 @@
  * client-session wiring, createComputeTransfer and the real fs_transfer on
  * real agent files. Only Podman and the external targets are faked.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -88,7 +89,7 @@ async function daemon(agent: { compute?: Partial<ComputeConfig>; tools?: ToolDec
   const agents = join(dir, 'agents')
   mkdirSync(agents)
   const filePath = join(agents, 'research.adf')
-  createHeadlessAgent({ filePath, name: 'research', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'research', provider: new MockLLMProvider() }).dispose()
   const inFile = <T>(work: (workspace: AdfWorkspace) => T): T => {
     const workspace = AdfWorkspace.open(filePath)
     try { return work(workspace) } finally { workspace.dispose() }
@@ -109,9 +110,9 @@ async function daemon(agent: { compute?: Partial<ComputeConfig>; tools?: ToolDec
   const compute = { executionTargets: [box('box'), box('other')] }
   const settings = { get: (key: string) => key === 'compute' ? compute : key === 'reviewedAgents' ? [agentId] : key === 'trackedDirectories' ? [agents] : undefined }
   const podmanService = podman as unknown as PodmanService
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider(), documentHoldTtlMs: 200,
-    agentRuntimeBuilder: new AgentRuntimeBuilder({ settings, podmanService } as never),
+    agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks(), ...{ settings, podmanService } as never }),
   })
   const installer = { async install() { return {} } }
   const client = createDaemonClientSessions({
@@ -305,7 +306,7 @@ describe('ending a copy early', () => {
         return super.exec0(cmd, ['-e', script], timeout, signal)
       }
     }
-    const podman = new HangingPodman()
+    const podman = new HangingPodman({ networks: new AgentNetworks() })
     d.podman.copyToContainer.mockImplementation(podman.copyToContainer.bind(podman) as never)
     d.podman.copyFromContainer.mockImplementation(podman.copyFromContainer.bind(podman) as never)
     await d.runtime.openDocument(d.filePath, { holder: randomUUID() })

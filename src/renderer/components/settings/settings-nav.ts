@@ -42,7 +42,7 @@ export const STUDIO_NAV_ITEMS: SettingsNavItem[] = [
 /** Runtime: the connected daemon's settings (backend keys). */
 export const RUNTIME_NAV_ITEMS: SettingsNavItem[] = [
   { id: 'agents', label: 'Prompts', description: 'Agents read these when they start.', keywords: 'prompts instructions system prompt tool prompts compaction defaults', docs: DOCS.settingsSystemPrompt },
-  { id: 'template', label: 'Agent templates', description: 'What new agents start from.', keywords: 'defaults template templates model tools limits new agent files readme mind sandboxed full access', docs: DOCS.agentTemplates },
+  { id: 'template', label: 'Agent templates', description: 'What new agents start from.', keywords: 'defaults template templates network domains allowlist offline model tools limits new agent files readme mind sandboxed full access', docs: DOCS.agentTemplates },
   { id: 'providers', label: 'Providers', description: 'Models, keys, and subscriptions', keywords: 'anthropic claude claude code openai chatgpt grok xai openrouter gemini groq ollama lm studio local models api keys provider checks', docs: DOCS.settingsProviders },
   { id: 'packages', label: 'Packages', description: 'Shared JavaScript packages', keywords: 'npm sandbox dependencies', docs: DOCS.settingsPackages },
   { id: 'mcps', label: 'MCP servers', description: 'External tools and services', keywords: 'model context protocol integrations tools live catalogs registry', docs: DOCS.settingsMcp },
@@ -51,7 +51,7 @@ export const RUNTIME_NAV_ITEMS: SettingsNavItem[] = [
   { id: 'files', label: 'Files', description: 'Where agents you claim are saved.', keywords: 'agents folder directory files', docs: DOCS.settingsGeneral },
   { id: 'identity', label: 'Identity', description: 'Owner and runtime identity', keywords: 'did mnemonic alias delegation seed phrase owner', docs: DOCS.settingsIdentity },
   { id: 'networking', label: 'Networking', description: 'Agent messaging', keywords: 'mesh network sharing lan tailscale mdns peers runtimes servers server mesh server port firewall https allowed networks', docs: DOCS.settingsNetworking },
-  { id: 'compute', label: 'Compute', description: 'Containers and host access', keywords: 'podman machine resources isolation', docs: DOCS.settingsCompute },
+  { id: 'compute', label: 'Compute', description: 'Containers and host access', keywords: 'podman firecracker qemu machine resources isolation network allowed sites domains allowlist offline', docs: DOCS.settingsCompute },
   { id: 'usage', label: 'Usage', description: 'Subscription limits; token totals by day, provider and model.', keywords: 'tokens usage cost burn subscription limits quota plan', docs: DOCS.settingsUsage },
 ]
 

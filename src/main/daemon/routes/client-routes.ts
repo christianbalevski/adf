@@ -48,7 +48,7 @@ import {
 import type { DaemonRouteContext } from './index'
 import { localAccessRefusal } from '../local-access'
 import { requireLocalCaller } from '../identity-routes'
-import { badRequest, stringParam } from './route-helpers'
+import { badRequest, stringParam, serverError } from './route-helpers'
 
 /** Request header naming the client session a write comes from. */
 export const CLIENT_SESSION_HEADER = 'x-adf-client-session'
@@ -368,7 +368,7 @@ function clientSessionOf(headers: Record<string, string | string[] | undefined>)
 
 function sendError(reply: FastifyReply, err: unknown) {
   if (err instanceof ClientSessionError) return reply.code(err.status).send({ error: err.message, code: err.code })
-  return reply.code(500).send({ error: err instanceof Error ? err.message : String(err), code: 'internal_error' })
+  return serverError(reply, err)
 }
 
 function single(value: string | string[] | undefined): string | undefined {

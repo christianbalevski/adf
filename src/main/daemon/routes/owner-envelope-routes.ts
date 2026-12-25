@@ -90,7 +90,7 @@ export function registerOwnerEnvelopeRoutes(server: FastifyInstance, ctx: Daemon
   server.put<IdReq & { Body: { password?: unknown } | null }>('/agents/:id/envelope/share-password', async (request, reply) => {
     const target = workspaceOf(request.params.id, reply)
     if (!target) return reply
-    const result = setSharePassword(target.workspace, request.body?.password)
+    const result = setSharePassword(target.workspace, request.body?.password, ctx.options.identity?.credentialSlotKeys())
     if (result.success) console.log(`[ADF Daemon] Credentials share password set for ${target.agentId}`)
     return result
   })
@@ -99,7 +99,7 @@ export function registerOwnerEnvelopeRoutes(server: FastifyInstance, ctx: Daemon
     const target = workspaceOf(request.params.id, reply)
     if (!target) return reply
     try {
-      const result = removeSharePassword(target.workspace)
+      const result = removeSharePassword(target.workspace, ctx.options.identity?.credentialSlotKeys())
       console.log(`[ADF Daemon] Credentials share password removed for ${target.agentId}`)
       return result
     } catch (err) {

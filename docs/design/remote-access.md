@@ -175,6 +175,7 @@ Remote access works only while this daemon runs.
 
 - A plain SHA-256 is enough: the secret has 256 bits of entropy, so no slow KDF is needed. Comparison is constant-time (`tokensEqual`).
 - `lastSeenAt` / `lastSeenAddress` are exact in memory and written to the file at most once per 5 minutes per device, and at shutdown.
+- A paired browser's record also has `browser: { valueSha256, sealed }`: the SHA-256 of its cookie value (§9.4) and the device secret encrypted under that value, so the file alone yields neither. `browser: null` means the browser signed out.
 - `revoked` tombstones are kept 30 days so a revoked device gets a sentence instead of a bare 401.
 - An unreadable or malformed file: no device token is accepted, remote access reports `problem`, the daemon logs it. It is never replaced silently (unlike `daemon-token`), because that would revoke every device without the owner knowing.
 
@@ -337,7 +338,7 @@ Each claim (address, device name, result) is logged; the code is not.
 
 ### 5.6 Crypto: why no PAKE or X25519 in v1
 
-- After pairing, authenticated native-client requests carry `Authorization: Bearer adfd_…` over the same transport. Browser Studio carries its session and remembered device credential in cookies instead. On plain http a passive sniffer can read either credential. Hiding the token inside the claim (X25519 box) or never sending the code (SPAKE2) changes nothing for that attacker.
+- After pairing, authenticated native-client requests carry `Authorization: Bearer adfd_…` over the same transport. Browser Studio carries its session and remembered-browser value in cookies instead. On plain http a passive sniffer can read any of them. Hiding the token inside the claim (X25519 box) or never sending the code (SPAKE2) changes nothing for that attacker.
 - SPAKE2 would stop one specific attack: a rogue mDNS responder learning the code and relaying it (§10). An attacker who can answer mDNS on the LAN can, with the same tools, ARP-spoof and read every later plain-http request. The host confirmation with the source address is the v1 defence.
 - Protection against a passive sniffer would need the token to stop travelling, for example HMAC-signed requests keyed by the device secret. That changes every client (Studio, CLI, SSE resume) and still leaves responses (chat, files) readable. Listed as a possible follow-up, not designed here.
 - Decision: the code is an authorization factor, not a key. Encryption comes from the transport (§5.7).
@@ -438,9 +439,10 @@ adf remotes forget <name>         delete the saved URL, then the token unless an
 | Studio | `studio-backend.json` `remote.url`, `remote.allowInsecureHttp`, new `remote.paired: {fingerprint, name, deviceId, label} \| null` | `remote.token` as `safe:` (safeStorage), unchanged; sent only to that origin |
 | CLI | `<data dir>/cli-remotes.json` `{v: 1, default, remotes: {<name>: {url, fingerprint, deviceId, label, pairedAt}}}` | OS keychain, service `ADF`, account `remote-token:<fingerprint>` (`@napi-rs/keyring`, already a CLI dependency); without a keychain `<data dir>/cli-remote-tokens.json`, written with `writeSecretFileAtomic` (§10.1), and `adf pair` says so; both CLI files are written that way |
 
-Browser Studio stores its active session and remembered device credential in
+Browser Studio stores its active session and remembered-browser value in
 HttpOnly, SameSite=Strict cookies scoped to the daemon host and `/web` path;
-Secure is added for HTTPS. The remembered credential lasts 30 days. No bearer
+Secure is added for HTTPS. The remembered value lasts 30 days. It is not the
+device token: only the `/web` routes accept it. No bearer
 credential is exposed to JavaScript or localStorage; recovery drafts and
 pending message text in localStorage are browser-profile data, not encrypted
 secrets. Browser cookies do not provide the CLI’s fingerprint pinning below.
@@ -481,10 +483,12 @@ without returning the device token to JavaScript. Manual REST tokens remain
 supported by native clients; the browser sign-in form does not accept them.
 
 Active sessions expire after eight hours and are lost on daemon restart. An
-approved browser can obtain a fresh session with its 30-day remembered device
-credential, after the daemon revalidates it. Sign-out clears browser access
-and sibling sessions for that device; host device revocation invalidates the
-credential itself. Session scope and tab generation checks reject stale
+approved browser can obtain a fresh session with its 30-day remembered-browser
+cookie, after the daemon revalidates the device behind it. A cookie from before
+that form, which holds the device token, is accepted and replaced. Sign-out
+clears browser access and sibling sessions for that device, and the daemon then
+refuses its remembered cookie; host device revocation invalidates the device
+token itself. Session scope and tab generation checks reject stale
 transport writes rather than delivering queued messages under another session.
 
 Browser launch does not enable remote listeners, approve networks, or configure

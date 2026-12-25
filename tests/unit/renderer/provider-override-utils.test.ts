@@ -28,9 +28,23 @@ describe('summarizeOverride', () => {
     expect(s.badges).toEqual(['Model: claude-other', 'Own params', 'Delay: 500 ms'])
   })
 
+  it('another address is an override, not "Same as app"', () => {
+    const s = summarizeOverride(file({ providerConfig: { defaultModel: 'claude-app' }, otherAddress: 'https://elsewhere.example/v1' }), app)
+    expect(s).toEqual({ isOverride: true, badges: ['Sends to: https://elsewhere.example/v1'] })
+  })
+
   it('ignores blank param rows and an empty model', () => {
     const s = summarizeOverride(file({ providerConfig: { defaultModel: '', params: [{ key: '', value: '' }] } }), app)
     expect(s.isOverride).toBe(false)
+  })
+
+  it('a parameter whose key is not text in the app values does not break the list', () => {
+    const params = [{ key: 5 }] as unknown as ProviderConfig['params']
+    expect(summarizeOverride(file({ providerConfig: { params: [{ key: 'k', value: '1' }] } }), { ...app, params }).badges).toEqual(['Own params'])
+  })
+
+  it('a copy that cannot be read says so', () => {
+    expect(summarizeOverride(file({ problem: 'the reason' }), app)).toEqual({ isOverride: true, badges: ["Can't be shown"] })
   })
 
   it('counts only real overrides', () => {

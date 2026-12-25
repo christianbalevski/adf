@@ -11,12 +11,13 @@ import { KeyHints, type KeyHintSpec } from '../../ui/KeyHint'
 import { useKeys } from '../../app/keys'
 import { useStore } from '../../state/store'
 import { useAgents, useConnection, useIdentity, useSelectedAgent, useSelectedAgentId, useSelectedLoop, useTracked, useViewState } from '../../state/hooks'
-import { stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
+import { cannotLoad, stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
 import { setAgentsFilter, startStopped, stoppedAction, stoppedGlyph, useAgentsFilter } from './stopped'
 import { IDENTITY_BANNER_KEY } from '../../identity/model'
 import { authNeedOf, authNeedText } from '../../auth/model'
 import { shallowEqual, useTuiSelector } from '../../state/store'
-import type { SubscriptionProvider } from '../../api/types'
+import { MAIN_LOOP, type SubscriptionProvider } from '../../api/types'
+import { modelInUse } from '../../state/model'
 import { IdentityBanner, IdentityOnboarding, bannerKeyOf, identityKey, needsAttention, openNewAgent } from '../../identity/Onboarding'
 import { Table, type TableColumn } from '../../ui/Table'
 import { Spinner } from '../../ui/Spinner'
@@ -29,7 +30,7 @@ import { agentGlyph } from './Sidebar'
 import { LoadDialog } from './LoadDialog'
 import { TrackDialog } from './TrackDialog'
 import { UntrackDialog } from './UntrackDialog'
-import { TRACK_OVERLAY, UNTRACK_OVERLAY } from './folders'
+import { FILE_PASSWORD_TEXT, TRACK_OVERLAY, UNTRACK_OVERLAY } from './folders'
 import { useFleetData, useFleetPoller, useLastActivity, type FleetData } from './data'
 import { agentName, describeAgent, describeLoop, describeSchedule, formatIn, formatUptime, liveTimers, nextRunByLoop, timerLoop } from './model'
 import { interruptAgent, openChat, refreshFleet, runAutostart, startAgent, stopAgent } from './ops'
@@ -44,7 +45,7 @@ type FleetRow = { kind: 'agent'; agent: AgentEntry } | { kind: 'stopped'; entry:
 const rowId = (row: FleetRow) => (row.kind === 'agent' ? row.agent.summary.id : row.entry.key)
 
 function FleetView({ width, height, focused }: ViewProps) {
-  useFleetPoller()
+  useFleetPoller({ usage: true })
   const theme = useTheme()
   const store = useStore()
   const agents = useAgents()
@@ -118,7 +119,7 @@ function FleetView({ width, height, focused }: ViewProps) {
 
   const inner = Math.max(20, width - 2)
   const selectedSite = selected ? sites[selected.summary.id] ?? null : null
-  const detailRows = selectedStopped ? Math.min(5, Math.max(3, Math.floor(height / 3))) : selected ? Math.min(Math.max(3, (selected.loops?.length ?? 1) + 2 + (selectedSite ? 1 : 0)), Math.max(3, Math.floor(height / 3))) : 0
+  const detailRows = selectedStopped ? Math.min(cannotLoad(selectedStopped.agent) ? 8 : 5, Math.max(3, Math.floor(height / 3))) : selected ? Math.min(Math.max(3, (selected.loops?.length ?? 1) + 2 + (selectedSite ? 1 : 0)), Math.max(3, Math.floor(height / 3))) : 0
   const tableRows = Math.max(2, height - 4 - detailRows - 1 - (banner ? 1 : 0))
 
   if (offline && rows.length === 0) return <DaemonOffline width={width} height={height} />
@@ -307,7 +308,7 @@ function agentColumnsFor(width: number, theme: Theme, data: FleetData, lastActiv
 }
 
 function modelOf(a: AgentEntry): string {
-  const model = a.config?.model
+  const model = modelInUse(a, MAIN_LOOP)
   if (model?.model_id) return model.provider ? `${model.provider}/${model.model_id}` : model.model_id
   return a.lastModel ?? '—'
 }
@@ -378,24 +379,29 @@ function StoppedDetails({ entry, errors, busy, width }: { entry: TrackedAgent; e
   const error = stoppedError(entry, errors)
   const action = stoppedAction(entry)
   const glyph = stoppedGlyph(theme, entry, errors)
-  const meta = [a.filePath, `autostart ${a.autostart ? 'on' : 'off'}`, a.reviewed ? '' : 'not reviewed'].filter(Boolean).join(` ${theme.glyph.sep} `)
+  const meta = [a.filePath, `autostart ${a.autostart ? 'on' : 'off'}`, a.reviewed || cannotLoad(a) ? '' : 'not reviewed'].filter(Boolean).join(` ${theme.glyph.sep} `)
   const next = a.status === 'needs_review'
     ? 'Not reviewed on this daemon yet. s reviews it: see what it can do, then accept and start it.'
     : a.status === 'password_protected'
-      ? `Password-protected identity: load it with /load ${a.filePath} and unlock it.`
-      : a.status === 'unreadable'
-        ? 'Not a loadable agent file.'
+      ? FILE_PASSWORD_TEXT
+      : cannotLoad(a)
+        ? null
         : `Not running. s (or Enter) loads it into the daemon and starts it.`
   return (
     <Box flexDirection="column" width={width}>
-      <Text wrap="truncate-end">
-        <Text bold color={theme.color.text}>{a.name}</Text>
-        <Text color={glyph.color}>  {busy ?? label}</Text>
-        <Text color={theme.color.dim}>  {meta}</Text>
-      </Text>
-      {error ? <Text color={theme.color.error} wrap="truncate-end">{a.status === 'unreadable' ? '' : 'last load failed: '}{error}</Text> : null}
-      {busy ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} /> : <Text color={action ? theme.color.info : theme.color.muted} wrap="truncate-end">{next}</Text>}
-      <Text color={theme.color.dim} wrap="truncate-end">tracked folder {entry.folder}</Text>
+      {/* A long reason is cut when it needs more rows than there are; the other lines stay. */}
+      <Box flexShrink={0}>
+        <Text wrap="truncate-end">
+          <Text bold color={theme.color.text}>{a.name}</Text>
+          <Text color={glyph.color}>  {busy ?? label}</Text>
+          <Text color={theme.color.dim}>  {meta}</Text>
+        </Text>
+      </Box>
+      {error ? <Box overflow="hidden"><Text color={theme.color.error} wrap={cannotLoad(a) ? 'wrap' : 'truncate-end'}>{cannotLoad(a) ? '' : 'last load failed: '}{error}</Text></Box> : null}
+      <Box flexDirection="column" flexShrink={0}>
+        {busy ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} /> : next && <Text color={action ? theme.color.info : theme.color.muted} wrap="truncate-end">{next}</Text>}
+        <Text color={theme.color.dim} wrap="truncate-end">tracked folder {entry.folder}</Text>
+      </Box>
     </Box>
   )
 }
@@ -438,7 +444,7 @@ const fleet: ViewDefinition = {
       { keys: 'a', label: 'Interrupt the turns running now (asks)' },
       { keys: 'w', label: 'Open the agent’s website (starts the web server if it is stopped)' },
       { keys: 'W', label: 'Copy the agent’s website URL' },
-      { keys: 'o', label: 'Load an .adf (Tab completes, ^R require review, ^S start after load)' },
+      { keys: 'o', label: 'Load an .adf (Tab completes, ^S start after load)' },
       { keys: 'f', label: 'Track a folder of agents (Tab completes folders): its reviewed autostart agents load now and at every daemon start · /untrack <dir> stops' },
       { keys: 'A', label: 'Autostart: scan tracked directories (asks)' },
       { keys: 'r', label: 'Refresh agents, timers, inbox and the daemon line' },

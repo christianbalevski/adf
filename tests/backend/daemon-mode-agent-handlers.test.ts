@@ -372,6 +372,18 @@ describe('background agents and folders', () => {
     expect(await call(IPC.BACKGROUND_AGENT_STOP, { filePath: file2 })).toEqual({ success: true })
   })
 
+  it('AGENT_STOP the daemon fails is thrown, not answered as stopped, and the agent\'s events are shown again', async () => {
+    await call(IPC.FILE_OPEN, { filePath: file1 })
+    const followed: string[] = []
+    Object.assign(ctx.bridge, { detach: (id: string) => followed.push(`detach ${id}`), attach: (id: string) => followed.push(`attach ${id}`) })
+    daemon.routes.set(`POST /agents/${AGENT}/stop`, () => ({ status: 500, body: { error: 'The agent did not stop' } }))
+    await expect(call(IPC.AGENT_STOP)).rejects.toThrow('The agent did not stop')
+    expect(followed).toEqual([`detach ${AGENT}`, `attach ${AGENT}`])
+    // An agent the daemon no longer runs is stopped.
+    daemon.routes.set(`POST /agents/${AGENT}/stop`, () => ({ status: 404, body: { error: 'Unknown agent' } }))
+    expect(await call(IPC.AGENT_STOP)).toEqual({ success: true })
+  })
+
   it('DIRECTORY_START_ALL starts each .adf directly in the folder but the open one and running ones; a failure is listed with its file', async () => {
     await call(IPC.FILE_OPEN, { filePath: file1 })
     const file5 = join(dir, 'agent-5.adf')
@@ -390,7 +402,7 @@ describe('background agents and folders', () => {
     daemon.routes.set('POST /agents/id-5/start', () => ({ success: true }))
     expect(await call(IPC.DIRECTORY_START_ALL, { dirPath: dir })).toEqual({ success: true, failures: [{ file: file6, error: 'Failed to start agent' }] })
     expect(daemon.requests.filter((r) => r.path === '/agents/load').map((r) => (r.body as { filePath: string; requireReview: boolean }))).toEqual(expect.arrayContaining([
-      { filePath: file5, requireReview: false }, { filePath: file6, requireReview: false },
+      { filePath: file5, requireReview: true }, { filePath: file6, requireReview: true },
     ]))
     expect(daemon.requests.some((r) => r.path === '/agents/load' && (r.body as { filePath: string }).filePath === file1)).toBe(false)
   })

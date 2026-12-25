@@ -3,6 +3,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
+import type { AgentNetworks } from '../../services/agent-network'
 import { DEFAULT_NEW_LOOP_TOOLS, type LoopConfig } from '../../../shared/types/adf-v02.types'
 import {
   LoopConfigSchema,
@@ -68,7 +69,7 @@ const InputSchema = z.object({
   action: z.enum(['create', 'get', 'update', 'delete']).describe(
     'create — define a new inner loop and start it (with config.autostart, the default, it runs its first turn right away). ' +
     'get — one loop\'s full definition (use loop_list to enumerate them). ' +
-    'update — patch an inner loop (re-derives and restarts it; enabled:false stops it immediately). ' +
+    'update — patch an inner loop (re-derives it; enabled:false stops it immediately). ' +
     'delete — stop it (mid-turn included), archive its stream to the audit log, then remove it.'
   ),
   name: z.string().min(1).optional().describe('Loop name. Required for get, update and delete.'),
@@ -126,11 +127,7 @@ export class LoopManageTool implements Tool {
   readonly category = 'self' as const
   readonly requireApproval = false
 
-  private getPool: LoopPoolAccessor
-
-  constructor(getPool: LoopPoolAccessor) {
-    this.getPool = getPool
-  }
+  constructor(private readonly getPool: LoopPoolAccessor, private readonly networks: AgentNetworks) {}
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
     const parsed = input as z.infer<typeof InputSchema>
@@ -146,6 +143,12 @@ export class LoopManageTool implements Tool {
 
     const pool = resolveLoopPool(this.getPool)
     if (!pool) return errorResult(LOOP_POOL_UNAVAILABLE)
+
+    if (parsed.config) {
+      const config = workspace.getAgentConfig()
+      const limited = this.networks.paramsRefusal(config.id, config, parsed.config)
+      if (limited) return errorResult(limited)
+    }
 
     try {
       switch (parsed.action) {
@@ -187,7 +190,7 @@ export class LoopManageTool implements Tool {
 
     const info = pool.listLoops().find(l => l.name === name)
     return {
-      content: JSON.stringify({ ...config, status: info?.status ?? 'idle' }, null, 2),
+      content: JSON.stringify({ ...config, status: info?.status ?? 'idle', model_not_in_effect: pool.modelNotInEffect(name)?.text }, null, 2),
       isError: false
     }
   }
@@ -211,7 +214,8 @@ export class LoopManageTool implements Tool {
       return errorResult(`Conflicting names: "name" is "${nameArg}" but "config.name" is "${configArg.name}".`)
     }
 
-    if (pool.hasLoop(name)) {
+    // For a loop that is being removed, createLoop refuses with that reason.
+    if (pool.hasLoop(name) && !pool.isBeingRemoved(name)) {
       return errorResult(
         name === MAIN_LOOP
           ? 'main already exists — it is the implicit host loop and cannot be created.'
@@ -281,9 +285,15 @@ export class LoopManageTool implements Tool {
     // loop_send names it. With autostart the caller kicks it off now through the
     // normal loop_send path (the wake row is appended and audited like any
     // other interior message); the pool repeats that on every agent start.
+    const model = pool.modelNotInEffect(name)
     let startLine: string
     if (!validated.config.enabled) {
       startLine = 'It is disabled; enable it with update to let it run.'
+    } else if (model && !model.inUse) {
+      // The state's text says that it does not run. Applying a model later does
+      // not wake it, so the answer says what does.
+      if (validated.config.autostart) await pool.sendToLoop(callerLoop, name, LOOP_AUTOSTART_MESSAGE, true)
+      startLine = validated.config.autostart ? 'Its kickoff message waits: once it has a model that works, wake it with loop_send.' : ''
     } else if (!validated.config.autostart) {
       startLine = 'It is waiting: give it work by targeting it from a trigger or timer, or with loop_send.'
     } else {
@@ -296,10 +306,10 @@ export class LoopManageTool implements Tool {
 
     return {
       content:
-        `Created loop "${name}"${validated.config.enabled ? ' (running)' : ' (disabled)'}.\n` +
+        `Created loop "${name}".\n` +
         `Goal: ${validated.config.goal?.trim() ? validated.config.goal : '(none)'}\n` +
         `Tools: ${toolLine}.${this.disabledNote(validated.disabled)}\n` +
-        startLine,
+        [model?.text, startLine].filter(Boolean).join(' '),
       isError: false
     }
   }
@@ -397,7 +407,7 @@ export class LoopManageTool implements Tool {
 
     return {
       content:
-        `Updated loop "${name}": ${Object.keys(outgoing).join(', ')}. It has been re-derived and restarted.` +
+        [`Updated loop "${name}": ${Object.keys(outgoing).join(', ')}.`, pool.modelNotInEffect(name)?.text].filter(Boolean).join(' ') +
         this.disabledNote(validated.disabled),
       isError: false
     }

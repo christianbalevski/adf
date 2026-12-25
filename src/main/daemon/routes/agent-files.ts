@@ -20,17 +20,21 @@ export interface AgentFiles {
 
 export const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
-export function agentFileLister({ runtime, options }: DaemonRouteContext): () => Promise<AgentFiles> {
+export function agentFileLister({ runtime, options }: DaemonRouteContext): (only?: string) => Promise<AgentFiles> {
   const settings = options.settingsStore
-  /** Every agent file here: loaded agents and open documents as they are now, the others as saved. */
-  return async () => {
+  /**
+   * Every agent file here: loaded agents and open documents as they are now,
+   * the others as saved. With `only`, a path: at most that one, and no other is read.
+   */
+  return async (only) => {
+    const wanted = only === undefined ? null : canonicalizePath(only)
     const files = new Map<string, AgentFile>()
     const unchecked: UncheckedAgentFile[] = []
     const seen = new Set<string>()
     /** A file that cannot be read is named, and hides no other one. */
     const add = async (filePath: string, read: () => unknown): Promise<void> => {
       const canonical = canonicalizePath(filePath)
-      if (seen.has(canonical)) return
+      if (seen.has(canonical) || (wanted !== null && canonical !== wanted)) return
       seen.add(canonical)
       try {
         const config = await read() as AgentConfig | null | undefined
@@ -47,8 +51,11 @@ export function agentFileLister({ runtime, options }: DaemonRouteContext): () =>
       if (d.needsPassword) saved.push(d.filePath)
       else await add(d.filePath, () => runtime.getAgentConfig(d.agentId).config)
     }
-    for (const root of settings ? storedDirs(settings) : []) saved.push(...await listAdfFilesCached(root, maxDepthOf(settings!)))
-    for (const filePath of saved) {
+    const found = () => wanted !== null && seen.size > 0
+    if (!found()) for (const root of settings ? storedDirs(settings) : []) saved.push(...await listAdfFilesCached(root, maxDepthOf(settings!)))
+    // Named as it is listed: the other paths need no look at the disk.
+    for (const filePath of only !== undefined && saved.includes(only) ? [only] : saved) {
+      if (found()) break
       await add(filePath, async () => {
         const { config, error } = await peekBootStatusCachedAsync(filePath)
         if (!config && error) throw new Error(error)

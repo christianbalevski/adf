@@ -58,7 +58,12 @@ export interface MockFolderFile {
   autostart: boolean
   reviewed: boolean
   loadError?: string
-  unreadable?: boolean
+  /** `true`, or the reason. */
+  unreadable?: boolean | string
+  /** Reviewed, but only the locked owner key can check it: the reason. */
+  ownerLocked?: string
+  /** Its review shows this text; an accept of another one is refused. */
+  description?: string
 }
 
 /** The daemon's mesh web server (GET /network/server). */
@@ -399,7 +404,8 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
       ...agentsUnder(dir).map(a => ({ filePath: `/agents/${a.handle}.adf`, name: a.name, agentId: a.id, status: 'loaded', autostart: true, reviewed: true })),
       ...filesUnder(dir).map(f => {
         const id = loadedFile(f)
-        if (f.unreadable) return { filePath: f.filePath, name: f.name, status: 'unreadable', autostart: false, reviewed: false, error: 'Not a readable .adf: file is not a database' }
+        if (f.ownerLocked) return { filePath: f.filePath, name: f.name, status: 'owner_locked', autostart: f.autostart, reviewed: false, error: f.ownerLocked }
+        if (f.unreadable) return { filePath: f.filePath, name: f.name, status: 'unreadable', autostart: false, reviewed: false, error: typeof f.unreadable === 'string' ? f.unreadable : 'Not a readable .adf: file is not a database' }
         const base = { filePath: f.filePath, name: f.name, agentId: id ?? `mock-${f.name}`, autostart: f.autostart, reviewed: f.reviewed }
         if (id) return { ...base, status: 'loaded' }
         const status = !f.reviewed ? 'needs_review' : f.autostart ? 'stopped' : 'not_autostart'
@@ -432,7 +438,7 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
         filePath: f.filePath,
         reviewed: f.reviewed,
         summary: {
-          name: f.name, description: 'A mock folder agent', identity: { scenario: 'foreign', needsClaim: true }, computeTier: 'host', autostart: f.autostart,
+          name: f.name, digest: `digest of ${f.description}`, description: f.description ?? 'A mock folder agent', identity: { scenario: 'foreign', needsClaim: true }, computeTier: 'host', autostart: f.autostart,
           tools: [{ name: 'compute_exec', enabled: true, notable: true }, { name: 'fs_read', enabled: true, notable: false }],
           mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' },
           network: { wsConnections: [], serving: null, adapters: ['telegram'] }, security: { tableProtections: [] },
@@ -442,6 +448,9 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
     if (url.pathname === '/agents/review/accept' && method === 'POST') {
       const f = folderFiles.find(x => x.filePath === body?.filePath)
       if (!f) return notFound('file')
+      // The summary above says it needs a claim.
+      if (body?.digest !== `digest of ${f.description}`) return send(409, { error: 'The file changed.', code: 'review_changed' })
+      if (body?.claim !== true) return send(409, { error: 'Accepting its review must claim it.', code: 'claim_required' })
       f.reviewed = true
       return send(200, { agentId: `mock-${f.name}`, filePath: f.filePath, reviewed: true, summary: {} })
     }

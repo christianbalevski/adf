@@ -1,6 +1,7 @@
 // The daemon's mesh registrations follow RuntimeService: register on load,
 // unregister before the stop's teardown (Studio's handleAgentOff order) and
 // move with rekeyAgentPath.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,8 +18,8 @@ afterEach(async () => {
 function setup() {
   const dir = realpathSync.native(mkdtempSync(join(process.env.ADF_USER_DATA_DIR!, 'mesh-wiring-')))
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }) })
   const calls: string[] = []
   const registered = new Set<string>()

@@ -1,4 +1,6 @@
 import type { ContainerPhase } from '../../shared/types/compute.types'
+import type { NetworkRule } from '../../shared/utils/agent-network'
+import type { NetworkRelay } from './network-relay'
 
 export interface ContainerPhaseInfo {
   phase: ContainerPhase
@@ -18,7 +20,7 @@ export interface ProvisionFailure {
  * work still in flight for the old run settles on the old object.
  */
 export class ContainerRun {
-  /** The pip packages (as JSON) this runtime finished preparing it with. */
+  /** The pip packages and the network limit this runtime finished preparing it with. */
   prepared?: string
   /** Workspace path → its mkdir, in flight or done. */
   readonly workspaces = new Map<string, Promise<void>>()
@@ -29,7 +31,9 @@ export class ContainerRun {
   /** The display daemons, within that bring-up. */
   stackStarting?: Promise<void>
   stackStarted = false
-  /** Host loopback port for a VM's desktop; a container publishes its own. */
+  /** The way out to the allowed sites. */
+  relay?: NetworkRelay
+  /** Loopback tunnel for a VM or a network-restricted container. */
   desktopTunnel?: { port: number | null; close(): void }
   /** Chromium's renderer passed the runtime probe. */
   browserVerified = false
@@ -42,6 +46,8 @@ export class ContainerRun {
 /** Everything PodmanService remembers about one container name. */
 export class ContainerRecord {
   // Until changed: this belongs to the name, whether or not a container exists.
+  /** The agent's network limit. Its desktop is reached through a tunnel then. */
+  network?: NetworkRule
   /** Last known phase; containerPhase() inspects when it is unknown. */
   phase?: ContainerPhaseInfo & { agentId?: string }
   /** Why the last setup failed. The container was removed, so this is the only
@@ -67,6 +73,7 @@ export class ContainerRecord {
   run = new ContainerRun()
 
   endRun(): void {
+    this.run.relay?.close()
     this.run.desktopTunnel?.close()
     this.run = new ContainerRun()
   }

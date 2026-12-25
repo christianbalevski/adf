@@ -806,22 +806,49 @@ These never enter the ALF message. The receiver hoists what it needs into inbox 
 
 ### WebSocket Authentication Handshake
 
-WebSocket connections use mutual DID authentication before any ALF messages are exchanged:
+A client that has a DID opens the connection with an `auth` message. Both sides then prove their DIDs in version 2 of the handshake:
 
-1. **Client sends auth**: `{ type: "auth", did, nonce: <random-32-bytes-hex>, signature: "ed25519:<base64>", timestamp }`
-   - `signature` signs: `did + nonce + timestamp` (concatenated as UTF-8)
-2. **Server verifies**: extract pubkey from DID, verify signature, check timestamp within 30s.
-   - Invalid → close with code `4001`.
-3. **Server responds**: `{ type: "auth_result", success: true, server_did, nonce: <client-nonce>, signature: "ed25519:<base64>" }`
-   - `signature` signs: `server_did + client_nonce + timestamp`
-4. **Client verifies**: server signature. If expected DID was configured and `server_did` doesn't match → close.
-5. Connection authenticated. All subsequent text frames are ALF messages (one per frame).
+1. **Client names itself**: `{ type: "auth", version: 2, did, nonce: <client nonce> }`. It carries no signature.
+2. **Server sends a challenge**: `{ type: "auth_challenge", version: 2, server_did, nonce: <server nonce>, client_nonce: <client nonce>, signature_required }`.
+3. **Client checks the challenge**: `client_nonce` MUST equal its own nonce. If the client was configured with an expected DID and `server_did` differs, it MUST close without signing.
+4. **Client signs**: `{ type: "auth", version: 2, did, nonce: <client nonce>, server_nonce: <server nonce>, signature: "ed25519:<base64>" }`.
+5. **Server verifies** that `did`, `nonce` and `server_nonce` answer its challenge, and the signature under the public key in `did`. A challenge MUST be accepted once at most. On failure the server sends `{ type: "auth_result", success: false, error }` and closes with code `4001`.
+6. **Server answers**: `{ type: "auth_result", version: 2, success: true, server_did, signature: "ed25519:<base64>" }`.
+7. **Client verifies** the server's signature under the public key in the challenge's `server_did`, and closes if it is invalid.
+
+A nonce is 32 random bytes as 64 lower-case hex characters. `did` and `server_did` are `did:key` values. A handshake message is at most 4096 bytes. `signature_required` is `true` when the server's agent accepts only authenticated clients.
+
+Each signature covers these six values as UTF-8 text, joined with a line feed (`\n`), with no line feed at the end:
+
+```
+alf-ws-auth-v2
+<role: "client" or "server", the side that signs>
+<client DID>
+<server DID>
+<client nonce>
+<server nonce>
+```
+
+A side whose signature was verified has a **verified identity** on that connection. No other exchange gives one. A side MUST refuse a peer that names the side's own DID.
+
+A verified identity says that the holder of that DID's key took part in opening this connection and signed for the DID of the other side. It does not say who sent a message on the connection. A receiver MUST NOT treat a message as sent by the verified DID unless the signature in the message verifies. The client signs for the DID the server states, so a client without an expected DID learns which DID answered; it does not learn whether the address it dialed belongs to that DID.
 
 Auth timeout: 30s from connection open.
 
-**Inbound:** If `security.allow_unsigned: true` on the receiving agent, the handshake is skipped. Clients may still send an optional auth frame to claim a DID — it is accepted without verification and stamped `identity_verified: false`.
+**Inbound:** When `security.require_signature` is `true` on the receiving agent, the client MUST complete the handshake. Otherwise the handshake is optional: a client may send any other frame first, and a client that sends an `auth` message without `version` has its `did` accepted as a claim, answered with an unsigned `{ type: "auth_result", success: true, server_did }`, and stamped `identity_verified: false`.
 
-**Outbound:** Auth behavior is controlled per-connection via the `auth` field on `WsConnectionConfig` (`auto` | `required` | `none`), independent of the agent's `allow_unsigned` setting. Default `auto` authenticates whenever a private key is available.
+**Outbound:** Auth behavior is controlled per-connection via the `auth` field on `WsConnectionConfig` (`auto` | `required` | `none`), independent of the agent's `require_signature` setting. Default `auto` authenticates whenever a private key is available. When `auth` is `required`, or `did` is set and `auth` is not `none`, the client MUST close a connection whose server did not prove its identity.
+
+**Version 1:** The first version had no challenge: the client signed `did + nonce + timestamp` and the server signed `server_did + nonce + timestamp`. A runtime MUST NOT make a version 1 signature and MUST NOT treat one as proof of a DID. The outcome between versions is:
+
+| Client | Server | `require_signature` off | `require_signature` on |
+|--------|--------|-------------------------|------------------------|
+| 1 | 2 | Connected, the DID is a claim | Refused, `4001` |
+| 2 | 1 | Connected, unverified. Closed by the client if `did` is set or `auth` is `required` | Refused, `4001` |
+
+### WebSocket Limits
+
+A runtime accepts WebSocket messages of up to 64 MiB, which fits a 25 MB ALF message with encrypted payload. A longer message closes the connection with code `1009`, so a sender MUST NOT send one and count it as delivered.
 
 ### WebSocket Close Codes
 

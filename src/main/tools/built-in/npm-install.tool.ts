@@ -1,3 +1,5 @@
+import { AgentNetworks } from '../../services/agent-network'
+import { saveAgentChange } from './config-restrictions'
 import { CODE_EXECUTION_DEFAULTS } from '../../../shared/types/adf-v02.types'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
@@ -43,7 +45,8 @@ export class NpmInstallTool implements Tool {
 
   constructor(
     private packagesService: SandboxPackagesService,
-    private onPackageInstalled?: (name: string, version: string) => void
+    private readonly networks: AgentNetworks,
+    private onPackageInstalled?: (name: string, version: string) => void,
   ) {}
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
@@ -51,6 +54,8 @@ export class NpmInstallTool implements Tool {
 
     // Check package count limit
     const config = workspace.getAgentConfig()
+    const refusal = this.networks.refusal(config.id, 'hostPackages')
+    if (refusal) return { isError: true, content: refusal }
     const currentPackages = config.code_execution?.packages ?? []
     if (currentPackages.length >= MAX_PACKAGES) {
       return {
@@ -85,7 +90,7 @@ export class NpmInstallTool implements Tool {
       const freshConfig = workspace.getAgentConfig()
       const packages = (freshConfig.code_execution?.packages ?? []).filter((p) => p.name !== name)
       packages.push({ name, version: result.version })
-      workspace.setAgentConfig({
+      const saved = saveAgentChange(workspace, {
         ...freshConfig,
         code_execution: {
           ...CODE_EXECUTION_DEFAULTS,
@@ -93,6 +98,7 @@ export class NpmInstallTool implements Tool {
           packages
         }
       })
+      if (saved.error) return { content: JSON.stringify({ success: false, name, error: saved.error }), isError: true }
 
       // Notify IPC to refresh sandbox module set
       this.onPackageInstalled?.(name, result.version)

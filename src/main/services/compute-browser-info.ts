@@ -9,6 +9,7 @@ import { shouldIsolate } from '../services/container-routing'
  * connection-refused right after a restart.
  */
 
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { isFirecracker } from './firecracker'
 import { isolatedContainerName, type PodmanService } from './podman.service'
@@ -23,13 +24,13 @@ export interface BrowserInfoPodman {
 export async function getComputeBrowserInfo(
   podman: BrowserInfoPodman,
   args: { agentName: string; agentId: string },
-  live?: { config: AgentConfig; filePath: string | null },
+  live?: { config: AgentConfig; filePath: string | null; network: NetworkRule | undefined },
 ) {
   const containerName = isolatedContainerName(args.agentName, args.agentId)
   // Never provision from caller-supplied identity or an unloaded file.
   const config = live?.config
   if (config && config.id === args.agentId && config.name === args.agentName
-    && shouldIsolate(config) && config.compute?.browser !== false) {
+    && shouldIsolate(config, live.network) && config.compute?.browser !== false) {
     podman.requestDesktop?.(config.name, config.id, config.compute?.packages?.pip ?? [], live.filePath ?? undefined)
   } else if (isFirecracker(containerName)) {
     return { containerName, hostPort: null, phase: 'stopped', detail: 'No active desktop for this agent.' }

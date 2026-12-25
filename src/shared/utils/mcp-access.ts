@@ -63,6 +63,9 @@ export function needsAccess(registration: McpServerRegistration, onHost: boolean
   return registration.type !== 'http' && !registration.url && ownerStake(registration, onHost).length > 0
 }
 
+/** The server does not start: the owner has not allowed this agent to use it so. */
+export class McpAccessError extends Error {}
+
 /** Off until the owner allows it. */
 export function accessWaits(row: Pick<McpAccessRow, 'needed' | 'state'>): boolean {
   return row.needed && row.state !== 'allowed'

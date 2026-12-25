@@ -1,3 +1,4 @@
+import type { NetworkRule } from '../shared/utils/agent-network'
 import type { OwnerCommandResult } from '../shared/types/owner-command.types'
 import type { AskAnswer } from '../shared/utils/ask-form'
 import type { QueueHandoverEntry, AppUpdateState, AppUpdateCheckResult, SpellcheckDownloadResult, FileOperationResult, AgentStatusResult, AgentExecutionEvent, AppSettings, TrackedDirEntry, MeshStatusResult, MeshEvent, MeshDebugInfo, FleetPendingInteraction, NotificationsSnapshot, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, FleetBurnResult, BackgroundAgentStatus, RendererBackgroundAgentEvent, TokenUsageData, ContextBreakdown, McpServerStatusEvent, McpCredentialFileInfo, McpRegistrationTestResult, McpRegistryGetResult, AdapterStatusEvent, AdapterCredentialFileInfo, ProviderCredentialFileInfo, AgentProviderKeySource, AgentConfigSummary, DashboardQuickStats, DashboardProviderTests, DashboardContainers, DashboardAgentStats, AgentRegistryGetResult, AgentRegistryBringHomeResult,
@@ -15,6 +16,7 @@ import type { AdapterState, AdapterAgentStatus, AdapterLogEntry, AdapterInstallP
 import type { ChatHistory, ChatHistoryEntry, Inbox, InboxMessage, InboxQuery, OutboxQuery, RendererOutboxMessage } from '../shared/types/adf.types'
 import type { ContentBlock, ProviderModelCatalog } from '../shared/types/provider.types'
 import type { ResourceConflict, ResourceWriter } from '../shared/types/resource-revision.types'
+import type { ModelNotInEffect } from '../shared/utils/model-not-in-effect'
 import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ExecutionTargetProbeResult, ExecutionTarget } from '../shared/types/compute.types'
 import type { DiscoveredSkillSource, SkillCatalogEntry } from '../shared/schemas/skills-catalog.schema'
 import type { ManifestImport } from '../shared/utils/skill-import'
@@ -84,10 +86,10 @@ export interface AdfApi {
    */
   setDocument: (content: string, opts?: { baseRevision?: number }) => Promise<{ success: boolean; revision?: number; error?: string; conflict?: ResourceConflict }>
   getAgentConfig: () => Promise<AgentConfig | null>
-  /** W3-F: the config and the revision a save over it passes as `baseRevision` (null config: no file open). */
-  getAgentConfigWithRevision: () => Promise<{ config: AgentConfig | null; revision?: number }>
+  /** W3-F: the config, the revision a save over it passes as `baseRevision`, and the loops that do not run their saved model (null config: no file open). */
+  getAgentConfigWithRevision: () => Promise<{ config: AgentConfig | null; revision?: number; modelNotInEffect?: ModelNotInEffect[] }>
   /** W3-F: `baseRevision` as setDocument; a refusal's `conflict.config` is the config now. */
-  setAgentConfig: (config: unknown, opts?: { baseRevision?: number }) => Promise<{ success: boolean; revision?: number; error?: string; conflict?: ResourceConflict }>
+  setAgentConfig: (config: unknown, opts?: { baseRevision?: number }) => Promise<{ success: boolean; revision?: number; modelNotInEffect?: ModelNotInEffect[]; error?: string; conflict?: ResourceConflict }>
   /**
    * The runtime changed the open agent's config on its own — `sys_update_config`,
    * `loop_manage` (inner loops added/removed), or any other write that goes
@@ -95,7 +97,7 @@ export interface AdfApi {
    * window's own `setAgentConfig` save, so subscribers can apply the payload
    * directly. `filePath` identifies the agent the config belongs to.
    */
-  onAgentConfigChanged: (callback: (data: { filePath: string; config: AgentConfig; revision?: number; writer?: ResourceWriter | null }) => void) => () => void
+  onAgentConfigChanged: (callback: (data: { filePath: string; config: AgentConfig; revision?: number; writer?: ResourceWriter | null; modelNotInEffect?: ModelNotInEffect[] }) => void) => () => void
   /** `loop` selects which loop's stream to read; omitted/'main' = the host loop. */
   getChat: (loop?: string) => Promise<{ chatHistory: ChatHistory | null }>
   getChatOlder: (beforeSeq: number, limit?: number, loop?: string) => Promise<{ uiLog: ChatHistoryEntry[]; earlierCount: number }>
@@ -119,6 +121,7 @@ export interface AdfApi {
     /** W3-F: the revisions the config panel and the document tab save over. */
     configRevision?: number
     documentRevision?: number
+    modelNotInEffect?: ModelNotInEffect[]
     chat: ChatHistory | null
     statusText?: string
     /** Newest assistant row's billing breakdown (breakdown modal). */
@@ -230,7 +233,7 @@ export interface AdfApi {
   /** Same summary shape as `checkAgentReview`, computed for the template file without opening it as the current agent. */
   checkTemplateReview: (id: string) => Promise<{ needsReview: boolean; configSummary?: AgentConfigSummary }>
   /** Claims the template file for the owner (fresh identity, credentials adopted or dropped). Instances need no claim. */
-  acceptTemplateReview: (args: { id: string; password?: string }) => Promise<{ success: boolean; error?: string }>
+  acceptTemplateReview: (args: { id: string; digest: string | undefined; password?: string }) => Promise<{ success: boolean; error?: string }>
   /** Whole-window zoom (1 = 100%). Menu zoomIn/zoomOut layer on top of it. */
   setZoomFactor: (factor: number) => void
 
@@ -255,6 +258,8 @@ export interface AdfApi {
   computeSetup: (args: { step: 'install' | 'machine_init' | 'machine_start' | 'check'; installCommand?: string }) => Promise<ComputeSetupResult>
   computeContainerDetail: (args: { name: string; tab?: import('../shared/types/compute.types').ComputeTabName }) => Promise<Record<string, unknown>>
   computeExecLog: (args: { name?: string }) => Promise<{ entries: unknown[] }>
+  /** Rejects with the reason when the owner may not enter this limit. */
+  computeCheckNetwork: (rule: NetworkRule) => Promise<unknown>
   computeTestExecutionTarget: (target: ExecutionTarget) => Promise<ExecutionTargetProbeResult>
   onBrowserSession: (callback: (event: BrowserSessionEvent) => void) => () => void
   getBrowserSessionInfo: (args: { agentName: string; agentId: string }) => Promise<BrowserSessionInfo>
@@ -740,9 +745,9 @@ export interface AdfApi {
   /** Save the same identity-free copy to a path the user picks (no drag). */
   saveShareCopy: (filePath: string, contents?: ShareContents, lineage?: boolean, omit?: string[]) => Promise<{ success: boolean; filePath?: string; lineage?: boolean; error?: string }>
 
-  // Agent review (file open flow)
+  // Agent review (file open flow). `digest`: configSummary.digest of the review shown; accept refuses another file.
   checkAgentReview: () => Promise<{ needsReview: boolean; configSummary?: AgentConfigSummary }>
-  acceptAgentReview: (args: { claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string } }) => Promise<{ success: boolean; movedTo?: string; moveError?: string; error?: string }>
+  acceptAgentReview: (args: { digest: string | undefined; claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string } }) => Promise<{ success: boolean; movedTo?: string; moveError?: string; error?: string }>
 
   // ChatGPT Subscription Auth
   chatgptAuthStart: () => Promise<{ success: boolean; error?: string }>

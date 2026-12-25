@@ -1,7 +1,7 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { ClaimContent, ReviewContent } from '../../../src/renderer/components/common/AgentReviewDialog'
+import { ClaimContent, ReviewContent, withFileProviders } from '../../../src/renderer/components/common/AgentReviewDialog'
 import type { AgentConfigSummary } from '../../../src/shared/types/ipc.types'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -14,6 +14,17 @@ const summary: AgentConfigSummary = {
 }
 const html = (patch: Partial<AgentConfigSummary>) => renderToStaticMarkup(<ReviewContent summary={{ ...summary, ...patch }} />)
 
+describe('providers in the review dialog', () => {
+  it('offers the reviewed file\'s own after the configured ones', () => {
+    const configured = [{ id: 'app', name: 'App', label: 'App', keyProblem: null }]
+    expect(withFileProviders(configured)).toEqual(configured)
+    expect(withFileProviders(configured, [{ id: 'app', name: 'File' }, { id: 'own', baseUrl: 'http://192.0.2.1/v1', defaultModel: 'model-1' }])).toEqual([
+      ...configured,
+      { id: 'own', name: 'own', label: 'http://192.0.2.1/v1', defaultModel: 'model-1', keyProblem: null, fromFile: true },
+    ])
+  })
+})
+
 describe('compute targets in the review dialog', () => {
   it('lists each target and escapes text from the file', () => {
     const out = html({ computeTargets: [
@@ -23,6 +34,12 @@ describe('compute targets in the review dialog', () => {
     expect(out).toContain('docker-build')
     expect(out).toContain('&lt;b&gt;gone&lt;/b&gt;')
     expect(out).not.toContain('Host Access')
+  })
+
+  it('names the network limit and its sites', () => {
+    expect(html({ network: { ...summary.network, limit: { mode: 'allowlist', domains: ['a.org', '*.b.org'] } } })).toContain('Allowed sites: a.org, *.b.org')
+    expect(html({ network: { ...summary.network, limit: { mode: 'allowlist', domains: Array.from({ length: 1024 }, (_, i) => i + '.org') } } })).toContain('8.org, 9.org and 1014 more')
+    expect(html({})).not.toContain('Limit')
   })
 
   it('shows text from the file apart from the wording around it', () => {

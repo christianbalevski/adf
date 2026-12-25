@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Text } from 'ink'
 import { useTheme } from './theme'
+import { cannotStartPlaceholder } from '../state/tracked'
 import { useTerminalCaps } from './terminal'
 import { useShell } from './shell-context'
 import { PROMPT_PREFILL_KEY, useStore, useTuiSelector } from '../state/store'
@@ -144,7 +145,7 @@ export function Prompt({ width, focused }: { width: number; focused: boolean }) 
   const target = agent ?`${agent.summary.handle || agent.summary.name} ${theme.glyph.pointer} ${loop}` : null
   const placeholder = typeof config?.placeholder === 'function'
     ? config.placeholder(scope)
-    : config?.placeholder ?? (target ? `Message ${target}   / for commands` : stopped ? `${stopped.agent.name} is stopped · a message starts it, then sends · / for commands` : 'Select an agent (Tab → sidebar) or type /help')
+    : config?.placeholder ?? (target ? `Message ${target}   / for commands` : stopped ? cannotStartPlaceholder(stopped.agent) ?? `${stopped.agent.name} is stopped · a message starts it, then sends · / for commands` : 'Select an agent (Tab → sidebar) or type /help')
 
   const slashing = focused && value.startsWith('/') && !value.includes('\n')
   const slash = useMemo(

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -58,7 +59,7 @@ afterEach(async () => {
 })
 
 function makeAgent(provider: LLMProvider, opts: { image?: boolean; filePath?: string; tools?: boolean } = {}): HeadlessAgent {
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     name: 'agent-1',
     provider,
     profile: 'benchmark',
@@ -143,13 +144,13 @@ describe('attachments are files; messages refer to them', () => {
     dirs.push(dir)
     const filePath = join(dir, 'agent-1.adf')
     const provider = new ScriptedProvider([[{ type: 'tool_use', id: 'toolu_1', name: 'fs_read', input: { path: 'imported/peer/photo.png' } }]])
-    const agent = createHeadlessAgent({
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath, name: 'agent-1', provider, profile: 'benchmark',
       createOptions: { handle: 'agent-1', messaging: { mode: 'proactive', visibility: 'localhost' as Visibility, receive: true } as never },
     })
     agents.push(agent)
     setImage(agent, true)
-    const mesh = new MeshManager([dir])
+    const mesh = new MeshManager([dir], new AgentNetworks())
     mesh.enableMesh()
     mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
     try {

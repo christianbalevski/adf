@@ -14,8 +14,9 @@ import { isTrackedKey, trackedKey } from '../../src/main/tui/state/tracked'
 import fleet from '../../src/main/tui/views/fleet/index'
 import chat from '../../src/main/tui/views/chat/index'
 import files from '../../src/main/tui/views/files/index'
+import { OWNER_LOCKED_TEXT } from '../../src/shared/utils/review-text'
 import { MOCK_AGENTS_DIR, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', end: '\u001b[F' }
 const LAB = '/home/owner/lab'
@@ -84,6 +85,83 @@ describe('stopped tracked agents', () => {
     frame = await tui.waitFor(f => /agent-5\s+load error/.test(f))
     expect(frame).toContain('Provider "anthropic" not found.')
     expect(names()).not.toContain('agent-5')
+  })
+
+  it('says that a file cannot be used and why, not that it needs a review', async () => {
+    mock.folderFiles.push({ filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: false, reviewed: false, unreadable: true })
+    const tui = await mount()
+    store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
+    for (const [view, mark] of [['fleet', `${LAB}/agent-6.adf`], ['chat', 'Tracked folder']] as const) {
+      store.actions.setView(view)
+      const frame = await tui.waitFor(f => f.includes("can't open") && f.includes('Not a readable .adf') && f.includes(mark))
+      // Next to the label and the reason, the dashboard does not say it a third time.
+      expect(frame.includes("ADF can't open this file."), view).toBe(view === 'chat')
+      expect(frame, view).not.toMatch(/not reviewed/i)
+    }
+  })
+
+  it('says what an agent waits for that only the locked owner key can check', async () => {
+    mock.folderFiles.push({ filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: true, reviewed: true, ownerLocked: OWNER_LOCKED_TEXT })
+    const tui = await mount()
+    store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
+    for (const [view, mark] of [['fleet', `${LAB}/agent-6.adf`], ['chat', 'Tracked folder']] as const) {
+      store.actions.setView(view)
+      const frame = await tui.waitFor(f => f.includes('waits for unlock') && f.includes(mark))
+      // Next to the label and the reason, the dashboard has no room to say it a third time.
+      expect(frame.includes('Reviewed, but it waits for the owner identity to be unlocked.'), view).toBe(view === 'chat')
+      // The whole reason, not cut at the end of the line.
+      expect(wrapped(OWNER_LOCKED_TEXT)(frame.replace(/^[^│\n]*│/gm, '')), view).toBe(true)
+      expect(frame, view).not.toMatch(/not reviewed|last load failed: Unlock/i)
+    }
+    expect(await store.actions.startTracked(trackedKey(`${LAB}/agent-6.adf`))).toBeNull()
+    await tui.waitFor('agent-6: Unlock the owner identity first')
+  })
+
+  it.each([[80, 24], [60, 24]])('keeps the name and path of an agent that cannot be opened on a %i x %i terminal', async (columns, rows) => {
+    const reason = `agent-6.adf cannot be opened. Its built-in table ${'adf_'.padEnd(60, 'x')} has rules that ADF never adds, which could change the agent after you review it. Ask whoever gave you the file for a copy made with ADF.`
+    mock.folderFiles.push(
+      { filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: true, reviewed: true, ownerLocked: OWNER_LOCKED_TEXT },
+      { filePath: `${LAB}/agent-7.adf`, name: 'agent-7', autostart: false, reviewed: false, ownerLocked: reason },
+    )
+    const tui = await mount(columns, rows)
+    for (const [name, start] of [['agent-6', 'Unlock the owner'], ['agent-7', 'agent-7']]) {
+      store.actions.selectAgent(trackedKey(`${LAB}/${name}.adf`))
+      const frame = await tui.waitFor(f => new RegExp(`${name}\\s+waits for unlock\\s+${LAB}`).test(f.replace(/…/g, '')) && f.includes(start))
+      expect(frame).toBeTruthy()
+    }
+  })
+
+  it.each([[80, 24], [60, 24]])('cuts a long reason and draws no line over it on a %i x %i terminal', async (columns, rows) => {
+    const reason = `agent-6.adf cannot be opened. Its built-in table ${'adf_'.padEnd(60, 'x')} has rules that ADF never adds, which could change the agent after you review it. Ask whoever gave you the file for a copy made with ADF.`
+    mock.folderFiles.push({ filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: false, reviewed: false, unreadable: reason })
+    const tui = await mount(columns, rows)
+    store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
+    const details = (frame: string) => {
+      const lines = frame.split('\n').map(line => line.replace(/^[^│]*│/, '').replace(/│.*$/, '').trim())
+      const from = lines.findIndex(line => line.startsWith("agent-6  can't open  /"))
+      return lines.slice(from + 1, lines.findIndex(line => line.startsWith('tracked folder')))
+    }
+    const flat = (text: string) => text.replace(/\s/g, '')
+    const frame = await tui.waitFor(f => f.includes('tracked folder'))
+    expect(flat(details(frame).join(''))).not.toBe('')
+    expect(flat(reason).startsWith(flat(details(frame).join(''))), details(frame).join('\n')).toBe(true)
+    expect(frame).toContain(`tracked folder ${LAB}`)
+  })
+
+  it('the message box does not promise to start an agent that cannot start', async () => {
+    mock.folderFiles.push(
+      { filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: false, reviewed: false, unreadable: true },
+      { filePath: `${LAB}/agent-7.adf`, name: 'agent-7', autostart: true, reviewed: true, ownerLocked: OWNER_LOCKED_TEXT },
+    )
+    const tui = await mount()
+    for (const view of ['fleet', 'chat', 'files']) {
+      store.actions.setView(view)
+      for (const name of ['agent-6', 'agent-7']) {
+        store.actions.selectAgent(trackedKey(`${LAB}/${name}.adf`))
+        const frame = await tui.waitFor(f => f.includes(`${name} can't start · / for commands`))
+        expect(frame, view).not.toContain('a message starts it')
+      }
+    }
   })
 
   it('keeps a row the owner picks while a started agent is still being read', async () => {

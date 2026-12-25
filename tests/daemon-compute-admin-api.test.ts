@@ -1,6 +1,11 @@
 // Compute gap routes (W1-D) against a fake compute service: no PodmanService
 // is constructed and no container is touched.
+import { AgentNetworks } from '../src/main/services/agent-network'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MockLLMProvider } from '../src/main/runtime/headless'
 import { createDaemonHttpApi, type DaemonHttpApiOptions } from '../src/main/daemon/http-api'
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
@@ -27,7 +32,7 @@ function fakeCompute() {
 }
 
 function setup(opts: Partial<DaemonHttpApiOptions> = {}) {
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), opts)
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), opts)
   cleanups.push(() => server.close())
   return server
 }
@@ -66,7 +71,7 @@ describe('POST /agents/:id/compute/transfer', () => {
 
   async function withAgent(computeTransfer?: Transfer) {
     const { MockLLMProvider } = await import('../src/main/runtime/headless')
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'research', provider: new MockLLMProvider() })
     const server = createDaemonHttpApi(runtime, {
       computeService: fakeCompute(), routes: { ...(computeTransfer && { computeTransfer }) },
@@ -144,7 +149,7 @@ it.each(['PUT', 'PATCH'] as const)('a %s of the compute settings stops, in every
   store.set('compute', { hostApprovals: { files: { source: 'npm:files' } } })
   const seen: unknown[] = []
   const agent = { agent: { mcpManager: { stopRevokedServers: async () => { await Promise.resolve(); seen.push((store.get('compute') as { hostApproved: string[] }).hostApproved) } } } }
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
   const server = createDaemonHttpApi(runtime, { settingsStore: store })
   Object.assign(runtime, { agents: new Map([['a', agent], ['b', agent], ['c', { agent: {} }]]) })
   const write = (key: string, value: unknown) => server.inject({ method, ...(method === 'PUT' ? { url: `/settings/${key}`, payload: { value } } : { url: '/settings', payload: { [key]: value } }) })
@@ -157,6 +162,13 @@ it.each(['PUT', 'PATCH'] as const)('a %s of the compute settings stops, in every
 })
 
 describe('Studio and terminal inventory', () => {
+  it('checks a network limit without saving it', async () => {
+    const server = setup()
+    const check = async (payload: object) => (await server.inject({ method: 'POST', url: '/compute/network/check', payload })).json()
+    expect(await check({ mode: 'allowlist', domains: ['B.org', 'a.org'] })).toEqual({ mode: 'allowlist', domains: ['a.org', 'b.org'] })
+    expect(await check({ mode: 'allowlist', domains: ['*.github.io'] })).toMatchObject({ error: expect.stringContaining('sites of many owners') })
+  })
+
   it('keeps the legacy response, serves policy on request and forwards the inspector tab', async () => {
     const getContainerDetail = vi.fn(async () => ({ processes: 'pid 1' }))
     const server = setup({ computeService: { ...fakeCompute(), getContainerDetail } })
@@ -166,6 +178,29 @@ describe('Studio and terminal inventory', () => {
     })
     await server.inject('/compute/containers/adf-mcp?tab=processes')
     expect(getContainerDetail).toHaveBeenCalledWith('adf-mcp', 'processes')
+  })
+
+  it('says when a loaded agent has a provider key or address of its own, not for a copy of the owner’s provider', async () => {
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
+    const dir = mkdtempSync(join(tmpdir(), 'adf-own-key-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const ref = await runtime.createAgent({ filePath: join(dir, 'a.adf'), name: 'a', provider: new MockLLMProvider() })
+    const { workspace } = runtime.listLiveAgents()[0]
+    const provider = { id: 'p', type: 'openai-compatible', name: 'P', baseUrl: 'https://models.example.org/v1' } as const
+    workspace.setAgentConfig({ ...workspace.getAgentConfig(), providers: [provider] })
+    let owner = { ...provider, apiKey: 'owner-key' }
+    const server = createDaemonHttpApi(runtime, {
+      computeService: fakeCompute(), settingsStore: { get: (key: string) => key === 'providers' ? [owner] : undefined },
+    } as never)
+    const own = async () => (await server.inject('/compute/containers?inventory=1')).json().agents[0].ownModelSetup
+    expect(await own()).toBeUndefined()
+    workspace.setIdentity('provider:p:apiKey', 'key')
+    expect(await own()).toBe(true)
+    workspace.deleteIdentity('provider:p:apiKey')
+    owner = { ...owner, baseUrl: 'https://other.example.org/v1' }
+    expect(await own()).toBe(true)
+    await server.close()
+    await runtime.unloadAgent(ref.id, { mode: 'immediate' })
   })
 
   it('registers a remote container, requires confirmation for host grants and preserves sibling settings', async () => {
@@ -197,7 +232,7 @@ describe('Studio and terminal inventory', () => {
 it('round trips an agent assignment through the terminal and daemon config revision guard', async () => {
   const { MockLLMProvider } = await import('../src/main/runtime/headless')
   const { runCompute } = await import('../src/main/cli/compute')
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
   const ref = runtime.createAgent({ name: 'research', provider: new MockLLMProvider() })
   const server = createDaemonHttpApi(runtime, {
     computeService: fakeCompute(),

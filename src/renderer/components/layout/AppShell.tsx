@@ -7,12 +7,8 @@ import { MeshTrafficBar } from './MeshTrafficBar'
 import { RightDock, RightDockIconBar } from './RightDock'
 import { HomeScreen } from '../home/HomeScreen'
 import { PasswordDialog } from '../common/PasswordDialog'
-import { OwnerMismatchDialog } from '../common/OwnerMismatchDialog'
-import { AgentReviewDialog } from '../common/AgentReviewDialog'
-import { ProviderSetupDialog } from '../common/ProviderSetupDialog'
+import { OnDemandDialogs } from '../common/OnDemandDialogs'
 import { ComputeSetupDialog } from '../common/ComputeSetupDialog'
-import { McpAccessPrompt } from '../mcp/McpAccess'
-import { ShareAgentDialog } from '../common/ShareAgentDialog'
 import { AgentReviewBanner } from '../common/AgentReviewBanner'
 import { RecoveredEditsNotice } from '../common/RecoveredEditsNotice'
 import { IdentityRestoreBanner } from '../common/IdentityRestoreBanner'
@@ -30,7 +26,7 @@ import { RIGHT_PANEL_WIDTH_KEY, loadStoredSize, saveStoredSize } from '../../uti
 import { useEffect, useState, useCallback, useRef, lazy, Suspense } from 'react'
 import { isAgentWindow } from '../../utils/window-kind'
 import { AgentWindowStatus } from './AgentWindowStatus'
-import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
+import { isCompactWebLayout, useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { CompactOverlay } from './CompactOverlay'
 import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
 
@@ -147,6 +143,8 @@ export function AppShell() {
   useEffect(() => {
     const warm = () => {
       void import('../editor/EditorPanel')
+      // A phone opens on the chat; the rich-text editor loads with its first document.
+      if (!isCompactWebLayout()) void import('../editor/MarkdownEditor')
       void import('../agent/overview/AgentOverview')
     }
     const ric = (window as unknown as {
@@ -264,7 +262,7 @@ export function AppShell() {
         keepMounted={false}
         footer={<CompactNavigation />}
       >
-        <Sidebar overlay onNavigate={closeCompactPanel} />
+        {preview => <Sidebar overlay preview={preview} onNavigate={closeCompactPanel} />}
       </CompactOverlay>}
       {compact && <CompactOverlay
         id="compact-agent-details"
@@ -284,12 +282,8 @@ export function AppShell() {
       {!isAgentWindow && <ApprovalToasts />}
       <FailureNotices />
       <PasswordDialog />
-      <OwnerMismatchDialog />
-      <AgentReviewDialog />
-      <ProviderSetupDialog />
+      <OnDemandDialogs />
       <ComputeSetupDialog />
-      <McpAccessPrompt />
-      <ShareAgentDialog />
       <ShutdownOverlay />
     </div>
   )

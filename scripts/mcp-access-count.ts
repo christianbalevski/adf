@@ -11,7 +11,8 @@ import { AdfDatabase } from '../src/main/adf/adf-database'
 import { identityOf } from '../src/main/daemon/mcp-access-owner'
 import { defaultSettingsPath } from '../src/main/daemon/file-settings-store'
 import { maxDepthOf, storedDirs } from '../src/main/daemon/tracked-dirs'
-import { getReviewedIds } from '../src/main/services/agent-review'
+import { AgentNetworks } from '../src/main/services/agent-network'
+import { AgentReviews } from '../src/main/services/agent-review'
 import { agentServerUses, hasVariables } from '../src/main/services/mcp-access'
 import { listAdfFilesCached } from '../src/main/utils/adf-file-scan'
 import { cleanText } from '../src/shared/utils/review-text'
@@ -20,8 +21,9 @@ async function main(): Promise<void> {
   const settingsPath = process.argv[2] ?? defaultSettingsPath()
   const data = JSON.parse(readFileSync(settingsPath, 'utf-8')) as Record<string, unknown>
   const settings = { get: (key: string): unknown => data[key] }
-  const existing = new Set(getReviewedIds(data.reviewedAgents))
+  const reviews = new AgentReviews(settings)
 
+  const networks = new AgentNetworks(() => data.compute)
   const waiting: string[] = []
   let keep = 0
   let files = 0
@@ -32,9 +34,9 @@ async function main(): Promise<void> {
       try {
         const { config, error } = AdfDatabase.peekBootStatusDetailed(filePath)
         if (!config) throw new Error(error ?? 'no agent config')
-        for (const use of agentServerUses(config, data.mcpServers, data.compute, identityOf({}, filePath))) {
+        for (const use of agentServerUses(config, data.mcpServers, data.compute, identityOf({}, filePath), networks.get(config.id))) {
           if (!use.needed) continue
-          if (existing.has(config.id) && !hasVariables(use)) { keep++; continue }
+          if (reviews.covers(config, filePath) && !hasVariables(use)) { keep++; continue }
           const names = [...use.variables.map(v => v.name), ...use.unreadable]
           waiting.push(`  ${cleanText(config.name)} (${cleanText(basename(filePath))}): ${cleanText(use.server)}, ${names.length ? `sets ${names.map(cleanText).join(', ')}` : 'never accepted in a review'}`)
         }

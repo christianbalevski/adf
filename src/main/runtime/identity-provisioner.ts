@@ -13,6 +13,16 @@
 
 import type { AdfWorkspace } from '../adf/adf-workspace'
 
+/** What this install can tell about the identity in a file (agent-review.ts). */
+export interface FileIdentity {
+  /** The agent's DID, when the file holds its private key in a form that opens here. */
+  did: string | null
+  /** The key of this install that its identity is sealed to: the machine's own, else the owner's. */
+  opensWith: 'machine' | 'owner' | null
+  /** It is sealed to an owner key, no key here opens it, and this owner's cannot be read now. */
+  ownerKeyMissing: boolean
+}
+
 export interface WorkspaceIdentityHooks {
   /** Idempotent provision/migrate: envelopes, keys, owner/runtime stamps, attestations. */
   ensureIdentity: (workspace: AdfWorkspace) => void
@@ -24,6 +34,8 @@ export interface WorkspaceIdentityHooks {
    * minting plain, unattested keys. Absent = always able (Studio).
    */
   canProvision?: () => boolean
+  /** OwnerIdentityService.fileIdentity. */
+  fileIdentity?: (filePath: string) => FileIdentity
 }
 
 /** Whether the registered host can mint owner-attested identities right now (true when no hooks: legacy behavior). */
@@ -48,6 +60,11 @@ export function ensureWorkspaceIdentity(workspace: AdfWorkspace): void {
   } catch (err) {
     console.warn('[Identity] Workspace identity provisioning failed:', err)
   }
+}
+
+/** Null when no host is registered to check the file. */
+export function readFileIdentity(filePath: string): FileIdentity | null {
+  return hooks?.fileIdentity?.(filePath) ?? null
 }
 
 export function unlockWorkspaceEnvelopes(workspace: AdfWorkspace): void {

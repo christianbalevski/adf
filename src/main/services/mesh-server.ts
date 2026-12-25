@@ -29,11 +29,14 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { WebSocket } from 'ws'
 import picomatch from 'picomatch'
-import { createServer } from 'net'
+import { createServer, isIP } from 'net'
+import { hostname } from 'os'
+import { isDeepStrictEqual } from 'node:util'
 import type { MeshManager, ServableAgent } from '../runtime/mesh-manager'
 import type { CodeSandboxService } from '../runtime/code-sandbox'
 import { loadLambdaSource } from '../runtime/ts-transpiler'
 import type { WsConnectionManager } from './ws-connection-manager'
+import { MAX_WS_PAYLOAD_BYTES, MESH_INBOX_BODY_LIMIT } from './mesh-limits'
 import type { AgentConfig, AlfAgentCard, AlfAttestation, AlfMessage, HttpRequest, HttpResponse, ServingApiRoute } from '../../shared/types/adf-v02.types'
 import { RESERVED_AGENT_PATH_SEGMENTS } from '../../shared/types/adf-v02.types'
 import { readAdfAttestations } from './attestation.service'
@@ -46,20 +49,14 @@ import {
 import { canonicalJsonStringify } from './alf-pipeline'
 import { ApiResponseCache } from './api-response-cache'
 import { executeMiddlewareChain } from './middleware-executor'
-import { classifyRemote, permits, denialReason, type Scope } from '../runtime/scope-resolver'
+import { classifyRemote, permits, denialReason } from '../runtime/scope-resolver'
 import { withSource } from '../runtime/execution-context'
 import { withAuthorization } from '../runtime/authorization-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
+import { hasProxyHeaders } from '../daemon/local-access'
 import { LanListeners, LanReach, type LanReachSnapshot } from './lan-reach'
+import { isLoopbackIp, isOwnInterfaceIp } from '../utils/ssrf-guard'
 import { serialQueue } from '../utils/concurrency'
-
-/**
- * Request body limit for the ALF inbox route. Inline attachments travel as
- * base64 (4 bytes per 3), so 25 MiB of files (ALF spec, Message Size) needs
- * about 33.4 MiB of JSON; the rest is room for the envelope. Other routes keep
- * Fastify's 1 MiB default.
- */
-export const MESH_INBOX_BODY_LIMIT = 34 * 1024 * 1024
 
 export interface MeshServerSettings {
   get(key: string): unknown
@@ -133,6 +130,72 @@ async function validateAlfMessage(request: FastifyRequest, reply: FastifyReply) 
 }
 
 /**
+ * Name suffixes public DNS never answers for (RFC 6761, 6762, 8375 and
+ * `.internal`, the container names of this computer), and Tailscale's own.
+ */
+const PRIVATE_NAME_SUFFIXES = ['localhost', 'local', 'internal', 'test', 'lan', 'home.arpa', 'ts.net']
+
+/** A name no website can hold: this computer's own, a single label, or a private suffix. */
+function isPrivateName(name: string): boolean {
+  const n = name.toLowerCase().replace(/\.$/, '')
+  return !n.includes('.') || n === hostname().toLowerCase() || PRIVATE_NAME_SUFFIXES.some((suffix) => n.endsWith(`.${suffix}`))
+}
+
+/** `host[:port]` of every address an agent here advertises for itself (its public endpoint). */
+function advertisedHosts(meshManager: MeshManager | null): Set<string> {
+  const hosts = new Set<string>()
+  for (const { config } of meshManager?.getServableAgents() ?? []) {
+    for (const url of [config.reply_to, ...Object.values(config.card?.endpoints ?? {})]) {
+      if (typeof url !== 'string') continue
+      try { hosts.add(new URL(url).host.toLowerCase()) } catch { /* a handle or a DID */ }
+    }
+  }
+  return hosts
+}
+
+/**
+ * The network scope a request counts for. The socket address decides, except
+ * that a website open in a browser on this computer also connects from
+ * loopback. Such a request counts as `lan`, so an agent visible beyond this
+ * computer still answers it and a `localhost` one does not:
+ *
+ * - Host names a website on this server's own port (a DNS name pointed at this
+ *   computer; the browser always sends that port). A tunnel or proxy sends its
+ *   own port or none; one on the same port passes when an agent advertises
+ *   that address (card.endpoints, reply_to).
+ * - A WebSocket upgrade from a website's Origin that is not the Host, not an
+ *   advertised address and came through no proxy. Plain HTTP needs no such
+ *   rule: the browser withholds the answer unless a lambda allows the origin.
+ */
+export function requestScope(request: Pick<FastifyRequest, 'headers' | 'socket'>, meshManager: MeshManager | null): ReturnType<typeof classifyRemote> {
+  const scope = classifyRemote(request.socket?.remoteAddress)
+  if (scope !== 'localhost') return scope
+  const { host, origin, upgrade } = request.headers
+  if (host) {
+    let url: URL
+    try { url = new URL(`http://${host}`) } catch { return 'lan' }
+    const name = url.hostname.replace(/^\[|\]$/g, '')
+    if (Number(url.port || 80) === request.socket?.localPort && isIP(name) === 0 && !isPrivateName(name) &&
+      !advertisedHosts(meshManager).has(url.host)) return 'lan'
+  }
+  if (origin && upgrade?.toLowerCase() === 'websocket' && !isTrustedOrigin(origin, request, meshManager)) return 'lan'
+  return scope
+}
+
+/** An upgrade's Origin that is no foreign website: the page's own host, this computer, an app, or behind a proxy. */
+function isTrustedOrigin(origin: string, request: Pick<FastifyRequest, 'headers'>, meshManager: MeshManager | null): boolean {
+  let url: URL
+  // `null`: a sandboxed frame, which any website can make.
+  try { url = new URL(origin) } catch { return false }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return true
+  if (url.host === request.headers.host?.toLowerCase()) return true
+  const name = url.hostname.replace(/^\[|\]$/g, '')
+  if (isIP(name) ? isLoopbackIp(name) || isOwnInterfaceIp(name) : isPrivateName(name)) return true
+  // A page cannot set any header on an upgrade, so a proxy's headers prove a proxy.
+  return hasProxyHeaders(request.headers) || advertisedHosts(meshManager).has(url.host)
+}
+
+/**
  * PreHandler: Enforce the recipient agent's messaging.visibility tier against
  * the requester's network scope. Runs after resolveAgent (needs request.agentConfig)
  * and before any ingress-writing step.
@@ -144,13 +207,15 @@ async function validateAlfMessage(request: FastifyRequest, reply: FastifyReply) 
  * agent always rejects HTTP traffic. Same-runtime delivery uses a separate enforcement
  * path in MeshManager that can compute the ancestor-directory scope.
  */
-async function enforceVisibility(request: FastifyRequest, reply: FastifyReply) {
-  const config = request.agentConfig
-  if (!config) return // resolveAgent must run first; if missing, let downstream 404
-  const visibility = config.messaging?.visibility ?? 'localhost'
-  const scope: Scope = classifyRemote(request.socket?.remoteAddress)
-  if (!permits(visibility, scope)) {
-    return reply.code(403).send({ error: denialReason(visibility), visibility, scope })
+function createEnforceVisibilityHook(getMeshManager: () => MeshManager | null) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const config = request.agentConfig
+    if (!config) return // resolveAgent must run first; if missing, let downstream 404
+    const visibility = config.messaging?.visibility ?? 'localhost'
+    const scope = requestScope(request, getMeshManager())
+    if (!permits(visibility, scope)) {
+      return reply.code(403).send({ error: denialReason(visibility), visibility, scope })
+    }
   }
 }
 
@@ -277,7 +342,7 @@ export class MeshServer {
     // Register WebSocket plugin (non-fatal — server works without WS support)
     try {
       const { default: fastifyWebsocket } = await import('@fastify/websocket')
-      await this.server.register(fastifyWebsocket)
+      await this.server.register(fastifyWebsocket, { options: { maxPayload: MAX_WS_PAYLOAD_BYTES } })
     } catch (err) {
       console.error('[MeshServer] Failed to register WebSocket plugin:', err)
     }
@@ -485,6 +550,7 @@ export class MeshServer {
   private registerRoutes(): void {
     const server = this.server!
     const resolveAgent = createResolveAgentHook(() => this.meshManager)
+    const enforceVisibility = createEnforceVisibilityHook(() => this.meshManager)
 
     // --- Health check ---
     server.get('/health', async () => {
@@ -530,7 +596,7 @@ export class MeshServer {
     // the specific interface IP it reached us at, not 0.0.0.0 or 127.0.0.1.
     server.get('/agents', async (request) => {
       if (!this.meshManager) return []
-      const scope = classifyRemote(request.socket?.remoteAddress)
+      const scope = requestScope(request, this.meshManager)
       const servingHost = request.socket?.localAddress
       return this.meshManager.getDirectoryForScope(scope, servingHost)
     })
@@ -623,7 +689,7 @@ export class MeshServer {
         if (typeof value === 'string') headers[key] = value
         else if (Array.isArray(value)) headers[key] = value.join(', ')
       }
-      const scope = classifyRemote(request.socket?.remoteAddress)
+      const scope = requestScope(request, this.meshManager)
       this.wsConnectionManager.handleInboundUpgrade(agent.filePath, socket, match.route, { url_params, headers, scope })
     }
 
@@ -851,35 +917,13 @@ export class MeshServer {
       query[k] = v
     }
 
-    const isCacheable = route.method === 'GET' && (route.cache_ttl_ms ?? 0) > 0
-    // Keyed by file: a handle can move to another agent after a save or a reload.
-    const cache = this.getAgentCache(agent.filePath)
-    let cacheKey = ''
-
-    if (isCacheable) {
-      cacheKey = cache.buildKey(route.method, reqPath, query)
-      const cached = cache.get(cacheKey)
-      if (cached) {
-        const durationMs = +(performance.now() - t0).toFixed(2)
-        agent.workspace.insertLog('info', 'serving', 'api_response', route.lambda, `${reqLabel} → ${cached.status} (${durationMs}ms, cache HIT)`)
-        reply.header('x-cache', 'HIT')
-        if (cached.headers) {
-          for (const [k, v] of Object.entries(cached.headers)) {
-            reply.header(k, v)
-          }
-        }
-        reply.code(cached.status).send(cached.body)
-        return
-      }
-    }
-
     const headers: Record<string, string> = {}
     for (const [k, v] of Object.entries(request.headers)) {
       if (typeof v === 'string') headers[k] = v
       else if (Array.isArray(v)) headers[k] = v.join(', ')
     }
 
-    let httpReq: HttpRequest = {
+    const wireReq: HttpRequest = {
       method: request.method,
       path: reqPath,
       params,
@@ -887,6 +931,7 @@ export class MeshServer {
       headers,
       body: request.body ?? null
     }
+    let httpReq = wireReq
 
     // Run route-level custom middleware
     if (route.middleware?.length && agent.adfCallHandler && agent.codeSandboxService) {
@@ -904,6 +949,29 @@ export class MeshServer {
       }
       if (mwResult.data) {
         httpReq = mwResult.data as HttpRequest
+      }
+    }
+
+    const isCacheable = route.method === 'GET' && (route.cache_ttl_ms ?? 0) > 0
+    // Keyed by file: a handle can move to another agent after a save or a reload.
+    const cache = this.getAgentCache(agent.filePath)
+    let cacheKey = ''
+
+    // After the middleware: a request it rejects gets no cached answer either.
+    if (isCacheable) {
+      cacheKey = cache.buildKey(route.method, reqPath, query, cacheCaller(wireReq, httpReq))
+      const cached = cache.get(cacheKey)
+      if (cached) {
+        const durationMs = +(performance.now() - t0).toFixed(2)
+        agent.workspace.insertLog('info', 'serving', 'api_response', route.lambda, `${reqLabel} → ${cached.status} (${durationMs}ms, cache HIT)`)
+        reply.header('x-cache', 'HIT')
+        if (cached.headers) {
+          for (const [k, v] of Object.entries(cached.headers)) {
+            reply.header(k, v)
+          }
+        }
+        reply.code(cached.status).send(cached.body)
+        return
       }
     }
 
@@ -1050,6 +1118,23 @@ export class MeshServer {
     }
     return types[ext ?? ''] ?? 'application/octet-stream'
   }
+}
+
+/**
+ * What a cached answer depends on besides the URL: the caller's credentials,
+ * and everything the middleware changed on the request (who the caller is, for
+ * one). Empty for a plain request, whose answer is shared.
+ */
+function cacheCaller(wire: HttpRequest, request: HttpRequest): Record<string, unknown> {
+  const caller: Record<string, unknown> = {}
+  for (const name of ['authorization', 'cookie']) if (wire.headers[name] !== undefined) caller[name] = wire.headers[name]
+  const { headers, ...rest } = request
+  const changedHeaders = Object.entries(headers ?? {}).filter(([name, value]) => wire.headers[name] !== value)
+  if (changedHeaders.length > 0) caller.headers = Object.fromEntries(changedHeaders)
+  for (const [key, value] of Object.entries(rest)) {
+    if (!isDeepStrictEqual(value, wire[key as keyof typeof rest])) caller[key] = value
+  }
+  return caller
 }
 
 // =============================================================================

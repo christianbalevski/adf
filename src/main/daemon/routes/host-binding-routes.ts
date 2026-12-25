@@ -14,6 +14,7 @@
 // more than one file answers to is refused with the files (409).
 
 import { createHmac, randomBytes } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import type { HostBindingChange, HostBindingList, HostBindingRow } from '../../../shared/types/host-bindings.types'
 import { declaredRequest, describeHostBinding, hostBindingEnvironment, pinHostBinding, readStreamBindings, resolveStreamWs, usesHostProcess } from '../../../shared/utils/host-stream-bindings'
@@ -113,7 +114,7 @@ export function registerHostBindingRoutes(server: FastifyInstance, ctx: DaemonRo
     if (!settings) return unavailable(reply, 'Settings store is not configured.')
     const grants = HostBindingGrants.for(settings)
     const wanted = stringParam(request.query.agent)
-    const picked = pickAgentFiles(await allAgents(), wanted)
+    const picked = pickAgentFiles(await allAgents(wanted && isAbsolute(wanted) ? wanted : undefined), wanted)
     if ('error' in picked) return reply.code(picked.status).send({ error: picked.error, ...(picked.code ? { code: picked.code } : {}) })
     const { agents, unchecked } = picked
     const bindings: HostBindingRow[] = []
@@ -141,7 +142,7 @@ export function registerHostBindingRoutes(server: FastifyInstance, ctx: DaemonRo
         grants.revoke(who, bindingId)
         console.log(`[HostBindings] Off: ${JSON.stringify(bindingId)} of agent ${agentId}`)
       }
-      const agent = (await allAgents()).agents.find(a => a.config.id === agentId && canonicalizePath(a.filePath) === canonicalizePath(filePath!))
+      const agent = (await allAgents(filePath)).agents.find(a => a.config.id === agentId)
       if (!allowed) return { binding: agent ? await settledRow(agent, grants, bindingId).catch(() => null) : null }
       const found = agent && rowsOf(agent, grants).find(r => r.row.bindingId === bindingId && !r.row.unreadable)
       if (!agent || !found) return notFound(reply, 'This agent has no such host binding.')

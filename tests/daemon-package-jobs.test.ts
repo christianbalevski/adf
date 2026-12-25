@@ -1,6 +1,7 @@
 // W3-C daemon routes: package installs as jobs (package-job-routes.ts) and an
 // agent file's config by path (agent-file-config-routes.ts). The package
 // services are fakes: nothing runs npm, uv or the network.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,7 +27,7 @@ const cleanups: Array<() => Promise<unknown> | unknown> = []
 afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn() })
 
 function setup(opts: Partial<DaemonHttpApiOptions> = {}) {
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), opts)
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), opts)
   cleanups.push(() => server.close())
   return server
 }

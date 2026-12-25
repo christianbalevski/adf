@@ -6,6 +6,7 @@
  * not just the canonical `messages` array.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
@@ -46,7 +47,7 @@ function makeHandler(topP?: number | null) {
     code_execution: { model_invoke: true } as AgentConfig['code_execution'],
   } as unknown as AgentConfig
 
-  const handler = new AdfCallHandler({
+  const handler = new AdfCallHandler({ networks: new AgentNetworks(),
     toolRegistry: { get: () => null, executeTool: async () => ({ content: '', isError: false }) } as never,
     workspace: workspace as never,
     config,

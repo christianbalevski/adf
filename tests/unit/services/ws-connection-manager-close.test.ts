@@ -4,6 +4,7 @@
  * test decides whether and how the close frame is answered.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import net from 'node:net'
@@ -44,7 +45,7 @@ function setup(delegate: Partial<WsManagerDelegate> = {}) {
     getToolConfig: () => null,
     requiresSignature: () => false,
     ...delegate,
-  } as never)
+  } as never, new AgentNetworks())
   cleanups.push(() => manager.stopAll())
   return { manager, received, logs }
 }
@@ -119,7 +120,7 @@ describe('an outbound connection this side closed does not reconnect', () => {
       const peer = await rawServer(socket => socket.destroy())
       manager.registerAgent(FILE, [entry('a', peer.url)])
       await waitFor(() => manager.getConnections(FILE).length === 1)
-      if (by === 'connection id') manager.disconnect(manager.getConnections(FILE)[0].connection_id)
+      if (by === 'connection id') manager.disconnect(manager.getConnections(FILE)[0].connection_id, FILE)
       else manager.disconnectByConfigId(FILE, 'a')
       await waitFor(() => logs.includes('ws_close'))
       await sleep(RECONNECT_MS * 5)
@@ -175,7 +176,13 @@ describe('inbound connections the saved config no longer accepts', () => {
     const state = { closed: false, closeCode: 0 }
     peer.on('error', () => {})
     peer.on('close', () => { state.closed = true })
-    peer.on('data', data => { if (data[0] === 0x88) state.closeCode = data.readUInt16BE(2) })
+    // The close frame can arrive in one chunk with the handshake reply before it.
+    let bytes = Buffer.alloc(0)
+    peer.on('data', data => {
+      bytes = Buffer.concat([bytes, data])
+      const at = bytes.indexOf(0x88)
+      if (at >= 0 && bytes.length >= at + 4) state.closeCode = bytes.readUInt16BE(at + 2)
+    })
     peer.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
     await waitFor(() => accepted)
     const send = (text: string) => {
@@ -198,7 +205,7 @@ describe('inbound connections the saved config no longer accepts', () => {
     cleanups.push(() => sink.close())
     const peer = await silentPeer(manager)
     const port = portOf(sink)
-    const streams = new StreamBindingManager('agent', 'agent', FILE, { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port }] }, manager)
+    const streams = new StreamBindingManager('agent', 'agent', FILE, { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port }] }, manager, null, null, null, new AgentNetworks())
     cleanups.push(() => streams.stopAll())
     await streams.bind({
       a: { kind: 'ws', connection_id: inbound(manager)[0].connection_id },

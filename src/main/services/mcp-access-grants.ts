@@ -1,7 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { McpAccessState } from '../../shared/types/mcp-access.types'
 import { canonicalizePath } from '../utils/tracked-paths'
-import { getReviewedIds } from './agent-review'
 
 /**
  * Which agent may use which MCP server of the runtime's settings, and with
@@ -14,6 +13,12 @@ import { getReviewedIds } from './agent-review'
  * that agent until the owner allows them. The digest hides values; its key is
  * random per grant.
  */
+
+/** The agents in the `reviewedAgents` setting: a map, or the older list of ids. */
+export function acceptedIds(reviewed: unknown): string[] {
+  if (Array.isArray(reviewed)) return reviewed.map(String)
+  return reviewed && typeof reviewed === 'object' ? Object.keys(reviewed) : []
+}
 
 export const MCP_ACCESS_KEY = 'mcpServerAccess'
 
@@ -94,7 +99,7 @@ export class McpAccessGrants {
   private startOnce(): void {
     try {
       if (this.settings.get(MCP_ACCESS_KEY) !== undefined) return
-      this.write({ grants: [], pending: getReviewedIds(this.settings.get('reviewedAgents')) })
+      this.write({ grants: [], pending: acceptedIds(this.settings.get('reviewedAgents')) })
     } catch (err) {
       console.error('[McpAccess] Settings could not be read:', err)
     }

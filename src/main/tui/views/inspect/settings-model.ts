@@ -10,10 +10,14 @@ import type { AgentConfig, AgentToolEntry, LoopEntry } from '../../api/types'
 import * as computeDefaultsNs from '../../../../shared/utils/compute-defaults'
 import type { ComputeWorld } from '../../../../shared/utils/compute-defaults'
 import * as computeNs from '../../../cli/compute'
+import * as computeTargetsNs from '../../../../shared/utils/compute-targets'
+import * as toolDeclarationsNs from '../../../../shared/utils/tool-declarations'
 import { cjs } from '../../interop'
 
 const { defaultChanges, describeDefaultChanges, standingDefault } = cjs(computeDefaultsNs)
 const { printableResult } = cjs(computeNs)
+const { configuredTargetIds } = cjs(computeTargetsNs)
+const { mcpServerApprovalText, mcpToolPrefix, restrictingMcpServer, toolIsRestricted, withMcpServerRestricted } = cjs(toolDeclarationsNs)
 
 type ToolDecl = AgentConfig['tools'][number]
 type TriState = 'all' | 'none' | 'mixed'
@@ -76,7 +80,10 @@ export interface ToolRow {
   groupId: string
   enabled: boolean
   visible: boolean
+  /** By its own flag or by a server. */
   restricted: boolean
+  /** The MCP server that needs approval as a whole and covers this tool. */
+  restrictedBy?: string
   locked: boolean
   /** Built-in rows only (Studio has no per-tool lock on MCP rows). */
   mcpServer?: string
@@ -98,6 +105,10 @@ export interface GroupRow {
   enabled: TriState
   visible: TriState
   restricted: TriState
+  /** The MCP server that needs approval as a whole and covers this group: its own, or one whose name begins the same. */
+  restrictedBy?: string
+  /** The group's own server does. */
+  serverRestricted: boolean
   blocked?: string
   canRestrict: boolean
   /** Enabled / total, for the header. */
@@ -151,18 +162,20 @@ export function buildToolRows(config: AgentConfig, catalog?: AgentToolEntry[] | 
     const canRestrict = id !== 'turn'
     const eligible = tools.filter(t => !t.locked)
     const eligibleEnabled = eligible.filter(t => t.enabled)
+    const serverRestricted = !!config.mcp?.servers?.some(s => s.name === opts.mcpServer && s.restricted === true)
+    const restrictedBy = opts.mcpServer && restrictingMcpServer(mcpToolPrefix(opts.mcpServer), config)
     rows.push({
       kind: 'group', id, label, note: opts.note, mcpServer: opts.mcpServer, tools: tools.map(t => t.name),
       enabled: triState(eligible, t => t.enabled),
       visible: triState(eligibleEnabled, t => !!t.visible),
-      restricted: triState(eligible, t => !!t.restricted),
-      blocked, canRestrict,
+      restricted: restrictedBy ? 'all' : triState(eligible, t => toolIsRestricted(t.name, config)),
+      restrictedBy, serverRestricted, blocked, canRestrict,
       count: { enabled: tools.filter(t => t.enabled).length, total: tools.length },
     })
     for (const t of tools) {
       rows.push({
         kind: 'tool', name: t.name, label: opts.labels?.get(t.name) ?? t.name, groupId: id,
-        enabled: blocked ? false : t.enabled, visible: !!t.visible, restricted: !!t.restricted, locked: !!t.locked,
+        enabled: blocked ? false : t.enabled, visible: !!t.visible, restricted: toolIsRestricted(t.name, config), restrictedBy: restrictingMcpServer(t.name, config), locked: !!t.locked,
         mcpServer: opts.mcpServer, blocked, canRestrict,
         status: t.mcp_tool_status, description: describe.get(t.name) || undefined,
       })
@@ -202,7 +215,7 @@ export function filterToolRows(rows: ToolListRow[], query: string): ToolListRow[
 export function toolSummary(config: AgentConfig): string {
   const tools = config.tools ?? []
   const enabled = tools.filter(t => t.enabled).length
-  const approval = tools.filter(t => t.enabled && t.restricted).length
+  const approval = tools.filter(t => t.enabled && toolIsRestricted(t.name, config)).length
   const locked = tools.filter(t => t.locked).length
   const servers = config.mcp?.servers?.length ?? 0
   return `${enabled}/${tools.length} enabled${approval ? ` · ${approval} need approval` : ''}${locked ? ` · ${locked} locked` : ''}${servers ? ` · ${servers} MCP server${servers === 1 ? '' : 's'}` : ''}`
@@ -265,6 +278,8 @@ export function toggleToolRestricted(config: AgentConfig, name: string): Change 
   const change = withTool(config, name, t => {
     if (groupOfTool(config, name) === 'turn') return `${name} is a turn tool: it has no approval gate`
     if (t.locked && isMcpTool(config, name)) return `${name} is locked: unlock it first`
+    const server = restrictingMcpServer(name, config)
+    if (server) return `${name} needs approval because MCP server ${server} does: press s to change that`
     return { ...t, restricted: !t.restricted || undefined }
   })
   if (!change.ok) return change
@@ -281,6 +296,14 @@ export function toggleToolLock(config: AgentConfig, name: string): Change {
   return { ...change, message: t.locked ? `${name} locked: the agent cannot change it` : `${name} unlocked: the agent may change it` }
 }
 
+/** s: require (or stop requiring) approval for an MCP server as a whole. Its tools keep their own flags. */
+export function toggleServerRestricted(config: AgentConfig, server: string | undefined): Change {
+  const entry = config.mcp?.servers?.find(s => s.name === server)
+  if (!entry) return { ok: false, error: 'Only an MCP server has an approval setting for all its tools (press s on its row)' }
+  const next = withMcpServerRestricted(clone(config), entry.name, entry.restricted !== true)
+  return { ok: true, config: next, message: mcpServerApprovalText(next, entry.name) }
+}
+
 function groupToolNames(config: AgentConfig, groupId: string): string[] {
   return buildToolRows(config).filter((r): r is ToolRow => r.kind === 'tool' && r.groupId === groupId).map(r => r.name)
 }
@@ -292,17 +315,19 @@ export function toggleGroup(config: AgentConfig, groupId: string, field: 'enable
   const blocked = groupBlocked(config, groupId)
   if (blocked) return { ok: false, error: `${group?.label ?? groupId} ${blocked}` }
   if (field === 'restricted' && groupId === 'turn') return { ok: false, error: 'Turn tools have no approval gate' }
-  const next = clone(config)
+  let next = clone(config)
   const set = new Set(names)
   const eligible = next.tools.filter(t => set.has(t.name) && !t.locked)
-  if (eligible.length === 0) return { ok: false, error: `Every tool in ${group?.label ?? groupId} is locked` }
+  const liftServer = field === 'restricted' && !!group?.serverRestricted
+  if (eligible.length === 0 && !liftServer) return { ok: false, error: `Every tool in ${group?.label ?? groupId} is locked` }
   const enabledEligible = eligible.filter(t => t.enabled)
   let target: boolean
   if (field === 'enabled') target = triState(eligible, t => t.enabled) !== 'all'
   else if (field === 'visible') {
     if (enabledEligible.length === 0) return { ok: false, error: `No enabled tools in ${group?.label ?? groupId} to show or hide` }
     target = triState(enabledEligible, t => !!t.visible) !== 'all'
-  } else target = triState(eligible, t => !!t.restricted) !== 'all'
+  } else target = group?.restricted !== 'all' && triState(eligible, t => toolIsRestricted(t.name, config)) !== 'all'
+  if (liftServer) next = withMcpServerRestricted(next, group!.mcpServer!, false)
   next.tools = next.tools.map(t => {
     if (!set.has(t.name) || t.locked) return t
     if (field === 'enabled') return { ...t, enabled: target, visible: target ? true : t.visible }
@@ -310,7 +335,18 @@ export function toggleGroup(config: AgentConfig, groupId: string, field: 'enable
     return { ...t, restricted: target || undefined }
   })
   const label = group?.label ?? groupId
-  const what = field === 'enabled' ? (target ? 'enabled' : 'disabled') : field === 'visible' ? (target ? 'shown' : 'hidden') : (target ? 'need approval' : 'no longer need approval')
+  if (field === 'restricted' && !target) {
+    // A server that begins with the same name can still cover some or all of them.
+    const server = names.map(n => restrictingMcpServer(n, next)).find(Boolean)
+    if (server) {
+      const lifted = names.filter(n => toolIsRestricted(n, config) && !toolIsRestricted(n, next)).length
+      const why = `MCP server ${server} does (s on one of its tools changes that)`
+      return liftServer || lifted
+        ? { ok: true, config: next, message: `${label}: ${lifted} tool${lifted === 1 ? '' : 's'} no longer need approval, the others still do because ${why}` }
+        : { ok: false, error: `${label} needs approval because ${why}` }
+    }
+  }
+  const what = field === 'enabled' ? (target ? 'enabled' : 'disabled') : field === 'visible' ? (target ? 'shown' : 'hidden') : (target ? 'need approval' : `${liftServer ? 'and the server ' : ''}no longer need approval`)
   return { ok: true, config: next, message: `${label}: ${eligible.length} tool${eligible.length === 1 ? '' : 's'} ${what}${eligible.length < names.length ? ' (locked ones skipped)' : ''}` }
 }
 
@@ -465,9 +501,7 @@ export function setSendMode(config: AgentConfig, mode: SendMode): Change {
 /** Compute targets as Studio reads them (allowed_targets, else the legacy flags). */
 export function allowedTargets(config: AgentConfig): string[] {
   const c = config.compute
-  if (c?.allowed_targets) return [...c.allowed_targets]
-  if (c?.target) return [c.target]
-  return [...(c?.enabled ? ['isolated'] : []), 'shared', ...(c?.host_access ? ['host'] : [])]
+  return configuredTargetIds(c) ?? [...(c?.enabled ? ['isolated'] : []), 'shared', ...(c?.host_access ? ['host'] : [])]
 }
 
 export function hasHostAccess(config: AgentConfig): boolean {

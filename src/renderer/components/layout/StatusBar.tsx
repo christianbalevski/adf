@@ -32,7 +32,7 @@ import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { apiFor, openApi } from '../../utils/runtime-api'
 import { isAgentWindow, windowRuntime } from '../../utils/window-kind'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
-import type { AgentConfig } from '../../../shared/types/adf-v02.types'
+import { modelInUse } from '../../../shared/utils/model-not-in-effect'
 
 function contextGaugeTooltip(u: TokenUsage, estimate: number | null, threshold: number): string {
   // The full breakdown lives in the click-through modal — keep the hover terse.
@@ -235,14 +235,6 @@ function MeshIcon() {
   )
 }
 
-/**
- * The model of the loop on screen: an inner loop may think with its own, and
- * inherits the host's when it declares none.
- */
-function viewedModelOf(s: { config: AgentConfig | null; viewedLoop: string }): AgentConfig['model'] | undefined {
-  return (s.viewedLoop !== MAIN_LOOP && s.config?.loops?.find((l) => l.name === s.viewedLoop)?.model) || s.config?.model
-}
-
 export function StatusBar({ studioOnly = false, onNavigate }: { studioOnly?: boolean; onNavigate?: () => void } = {}) {
   const compact = useCompactWebLayout()
   const awake = useCompactNavigationStore(s => s.awake)
@@ -292,8 +284,8 @@ export function StatusBar({ studioOnly = false, onNavigate }: { studioOnly?: boo
   // AgentConfig replaces that on every keystroke.
   const compactThreshold = useAgentStore((s) => resolveLoopThreshold(s.config, MAIN_LOOP))
   const viewedThreshold = useAgentStore((s) => resolveLoopThreshold(s.config, s.viewedLoop))
-  const viewedModelId = useAgentStore((s) => viewedModelOf(s)?.model_id)
-  const viewedProvider = useAgentStore((s) => viewedModelOf(s)?.provider)
+  const viewedModelId = useAgentStore((s) => modelInUse(s.modelNotInEffect, s.config, s.viewedLoop)?.model_id)
+  const viewedProvider = useAgentStore((s) => modelInUse(s.modelNotInEffect, s.config, s.viewedLoop)?.provider)
 
   const handleSave = async () => {
     // The open agent's runtime: in the main window, the agent it has open.

@@ -3,6 +3,7 @@
 // (services/mesh-status.ts, agent-vitals, fleet-burn, adapter-status,
 // recent-tools, peer-fetch) returns for the same daemon state. The compute
 // service is a fake; no PodmanService is constructed.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -37,7 +38,7 @@ afterEach(async () => {
 function seedAgent(dir: string, n: number): { filePath: string; agentId: string } {
   const handle = `agent-${n}`
   const filePath = join(dir, `${handle}.adf`)
-  const seeded = createHeadlessAgent({ filePath, name: handle, provider: new MockLLMProvider(), createOptions: { handle } })
+  const seeded = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: handle, provider: new MockLLMProvider(), createOptions: { handle } })
   const agentId = randomUUID()
   seeded.workspace.setAgentConfig({ ...seeded.workspace.getAgentConfig(), id: agentId })
   seeded.dispose()
@@ -58,7 +59,7 @@ function setup(opts: Partial<DaemonHttpApiOptions> = {}, settingsData: Record<st
   const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-fleet-'))
   const data: Record<string, unknown> = { trackedDirectories: [], maxDirectoryScanDepth: 0, ...settingsData }
   const settings = { get: (key: string) => data[key], set: (key: string, value: unknown) => { data[key] = value } }
-  const runtime = new RuntimeService({ settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, ...opts })
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id) })
@@ -198,10 +199,10 @@ describe('POST /fleet/message', () => {
   })
 
   it('fails, writing nothing, for an agent another runtime runs (reviewed or not)', async () => {
-    const { dir, runtime, server } = setup()
+    const { dir, runtime, server, settings } = setup()
     const reviewed = seedAgent(dir, 1)
     const unreviewed = seedAgent(dir, 2)
-    runtime.acceptReview(reviewed.filePath)
+    settings.set('reviewedAgents', [reviewed.agentId])
     const loopLength = (filePath: string) => {
       const ws = AdfWorkspace.open(filePath)
       try { return ws.getLoop().length } finally { ws.close() }
@@ -225,9 +226,9 @@ describe('POST /fleet/message', () => {
   })
 
   it('reopens the emergency-stop gate for a summons', async () => {
-    const { dir, runtime, server } = setup()
+    const { dir, runtime, server, settings } = setup()
     const agent = seedAgent(dir, 1)
-    runtime.acceptReview(agent.filePath)
+    settings.set('reviewedAgents', [agent.agentId])
     vi.spyOn(runtime, 'trigger').mockResolvedValue(undefined)
     RuntimeGate.stop()
     const res = await server.inject({ method: 'POST', url: '/fleet/message', payload: { filePaths: [agent.filePath], content: 'wake up' } })
@@ -491,7 +492,7 @@ describe('POST /agents/load after an emergency stop', () => {
     await server.inject({ method: 'POST', url: '/runtime/emergency-stop' })
     expect(RuntimeGate.stopped).toBe(true)
     const agent = seedAgent(dir, 1)
-    const res = await server.inject({ method: 'POST', url: '/agents/load', payload: { filePath: agent.filePath } })
+    const res = await server.inject({ method: 'POST', url: '/agents/load', payload: { filePath: agent.filePath, requireReview: false } })
     expect(res.statusCode).toBe(200)
     expect(RuntimeGate.stopped).toBe(false)
     await runtime.sendChat(res.json().id, 'hello')
@@ -500,10 +501,10 @@ describe('POST /agents/load after an emergency stop', () => {
   })
 })
 
-describe('RuntimeService review identity summary', () => {
-  it('derives the identity object from the workspace for both review and accept', () => {
+describe('review identity summary', () => {
+  it('derives the identity object from the workspace for both review and accept', async () => {
     const ownerDid = 'did:key:owner-1'
-    const { dir, runtime } = setup({}, { ownerDid })
+    const { dir, server } = setup({}, { ownerDid })
     const agent = seedAgent(dir, 1)
     const workspace = AdfWorkspace.open(agent.filePath)
     let agentDid: string | null
@@ -512,9 +513,9 @@ describe('RuntimeService review identity summary', () => {
       workspace.setMeta('adf_owner_did', ownerDid)
     } finally { workspace.close() }
     const expected = { agentDid, fileOwnerDid: ownerDid, ownerIsYou: true, scenario: 'mine', needsClaim: false, sharePasswordSet: false, credentialsLocked: false, filePasswordProtected: false, seedUnavailable: false }
-    expect(runtime.getReviewInfo(agent.filePath).summary.identity).toEqual(expected)
-    const accepted = runtime.acceptReview(agent.filePath)
-    expect(accepted.reviewed).toBe(true)
-    expect(accepted.summary.identity).toEqual(expected)
+    const review = await server.inject({ method: 'GET', url: `/agents/review?filePath=${encodeURIComponent(agent.filePath)}` })
+    expect(review.json().summary.identity).toEqual(expected)
+    const accepted = await server.inject({ method: 'POST', url: '/agents/review/accept', payload: { filePath: agent.filePath, digest: review.json().summary.digest } })
+    expect(accepted.json()).toMatchObject({ reviewed: true, summary: { identity: expected } })
   })
 })

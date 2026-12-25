@@ -25,6 +25,7 @@ import {
   envKeysOf,
   joinArgs,
   mcpSourceRows,
+  mcpStatusText,
   packageToInstall,
   parseAddTarget,
   runsOnText,
@@ -82,6 +83,8 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
   const sources = useMemo(mcpSourceRows, [])
   const [diag, setDiag] = useState<AgentMcpDiagnostics | null>(null)
   const [config, setConfig] = useState<AgentConfig | null>(null)
+  // The names in the runtime's Settings; null while unknown.
+  const [registered, setRegistered] = useState<string[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const initial = (): Step => {
     if (props.add !== undefined) {
@@ -108,9 +111,9 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
 
   const refresh = async () => {
     try {
-      const [d, c] = await Promise.all([store.client.agentMcp(agentId), store.client.config(agentId)])
+      const [d, c, r] = await Promise.all([store.client.agentMcp(agentId), store.client.config(agentId), store.client.runtimeMcp().catch(() => null)])
       if (!alive.current) return
-      setDiag(d); setConfig(c.config); setLoadError(null)
+      setDiag(d); setConfig(c.config); setRegistered(r?.servers.map(s => s.name) ?? null); setLoadError(null)
     } catch (err) {
       if (alive.current) setLoadError(err instanceof Error ? err.message : String(err))
     }
@@ -143,8 +146,8 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
     try {
       const outcome = await store.client.restartMcpServer(agentId, name)
       if (!alive.current) return
-      const ok = outcome.toolsDiscovered > 0 && !outcome.error
-      steps[steps.length - 1] = { label: `Connecting ${name}`, status: ok ? 'done' : 'failed', note: ok ? `${outcome.toolsDiscovered} tools · ${outcome.location ?? ''}` : outcome.error ?? 'no tools found' }
+      const ok = outcome.success
+      steps[steps.length - 1] = { label: `Connecting ${name}`, status: ok ? 'done' : 'failed', note: ok ? `${outcome.toolsDiscovered} tools · ${outcome.location ?? ''}` : outcome.error ?? 'did not connect' }
       setStep({ kind: 'work', name, done: true, steps: [...steps], outcome })
     } catch (err) {
       if (!alive.current) return
@@ -325,10 +328,9 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
     const fresh = await store.actions.run('Tools', c => c.config(agentId))
     if (!fresh || !alive.current) return
     const tools = (fresh.config.tools ?? []).map(t => (t.name === decl ? { ...t, enabled: t.enabled === false } : t))
-    const saved = await store.actions.run('Tools', c => c.putConfig(agentId, { ...fresh.config, tools }))
+    const saved = await store.actions.saveConfig('Tools', agentId, { ...fresh.config, tools })
     if (!saved || !alive.current) return
     setConfig({ ...fresh.config, tools })
-    void store.actions.loadConfig(agentId)
     const now = tools.find(t => t.name === decl)
     store.actions.toast(`${decl} ${now?.enabled === false ? 'off' : 'on'}`, 'success', 2000)
   }
@@ -388,7 +390,7 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
   }
 
   const statusGlyph = (s: McpState | undefined) => (s?.status === 'connected' ? theme.glyph.dot : s?.status === 'error' ? theme.glyph.cross : theme.glyph.ring)
-  const statusColor = (s: McpState | undefined) => (s?.status === 'connected' ? theme.color.success : s?.status === 'error' ? theme.color.error : s ? theme.color.warn : theme.color.dim)
+  const statusColor = (s: McpState | undefined) => (s?.status === 'connected' ? theme.color.success : s?.status === 'error' ? theme.color.error : s && s.status !== 'stopped' ? theme.color.warn : theme.color.dim)
 
   if (step.kind === 'list') {
     const rows = servers
@@ -423,7 +425,7 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
                 <Text wrap="truncate-end" inverse={theme.mono && current}>
                   <Text color={current ? theme.color.accent : theme.color.dim}>{current ? theme.glyph.pointer : ' '} </Text>
                   <Text bold={current} color={current ? theme.color.accent : theme.color.text}>{truncate(s.name, 22).padEnd(23)}</Text>
-                  <Text color={statusColor(live)}>{`${statusGlyph(live)} ${live?.status ?? 'not running'}`.padEnd(15)}</Text>
+                  <Text color={statusColor(live)}>{`${statusGlyph(live)} ${live ? mcpStatusText(live.status) : 'not running'}`.padEnd(15)}</Text>
                   <Text color={theme.color.muted}>{`${live?.toolCount ?? s.available_tools?.length ?? 0} tools`.padEnd(10)}</Text>
                   <Text color={theme.color.dim}>{runsOnText(s)}{live?.hostDenied ? ' (not allowed: enter shows why)' : ''}{live?.error ? `  ${live.error}` : ''}</Text>
                 </Text>
@@ -583,7 +585,7 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
   }
 
   if (step.kind === 'tools') {
-    const decls = serverToolDecls(config?.tools as Array<{ name: string; enabled?: boolean }> | undefined, name)
+    const decls = serverToolDecls(config, name)
     return (
       <Modal title={`${name} tools ${theme.glyph.sep} ${who}`} width={dialogWidth} hints={[{ keys: 'space', label: 'on / off' }, { keys: 'esc', label: 'back' }]}>
         <List
@@ -600,6 +602,7 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
               <Text color={selected ? theme.color.accent : theme.color.dim}>{selected ? theme.glyph.pointer : ' '} </Text>
               <Text color={d.enabled ? theme.color.success : theme.color.dim}>{d.enabled ? `[${theme.ascii ? 'x' : theme.glyph.check}] ` : '[ ] '}</Text>
               <Text bold={selected} color={selected ? theme.color.accent : theme.color.text}>{d.tool}</Text>
+              {d.needsApproval ? <Text color={theme.color.warn}>  needs approval</Text> : null}
             </Text>
           )}
         />
@@ -631,20 +634,23 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
   }
 
   // detail
-  const decls = serverToolDecls(config?.tools as Array<{ name: string; enabled?: boolean }> | undefined, name)
+  const decls = serverToolDecls(config, name)
   const on = decls.filter(d => d.enabled).length
+  const approval = decls.filter(d => d.needsApproval).length
+  // Only a server that is registered or that the agent installed starts with the agent.
+  const startsWithAgent = !!server?.source || !!registered?.includes(name)
   const source = server?.transport === 'http' ? server.url : server?.npm_package ? `npm ${server.npm_package}` : server?.pypi_package ? `uvx ${server.pypi_package}` : [server?.command, ...(server?.args ?? [])].filter(Boolean).join(' ')
   const tail = (live?.logs ?? []).slice(-Math.max(0, Math.min(6, height - 20)))
   return (
     <Modal title={`${name} ${theme.glyph.sep} ${who}`} width={dialogWidth} hints={[{ keys: 'r', label: 'restart' }, { keys: 't', label: 'tools' }, { keys: 'e', label: 'credentials' }, { keys: 'l', label: 'logs' }, { keys: 'd', label: 'remove' }, { keys: 'esc', label: direct ? 'close' : 'back' }]}>
       {!server ? <Text color={theme.color.warn}>{who} has no server named {name}.</Text> : (
         <>
-          <Text wrap="truncate-end"><Text color={theme.color.muted}>{'state   '}</Text><Text color={statusColor(live)}>{statusGlyph(live)} {live?.status ?? 'not running (starts with the agent; r connects it now)'}</Text>{live?.restartCount ? <Text color={theme.color.dim}>{`  ${live.restartCount} restarts`}</Text> : null}</Text>
+          <Text wrap="truncate-end"><Text color={theme.color.muted}>{'state   '}</Text><Text color={statusColor(live)}>{statusGlyph(live)} {live ? mcpStatusText(live.status) : `not running (${startsWithAgent ? 'starts with the agent; r connects it now' : 'r starts it now'})`}{live?.status === 'stopped' ? ' (starts when a tool of it is called; r starts it now)' : ''}</Text>{live?.restartCount ? <Text color={theme.color.dim}>{`  ${live.restartCount} restarts`}</Text> : null}</Text>
           {live?.error ? <Text wrap="wrap" color={theme.color.error}>{'        '}{live.error}</Text> : null}
           {live?.hostDenied && !live.error?.includes(live.hostDenied) ? <Text wrap="wrap" color={theme.color.warn}>{'        Not on the host: '}{live.hostDenied}</Text> : null}
           <Text wrap="truncate-end"><Text color={theme.color.muted}>{'source  '}</Text><Text>{source || '-'}</Text></Text>
           <Text wrap="truncate-end"><Text color={theme.color.muted}>{'runs on '}</Text><Text>{runsOnText(server)}</Text></Text>
-          <Text wrap="truncate-end"><Text color={theme.color.muted}>{'tools   '}</Text><Text>{decls.length ? `${on} on / ${decls.length}` : `${live?.toolCount ?? 0}`}</Text><Text color={theme.color.dim}>{'  t turns them on and off'}</Text></Text>
+          <Text wrap="truncate-end"><Text color={theme.color.muted}>{'tools   '}</Text><Text>{decls.length ? `${on} on / ${decls.length}${approval ? ` ${theme.glyph.sep} ${approval} need approval` : ''}` : `${live?.toolCount ?? 0}`}</Text><Text color={theme.color.dim}>{'  t turns them on and off'}</Text></Text>
           {serverEnvKeys(server).length ? <Text wrap="truncate-end"><Text color={theme.color.muted}>{'env     '}</Text><Text>{serverEnvKeys(server).join(', ')}</Text><Text color={theme.color.dim}>{'  (values sealed; e replaces)'}</Text></Text> : null}
           {tail.length ? <Box marginTop={1} flexDirection="column">{tail.map((l, i) => <Text key={i} wrap="truncate-end" color={l.stream === 'stderr' ? theme.color.warn : theme.color.dim}>{formatClock(l.timestamp)} {l.message}</Text>)}</Box> : null}
         </>

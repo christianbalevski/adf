@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -28,6 +29,7 @@ import { DaemonEventBus, type DaemonEventEnvelope } from '../src/main/daemon/eve
 import { registerDaemonEventBus } from '../src/main/runtime/emit-umbilical'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { MockLLMProvider } from '../src/main/runtime/headless'
+import { LoopManageTool } from '../src/main/tools/built-in'
 
 const servers: Array<{ close: () => Promise<unknown> }> = []
 
@@ -37,11 +39,11 @@ afterEach(async () => {
 
 function setup() {
   const provider = new MockLLMProvider({ tokensPerResponse: 40 })
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
   const ref = runtime.createAgent({ name: 'agent-1', provider })
   const server = createDaemonHttpApi(runtime)
   servers.push(server)
-  return { ref, server, provider }
+  return { ref, server, provider, runtime }
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 50))
@@ -175,6 +177,43 @@ describe('daemon loop API', () => {
     expect((await server.inject({ method: 'POST', url: `/agents/${ref.id}/abort?loop=researcher` })).statusCode).toBe(409)
     const toDisabled = await server.inject({ method: 'POST', url: `/agents/${ref.id}/chat`, payload: { text: 'x', loop: 'researcher' } })
     expect(toDisabled.statusCode).toBe(409)
+  })
+
+  it('refuses work for an aborted loop, until it is disabled and enabled', async () => {
+    const { ref, server, runtime } = setup()
+    const loops = `/agents/${ref.id}/loops`
+    await server.inject({ method: 'POST', url: loops, payload: { name: 'researcher', goal: 'Research.', autostart: false } })
+    const chat = async () => {
+      const res = await server.inject({ method: 'POST', url: `/agents/${ref.id}/chat`, payload: { text: 'x', loop: 'researcher' } })
+      return [res.statusCode, res.json().error]
+    }
+    const stopped = 'Loop "researcher" was stopped. Disable and enable it, or stop the agent and start it again.'
+    expect((await server.inject({ method: 'POST', url: `/agents/${ref.id}/abort?loop=researcher` })).statusCode).toBe(200)
+    expect(await chat()).toEqual([409, stopped])
+    await expect(runtime.runAgentCommand(ref.id, 'any', { args: '', loop: 'researcher' })).rejects.toThrow(stopped)
+
+    for (const enabled of [false, true]) await server.inject({ method: 'PATCH', url: `${loops}/researcher`, payload: { enabled } })
+    await settle()
+    expect(await chat()).toEqual([202, undefined])
+  })
+
+  it('a create during the delete of that name says to try again', async () => {
+    const { ref, server, runtime } = setup()
+    const loops = `/agents/${ref.id}/loops`
+    const create = () => server.inject({ method: 'POST', url: loops, payload: { name: 'researcher', goal: 'Research.', autostart: false } })
+    await create()
+    const deleting = runtime.deleteAgentLoop(ref.id, 'researcher')
+    const refused = 'The old loop "researcher" is still being removed. Try again in a moment.'
+    const { loopPool, workspace } = runtime.getLoadedAgent(ref.id)!.agent
+    expect(loopPool.hasLoop('researcher')).toBe(true)
+    const [http, tool] = await Promise.allSettled([
+      runtime.createAgentLoop(ref.id, { name: 'researcher', goal: 'Research.', autostart: false }),
+      new LoopManageTool(() => loopPool, new AgentNetworks()).execute({ action: 'create', config: { name: 'researcher', goal: 'Research.' } }, workspace),
+    ])
+    expect(http).toMatchObject({ status: 'rejected', reason: { message: refused, statusCode: 409 } })
+    expect(tool).toMatchObject({ value: { isError: true, content: expect.stringContaining(refused) } })
+    await deleting
+    expect((await create()).statusCode).toBe(201)
   })
 
   it('schedules a timer onto an inner loop and rejects unknown loops', async () => {

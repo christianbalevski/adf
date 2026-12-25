@@ -5,6 +5,7 @@ import type { AdapterRegistration, AdapterState, AdapterInstallProgress, Adapter
 import type { ProviderType } from '../constants/adf-defaults'
 import type { ComputeAppSettings } from './compute.types'
 import type { ProtectionDenial } from './tool.types'
+import type { NetworkRule } from '../utils/agent-network'
 import type { AskQuestion } from '../utils/ask-form'
 
 export interface AgentExecutionEvent {
@@ -375,6 +376,8 @@ export interface TrackedDirEntry {
   did?: string
   /** The owner accepted this agent's review (config.id in reviewedAgents); unset when the file has no readable config. */
   reviewed?: boolean
+  /** Why the file cannot be used, when it cannot. */
+  problem?: string
   isDirectory?: boolean
   children?: TrackedDirEntry[]
 }
@@ -1093,6 +1096,7 @@ export interface AgentTemplateListResult {
 
 /** Editable contents of a template: its config plus the seed files. */
 export interface AgentTemplateContents {
+  network?: import('../utils/agent-network').NetworkRule
   config: import('./adf-v02.types').AgentConfig
   files: { readme: string; mind: string; soul: string }
   /** Every other file in the template's VFS (the "extra files" of the old snapshot). */
@@ -1153,6 +1157,10 @@ export interface ProviderCredentialFileInfo {
   populatedKeys: string[]
   /** The agent's copy of the provider config (no secrets), when its config carries one */
   providerConfig?: { defaultModel?: string; params?: { key: string; value: string }[]; requestDelayMs?: number }
+  /** Why the copy has no `providerConfig`: its values are not ones ADF can use. */
+  problem?: string
+  /** Where the copy sends requests, when that is not where the app's provider does */
+  otherAddress?: string
 }
 
 // --- Agent review (file open flow) ---
@@ -1219,6 +1227,8 @@ export interface ReviewComputeTarget {
 export interface HostProgramVariable { name: string; value?: string }
 
 export interface AgentConfigSummary {
+  /** Names exactly what this review is about. Accepting sends it back, so that nothing else is accepted. Absent when the file is reviewed already. */
+  digest?: string
   name: string
   description: string
   /** Agent emoji icon (config.icon) — the renderer shows it instead of the letter monogram. */
@@ -1239,6 +1249,8 @@ export interface AgentConfigSummary {
     wsConnections: { url: string; did?: string; id: string }[]
     serving: { routeCount: number } | null
     adapters: string[]
+    /** The network limit, when the agent has one. */
+    limit?: NetworkRule
   }
   security: {
     tableProtections: { table: string; protection: 'append_only' | 'authorized' }[]
@@ -1258,6 +1270,8 @@ export interface AgentConfigSummary {
     status: 'ok' | 'failed' | 'offline' | 'unconfigured' | 'missing' | 'unchecked'
     /** Local settings.providers id the probe ran against. */
     resolvedLocalId?: string
+    /** Providers the open file brings that settings do not list yet: accepting the review adds them. */
+    fromFile?: { id: string; name?: string; baseUrl?: string; defaultModel?: string }[]
   }
   /**
    * True when accept/claim will move the file into the managed agents folder

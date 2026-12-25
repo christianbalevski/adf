@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { runMcpAccess } from '../src/main/cli/mcp-access'
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
 import { createDaemonHttpApi, type DaemonHttpApiOptions } from '../src/main/daemon/http-api'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
@@ -56,7 +57,7 @@ function setup(over: { registration?: Partial<McpServerRegistration>; reviewed?:
 
   const file = (name: string, server: Partial<McpServerConfig> | null = {}, stored: Record<string, string> = {}) => {
     const filePath = join(dir, `${name}.adf`)
-    createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     workspace.setAgentConfig({ ...workspace.getAgentConfig(), ...(server ? { mcp: { servers: [{ name: 'tracker', transport: 'stdio', ...server }] } } : {}) } as AgentConfig)
     for (const [key, value] of Object.entries(stored)) workspace.setIdentity(`mcp:tracker:${key}`, value)
@@ -66,10 +67,12 @@ function setup(over: { registration?: Partial<McpServerRegistration>; reviewed?:
   }
   const open = () => {
     const settings = new FileSettingsStore(settingsPath)
+    const networks = new AgentNetworks()
     const runtime = new RuntimeService({
+      networks,
       settings, enforceReviewGate: false,
       providerFactory: () => new MockLLMProvider(),
-      agentRuntimeBuilder: new AgentRuntimeBuilder({ codeSandboxService: new CodeSandboxService(), settings }),
+      agentRuntimeBuilder: new AgentRuntimeBuilder({ networks, codeSandboxService: new CodeSandboxService(), settings }),
     })
     const server = createDaemonHttpApi(runtime, { settingsStore: settings, security: { token: 'owner-token' } } as DaemonHttpApiOptions)
     cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }); await server.close() })
@@ -228,6 +231,36 @@ describe('the first run with approvals', () => {
     await d.change((await d.list('plain'))[0], false)
     expect((await t.open().list('plain'))[0].state).toBe('off')
   })
+})
+
+it('a file that is not the accepted agent keeps nothing', async () => {
+  const t = setup()
+  const agent = t.file('other')
+  t.patchSettings({ reviewedAgents: { [agent.id]: 'did:key:zSomeoneElse' } })
+  expect((await t.open().list())[0].state).toBe('off')
+})
+
+it('a server that starts with its first call waits at the load when its variables changed', async () => {
+  const t = setup()
+  const agent = t.file('a')
+  const d = t.open()
+  await d.change((await d.list('a'))[0], true)
+  const first = await d.runtime.loadAgent(agent.filePath)
+  await vi.waitFor(() => expect(d.state(first.id)?.status).toBe('connected'), { timeout: 15_000 })
+  await d.runtime.unloadAgent(first.id, { mode: 'immediate' })
+  const held = await d.runtime.loadAgent(agent.filePath)
+  await vi.waitFor(() => expect(d.state(held.id)?.status).toBe('stopped'))
+  await d.runtime.unloadAgent(held.id, { mode: 'immediate' })
+
+  const workspace = AdfWorkspace.open(agent.filePath)
+  const config = workspace.getAgentConfig()
+  config.mcp!.servers[0].env_keys = ['OTHER']
+  workspace.setAgentConfig(config)
+  workspace.setIdentityFromCode('mcp:tracker:OTHER', 'x')
+  workspace.close()
+  const last = await d.runtime.loadAgent(agent.filePath)
+  await vi.waitFor(() => expect(d.state(last.id)?.status).toBe('needs_approval'))
+  expect(t.starts()).toHaveLength(1)
 })
 
 describe('the settings routes', () => {

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -36,13 +37,13 @@ const PLAINTEXT: AlfPayload = {
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), 'adf-ingress-crypto-'))
   recipientFile = join(base, 'receiver.adf')
-  recipient = createHeadlessAgent({
+  recipient = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath: recipientFile,
     name: 'receiver',
     provider: new MockLLMProvider(),
     createOptions: { handle: 'receiver', messaging: { mode: 'respond_only', receive: true } as never }
   })
-  mesh = new MeshManager([base])
+  mesh = new MeshManager([base], new AgentNetworks())
   mesh.enableMesh()
   mesh.registerServableAgent(recipientFile, recipient.workspace.getAgentConfig(), recipient.registry, recipient.workspace, recipient.executor, null, null, null)
 })
@@ -73,7 +74,7 @@ describe('MeshManager.runInboundCrypto (shared ingress crypto)', () => {
 
   it('rejects with 403 when the payload was encrypted to a different DID', async () => {
     // Encrypt to some other agent, deliver to our recipient.
-    const other = createHeadlessAgent({ filePath: join(base, 'other.adf'), name: 'other', provider: new MockLLMProvider() })
+    const other = createHeadlessAgent({ networks: new AgentNetworks(), filePath: join(base, 'other.adf'), name: 'other', provider: new MockLLMProvider() })
     try {
       const message = encryptedMessageTo(other.workspace.getDid()!)
       message.to = recipient.workspace.getDid()!

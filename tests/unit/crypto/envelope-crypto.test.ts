@@ -10,6 +10,7 @@ import {
   openPasswordSlot,
   DEFAULT_SCRYPT_PARAMS
 } from '../../../src/main/crypto/envelope-crypto'
+import { deriveKey, generateSalt, getDefaultKdfParams } from '../../../src/main/crypto/identity-crypto'
 import { deriveOwnerEncryptionKey, deriveOwnerIdentity, generateMnemonic } from '../../../src/main/crypto/mnemonic-identity'
 
 describe('envelope key slots (ADF_IDENTITY_SPEC D8)', () => {
@@ -104,6 +105,29 @@ describe('envelope password slots', () => {
     const dek = generateDek()
     const slot = createPasswordSlot(dek, 'pw', FAST)
     expect(openPasswordSlot({ ...slot, kdf: 'pbkdf2' as 'scrypt' }, 'pw')).toBeNull()
+  })
+})
+
+describe('KDF costs read from a file', () => {
+  const FAST = { N: 1024, r: 8, p: 1 }
+
+  it('a password slot above the scrypt limits is refused without deriving; the parameters ADF writes open', () => {
+    const dek = generateDek()
+    const slot = createPasswordSlot(dek, 'pw', FAST)
+    for (const kdf_params of [{ N: 2 ** 19, r: 8, p: 1 }, { ...FAST, r: 1024 }, { ...FAST, p: 1_000_000 }, {} as typeof FAST]) {
+      const started = Date.now()
+      expect(openPasswordSlot({ ...slot, kdf_params }, 'pw')).toBeNull()
+      expect(Date.now() - started).toBeLessThan(1000)
+    }
+    expect(openPasswordSlot(createPasswordSlot(dek, 'pw'), 'pw')!.equals(dek)).toBe(true)
+  }, 30_000)
+
+  it('a file password above the PBKDF2 limit is refused; the parameters ADF writes derive', () => {
+    const salt = generateSalt()
+    const params = getDefaultKdfParams()
+    expect(() => deriveKey('pw', salt, { ...params, iterations: 2_000_000_000 })).toThrow('Unsupported password parameters')
+    expect(() => deriveKey('pw', salt, { ...params, keyLength: 1_000_000_000 })).toThrow('Unsupported password parameters')
+    expect(deriveKey('pw', salt, params).equals(deriveKey('pw', salt))).toBe(true)
   })
 })
 

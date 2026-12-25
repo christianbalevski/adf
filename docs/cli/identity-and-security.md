@@ -111,9 +111,9 @@ is optional.
 For another device, run `adf daemon remote on`, allow the intended network,
 and run `adf daemon pair` on the host. Open a printed browser address, enter
 the six-digit code and approve the request in the host terminal. Browser
-sessions last eight hours. A paired browser keeps its device credential in
-an HttpOnly, SameSite Strict cookie for up to 30 days, allowing a new session
-after expiry or restart. HTTPS adds the Secure cookie flag; plain HTTP on a
+sessions last eight hours. A paired browser is remembered by an HttpOnly,
+SameSite Strict cookie for up to 30 days, allowing a new session after expiry
+or restart; the cookie does not hold the device token. HTTPS adds the Secure cookie flag; plain HTTP on a
 LAN does not encrypt credentials. Local launches do not persist a master
 credential in a remembered-device cookie.
 

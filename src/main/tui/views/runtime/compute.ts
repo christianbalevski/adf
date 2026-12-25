@@ -1,6 +1,7 @@
 // The Compute page and /compute run the `adf compute` commands on this connection.
 
 import * as computeNs from '../../../cli/compute'
+import type { UnreadableAgent } from '../../../../shared/types/compute.types'
 import type { Environment } from '../../../../shared/utils/compute-inventory'
 import type { DaemonClient } from '../../api/client'
 import { cjs } from '../../interop'
@@ -16,6 +17,10 @@ export const computeCommand = (client: DaemonClient, args: string[]): Promise<un
 
 /** The environments, for a table: names are other people's text, so cleaned first. */
 export const computeRows = async (client: DaemonClient): Promise<Environment[]> => printableResult(await computeCommand(client, ['list']) as Environment[])
+
+/** The agents whose config cannot be read, so that no environment names them. */
+export const unreadableAgents = async (client: DaemonClient): Promise<UnreadableAgent[]> =>
+  (printableResult(await computeCommand(client, ['agents'])) as UnreadableAgent[]).filter(a => a.problem)
 
 const here = (text: string) => text.replaceAll('adf compute', '/compute')
 

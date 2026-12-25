@@ -21,7 +21,7 @@ import { join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CLIENT_SESSION_EXPIRY_MS } from '../src/main/daemon/client-sessions'
-import { FENCE_PATH, removeTreeWithoutLinks } from './parity/harness/env'
+import { FENCE_PATH, removeTreeWithoutLinks } from './studio-daemon/harness/env'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { AgentLeaseRegistry } from '../src/main/runtime/agent-lease'
 
@@ -41,7 +41,7 @@ async function freePort(): Promise<number> {
   })
 }
 
-/** The sandbox standard library "installed", so the child never reaches npm (as the parity harness does). */
+/** The sandbox standard library "installed", so the child never reaches npm (as the studio-daemon harness does). */
 function stdlibManifest(userData: string): void {
   const source = readFileSync(resolve(REPO, 'src/main/services/sandbox-stdlib.service.ts'), 'utf-8')
   const list = source.slice(source.indexOf('const STDLIB_PACKAGES'), source.indexOf(']', source.indexOf('const STDLIB_PACKAGES')))
@@ -127,10 +127,10 @@ async function startDaemon(startedBy: 'studio' | 'cli'): Promise<Daemon & { root
     TEMP: temp,
     TMP: temp,
     TMPDIR: temp,
-    PARITY_FENCE_LOG: join(root, 'violations.log'),
-    PARITY_FENCE_ROOT: root,
-    PARITY_FENCE_WRITE_ROOTS: JSON.stringify([root]),
-    PARITY_FENCE_PORTS: `${port},${meshPort}`,
+    TEST_FENCE_LOG: join(root, 'violations.log'),
+    TEST_FENCE_ROOT: root,
+    TEST_FENCE_WRITE_ROOTS: JSON.stringify([root]),
+    TEST_FENCE_PORTS: `${port},${meshPort}`,
   }
   delete env.ADF_SECRET_STORE
   delete env.ADF_TEST_KEYCHAIN_FILE
@@ -205,7 +205,7 @@ describe.skipIf(!existsSync(BUNDLE))('quit behaviour against the daemon bundle (
     mkdirSync(agentsDir, { recursive: true })
     const filePath = join(agentsDir, 'agent-1.adf')
     AdfWorkspace.create(filePath, { name: 'agent-1', handle: 'agent-1', autonomous: false, start_in_state: 'idle', model: { provider: 'p1', model_id: 'm1' } }).close()
-    await call(d, 'POST', '/agents/load', { filePath })
+    await call(d, 'POST', '/agents/load', { filePath, requireReview: false })
     const studio = await openSession(d, 'studio', true)
     // While it runs there, another runtime cannot take the agent.
     const other = new AgentLeaseRegistry({ dir: join(d.root, 'leases'), kind: 'studio-embedded', pid: 4_000_000 + Math.floor(Math.random() * 1000), sweepDeadEntries: false })

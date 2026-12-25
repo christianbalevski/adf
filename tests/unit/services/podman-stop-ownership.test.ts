@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 
 // No process may be spawned from this file: the fake podman answers every
@@ -28,7 +29,7 @@ describe('PodmanService shutdown, single runtime (characterization)', () => {
   })
 
   it('stopAll stops every running managed container and leaves unmanaged ones', async () => {
-    const svc = new PodmanService()
+    const svc = new PodmanService({ networks: new AgentNetworks() })
     const fake = installFakePodman(svc, sharedAndAgents())
     const statuses: string[] = []
     svc.on('status-changed', (s) => statuses.push(s.status))
@@ -44,7 +45,7 @@ describe('PodmanService shutdown, single runtime (characterization)', () => {
   })
 
   it('stopAll marks every stopped container as stopped for the UI', async () => {
-    const svc = new PodmanService()
+    const svc = new PodmanService({ networks: new AgentNetworks() })
     installFakePodman(svc, sharedAndAgents())
     const phases: Array<[string, string]> = []
     svc.on('container-phase', (e) => phases.push([e.containerName, e.phase]))
@@ -55,20 +56,20 @@ describe('PodmanService shutdown, single runtime (characterization)', () => {
   })
 
   it('stopAll with nothing running issues no stop', async () => {
-    const svc = new PodmanService()
+    const svc = new PodmanService({ networks: new AgentNetworks() })
     const fake = installFakePodman(svc, new FakePodman().add({ name: 'adf-mcp', running: false }))
     await svc.stopAll()
     expect(fake.stopped()).toEqual([])
   })
 
   it('stopAll without podman is a no-op', async () => {
-    const svc = new PodmanService()
+    const svc = new PodmanService({ networks: new AgentNetworks() })
     ;(svc as unknown as { findPodman: () => Promise<null> }).findPodman = async () => null
     await expect(svc.stopAll()).resolves.toBeUndefined()
   })
 
   it('stop() stops the shared container and clears active agents', async () => {
-    const svc = new PodmanService()
+    const svc = new PodmanService({ networks: new AgentNetworks() })
     const fake = installFakePodman(svc, sharedAndAgents())
     await svc.registerAgent('0b6a3c58-3333-4a40-9c55-3f0e0c3d3333').catch(() => {})
 
@@ -118,7 +119,7 @@ function machine() {
   const podman = new FakePodman()
   const runtime = (pid: number, kind: 'studio-embedded' | 'daemon'): Runtime => {
     const users = new ComputeUserRegistry({ dir, pid, kind, host: 'test-host', liveness: markerLiveness({ isAlive: async (p) => alive.has(p) }), recheckMs: 10, exitHook: false })
-    const svc = new PodmanService({ computeUsers: users })
+    const svc = new PodmanService({ networks: new AgentNetworks(), computeUsers: users })
     installFakePodman(svc, podman)
     // Provisioning is out of scope here: "create" just means running.
     ;(svc as unknown as { ensureContainerRunning: (b: string, name: string) => Promise<void> }).ensureContainerRunning =

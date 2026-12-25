@@ -137,6 +137,7 @@ const adfHandler: CommandHandler = {
       const evalr = evaluateToolNames([tool], ctx.gate.getConfig?.() ?? ctx.config)
       const blocked = await enforceToolGate(evalr, ctx.gate, ctx.config, ctx.gate.command ?? `adf ${tool}`, input as Record<string, unknown>)
       if (blocked) return blocked
+      ctx.grant?.cleared.add(tool)
       if (evalr.approvalRequired.length > 0) approved = subject(input)
     }
 

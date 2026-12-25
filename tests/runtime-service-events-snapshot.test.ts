@@ -4,6 +4,7 @@
  * daemon builder. W1-A adds host lifecycle events beside this stream; this
  * snapshot pins that the stream itself does not change.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { copyFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,7 +57,7 @@ describe('RuntimeService umbilical /events output', () => {
   it('is unchanged for load, startup turn, chat turn, state change and unload', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-events-snapshot-'))
     const filePath = join(dir, 'agent-1.adf')
-    const created = createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() })
     const agentId = created.workspace.getAgentConfig().id
     created.dispose()
 
@@ -65,10 +66,10 @@ describe('RuntimeService umbilical /events output', () => {
     const events: string[] = []
     bus.subscribe(envelope => { if (envelope.event.agent_id === agentId) events.push(normalize(envelope.event)) })
 
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (key: string) => (key === 'reviewedAgents' ? [agentId] : undefined) },
       providerFactory: () => new MockLLMProvider({ tokensPerResponse: 10 }),
-      agentRuntimeBuilder: new AgentRuntimeBuilder(),
+      agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
     })
 
     const ref = await runtime.loadAgent(filePath)
@@ -88,7 +89,7 @@ describe('RuntimeService umbilical /events output', () => {
   function scene(opts: { providerFactory?: () => MockLLMProvider } = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-events-snapshot-'))
     const filePath = join(dir, 'agent-1.adf')
-    const created = createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() })
     const agentId = created.workspace.getAgentConfig().id
     created.dispose()
     const bus = new DaemonEventBus(5000)
@@ -96,10 +97,10 @@ describe('RuntimeService umbilical /events output', () => {
     const events: string[] = []
     let recording = true
     bus.subscribe(envelope => { if (recording && envelope.event.agent_id === agentId) events.push(normalize(envelope.event)) })
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (key: string) => (key === 'reviewedAgents' ? [agentId] : undefined) },
       providerFactory: opts.providerFactory ?? (() => new MockLLMProvider({ tokensPerResponse: 10 })),
-      agentRuntimeBuilder: new AgentRuntimeBuilder(),
+      agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
     })
     const stop = async () => {
       recording = false

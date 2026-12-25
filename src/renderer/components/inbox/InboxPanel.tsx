@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useRef, useState, memo } from 'react'
+import { useCallback, useEffect, useRef, useState, memo } from 'react'
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import { Dialog } from '../common/Dialog'
 import { useAgentStore } from '../../stores/agent.store'
@@ -8,19 +8,23 @@ import { useDockPanelState } from '../../stores/dock-panel-state'
 import { openApi, useOpenRuntime } from '../../utils/runtime-api'
 import { absoluteTime, relativeTime } from '../../utils/relative-time'
 import type { InboxMessage, RendererOutboxMessage } from '../../../shared/types/adf.types'
+import { outboxReason } from '../../../shared/utils/outbox-text'
 
 type StatusFilter = 'all' | 'unread' | 'read' | 'archived' | 'outbox'
 
 const PAGE = 100
+/** Each search reads the whole mailbox: it runs when typing pauses. */
+const SEARCH_DEBOUNCE_MS = 200
 type Message = InboxMessage | RendererOutboxMessage
 
-export function InboxPanel() {
+/** `visible` is false in a closed phone drawer, which keeps its panel mounted. */
+export function InboxPanel({ visible = true }: { visible?: boolean } = {}) {
   const filePath = useDocumentStore((s) => s.filePath)
   const runtime = useOpenRuntime()
-  return filePath ? <AgentMailbox key={JSON.stringify([runtime, filePath])} /> : null
+  return filePath ? <AgentMailbox key={JSON.stringify([runtime, filePath])} visible={visible} /> : null
 }
 
-function AgentMailbox() {
+function AgentMailbox({ visible }: { visible: boolean }) {
   const counts = useInboxStore((s) => s.counts)
   const countStatus = useInboxStore((s) => s.countStatus)
   const [sentCount, setSentCount] = useState<number | null>(null)
@@ -49,6 +53,7 @@ function AgentMailbox() {
     return () => {
       latest++
       unsubscribe?.()
+      clearTimeout(searchTimer.current)
     }
   }, [])
 
@@ -56,8 +61,19 @@ function AgentMailbox() {
   const [filter, setFilter] = useDockPanelState<StatusFilter>('inbox', 'filter', 'all')
   const [search, setSearch] = useDockPanelState('inbox', 'search', '')
   const inboxMode = useAgentStore((s) => s.config?.messaging?.inbox_mode === true)
-  const term = useDeferredValue(search.trim())
-  const revision = filter === 'outbox' ? revisions.outbox : revisions.inbox
+  const [term, setTerm] = useState(search.trim())
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const changeSearch = (value: string) => {
+    setSearch(value)
+    clearTimeout(searchTimer.current)
+    const next = value.trim()
+    if (next) searchTimer.current = setTimeout(() => setTerm(next), SEARCH_DEBOUNCE_MS)
+    else setTerm('')
+  }
+  // Messages that arrive while hidden are read once, when the panel shows again.
+  const shownRevisions = useRef(revisions)
+  if (visible) shownRevisions.current = revisions
+  const revision = filter === 'outbox' ? shownRevisions.current.outbox : shownRevisions.current.inbox
   const tabCounts = { all: counts.unread + counts.read + counts.archived, ...counts, outbox: sentCount }
   const retryCount = filter === 'outbox' ? retrySent
     : countStatus === 'failed' ? () => useInboxStore.getState().refreshCounts(openApi()) : null
@@ -91,8 +107,8 @@ function AgentMailbox() {
       <div className="shrink-0 px-3 py-2 space-y-1.5 border-b border-neutral-200 dark:border-neutral-700">
         <input
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Escape') setSearch('') }}
+          onChange={(e) => changeSearch(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Escape') changeSearch('') }}
           placeholder="Search…"
           aria-label="Search messages"
           className="w-full h-6 text-xs px-2 border border-neutral-200 dark:border-neutral-700 rounded bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 placeholder:text-[var(--adf-ui-text-subtle)] outline-none focus:border-blue-400 min-w-0"
@@ -304,6 +320,7 @@ const MessageRow = memo(function MessageRow({ message, onSelect }: { message: In
 
 const OutboxRow = memo(function OutboxRow({ message, onSelect }: { message: RendererOutboxMessage; onSelect: (message: RendererOutboxMessage) => void }) {
   const displayName = message.recipient_alias || message.to
+  const reason = outboxReason(message.status, message.status_code)
   return (
     <button
       onClick={() => onSelect(message)}
@@ -334,6 +351,7 @@ const OutboxRow = memo(function OutboxRow({ message, onSelect }: { message: Rend
       <div className="text-xs truncate text-indigo-800 dark:text-indigo-300">
         {message.content}
       </div>
+      {reason && <div className="text-[10px] mt-0.5 text-[var(--adf-ui-text-muted)]">{reason}</div>}
     </button>
   )
 })
@@ -365,10 +383,11 @@ const OutboxDetail = memo(function OutboxDetail({ message }: { message: Renderer
         <span className="flex items-center gap-1.5">
           <OutboxStatusBadge status={message.status} />
         </span>
+        <MetaRow label="Reason" value={outboxReason(message.status, message.status_code)} />
 
-        <MetaRow label="Status Code" value={message.status_code} />
+        <MetaRow label="Status Code" value={message.status_code?.toString()} />
         <MetaRow label="Created" value={message.created_at} />
-        <MetaRow label="Delivered" value={message.delivered_at} />
+        <MetaRow label="Delivered" value={message.status === 'delivered' ? message.delivered_at : null} />
         <MetaRow label="Thread ID" value={message.thread_id} mono />
         <MetaRow label="Parent ID" value={message.parent_id} mono />
         <MetaRow label="ID" value={message.id} mono />

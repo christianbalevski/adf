@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildConfigSummary, deriveReviewIdentity } from '../../../src/main/services/agent-review'
 import { shouldContainerize } from '../../../src/main/services/container-routing'
 import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'
+import { availableTargets } from '../../../src/main/tools/built-in/compute-target'
+import { commandTargets, POLICY_DEFAULTS, routesHost } from '../../../src/shared/utils/compute-policy'
 import { ComputeExecTool } from '../../../src/main/tools/built-in/compute-exec.tool'
 import { FsTransferTool } from '../../../src/main/tools/built-in/fs-transfer.tool'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
@@ -45,6 +47,20 @@ describe('compute access in the review', () => {
     expect(listed({ enabled: true })).toEqual(['isolated available', 'shared available'])
     expect(listed({ enabled: true, allowed_targets: ['isolated'] })).toEqual(['isolated available'])
     expect(listed({ enabled: false, allowed_targets: ['isolated'] })).toEqual([])
+  })
+
+  it.each([
+    [{ target: 5 }, '5'], [{ target: {} }, '{}'], [{ target: ['host'] }, '["host"]'],
+    [{ allowed_targets: 5 }, '5'], [{ allowed_targets: { a: 1 } }, '{"a":1}'], [{ allowed_targets: 'host' }, '"host"'], [{ allowed_targets: 'x#y:/z' }, '"x#y:/z"'], [{ allowed_targets: [['host'], 'gone'] }, '["host"]'],
+  ])('shows a target that is not text as not usable, and allows none for it: %j', (odd, name) => {
+    const compute = { enabled: true, host_access: true, ...odd } as unknown as AgentConfig['compute']
+    const { computeTargets } = review(compute)
+    expect(computeTargets).toContainEqual({ name, nameFromFile: true, kind: 'external', status: 'missing', detail: 'Not usable: not the ID of a target' })
+    // Not the defaults either: the host stays for MCP servers only.
+    expect(computeTargets!.filter(t => t.status === 'available')).toEqual([expect.objectContaining({ name: 'host', detail: 'This computer, for MCP servers only' })])
+    expect(commandTargets(compute, POLICY_DEFAULTS).filter(id => id !== 'gone')).toEqual([])
+    expect(routesHost(compute)).toBe(false)
+    expect(availableTargets(buildComputeCapabilities(agent(compute), { podmanService: {} as never, computeSettings: HOST_ON, runtimeHostAllowed: true }))).toEqual([])
   })
 
   it('shows host access without an own container as host', () => {
@@ -282,4 +298,10 @@ describe('the review agrees with the tools and the MCP routing', () => {
       }
     }
   })
+})
+
+it('names the network limit of the agent, and nothing without one', () => {
+  const limit = { mode: 'allowlist' as const, domains: ['a.org'] }
+  expect(buildConfigSummary(agent(undefined), identity, { network: limit }).network.limit).toEqual(limit)
+  expect(buildConfigSummary(agent(undefined), identity, {}).network).not.toHaveProperty('limit')
 })

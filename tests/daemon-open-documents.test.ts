@@ -5,6 +5,8 @@
  * while held, it is invisible to mesh, timers and autostart, and a session's
  * expiry releases it.
  */
+import { AdfDatabase } from '../src/main/adf/adf-database'
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -64,7 +66,7 @@ function tempDir(): string {
 
 function seedAgent(dir: string, name: string, patch: Partial<AgentConfig> = {}): { filePath: string; agentId: string } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -94,7 +96,7 @@ const PROOF = 'test-local-proof-0123456789abcdefghijklmnopqrstuvwxyz'
 
 function setup(opts: { settings?: Record<string, unknown>; runtime?: Partial<RuntimeServiceOptions> } = {}) {
   const settings = memorySettings(opts.settings)
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings: settings.store,
     enforceReviewGate: false,
     providerFactory: () => new MockLLMProvider(),
@@ -601,7 +603,7 @@ describe('open documents: a model change written while the agent starts', () => 
     const { runtime, server } = setup({
       runtime: {
         // The daemon's own host (daemon/index.ts): the AgentRuntimeBuilder.
-        agentRuntimeBuilder: new AgentRuntimeBuilder(),
+        agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
         providerFactory: (c: AgentConfig): LLMProvider | Promise<LLMProvider> => {
           calls++
           if (calls === 1) return gate.then(() => withModel(c.model.model_id)) // the start's provider: hold the build open
@@ -628,7 +630,7 @@ describe('open documents: a model change written while the agent starts', () => 
   it('a provider that builds: the running agent requests the new model', async () => {
     const { runtime, agentId, warned } = await startWithModelWrite(null)
     expect(runtime.getLoadedAgent(agentId)!.agent.executor.getProvider()!.modelId).toBe('model-new')
-    expect(warned.filter(w => w.includes('could not be built'))).toEqual([])
+    expect(warned.filter(w => w.includes('Requests still go to'))).toEqual([])
   })
 
   it('a provider that cannot be built: the config is adopted, the start provider kept, and the error logged', async () => {
@@ -636,7 +638,8 @@ describe('open documents: a model change written while the agent starts', () => 
     const agent = runtime.getLoadedAgent(agentId)!.agent
     expect(agent.executor.getConfig().model.model_id).toBe('model-new')
     expect(agent.executor.getProvider()!.modelId).toBe(started)
-    expect(warned.some(w => w.includes('could not be built') && w.includes('has no API key'))).toBe(true)
+    expect(warned.some(w => w.includes('Requests still go to') && w.includes('has no API key'))).toBe(true)
+    expect(runtime.getAgentConfig(agentId).modelNotInEffect).toMatchObject([{ loop: 'main', inUse: { model_id: started }, text: expect.stringContaining('The saved model model-new ') }])
   })
 })
 
@@ -797,8 +800,12 @@ describe('open documents: review fixes', () => {
   it('accept answers the fields it locked', async () => {
     const dir = tempDir()
     const { filePath } = seedAgent(dir, 'agent-1')
-    const { server } = setup()
-    const res = await server.inject({ method: 'POST', url: '/agents/review/accept', payload: { filePath } })
+    const own = AdfDatabase.open(filePath)
+    own.setMeta('adf_owner_did', 'did:key:owner-1')
+    own.close()
+    const { server } = setup({ settings: { ownerDid: 'did:key:owner-1' } })
+    const { digest } = (await server.inject({ method: 'GET', url: `/agents/review?filePath=${encodeURIComponent(filePath)}` })).json().summary
+    const res = await server.inject({ method: 'POST', url: '/agents/review/accept', payload: { filePath, digest } })
     expect(res.statusCode).toBe(200)
     expect(res.json().lockedFields).toEqual(expect.any(Array))
     expect(res.json().config.locked_fields).toEqual(expect.arrayContaining(res.json().lockedFields))

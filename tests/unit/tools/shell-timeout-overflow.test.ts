@@ -2,6 +2,7 @@
  * limits.execution_timeout_ms has no upper bound; a value past Node's timer
  * range used to fire the shell's abort timer after 1 ms. It is clamped.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -21,7 +22,7 @@ it('a shell limit beyond Node\'s timer range does not time the command out immed
   const config = workspace.getAgentConfig()
   config.limits = { ...config.limits, execution_timeout_ms: 3_000_000_000 }
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
+  registerBuiltInTools(registry, new AgentNetworks())
   try {
     const result = await new ShellTool(registry, workspace, () => config).execute({ command: 'sleep 0.2 && echo ok' }, workspace)
     expect(JSON.parse(result.content)).toMatchObject({ exit_code: 0, stdout: 'ok\n' })

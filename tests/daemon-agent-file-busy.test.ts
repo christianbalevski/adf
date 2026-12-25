@@ -1,6 +1,7 @@
 // W5-G: the daemon's review accept and create when another program is
 // writing the agent file: a 409 naming the file (code agent_file_busy),
 // nothing crashes, trying again works.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -75,7 +76,7 @@ function makeDaemon() {
     unlockEnvelopes: (ws) => identity.service.unlockWorkspaceEnvelopes(ws),
     canProvision: () => identity.isReady(),
   })
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory })
   servers.push(server)
@@ -112,16 +113,17 @@ describe('daemon: an agent file another program is writing', () => {
     // (A closed file's own open waits out busy_timeout per write: design §6.)
     await runtime.openDocument(filePath, { holder: randomUUID() })
     servers.push({ close: async () => { runtime.closeDocument(filePath, 'released') } })
+    const { digest } = (await call(server, 'GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`)).body.summary
     const release = holdWriteLock(filePath)
     let busy
     try {
-      busy = await call(server, 'POST', '/agents/review/accept', { filePath, claim: false })
+      busy = await call(server, 'POST', '/agents/review/accept', { filePath, digest, claim: true })
     } finally {
       release()
     }
     expect(busy.status).toBe(409)
     expect(busy.body).toEqual({ error: BUSY, code: 'agent_file_busy' })
-    const accepted = await call(server, 'POST', '/agents/review/accept', { filePath, claim: false })
+    const accepted = await call(server, 'POST', '/agents/review/accept', { filePath, digest, claim: true })
     expect(accepted.status).toBe(200)
     expect(accepted.body.did).toMatch(/^did:key:z/)
   }, 60_000)

@@ -46,6 +46,8 @@ export class LoopListTool implements Tool {
         goal: loop.goal,
         status: loop.status,
         enabled: loop.enabled,
+        // Left out of the JSON when there is none.
+        model_not_in_effect: pool.modelNotInEffect(loop.name)?.text,
         is_main: loop.isMain,
         is_you: loop.name === self
       }))

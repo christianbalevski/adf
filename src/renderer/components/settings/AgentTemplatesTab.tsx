@@ -1,3 +1,5 @@
+import { AgentNetworkEditor } from './AgentNetworkEditor'
+import { NETWORK_FILE } from '../../../shared/utils/agent-network'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentConfig as AgentConfigType } from '../../../shared/types/adf-v02.types'
 import type {
@@ -720,6 +722,10 @@ export function AgentTemplatesTab({ providers, defaultProviderId, onOpenProvider
         </SettingsRow>
       </SettingsGroup>
 
+      {contents && <AgentNetworkEditor key={selected.id + JSON.stringify(contents.network)} template saved={contents.network}
+        save={rule => runWrite(selected.id, () => rule.mode === 'unlimited'
+          ? api.removeTemplateFile({ id: selected.id, path: NETWORK_FILE })
+          : api.setTemplateFile({ id: selected.id, path: NETWORK_FILE, content: JSON.stringify(rule) }))} />}
       {contents && (
         <AgentConfig
           key={selected.id}

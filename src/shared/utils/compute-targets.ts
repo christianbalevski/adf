@@ -2,6 +2,7 @@ import {
   BUILT_IN_COMPUTE_TARGETS,
   type ExecutionTarget,
 } from '../types/compute.types'
+import type { ComputeConfig } from '../types/adf-v02.types'
 
 const BUILT_INS = new Set<string>(BUILT_IN_COMPUTE_TARGETS)
 /** fs_transfer's name for the agent's own files: never the name of a target. */
@@ -135,6 +136,18 @@ function savedRegistration(id: string) {
   if (match && !BUILT_INS.has(match[2]) && !BUILT_INS.has(match[1])) {
     return { base: match[1], alias: match[2], workdir: match[3] }
   }
+}
+
+/**
+ * The target IDs a config assigns, or undefined when it assigns none and the
+ * defaults apply. An agent file can hold any value here: one that is not text
+ * names no target, but it still counts as an assignment, so it never opens the
+ * defaults.
+ */
+export function configuredTargetIds(compute: ComputeConfig | undefined): string[] | undefined {
+  const listed: unknown = compute?.allowed_targets ?? (compute?.target ? [compute.target] : undefined)
+  if (listed === undefined) return undefined
+  return Array.isArray(listed) ? listed.filter(id => typeof id === 'string') : []
 }
 
 /** The assigned endpoint behind `id`: itself, or what an agent registered it on. */

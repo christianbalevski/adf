@@ -7,9 +7,12 @@
  * owner save does: the tool follow-up runs in a session started on the new
  * model from ADF's history, not in the session started on the old one. The
  * SDK is mocked: each query records the model it was started with, the
- * history it was seeded with, and whether it was closed.
+ * history it was seeded with, and whether it was closed. The session of an
+ * idle agent stays for its next message, until the agent is unloaded or the
+ * owner signs out of or into the subscription.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -89,7 +92,11 @@ vi.mock('../../../src/main/providers/claude-subscription/claude-code', () => ({
 }))
 
 vi.mock('../../../src/main/providers/claude-subscription/auth-manager', () => ({
-  getClaudeAuthManager: () => ({ getAuthStatus: async () => ({ authenticated: true, installed: true }) }),
+  getClaudeAuthManager: () => ({
+    getAuthStatus: async () => ({ authenticated: true, installed: true }),
+    startAuthFlowDetached: async () => ({ completion: Promise.resolve() }),
+    logout: async () => {},
+  }),
 }))
 
 const { ClaudeSubscriptionProvider, closeAllClaudeSessions } = await import('../../../src/main/providers/claude-subscription/provider')
@@ -98,6 +105,8 @@ const { AgentRuntimeBuilder } = await import('../../../src/main/runtime/agent-ru
 const { CodeSandboxService } = await import('../../../src/main/runtime/code-sandbox')
 const { createHeadlessAgent, MockLLMProvider } = await import('../../../src/main/runtime/headless')
 const { createDispatch, createEvent } = await import('../../../src/shared/types/adf-event.types')
+const { createDaemonHttpApi } = await import('../../../src/main/daemon/http-api')
+const { RuntimeService } = await import('../../../src/main/runtime/runtime-service')
 const { SysUpdateConfigTool } = await import('../../../src/main/tools/built-in')
 
 const PROVIDER_ID = 'claude-subscription'
@@ -135,7 +144,7 @@ afterEach(async () => {
 async function startAgent() {
   const dir = mkdtempSync(join(tmpdir(), 'adf-model-change-claude-'))
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'model-change', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'model-change', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.model = { ...config.model, provider: PROVIDER_ID, model_id: 'claude-old' }
@@ -144,7 +153,7 @@ async function startAgent() {
     if (t.name === 'sys_update_config' || t.name === 'sys_get_config') Object.assign(t, { enabled: true, visible: true, restricted: false })
   }
   workspace.setAgentConfig(config)
-  const agent = await new AgentRuntimeBuilder({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
     codeSandboxService: new CodeSandboxService(),
     sandboxPackagesService: {} as never,
   }).build({
@@ -213,5 +222,38 @@ describe('Claude subscription: a model id change inside a running session', () =
     expect(sdk.served).toEqual(['claude-old', 'claude-new', 'claude-new'])
     expect(sdk.sessions.map(x => x.model)).toEqual(['claude-old', 'claude-new'])
     expect(seeded(sdk.sessions[1]).filter(b => b.type === 'tool_use' && b.name === 'mcp__adf__sys_get_config')).toHaveLength(1)
+  })
+})
+
+describe('Claude subscription: the session an idle agent keeps', () => {
+  it('ends when the agent is unloaded', async () => {
+    const { agent, turn } = await startAgent()
+    sdk.steps = [{ text: 'hello' }]
+    await turn('hi', 1)
+    expect(sdk.sessions).toMatchObject([{ closed: false }])
+    await agent.disposeAsync()
+    expect(sdk.sessions).toMatchObject([{ closed: true }])
+  })
+
+  it('ends when the agent changes to another provider, not to another model of this one', async () => {
+    const { agent, turn } = await startAgent()
+    sdk.steps = [{ text: 'hello' }]
+    await turn('hi', 1)
+    agent.executor.updateProvider(claude('claude-new'))
+    expect(sdk.sessions).toMatchObject([{ closed: false }])
+    agent.executor.updateProvider(new MockLLMProvider())
+    expect(sdk.sessions).toMatchObject([{ closed: true }])
+  })
+
+  it.each(['logout', 'start'])('ends at /auth/claude/%s; the next message starts one on the new account', async (route) => {
+    const { turn } = await startAgent()
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }))
+    cleanups.push(async () => { await server.close() })
+    sdk.steps = [{ text: 'hello' }, { text: 'hello again' }]
+    await turn('hi', 1)
+    expect((await server.inject({ method: 'POST', url: `/auth/claude/${route}` })).statusCode).toBe(200)
+    await waitFor(() => sdk.sessions[0].closed)
+    await turn('hi again', 2)
+    expect(sdk.sessions).toMatchObject([{ closed: true }, { closed: false }])
   })
 })

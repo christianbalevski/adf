@@ -93,8 +93,8 @@ export const stopCommand: SlashCommand = {
 
 export const loadCommand: SlashCommand = {
   name: 'load',
-  args: '[path.adf] [--review] [--start]',
-  description: 'Load an .adf into the daemon (no path: file picker with Tab completion)',
+  args: '[path.adf] [--start]',
+  description: 'Load an .adf into the daemon, after its review (no path: file picker with Tab completion)',
   complete: partial => {
     if (/\s--/.test(partial)) return []
     const { value, candidates } = completePath(partial)
@@ -107,10 +107,10 @@ export const loadCommand: SlashCommand = {
     const flags = new Set(ctx.args.filter(a => a.startsWith('--')))
     const path = ctx.args.filter(a => !a.startsWith('--')).join(' ')
     if (!path) {
-      ctx.actions.pushOverlay({ kind: LOAD_OVERLAY, props: { requireReview: flags.has('--review'), start: flags.has('--start') } })
+      ctx.actions.pushOverlay({ kind: LOAD_OVERLAY, props: { start: flags.has('--start') } })
       return
     }
-    await loadAgent(ctx.store, expandPath(path), { requireReview: flags.has('--review'), start: flags.has('--start') })
+    await loadAgent(ctx.store, expandPath(path), { start: flags.has('--start') })
   },
 }
 

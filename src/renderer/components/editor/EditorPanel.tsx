@@ -8,10 +8,10 @@ import { DEFAULT_OPEN_TABS } from '../../hooks/useAdfFile'
 import { saveTabState } from '../../utils/editor-tab-persistence'
 import { openTabsKey } from '../../hooks/useAdfFile'
 import { TabBar } from './TabBar'
-import { MarkdownEditor } from './MarkdownEditor'
 import { SourceEditor } from './SourceEditor'
 import { BinaryFilePlaceholder } from './BinaryFilePlaceholder'
 import { BrowserViewer } from './BrowserViewer'
+import { LoadBoundary, LoadFailed, onDemand } from '../common/on-demand'
 import { SelectionCommentArea, type SelectionGetter } from './SelectionCommentLayer'
 import { ImageViewer } from './ImageViewer'
 import { resolveImageMime } from '../../../shared/utils/image-files'
@@ -27,6 +27,9 @@ import { useCompactNavigationStore } from '../../stores/compact-navigation.store
 import type { ContextMenuItem } from '../common/ContextMenu'
 import { adfFileUrl } from '../../../shared/utils/file-ref'
 import { CORE_FILES, deleteAgentFile, downloadAgentFile, duplicateAgentFile, renameAgentFile } from '../../utils/agent-file-actions'
+
+// The chat shares this chunk: it must not wait for the rich-text editor.
+const MarkdownEditor = onDemand(() => import('./MarkdownEditor').then((m) => m.MarkdownEditor))
 
 const MD_EXTENSIONS = new Set(['md', 'markdown'])
 
@@ -483,15 +486,21 @@ export function EditorPanel() {
         ) : activeTab.isBinary ? (
           <BinaryFilePlaceholder filePath={activeTab.path} />
         ) : isMarkdown ? (
-          <MarkdownEditor
-            key={activeTab.path}
-            mobileActions={mobileMarkdown ? markdownActions : undefined}
-            filePath={activeTab.path}
-            content={activeTab.content}
-            flushRef={editorFlushRef}
-            selectionRef={editorSelectionRef}
-            onChange={(content) => handleChange(activeTab.path, content)}
-          />
+          <LoadBoundary
+            reload={MarkdownEditor.reload}
+            loading={<div className="h-full bg-white dark:bg-neutral-900" />}
+            failed={(retry) => <div className="flex h-full items-center justify-center p-4"><LoadFailed what="The editor" retry={retry} /></div>}
+          >
+            <MarkdownEditor
+              key={activeTab.path}
+              mobileActions={mobileMarkdown ? markdownActions : undefined}
+              filePath={activeTab.path}
+              content={activeTab.content}
+              flushRef={editorFlushRef}
+              selectionRef={editorSelectionRef}
+              onChange={(content) => handleChange(activeTab.path, content)}
+            />
+          </LoadBoundary>
         ) : (
           <div className="relative h-full">
             <SourceEditor

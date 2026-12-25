@@ -1,4 +1,6 @@
 import type { DirectoryEntry } from '../tools/built-in/agent-discover.tool'
+import { guardedFetch } from '../utils/guarded-fetch'
+import { PEER_FETCH } from './peer-fetch'
 
 interface CacheEntry {
   cards: DirectoryEntry[]
@@ -25,6 +27,8 @@ export class DirectoryFetchCache {
   // Generous: resolving an mDNS peer + TLS-less HTTP round trip can exceed 2s
   // on a busy Wi-Fi segment, and a false "unreachable" reads as "0 agents"
   static readonly FETCH_TIMEOUT_MS = 5_000
+  /** Room for thousands of cards; the read stops there. */
+  static readonly MAX_BYTES = 16 * 1024 * 1024
 
   private entries = new Map<string, CacheEntry>()
   private inFlight = new Map<string, Promise<DirectoryEntry[] | null>>()
@@ -56,9 +60,9 @@ export class DirectoryFetchCache {
   private async fetchFresh(runtimeUrl: string): Promise<DirectoryEntry[] | null> {
     const url = runtimeUrl.replace(/\/+$/, '') + '/agents'
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(DirectoryFetchCache.FETCH_TIMEOUT_MS) })
-      if (!res.ok) return null
-      const body = await res.json()
+      const res = await guardedFetch(url, { ...PEER_FETCH, maxBytes: DirectoryFetchCache.MAX_BYTES, timeoutMs: DirectoryFetchCache.FETCH_TIMEOUT_MS })
+      if ('error' in res) return null
+      const body: unknown = JSON.parse(res.bytes.toString('utf8'))
       const cards = Array.isArray(body) ? (body as DirectoryEntry[]) : []
       this.entries.set(runtimeUrl, { cards, expiresAt: Date.now() + DirectoryFetchCache.TTL_MS })
       return cards

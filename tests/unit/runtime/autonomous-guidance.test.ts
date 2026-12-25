@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -39,7 +40,7 @@ describe('autonomous runtime guidance sent to the provider', () => {
     'only recommends state control when granted and the idle reminder is on (%s)', async mode => {
       const dir = mkdtempSync(join(tmpdir(), 'adf-autonomous-guidance-'))
       const filePath = join(dir, 'agent.adf')
-      createHeadlessAgent({ filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
+      createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
       const workspace = AdfWorkspace.open(filePath)
       const config = workspace.getAgentConfig()
       config.autonomous = true
@@ -51,7 +52,7 @@ describe('autonomous runtime guidance sent to the provider', () => {
       if (mode === 'reminder_off') config.context = { ...config.context, dynamic_instructions: { idle_reminder: false } }
       workspace.setAgentConfig(config)
       const provider = new RecordingProvider()
-      const agent = await new AgentRuntimeBuilder({ basePrompt: '', toolPrompts: {} }).build({
+      const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), basePrompt: '', toolPrompts: {} }).build({
         workspace, filePath, config, provider,
       })
       try {

@@ -29,7 +29,7 @@ export interface AgentSurfaces {
   computer: { live: boolean; opening: boolean; open: () => void } | null
 }
 
-export function useAgentSurfaces(): AgentSurfaces {
+export function useAgentSurfaces(visible = true): AgentSurfaces {
   const filePath = useDocumentStore((s) => s.filePath)
   const runtimeId = useDocumentStore((s) => s.runtimeId)
   const runtime = useRuntime(runtimeId)
@@ -41,12 +41,13 @@ export function useAgentSurfaces(): AgentSurfaces {
   const isServing = servesHomepage(config?.serving)
   const [mesh, setMesh] = useState<{ running: boolean; port: number; host: string } | null>(null)
   useEffect(() => {
+    if (!visible) return
     setMesh(null)
     if (!isServing) return
     let cancelled = false
     openApi()?.getMeshServerStatus().then((s) => { if (!cancelled) setMesh(s ?? null) }).catch(() => { if (!cancelled) setMesh(null) })
     return () => { cancelled = true }
-  }, [isServing, agentState, runtimeId])
+  }, [isServing, agentState, runtimeId, visible])
 
   const servingUrl = useMemo(() => {
     if (!isServing || !mesh?.running) return null
@@ -82,11 +83,8 @@ export function useAgentSurfaces(): AgentSurfaces {
       if (info) {
         useEditorTabsStore.getState().openBrowserTab({
           agentFilePath: filePath,
-          containerName: info.containerName,
           ...agent,
-          hostPort: info.hostPort,
-          phase: info.phase,
-          detail: info.detail,
+          ...info,
         })
       }
     } catch { /* viewer is best-effort */ } finally {

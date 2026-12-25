@@ -31,7 +31,7 @@ export async function runOwnerCommand(host: OwnerCommandHost, req: OwnerCommandR
   const executor = loop === MAIN_LOOP ? host.executor : runtime?.executor
   const handler = loop === MAIN_LOOP ? host.adfCallHandler : runtime?.callHandler
   const workspace = loop === MAIN_LOOP ? host.workspace : runtime?.workspace
-  if (!executor || !workspace) throw new OwnerCommandRefusedError(`Loop "${loop}" is not running (it is disabled or stopping). Enable it, then run the command again.`, 409, 'loop_not_running')
+  if (!executor || !workspace || (runtime && executor.getState() === 'stopped')) throw new OwnerCommandRefusedError(host.loopPool.notRunningText(loop), 409, 'loop_not_running')
   if (executor.getState() === 'stopped') throw new OwnerCommandRefusedError(`Agent is off. Start it, then run /${req.name} again.`, 409, 'agent_not_running')
   const sandbox = host.codeSandboxService
   if (!sandbox || !handler) throw new OwnerCommandRefusedError('This runtime has no code sandbox, so agent commands cannot run here.', 409, 'code_execution_unavailable')

@@ -32,9 +32,9 @@ to the desktop app.
 An approved browser is an administrative client with agent-control and code
 execution authority. HttpOnly prevents JavaScript from reading its cookies;
 it does not make a compromised authenticated page harmless. Paired browsers
-remember a device credential in an HttpOnly, SameSite=Strict cookie for up to
-30 days; active sessions expire after eight hours. Host revocation invalidates
-the credential. Browser recovery drafts and queued text are stored locally in
+are remembered by an HttpOnly, SameSite=Strict cookie for up to 30 days, which
+only the browser routes accept and which does not hold the device token; active
+sessions expire after eight hours. Host revocation invalidates it. Browser recovery drafts and queued text are stored locally in
 the browser profile, without envelope encryption; their principal namespaces
 do not protect them from someone with access to that profile.
 
@@ -54,7 +54,7 @@ The Electron renderer is treated as untrusted. Even though it's our own React ap
   - `script-src 'self'` — blocks inline scripts and `eval()`
   - `worker-src 'self' blob:` — allows sandbox workers
   - `connect-src` restricted to localhost — all AI provider calls go through main process IPC, so the renderer has no reason to connect externally
-  - `frame-src 'none'`, `object-src 'none'` — blocks iframes and plugins
+  - `frame-src adf-desktop:`, `object-src 'none'` — blocks plugins and every iframe but Studio's own display page of the Computer tab, which runs in a separate process without Studio's API; `<webview>` is off
 - DOMPurify sanitization on all markdown rendered from LLM output and tool results
 - `will-navigate` handler blocks renderer navigation to external pages
 - `shell.openExternal` validates URL protocol (`https:`, `http:`, `mailto:` only)
@@ -212,7 +212,7 @@ SQL input is sanitized before validation: comments stripped, string literals rep
 Shell commands go through a pre-flight AST analysis before execution:
 
 1. The command is tokenized and parsed into an AST
-2. Each resolved tool (including redirects like `>` mapping to `fs_write`) is checked against the agent's tool declarations
+2. Each resolved tool (including redirects like `>` mapping to `fs_write`) is checked against the agent's tool declarations. A tool that shows only when the command runs (from a variable, for example) is checked when it is called
 3. Disabled tools → rejection (exit 126)
 4. Restricted tools → HIL task creation, human approval prompt (exit 130)
 

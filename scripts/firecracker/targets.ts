@@ -19,11 +19,19 @@ async function smoke(dir: string) {
   const { runCli } = await import('../../src/main/cli')
   const { PodmanService, isolatedContainerName } = await import('../../src/main/services/podman.service')
   const { loadComputePolicy } = await import('../../src/main/services/compute-policy')
+  const { AgentNetworks } = await import('../../src/main/services/agent-network')
   const { ComputeExecTool } = await import('../../src/main/tools/built-in/compute-exec.tool')
   const { buildComputeCapabilities } = await import('../../src/main/tools/built-in/compute-capabilities')
   const settings = new FileSettingsStore(join(dir, 'settings.json'))
-  const service = new PodmanService()
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const networks = new AgentNetworks(() => settings.get('compute'))
+  const service = new PodmanService({ networks })
+  const runtime = new RuntimeService({ networks, enforceReviewGate: false })
+  /** What a restart does: read the saved policy and network limits again. */
+  const reload = () => {
+    const compute = new FileSettingsStore(settings.filePath).get('compute')
+    loadComputePolicy(compute)
+    Object.assign(runtime, { networks: new AgentNetworks(() => compute) })
+  }
   const token = randomUUID()
   const server = createDaemonHttpApi(runtime, {
     computeService: service, settingsStore: settings, security: { token }, web: { enabled: false },
@@ -50,6 +58,7 @@ async function smoke(dir: string) {
     const { workspace } = runtime.getAgentWorkspace(id)!
     const tool = new ComputeExecTool(service, () => buildComputeCapabilities(runtime.getAgentConfig(id).config, {
       podmanService: service, computeSettings: settings.get('compute'), runtimeHostAllowed: false,
+      network: runtime.networks.get(id),
     }))
     async function command(expected: string, input: string) {
       const result = await tool.execute({ command: input }, workspace)
@@ -71,6 +80,16 @@ async function smoke(dir: string) {
     assert.equal(podman('exec', container, 'cat', '/tmp/proof'), marker)
     const activity = await cli('show', target.alias, 'activity')
     assert.equal(activity.entries.at(-1).agentId, id)
+    // Owner policy must override even a valid, live external assignment.
+    assert.equal((await cli('network', id, 'offline', '--yes')).restartRequired, true)
+    reload()
+    assert.equal((await cli('network', id)).network, 'Offline')
+    for (const blocked of [target.alias, 'shared', 'host']) {
+      assert.ok((await tool.execute({ command: 'true', target: blocked }, workspace)).isError)
+    }
+    await cli('network', id, 'inherit', '--yes')
+    reload()
+    assert.equal(await command(target.alias, 'cat proof'), marker)
     await cli('forget', target.alias, '--yes')
     assert.ok((await tool.execute({ command: 'rm proof' }, workspace)).isError)
     assert.equal(podman('exec', container, 'cat', '/tmp/proof'), marker)
@@ -84,7 +103,7 @@ async function smoke(dir: string) {
       delete process.env.ADF_FIRECRACKER_VMM
       await cli('settings', 'backend=vm', 'vmMonitor=' + monitor, 'vmImage=' + image)
       // Re-read the persisted policy as at daemon startup, without environment overrides.
-      loadComputePolicy(new FileSettingsStore(settings.filePath).get('compute'))
+      reload()
       await cli('agent', id, 'targets=isolated', 'default=isolated', 'desktop=off')
       vm = isolatedContainerName('smoke', id)
       assert.ok(vm.startsWith('adf-fc-'))

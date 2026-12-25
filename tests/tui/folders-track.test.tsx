@@ -13,7 +13,8 @@ import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import fleet from '../../src/main/tui/views/fleet/index'
 import runtime from '../../src/main/tui/views/runtime/index'
-import { folderAgentsSummary } from '../../src/main/tui/views/fleet/folders'
+import { acceptReview, folderAgentsSummary } from '../../src/main/tui/views/fleet/folders'
+import { DaemonError } from '../../src/shared/daemon-client/types'
 import { openRuntime } from '../../src/main/tui/views/runtime/state'
 import { startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { renderTui, type RenderedTui } from './fixtures/render'
@@ -88,6 +89,12 @@ describe('tracking a folder shows its agents and the next step', () => {
     expect(frame).toContain('compute_exec')
     expect(frame).toContain('host access')
     expect(frame).toContain('Channels: telegram')
+    // The file changes while its review is on screen: the new one is shown, and accepted only then.
+    const file = mock.folderFiles.find(f => f.name === 'agent-4')!
+    file.description = 'Another agent'
+    await tui.press('y')
+    frame = await tui.waitFor(f => f.includes('Review agent-4') && f.includes('The file changed.') && f.includes('Another agent'))
+    expect(file.reviewed).toBe(false)
     await tui.press('y')
     frame = await tui.waitFor('agent-4 is loaded.')
     await tui.waitFor(f => /agent-4\s+loaded/.test(f))
@@ -144,5 +151,28 @@ describe('tracking a folder shows its agents and the next step', () => {
       { filePath: 'a', name: 'a', status: 'loaded', autostart: true, reviewed: true },
       { filePath: 'b', name: 'b', status: 'stopped', autostart: true, reviewed: true },
     ])).toBe('2 agents: 1 loaded · 1 not loaded')
+  })
+})
+
+describe('accepting a review', () => {
+  const accept = async (needsClaim: boolean, refuse?: string) => {
+    const sent: Array<{ claim?: boolean } | undefined> = []
+    const client = {
+      acceptReview: async (_path: string, options?: { claim?: boolean }) => {
+        sent.push(options)
+        if (options?.claim && refuse) throw new DaemonError('refused', 409, { error: 'refused', code: refuse })
+        return {}
+      },
+    }
+    const outcome = await acceptReview({ client } as never, '/agents/agent-1.adf', { summary: { digest: 'd1', identity: { needsClaim } } } as never).then(() => 'accepted', () => 'refused')
+    return { outcome, sent }
+  }
+
+  it('claims the agent when its summary says so, and accepts nothing when the claim is refused', async () => {
+    expect(await accept(false)).toEqual({ outcome: 'accepted', sent: [{ digest: 'd1', claim: false }] })
+    expect(await accept(true)).toEqual({ outcome: 'accepted', sent: [{ digest: 'd1', claim: true }] })
+    for (const code of ['identity_not_ready', 'password_required', 'agent_running']) {
+      expect(await accept(true, code)).toEqual({ outcome: 'refused', sent: [{ digest: 'd1', claim: true }] })
+    }
   })
 })

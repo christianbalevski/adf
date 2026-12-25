@@ -2,12 +2,14 @@
 // relayed through this daemon so the client never needs a tunnel.
 //
 //   GET /compute/desktop/:container/websockify   the VNC stream (WebSocket)
-//   GET /compute/desktop/:container/*            noVNC's page and scripts
+//   GET /compute/desktop/:container/*            the container's noVNC files
 //
 // The container's noVNC port stays on this host's loopback; these routes are
 // authenticated like every other route (request-guard.ts), so a remote
-// listener serves them only to a paired device. Studio points its viewer at a
+// listener serves them only to a paired device. Studio's viewer connects to a
 // loopback relay of its own that forwards here (daemon-mode/remote/desktop-relay.ts).
+// Studio asks for vnc.html only to learn that the desktop answers; Studio versions
+// that showed the container's page also load the rest.
 
 import type { FastifyInstance } from 'fastify'
 import WebSocket from 'ws'

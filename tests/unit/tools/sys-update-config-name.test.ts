@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach } from 'vitest'
 import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
@@ -38,7 +39,7 @@ describe('sys_update_config name validation', () => {
   let tool: SysUpdateConfigTool
 
   beforeEach(() => {
-    tool = new SysUpdateConfigTool()
+    tool = new SysUpdateConfigTool(new AgentNetworks())
   })
 
   it('accepts a plain new name and fires onConfigChanged', async () => {

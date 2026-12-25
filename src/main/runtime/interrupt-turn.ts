@@ -27,11 +27,11 @@ export interface InterruptTurnResult {
   loop: string
 }
 
-export function interruptLoopTurn(main: AgentExecutor, loopPool: Pick<LoopPool, 'hasLoop' | 'getRuntime'>, loop?: string): InterruptTurnResult {
+export function interruptLoopTurn(main: AgentExecutor, loopPool: Pick<LoopPool, 'hasLoop' | 'getRuntime' | 'notRunningText'>, loop?: string): InterruptTurnResult {
   const loopName = loop || MAIN_LOOP
   if (!loopPool.hasLoop(loopName)) throw new InterruptRefusedError(`No loop named "${loopName}" on this agent.`, 404)
   const executor = loopName === MAIN_LOOP ? main : loopPool.getRuntime(loopName)?.executor
-  if (!executor) throw new InterruptRefusedError(`Loop "${loopName}" has no running executor (it is disabled or stopping).`, 409)
+  if (!executor) throw new InterruptRefusedError(loopPool.notRunningText(loopName), 409)
   const state = executor.getState()
   if (state === 'stopped' || state === 'error') throw new InterruptRefusedError(`Cannot interrupt: loop "${loopName}" is ${state}.`, 409)
   if (!executor.isTurnActive()) return { interrupted: false, loop: loopName }

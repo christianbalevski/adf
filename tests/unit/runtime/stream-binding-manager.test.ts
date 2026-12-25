@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import net from 'node:net'
 import { spawn } from 'node:child_process'
 import WebSocket, { WebSocketServer } from 'ws'
@@ -151,7 +152,7 @@ function createManager(
   podman: unknown = null,
   workspace: ConstructorParameters<typeof StreamBindingManager>[6] = null,
 ): StreamBindingManager {
-  const manager = new StreamBindingManager('00000000-0000-0000-0000-000000000001', 'Test Agent', '/tmp/agent.adf', config, ws, podman as never, workspace, openGate)
+  const manager = new StreamBindingManager('00000000-0000-0000-0000-000000000001', 'Test Agent', '/tmp/agent.adf', config, ws, podman as never, workspace, openGate, new AgentNetworks())
   const bind = manager.bind.bind(manager)
   manager.bind = async input => bind(await approvedRequest({ bind }, input))
   return manager
@@ -314,7 +315,7 @@ function createWsManager(): WsConnectionManager {
     getToolConfig: () => null,
     requiresSignature: () => false
   }
-  return new WsConnectionManager(delegate)
+  return new WsConnectionManager(delegate, new AgentNetworks())
 }
 
 describe('StreamBindingManager', () => {

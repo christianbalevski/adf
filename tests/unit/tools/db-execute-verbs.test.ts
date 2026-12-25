@@ -29,6 +29,9 @@ describe('db_execute verb whitelist', () => {
 
   it('allows DROP TABLE on local_ table', async () => {
     const mockWorkspace = {
+      analyzeSQL: () => ({ readonly: false, reads: new Set(), writes: new Set(), usesVirtualTable: false }),
+      canReadElsewhere: () => false,
+      isQuickWrite: () => true,
       executeSQL: () => ({ changes: 0 })
     } as unknown as AdfWorkspace
 
@@ -94,6 +97,9 @@ describe('db_execute verb whitelist', () => {
 
   it('allows INSERT into local_ table', async () => {
     const mockWorkspace = {
+      analyzeSQL: () => ({ readonly: false, reads: new Set(), writes: new Set(), usesVirtualTable: false }),
+      canReadElsewhere: () => false,
+      isQuickWrite: () => true,
       executeSQL: () => ({ changes: 1 })
     } as unknown as AdfWorkspace
 
@@ -106,6 +112,9 @@ describe('db_execute verb whitelist', () => {
 
   it('allows CREATE TABLE with local_ prefix', async () => {
     const mockWorkspace = {
+      analyzeSQL: () => ({ readonly: false, reads: new Set(), writes: new Set(), usesVirtualTable: false }),
+      canReadElsewhere: () => false,
+      isQuickWrite: () => true,
       executeSQL: () => ({ changes: 0 })
     } as unknown as AdfWorkspace
 

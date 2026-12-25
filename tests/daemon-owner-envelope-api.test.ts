@@ -2,8 +2,9 @@
 // each route returns what Studio's IDENTITY_* handler returns, i.e. the
 // shared action (services/envelope-actions.ts) on the agent's workspace with
 // the owner identity service. The daemon identity is a stand-in exposing the
-// public surface the routes use (isReady, service). No response carries a
+// public surface the routes use (isReady, service, credentialSlotKeys). No response carries a
 // key, a password or a private key.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -26,7 +27,7 @@ import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { setWorkspaceIdentityHooks, unlockWorkspaceEnvelopes } from '../src/main/runtime/identity-provisioner'
 import { MockLLMProvider } from '../src/main/runtime/headless'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
-import { readAttestations, readEnvelopeStatus } from '../src/main/services/envelope-actions'
+import { envelopeSlotKeys, readAttestations, readEnvelopeStatus } from '../src/main/services/envelope-actions'
 import { identityDrafts } from '../src/main/services/identity-drafts'
 import { LegacyStudioSettings } from './helpers/legacy-studio-settings'
 
@@ -52,8 +53,9 @@ afterEach(async () => {
 })
 
 function setup(ready = true) {
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
-  const identity = { isReady: () => ready, service: settings.getOwnerIdentity() }
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const service = settings.getOwnerIdentity()
+  const identity = { isReady: () => ready, service, credentialSlotKeys: () => envelopeSlotKeys(service.getEnvelopeRecipients()!) }
   const server = createDaemonHttpApi(runtime, { identity: identity as never })
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id) })
   cleanups.push(() => server.close())

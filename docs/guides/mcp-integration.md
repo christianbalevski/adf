@@ -161,6 +161,19 @@ Curated OAuth entries select this flow automatically; custom URLs can select it
 explicitly. Turning it off returns to the existing token/header configuration.
 Changing the mode clears the prior verification status and requires reconnecting.
 
+A server in Settings has one sign-in, which every agent that uses it shares. A
+server an agent added for itself is signed in by that agent: the sign-in is kept
+in its `.adf` file, and no other agent uses it, also when two agents' servers have
+the same name. The agent asks you to sign in when it installs the server or calls
+`mcp_restart`, so turn that tool on if its server says that authorization is
+required. When a server's URL changes, the old sign-in is not sent to the new
+address, and you are asked to sign in again.
+
+Versions up to 0.8.13 also stored the sign-ins of agents' own servers with those of
+Settings. The daemon removes, when it starts, the stored sign-ins of servers that
+are not in Settings and logs their names. It removes nothing while the owner's
+secret storage is locked, or when it could not read the server list from the settings file.
+
 This uses the existing HTTP OAuth client, including provider metadata discovery.
 It cannot make an arbitrary HTTP endpoint support OAuth; connection errors should
 be resolved against the provider's documented MCP setup. The stdio **Interactive
@@ -176,6 +189,23 @@ MCP servers connect over one of two transports:
 The `mcp_install` `type` selects the source: **`npm | pypi | custom | http`**. For `http`, pass `url` (plus optional `headers`, `header_env`, or `bearer_token_env_var` for auth) instead of a package.
 
 The `mcp_install`, `mcp_restart`, and `mcp_uninstall` tools are **disabled by default** in the tool set; the owner must enable them before an agent can manage its own servers. Agents can request this via [`sys_update_config`](tools.md#sys_update_config) (`tools.mcp_install.enabled`, HIL-gated: your principal approves).
+
+### When a server starts
+
+A server that runs on the host does not start with its agent when its tools are already known. The agent is offered the tools stored in `available_tools`, and the first call to one of them starts the server, waits for it, and then runs. That first call is slower. Calls made meanwhile wait for the same start.
+
+- The status is **Idle** (`stopped` in the API) until then. That is not an error. **Restart** (`/mcp restart <name>` in the terminal app, `adf mcp <agent> restart <server>` in a shell) or the agent's `mcp_restart` starts it at once.
+- The call waits at most its timeout (`tool_call_timeout_ms`, default 60 s) and stops waiting when the turn is interrupted. The start goes on for the next call.
+- When the server does not start, ADF retries as it does at load, then the call returns the reason. The next call tries again.
+- When the server reports another definition of the tool being called, the call is not run. The tool is turned off for [review](#tool-lifecycle-and-review), as after any discovery.
+
+These servers still start with the agent: a server with no stored tools, one whose entry (or registration in Settings) changed since its tools were read, one whose package ADF installed or ships has another version since, one with a tool that has no declaration yet, a server in a container, and a remote (`http`) server. ADF records which entry the tools were read with in `adf_meta['mcp_tools_read_with']`; an agent last run by a version without that record starts its servers once more.
+
+ADF cannot see that a script of your own, or a package that `npx` or `uvx` fetches at each start, has other tools now. After such a change, use **Restart** or `mcp_restart`: the agent is offered the new tools once the server has started.
+
+A connected server that exits is restarted up to three times, after 2, 4 and 8 seconds. The count starts again once the server has stayed connected for a minute. If it exits again after the third restart, its status is **Error** and it is not restarted by itself any more. The next call to one of its tools starts it once more, and so does **Restart**.
+
+Every start reads the server as it is set up at that moment: its entry in the agent, its registration in Settings, the host approval, the network limit and the credentials. This holds for a load, a first call, a retry, an automatic restart and **Restart**. A server that was removed does not start. A server that is neither registered in Settings nor installed by the agent (its entry has no `source`), or whose registration was removed, starts only when you restart it with `/mcp` in the terminal app or `adf mcp <agent> restart <server>`, or when the agent calls `mcp_restart`; until then, its tools are not offered. ADF Studio has no restart for it: choose **Add to runtime** in the server's menu in the agent's **Config** tab, if it is there, then stop and start the agent. A restart brings back the tools that were on, and each needs [your approval](#per-agent-server-attachment). Then it runs in a container unless its own approval, or the settings for host access, allow the host. A load, a first call and **Restart** start it where it belongs now: in a container, for example, when its host approval was revoked. A server that has already run stays where it ran: when it belongs elsewhere now, a retry, an automatic restart or a later call is refused, and the status and the call say why.
 
 ### Adding, removing or editing a server applies at once
 
@@ -244,7 +274,7 @@ A name nobody uses installs the agent's own copy, with credentials only that age
 
 `<ADF user data>` is `~/Library/Application Support/ADF Studio` on macOS, `%APPDATA%\ADF Studio` on Windows and `~/.config/ADF Studio` on Linux (a development build, `ADF_INSTANCE` or `ADF_USER_DATA_DIR` uses its own folder, so it keeps its own sign-ins). Servers without credential files keep your real home on the host (so `~/.gitconfig`, `~/.aws` and similar keep working) and the agent's home in a container.
 
-Removing a server deletes its folder: removing it in Settings (or signing it out) clears the app folder and its HTTP sign-in, and removing it from an agent clears that agent's folder along with its stored credentials. A server added later under the same name starts signed out.
+Removing a server deletes its folder: removing it in Settings (or signing it out) clears the app folder and its HTTP sign-in, and removing it from an agent clears that agent's folder along with its stored credentials. When an agent removes one itself with `mcp_uninstall`, its sign-in is removed, and credentials stored as `mcp:<name>:<KEY>` or as files stay. A server added later in Settings under the same name starts signed out.
 
 The folders keep copies apart; they are not a security boundary. Every server on the host runs as you and can read every folder, and an app sign-in used by a server in a container is copied into that container, where the agent can read it.
 
@@ -405,7 +435,9 @@ After registering a server globally, you attach it to individual agents in their
 - **Remove** button (for unregistered servers) includes a confirmation dialog warning about credential deletion
 - Unregistered server blocks are collapsible (collapsed by default) with a count indicator
 
-Only servers registered in Settings are connected during agent start. Servers referenced in an agent's config but not installed globally have their tool declarations disabled to prevent sending unavailable tools to the LLM.
+Only servers registered in Settings, or installed by the agent (the entry has a `source`), are connected during agent start. The tools of any other server in an agent's config, such as one whose entry you wrote by hand, are not offered to the LLM until you restart the server with `/mcp` in the terminal app or `adf mcp <agent> restart <server>`. In ADF Studio, choose **Add to runtime** in the server's menu, then stop and start the agent.
+
+At each load, the tools that are on of such a server are set to need approval (`restricted: true`). After a restart, or when a server is registered under that name later, they are on again and every call by the model asks you, until you turn the approval of the tool off. Code that you authorized can call them without asking, as with every tool that needs approval. The reason is that it may be another server than the one you allowed them for: the agent file can come from someone else, and a server that is deleted in Settings and added again can have another command. A tool that you turned off stays off. To keep a tool without approval over a reload, register the server in Settings.
 
 ## Using MCP Tools
 
@@ -425,7 +457,7 @@ When a server is (re)discovered, each `mcp_<server>_<tool>` declaration is recon
 
 - **New** tools are added **enabled, visible, and restricted** (HIL-gated) — usable immediately but never silently trusted. Set `mcp.new_tools_restricted: false` to have them start unrestricted instead (see [Approval for new tools](#approval-for-new-tools)).
 - **Changed** tools (schema or description differs from the last reviewed hash) are set **disabled and restricted** until reviewed, so a server can't silently alter a tool the agent already trusts.
-- **Removed** tools are disabled, hidden, and marked accordingly.
+- **Removed** tools are disabled, hidden, and marked accordingly. One that is listed again is enabled again, and stays restricted if it was.
 
 ### Approval for new tools
 
@@ -455,7 +487,7 @@ Like built-in tools, each MCP tool can be individually enabled or disabled in th
 
 Each MCP server header also provides bulk controls for all of its discovered tools:
 
-- Shield: add or remove the HIL gate.
+- Shield: add or remove the HIL gate. Off also lifts it from the server itself (see [Tools](tools.md#mcp-servers)).
 - Eye: show or hide all enabled tools from the model.
 - Checkbox: enable or disable all tools.
 
@@ -473,7 +505,7 @@ If an agent attempts to call a tool that is not in its enabled set (including di
 
 ### Unavailable Servers
 
-If an MCP server is unavailable (failed to start, crashed, not installed), its tools are **silently disabled**. The agent won't see them in its available tools and won't attempt to call them.
+While an MCP server has not started since the agent was loaded (it failed to start, or it is not set up), its tools are **not offered**. When the agent calls one all the same, the call is refused without asking you, and the answer says why and how to start the server. The same holds for `adf_shell`. The tools of a server that is Idle, or that started and then exited, are still offered: the next call [starts it](#when-a-server-starts).
 
 ### Media and Resource Content
 
@@ -550,9 +582,9 @@ Text files work the same way but without the `encoding: 'base64'` parameter.
 - Servers are stopped when no active agents need them
 - The **Emergency Stop** button disconnects all MCP servers immediately
 - Server processes are managed by the runtime, not the agent
-- **Auto-restart:** if a server crashes, the supervisor attempts to reconnect with exponential backoff (2s, 4s, 8s, up to 3 retries). On successful reconnect, tools are automatically re-registered so the agent can use them again without a restart.
+- **Auto-restart:** if a server crashes, the supervisor attempts to reconnect with exponential backoff (2s, 4s, 8s, up to 3 retries; then only the next tool call or a restart starts it). On successful reconnect, tools are automatically re-registered so the agent can use them again without a restart.
 - Health checks use lightweight pings (not full tool listing) to minimize overhead
-- If a tool is called while its server is disconnected, the agent receives an error with the server's status and reason (e.g., `"status: error: Connection lost"`) rather than a generic failure
+- A tool call while its server is down waits for the start in progress, or starts the server. When that fails, the agent receives an error with the server's status and reason (e.g., `"status: error: Connection lost"`) rather than a generic failure
 
 ### Per-Agent Scratch Directory
 
@@ -570,7 +602,7 @@ The scratch directory is purely internal — it is not exposed to the agent or c
 
 ### Background Agents
 
-Background agents have full MCP support. When an agent with MCP servers configured is started from the sidebar, mesh, or directory start-all, its MCP servers are connected using the same logic as foreground agents. MCP managers and scratch directories move between foreground and background when switching files, and disconnect cleanly on agent stop or shutdown.
+Background agents have full MCP support. When an agent with MCP servers configured is started from the sidebar, mesh, or directory start-all, its MCP servers start by the [same rules](#when-a-server-starts) as those of foreground agents. MCP managers and scratch directories move between foreground and background when switching files, and disconnect cleanly on agent stop or shutdown.
 
 ## Security
 

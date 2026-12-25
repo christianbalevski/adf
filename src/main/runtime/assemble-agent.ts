@@ -8,7 +8,9 @@ import {
   type AdfEventDispatch,
 } from '../../shared/types/adf-event.types'
 import type { LLMProvider } from '../providers/provider.interface'
-import { providerSelectionChanged } from '../providers/provider-selection'
+import { modelNotInEffect as describeNotInEffect, providerSelectionChanged } from '../providers/provider-selection'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
+import { emitAgentConfigChanged } from './agent-runtime-signals'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { Tool } from '../tools/tool.interface'
@@ -21,6 +23,7 @@ import type { SystemScopeHandler } from './system-scope-handler'
 import type { AdfCallHandler } from './adf-call-handler'
 import { PreLlmHookRunner } from './pre-llm-hook'
 import type { AgentProfileName } from './agent-capability-profiles'
+import type { AgentNetworks } from '../services/agent-network'
 import { AGENT_PROFILES, profileHasAsyncTeardown } from './agent-capability-profiles'
 import { AgentExecutor, timerTriggerText } from './agent-executor'
 import type { TaskCompletedFn } from './task-run'
@@ -36,6 +39,7 @@ import { killHostExecsFor } from '../services/host-exec.service'
 import { buildEffectiveRuntime, recordEffectiveRuntime, type EffectiveRuntimeSources } from './effective-runtime'
 // Read-only: used purely to describe config drift in the log, never to gate load.
 import { AgentConfigSchema } from '../adf/adf-schema'
+import { afterDelivery } from './after-delivery'
 import { applyConfigSection } from './config-apply'
 import {
   SKILL_INDEX_SOURCE,
@@ -149,6 +153,7 @@ export interface AssembleAgentOptions<P extends AgentProfileName> {
    * agent actually runs with (see effective-runtime.ts).
    */
   effectiveRuntime?: EffectiveRuntimeSources
+  networks: AgentNetworks
 }
 
 export interface AssembledAgentBase<P extends AgentProfileName> {
@@ -207,16 +212,18 @@ export interface AssembledAgentBase<P extends AgentProfileName> {
    * provider here, for every path alike, and swaps it in at once
    * (AgentExecutor.updateProvider): the next model request uses it, even
    * inside the turn that made the change. If it cannot be built, main keeps
-   * its provider and the error is returned (the config is saved either way):
-   * sys_update_config tells the agent, the daemon's save rejects with it.
-   * Undefined when nothing failed.
+   * its provider and its modelNotInEffect is returned (the config is saved
+   * either way): sys_update_config tells the agent, the daemon's save rejects
+   * with it.
    *
    * The caller has already persisted the config (this only fans out). Pass
    * `notifyHost: false` when the caller performs the host-level side effects
    * (mesh update, file rename, MCP/adapter reconcile) itself, so they don't run
    * twice.
    */
-  applyConfigChange(config: AgentConfig, options?: { notifyHost?: boolean }): Error | undefined
+  applyConfigChange(config: AgentConfig, options?: { notifyHost?: boolean }): ModelNotInEffect | undefined
+  /** The loops whose saved model could not be applied, main included; undefined when every loop runs the saved one. */
+  modelNotInEffect(): ModelNotInEffect[] | undefined
   /**
    * Replace main's provider without a config change (its key was unlocked).
    * `builtFor` is the config it was built for: the next config change is
@@ -340,6 +347,7 @@ export function assembleAgent<P extends AgentProfileName>(
     options.toolPrompts ?? {},
     options.compactionPrompt,
     preLlmHookRunner,
+    options.networks,
   )
   if (options.basePromptSource) executor.setBasePromptSource(options.basePromptSource)
   // context.compaction_model reuses the model_invoke factory (any configured provider).
@@ -365,6 +373,7 @@ export function assembleAgent<P extends AgentProfileName>(
     recordEffectiveRuntime(workspace, () => buildEffectiveRuntime({
       host: profile,
       config: snapshotConfig,
+      network: options.networks.get(config.id),
       provider: mainProvider(),
       basePrompt: executor.getBasePrompt(),
       toolPrompts: options.toolPrompts ?? {},
@@ -509,11 +518,11 @@ export function assembleAgent<P extends AgentProfileName>(
           if (!prev || row.received_at > prev.received_at) newestByOrigin.set(key, row)
         }
         for (const row of newestByOrigin.values()) {
-          triggerEvaluator.onInbox(row.from, row.content, {
+          afterDelivery(workspace, row.id)('on_inbox', () => triggerEvaluator.onInbox(row.from, row.content, {
             source: row.source,
             messageId: row.id,
             skipSystemScope: true,
-          })
+          }))
         }
       }
     }
@@ -730,9 +739,15 @@ export function assembleAgent<P extends AgentProfileName>(
    *  it as it was, so the same change is tried (and reported) again. No caller
    *  edits a config's model or providers after handing it over. */
   let providerBuiltFor: AgentConfig = config
+  let mainNotInEffect: ModelNotInEffect | undefined
   const replaceProvider = (next: LLMProvider, builtFor: AgentConfig): void => {
     executor.updateProvider(next)
     providerBuiltFor = builtFor
+    mainNotInEffect = undefined
+  }
+  const modelNotInEffect = (): ModelNotInEffect[] | undefined => {
+    const all = [...(mainNotInEffect ? [mainNotInEffect] : []), ...loopPool.modelsNotInEffect()]
+    return all.length > 0 ? all : undefined
   }
   const loopPool = new LoopPool({
     workspace,
@@ -746,6 +761,7 @@ export function assembleAgent<P extends AgentProfileName>(
     basePromptSource: options.basePromptSource,
     toolPrompts: options.toolPrompts ?? {},
     compactionPrompt: options.compactionPrompt,
+    networks: options.networks,
     adfCallHandler,
     codeSandboxService,
     mcpManager,
@@ -844,7 +860,7 @@ export function assembleAgent<P extends AgentProfileName>(
     }
     sync('loop_send', () => new LoopSendTool(() => loopPool))
     sync('loop_list', () => new LoopListTool(() => loopPool))
-    sync('loop_manage', () => new LoopManageTool(() => loopPool))
+    sync('loop_manage', () => new LoopManageTool(() => loopPool, options.networks))
   }
   syncLoopToolRegistration(config)
 
@@ -853,7 +869,7 @@ export function assembleAgent<P extends AgentProfileName>(
   const applyConfigChange = (
     updatedConfig: AgentConfig,
     configOptions?: { notifyHost?: boolean },
-  ): Error | undefined => {
+  ): ModelNotInEffect | undefined => {
     // The raw host config never reaches a loop: the pool re-derives per loop
     // and pushes the DERIVED config to each loop's executor and call handler.
     // Handing a side loop this object would be total attenuation loss (D6b).
@@ -871,15 +887,13 @@ export function assembleAgent<P extends AgentProfileName>(
     registry.syncDeclared(updatedConfig.tools ?? [])
     // Main's provider before the pool re-derives: an inheriting loop then
     // takes main's new provider, a pinned loop keeps its own.
-    let providerError: Error | undefined
+    const notInEffectBefore = JSON.stringify(modelNotInEffect())
+    mainNotInEffect = undefined
     if (options.createProvider && providerSelectionChanged(providerBuiltFor, updatedConfig)) {
       try {
         replaceProvider(options.createProvider(updatedConfig), updatedConfig)
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        const { provider: providerId, model_id: modelId } = updatedConfig.model
-        providerError = new Error(`Requests still go to ${mainProvider().modelId}: ` +
-          `the provider for ${providerId}/${modelId} could not be built (${reason}).`)
+        mainNotInEffect = describeNotInEffect(MAIN_LOOP, updatedConfig, error, mainProvider())
       }
     }
     loopPool.reconcile(updatedConfig)
@@ -889,10 +903,13 @@ export function assembleAgent<P extends AgentProfileName>(
     refreshEffectiveRuntime()
     if (configOptions?.notifyHost !== false) {
       for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
+    } else if (JSON.stringify(modelNotInEffect()) !== notInEffectBefore) {
+      // An MCP server's reconnect gets here too: no save tells the clients.
+      emitAgentConfigChanged(workspace, updatedConfig)
     }
-    return providerError
+    return mainNotInEffect
   }
-  const sysUpdateOnConfigChanged = (updatedConfig: AgentConfig): Error | undefined => applyConfigChange(updatedConfig)
+  const sysUpdateOnConfigChanged = (updatedConfig: AgentConfig): ModelNotInEffect | undefined => applyConfigChange(updatedConfig)
   if (sysUpdateTool) {
     sysUpdateTool.onConfigChanged = sysUpdateOnConfigChanged
   }
@@ -937,14 +954,15 @@ export function assembleAgent<P extends AgentProfileName>(
 
   const onAdapterInbound: ChannelAdapterManagerEvents['inbound'] = (adapterType, message, inboundMeta) => {
     const adapterMessage = message
-    triggerEvaluator.onInbox(`${adapterType}:${adapterMessage.sender ?? ''}`, adapterMessage.payload, {
+    // A throw would reach the adapter as a message that was not taken in.
+    afterDelivery(workspace, inboundMeta.inboxId)('on_inbox', () => triggerEvaluator.onInbox(`${adapterType}:${adapterMessage.sender ?? ''}`, adapterMessage.payload, {
       source: adapterType,
       messageId: inboundMeta.inboxId,
       parentId: inboundMeta.parentId,
       sourceMeta: adapterMessage.sourceMeta,
       // Catch-up drain: only the last message of the backlog wakes the agent.
       skipAgentScope: inboundMeta.agentWake === false,
-    })
+    }))
   }
   if (adapterManager) {
     adapterManager.on('inbound', onAdapterInbound)
@@ -1167,6 +1185,7 @@ export function assembleAgent<P extends AgentProfileName>(
     dispatchTo,
     dispatchStartup,
     applyConfigChange,
+    modelNotInEffect,
     replaceProvider,
     start,
     stop,

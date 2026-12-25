@@ -5,7 +5,7 @@ import { McpAccessGrants, type McpAccessAgent, type McpAccessSettings } from '..
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 
 /** Absent in a runtime that holds no open files. */
-type OpenFiles = Partial<Pick<RuntimeService, 'getAgentWorkspaceByPath'>>
+type OpenFiles = Partial<Pick<RuntimeService, 'getAgentWorkspaceByPath' | 'networks'>>
 
 /** The stored values of an agent file: of the open workspace, or read once from the closed file, whose sealed values stay out. */
 export function identityOf(runtime: OpenFiles, filePath: string): AgentIdentity {
@@ -59,7 +59,7 @@ export async function withOwnerChange<T>(
       read: (purpose) => { const value = next.stored?.(purpose); return value === undefined ? now.read(purpose) : value },
     }
     const uses = (config: AgentConfig, identity: AgentIdentity): AgentServerUse[] =>
-      agentServerUses(config, settings.get('mcpServers'), settings.get('compute'), identity)
+      agentServerUses(config, settings.get('mcpServers'), settings.get('compute'), identity, deps.runtime.networks?.get(agent.config.id))
     const before = uses(agent.config, now)
     const after = next.config ? uses(next.config, later) : uses(agent.config, later)
     for (const use of after) {

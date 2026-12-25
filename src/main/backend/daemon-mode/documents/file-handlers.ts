@@ -204,9 +204,6 @@ export function reviewSummaryKeys<T>(summary: T): T {
   return summary
 }
 
-/** The renderer's claim refusal names a template; the daemon's names the agent. */
-const CLAIM_KEYS_UNAVAILABLE = 'Owner and runtime encryption keys are unavailable (keystore locked?), so the template cannot be claimed securely.'
-
 /** Re-key the client key recentFiles (remoteRecentFiles in remote mode) and the session after the open file moved. */
 function noteMoved(ctx: DaemonModeContext, oldPath: string, newPath: string): void {
   ctx.session.rekey(oldPath, newPath)
@@ -482,7 +479,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     }
   },
 
-  [IPC.FILE_REVIEW_ACCEPT]: async (ctx, _event, args?: { claim?: boolean; expectedPath?: string; model?: { provider: string; model_id: string } }) => {
+  [IPC.FILE_REVIEW_ACCEPT]: async (ctx, _event, args?: { digest?: string; claim?: boolean; expectedPath?: string; model?: { provider: string; model_id: string } }) => {
     const filePath = ctx.session.filePath
     if (!filePath) return { success: false, error: 'No workspace open' }
     // The verdict is bound to the file the dialog reviewed.
@@ -493,14 +490,13 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     let accepted: { filePath: string }
     try {
       accepted = await client.request('POST', '/agents/review/accept', {
-        body: { filePath, ...(args.claim ? { claim: true } : {}), ...(args.model ? { model: args.model } : {}) },
+        body: { filePath, digest: args.digest, ...(args.claim ? { claim: true } : {}), ...(args.model ? { model: args.model } : {}) },
         timeoutMs: 60_000,
       })
     } catch (err) {
       const code = daemonCode(err)
-      if (code === 'identity_not_ready' && args.claim) return { success: false, error: CLAIM_KEYS_UNAVAILABLE }
-      // These two refusals answer the daemon's plain sentence; anything else answers String(err).
-      if (code === 'provider_unknown' || code === 'password_required') return { success: false, error: errorMessage(err) }
+      // These refusals answer the daemon's plain sentence; anything else answers String(err).
+      if (code === 'provider_unknown' || code === 'password_required' || code === 'identity_not_ready' || code === 'review_changed') return { success: false, error: errorMessage(err) }
       ctx.log.warn('[IPC] FILE_REVIEW_ACCEPT error:', err)
       return { success: false, error: errorString(err) }
     }

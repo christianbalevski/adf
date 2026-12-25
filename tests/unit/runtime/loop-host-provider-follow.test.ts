@@ -5,6 +5,7 @@
  * pinned loop keeps its pinned model.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -68,7 +69,7 @@ async function assemble(withFactory: boolean): Promise<void> {
   initial.model = { ...initial.model, provider: 'anthropic', model_id: 'model-old' }
   workspace.setAgentConfig(initial)
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
+  registerBuiltInTools(registry, new AgentNetworks())
   const provider = withModel('model-old')
   built = new Map()
   configs = []
@@ -80,14 +81,14 @@ async function assemble(withFactory: boolean): Promise<void> {
     built.set(forConfig.model.model_id, own)
     return own
   }
-  const adfCallHandler = handler = new AdfCallHandler({
+  const adfCallHandler = handler = new AdfCallHandler({ networks: new AgentNetworks(),
     workspace,
     config: workspace.getAgentConfig(),
     toolRegistry: registry,
     provider,
     ...(withFactory ? { createProvider } : {}),
   })
-  agent = assembleAgent({
+  agent = assembleAgent({ networks: new AgentNetworks(),
     profile: 'headlessLive',
     workspace,
     config: workspace.getAgentConfig(),
@@ -157,7 +158,7 @@ describe('a model change whose provider failed to build, saved again once it bui
     const config = workspace.getAgentConfig()
     config.model = { ...config.model, model_id: 'model-new' }
     workspace.setAgentConfig(config)
-    expect(agent.applyConfigChange(config, { notifyHost: false })).toBeInstanceOf(Error)
+    expect(agent.applyConfigChange(config, { notifyHost: false })).toMatchObject({ loop: 'main', text: expect.stringContaining('The saved model model-new ') })
     expect(loopProvider('inherits').modelId).toBe('model-old')
     unbuildable.clear()
     expect(agent.applyConfigChange(workspace.getAgentConfig(), { notifyHost: false })).toBeUndefined()
@@ -217,13 +218,17 @@ describe('a pinned loop whose model cannot be built', () => {
     await assemble(false)
   })
 
-  it('runs main\'s model, and logs once that the override was ignored', async () => {
+  it('runs main\'s model, and logs once per saved model that the override was ignored', async () => {
     await pin('model-x')
     expect(loopProvider('inherits')).toBe(agent.executor.getProvider())
+    agent.applyConfigChange(workspace.getAgentConfig(), { notifyHost: false })
     await pin('model-y')
     const ignored = workspace.getLogs().filter(l => l.event === 'loop_model_override_ignored' && l.target === 'inherits')
-    expect(ignored).toHaveLength(1)
+    expect(ignored).toHaveLength(2)
     expect(ignored[0].level).toBe('warn')
+    expect(agent.modelNotInEffect()).toMatchObject([{ loop: 'inherits', inUse: { model_id: agent.executor.getProvider()!.modelId }, text: expect.stringMatching(/model-y .* its own model needs code execution, which is off\./) }])
+    // Saving again would not help.
+    expect(agent.modelNotInEffect()![0].fix).toBeUndefined()
   })
 })
 

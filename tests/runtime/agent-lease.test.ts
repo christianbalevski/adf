@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type ChildProcess, execFileSync, execSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
@@ -40,7 +41,6 @@ import {
 import { RuntimeLoopError, RuntimeService } from '../../src/main/runtime/runtime-service'
 import { RuntimeGate } from '../../src/main/runtime/runtime-gate'
 import { createHeadlessAgent, MockLLMProvider } from '../../src/main/runtime/headless'
-import { markConfigReviewed } from '../../src/main/services/agent-review'
 import { daemonPaths, studioConflict } from '../../src/main/cli/daemon-control'
 import { ComputeUserRegistry } from '../../src/main/services/compute-users'
 import type { AgentConfig } from '../../src/shared/types/adf-v02.types'
@@ -77,7 +77,7 @@ function registry(dir: string, opts: ConstructorParameters<typeof AgentLeaseRegi
 
 function seedAgent(dir: string, name: string, autostart = true): { filePath: string; config: AgentConfig } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -776,7 +776,7 @@ describe('agent lease semantics', () => {
 
 describe('RuntimeService lease hooks', () => {
   function runtimeWith(leases: AgentLeaseRegistry, providerFactory: () => MockLLMProvider = () => new MockLLMProvider()) {
-    const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory, agentLeases: leases })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory, agentLeases: leases })
     cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }) })
     return runtime
   }
@@ -816,8 +816,8 @@ describe('RuntimeService lease hooks', () => {
     const theirs = registry(leases, { kind: 'studio-embedded' })
     expect((await theirs.acquire(one.filePath)).ok).toBe(true)
 
-    const reviewed = markConfigReviewed(markConfigReviewed(undefined, one.config), two.config)
-    const runtime = new RuntimeService({
+    const reviewed = [one.config.id, two.config.id]
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (k: string) => (k === 'reviewedAgents' ? reviewed : undefined) },
       providerFactory: () => new MockLLMProvider(),
       agentLeases: registry(leases),
@@ -1041,7 +1041,7 @@ describe('a copy of a running agent (same agent id, another path) is refused', (
     const theirs = registry(leases, { kind: 'studio-embedded' })
     expect((await theirs.acquire(original, { agentId: config.id })).ok).toBe(true)
 
-    const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider(), agentLeases: registry(leases) })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider(), agentLeases: registry(leases) })
     cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }) })
     const refused = await runtime.loadAgent(copy).catch((err: unknown) => err)
     expect(refused).toBeInstanceOf(RuntimeLoopError)

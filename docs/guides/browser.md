@@ -11,9 +11,24 @@ see_also:
 
 Each agent with isolated compute and desktop support enabled has a visible Linux desktop inside its container. Studio streams that display through noVNC into the agent's **Computer** tab, so the user can watch and interact while the agent automates the same screen. The desktop runs one ADF-managed Chromium session by default; anything else the agent launches with a display renders there too.
 
-[Browser Studio](studio-web.md) shows the same Computer tab. Its noVNC client
-is part of Studio; the daemon relays only the display stream, to a signed-in
-browser session, and closes it when the browser signs out.
+The noVNC client is part of Studio; only the display stream comes from the
+container. In the desktop app the client runs in a process of its own: when a
+display stops responding, the tab says so and offers **Reload**, and the rest of
+Studio goes on. In Browser Studio it runs in Studio's page.
+
+`adf compute desktop` prints the address of the container's own noVNC page, for a
+browser. The agent can change this page. Open it only if you trust the agent.
+
+**Clipboard.** Two buttons on the Computer tab move plain text, and only when you
+click them. **Paste** sends the text on your clipboard to the desktop's clipboard;
+paste it there with `Ctrl+V` (`Ctrl+Shift+V` in the terminal). **Copy** takes the
+text last copied in the desktop to your clipboard. Up to 64,000 characters go at a
+time; the tab says when a text was cut. If the browser gives no access to the
+clipboard (Browser Studio over plain http), a text box opens instead.
+
+[Browser Studio](studio-web.md) shows the same Computer tab. The daemon relays
+the display stream to a signed-in browser session, and closes it when the
+browser signs out.
 
 ## Prerequisites
 

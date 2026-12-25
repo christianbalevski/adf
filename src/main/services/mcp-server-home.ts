@@ -47,6 +47,7 @@ import { getUserDataPath } from '../utils/user-data-path'
 import type { McpServerConfig } from '../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { expandCredentialPath, folderCredentialStore, type CredentialHome, type CredentialStore } from './mcp-credential-files'
+import { isWindowsDeviceName } from '../../shared/utils/agent-file-name'
 import { BUILT_IN_CLIENT_FILES } from '../../shared/utils/google-oauth-client'
 
 /** Who owns a server's credentials: the app (one sign-in for every agent) or one agent. */
@@ -71,7 +72,7 @@ export function hasOwnHome(cfg: Pick<McpServerConfig, 'credential_files'>): bool
 
 /** Names and agent ids are path segments here: refuse anything that is not one plain, portable segment. */
 function segment(value: string, what: string): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(value) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(value)) {
+  if (!/^[A-Za-z0-9_-]+$/.test(value) || isWindowsDeviceName(value)) {
     throw new Error(`${what} "${value}" cannot name an MCP server home folder (letters, digits, "_" and "-" only; not a reserved device name).`)
   }
   return value
@@ -184,7 +185,7 @@ export function mcpClientFileEnv(cfg: Pick<McpServerConfig, 'credential_files' |
   }
 }
 
-type AgentCredentialStore = CredentialStore & { setIdentitySealed: (purpose: string, value: string) => void }
+export type AgentCredentialStore = CredentialStore & { setIdentitySealed: (purpose: string, value: string) => void }
 
 /**
  * Where a server's credentials live, for one agent's connect:

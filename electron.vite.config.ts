@@ -1,8 +1,9 @@
 import { dirname, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { build, defineConfig, externalizeDepsPlugin, type UserConfig } from 'electron-vite'
-import { normalizePath, type Plugin } from 'vite'
+import { build as viteBuild, normalizePath, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { noVncNotice } from './vite.web.config'
 import { GMAIL_OAUTH_CLIENT_ENV, parseGmailOAuthClientJson } from './src/shared/utils/google-oauth-client'
 
 const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf-8')) as { version: string }
@@ -74,6 +75,26 @@ function daemonEntryPlugin(): Plugin {
   }
 }
 
+// The Computer tab's display page (src/shared/desktop-frame.ts), written next
+// to main's output, from where main serves it: its own build, so that it is
+// these two files alone, also under `electron-vite dev`.
+function desktopFramePlugin(): Plugin {
+  let outDir = resolve(__dirname, 'out/desktop-frame')
+  return {
+    name: 'adf-desktop-frame',
+    apply: 'build',
+    configResolved(config) { outDir = resolve(config.root, config.build.outDir, '../desktop-frame') },
+    async writeBundle() {
+      await viteBuild({
+        configFile: false,
+        root: resolve(__dirname, 'src/desktop-frame'),
+        plugins: [noVncNotice()],
+        build: { target: 'es2022', outDir, emptyOutDir: true, modulePreload: false, rollupOptions: { output: { entryFileNames: 'viewer.js' } } },
+      })
+    },
+  }
+}
+
 // Studio main and the daemon each start at a bootstrap entry (src/main/entry.ts,
 // src/main/daemon/entry.ts) that checks the runtime and then imports the app.
 // The app's chunk is written next to the entry, not under chunks/: its code
@@ -94,7 +115,8 @@ export default defineConfig(({ mode }): UserConfig => {
           // Studio's main build already wrote out/main.
           emptyOutDir: false,
           rollupOptions: {
-            input: { daemon: resolve(__dirname, 'src/main/daemon/entry.ts') },
+            // And the process that runs agents' SQL, for the daemon and for Studio (src/main/adf/db-reader.ts).
+            input: { daemon: resolve(__dirname, 'src/main/daemon/entry.ts'), 'db-process': resolve(__dirname, 'src/main/adf/db-process.ts') },
             output: { chunkFileNames: appChunkNames(resolve(__dirname, 'src/main/daemon/index.ts'), 'daemon-main.js', 'daemon-chunks/[name]-[hash].js') }
           }
         }
@@ -103,7 +125,7 @@ export default defineConfig(({ mode }): UserConfig => {
   }
   return {
     main: {
-      plugins: [externalizeDepsPlugin(), daemonEntryPlugin()],
+      plugins: [externalizeDepsPlugin(), daemonEntryPlugin(), desktopFramePlugin()],
       build: {
         // A bootstrap entry: out/main/index.js checks the runtime before the app loads (src/main/entry.ts).
         rollupOptions: {

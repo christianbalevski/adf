@@ -148,7 +148,7 @@ export async function runOwnerCommand(host: OwnerCommandHost, req: OwnerCommandR
 Refusals throw `OwnerCommandRefusedError` and write nothing. Everything after step 4 is recorded.
 
 1. **Request shape.** `args` is a string of at most 4096 chars with no `\n`. `requestId` is absent or matches `/^[A-Za-z0-9_-]{1,64}$/`. Anything else → 400 `invalid_request`. `id = requestId ?? 'cmd_' + nanoid(10)`.
-2. **Loop.** `loopName = req.loop || MAIN_LOOP`. If `!host.loopPool.hasLoop(loopName)` → 404 `loop_not_found`, `No loop named "x" on this agent.`. Pick the executor, call handler and workspace: main uses `host.executor`, `host.adfCallHandler` and `host.workspace`. An inner loop uses `getRuntime(loopName)`'s `executor`, `callHandler` and `workspace`. No runtime → 409 `loop_not_running`, `Loop "x" is not running (it is disabled or stopping). Enable it, then run the command again.` If the executor's state is `stopped` → 409 `agent_not_running`.
+2. **Loop.** `loopName = req.loop || MAIN_LOOP`. If `!host.loopPool.hasLoop(loopName)` → 404 `loop_not_found`, `No loop named "x" on this agent.`. Pick the executor, call handler and workspace: main uses `host.executor`, `host.adfCallHandler` and `host.workspace`. An inner loop uses `getRuntime(loopName)`'s `executor`, `callHandler` and `workspace`. No runtime → 409 `loop_not_running`, with the reason, e.g. `Loop "x" is disabled. It has to be enabled first.` An inner loop whose executor is `stopped` → the same 409. If main's executor is `stopped` → 409 `agent_not_running`.
 3. **Sandbox.** `codeSandboxService` or the call handler is null → 409 `code_execution_unavailable`, `This runtime has no code sandbox, so agent commands cannot run here.`
 4. **Lookup.** The command comes from the root config, `host.workspace.getAgentConfig().commands`. Commands are agent-level and any loop's composer may run them. No match → 404 `command_not_found`, `No command "/x" on this agent. Add it under Commands in the agent's config.`
 5. **Resolve.** Apply `parseLambdaRef(cmd.lambda)`. On an error, record status `error` with that message. Load the source with `loadLambdaSource(p => workspace.readFile(p), file)`. A null result records `error`: `Lambda file "lib/x.ts" not found. Fix commands[].lambda for /x or create the file.` A transpile throw records `error` with its message.
@@ -425,7 +425,7 @@ Run with `npm test`. With Studio running, use the `ELECTRON_RUN_AS_NODE` vitest 
 - The route returns 404, 409 `agent_not_running`, 400 and 200 for each outcome. It requires the bearer token. A paired-device token with `authorize: true` runs elevated. A chat body containing `/x !authorize` does not run a command.
 - The embedded handler resolves foreground and background agents and returns the off sentence.
 - The daemon-mode handler maps errors to the embedded sentences.
-- **Parity scenario** `agent-command` (`tests/parity/commands/scenarios.ts`, run through `parityCases`). Fixture `agent-1` gets `commands` and a seeded `lib/commands.ts`; add `commands?` and `files?: Record<string, string>` to `FixtureSpec`. The scenario:
+- **Parity scenario** `agent-command` (`tests/studio-daemon/commands/scenarios.ts`, run through `scenarioTests`). Fixture `agent-1` gets `commands` and a seeded `lib/commands.ts`; add `commands?` and `files?: Record<string, string>` to `FixtureSpec`. The scenario:
   1. Open and start.
   2. `AGENT_RUN_COMMAND` `/echo hi` → ok and its `context_injected` push.
   3. `/cfg`, whose lambda calls `adf.sys_update_config` → denied.
@@ -434,7 +434,7 @@ Run with `npm test`. With Studio running, use the `ELECTRON_RUN_AS_NODE` vitest 
   6. `AGENT_INVOKE` a chat. Its recorded LLM request has the three `[Owner command]` rows as user messages and no `tool_use` or `tool_result` for them.
   7. `DOC_GET_CHAT`, then stop.
 
-  The embedded recording is committed. `daemon.test.ts` diffs the daemon run with no new gap entry.
+  The scenario asserts each answer, the pushes and the stored chat, on a local and on a remote daemon.
 
 **Phase 4:** `tests/unit/renderer/slash-commands.test.ts` (extend), `tests/unit/renderer/owner-command-entry.test.ts`
 - Order is built-ins, then agent, then skills. A built-in-named agent command is dropped. An agent command shadows a same-named skill. Invalid entries are dropped. Usage `<city>` makes `needsArgument` true. Agent rows are muted when the agent is not running.

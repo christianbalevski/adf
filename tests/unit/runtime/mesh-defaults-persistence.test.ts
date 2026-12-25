@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -49,7 +50,7 @@ function fakeWorkspace(onDisk: AgentConfig) {
 
 function register(mesh: MeshManager, filePath: string, config: AgentConfig, workspace: unknown): void {
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
+  registerBuiltInTools(registry, new AgentNetworks())
   mesh.registerAgent(filePath, config, registry, workspace as never, {} as never, null, null, null, null)
 }
 
@@ -59,7 +60,7 @@ describe('mesh defaults persistence', () => {
     const config = makeConfig({ receive: false, mode: 'proactive' })
     const ws = fakeWorkspace(config)
     const persisted: AgentConfig[] = []
-    const mesh = new MeshManager([])
+    const mesh = new MeshManager([], new AgentNetworks())
     mesh.enableMesh()
     mesh.setConfigPersistedListener((_fp, c) => persisted.push(c))
 
@@ -81,7 +82,7 @@ describe('mesh defaults persistence', () => {
     const filePath = join(tmpdir(), 'adf-mesh-defaults', 'agent-2.adf')
     const config = makeConfig()
     const ws = fakeWorkspace(config)
-    const mesh = new MeshManager([])
+    const mesh = new MeshManager([], new AgentNetworks())
     mesh.enableMesh()
     register(mesh, filePath, config, ws)
     expect(ws.disk.messaging).toEqual({ receive: true, mode: 'proactive' })

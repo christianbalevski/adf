@@ -177,7 +177,7 @@ Opening an unreviewed file classifies its identity into one of four scenarios, w
 | **From another owner** | Verified owner attestation (or owner meta) names someone else | Review → Claim & Open |
 | **No identity** | No signing keys at all | Review → Claim & Open |
 
-An identity-less file is **not** treated as trustworthy: anyone can strip a file's identity before sharing it, and `adf_owner_did` meta alone is forgeable (the attestation that would prove ownership can't exist without an agent DID as its subject). It gets the same review-and-claim treatment as a foreign file. Until a file is reviewed and accepted, the runtime never mutates it — no ownership stamp, no envelope provisioning — so rejecting a suspicious file leaves it exactly as it arrived.
+An identity-less file is **not** treated as trustworthy: anyone can strip a file's identity before sharing it, and `adf_owner_did` meta alone is forgeable (the attestation that would prove ownership can't exist without an agent DID as its subject). It gets the same review-and-claim treatment as a foreign file. Until a file is reviewed and accepted, the runtime never mutates it — no ownership stamp, no envelope provisioning — so rejecting a suspicious file leaves it exactly as it arrived. A file whose database structure was edited in a way that SQLite or ADF never does, or whose built-in `adf_*` tables have rules that ADF never adds, such as a foreign key, is not opened at all.
 
 Claiming (whether from the arrival dialog or Config → Security):
 
@@ -187,6 +187,10 @@ Claiming (whether from the arrival dialog or Config → Security):
 - stamps your owner/runtime DIDs and issues fresh owner/operator attestations,
 - appends an owner-signed **`clone` attestation** (`scope` = the prior DID) as permanent provenance,
 - keeps an unlocked credentials envelope, or a locked one with a share password slot, including an empty envelope. A locked foreign envelope without a password slot cannot be recovered on this machine. Claiming drops that envelope and its unreadable rows, then provisions a fresh one under your keys so new credentials can be sealed.
+
+Accepting covers exactly the file whose review you saw. If the file changes while its review is open, ADF accepts nothing and shows you the new review. A review covers the agent that was accepted, also one that you made. Another file with the same agent id is not covered unless your keys open its identity or it holds the agent's own private key: a copy or backup you make of your agent's file is, a file somebody else makes is not. An agent from before agents had an identity stays reviewed, and gets its identity at the next start of ADF. A backup of it from before then needs a review. While your owner key is locked, an agent that only this key can check waits, and starts after you unlock it. A **Share** copy has an agent id of its own, so it needs a review wherever it is opened, also by you.
+
+While a claim is not possible, because the file's password is locked or your owner identity is not ready, the review cannot be accepted and the refusal says what to do first.
 
 Claiming is always explicit and user-confirmed. An agent arriving on the wrong machine should never silently become someone else's.
 

@@ -1,3 +1,4 @@
+import { usableParams, type ProviderParam } from '../../../shared/utils/agent-config-problem'
 import type { ProviderConfig, ProviderCredentialFileInfo } from '../../../shared/types/ipc.types'
 
 /**
@@ -6,8 +7,8 @@ import type { ProviderConfig, ProviderCredentialFileInfo } from '../../../shared
  * Studio puts an unchanged, key-less copy of the default provider into every
  * agent it creates. At runtime that copy borrows the app key and carries the
  * same fields, so it is not an override in any sense the user cares about.
- * An override is a copy with its own key, or with a model, params, or delay
- * that differ from the app values.
+ * An override is a copy with its own key, or with an address, a model, params,
+ * or a delay that differ from the app values.
  */
 export interface OverrideSummary {
   /** True when the copy changes anything a user would call an override. */
@@ -36,8 +37,8 @@ export function credentialFormLoad(result: { credentials?: Record<string, string
   }
 }
 
-function paramsEqual(a?: { key: string; value: string }[], b?: { key: string; value: string }[]): boolean {
-  const clean = (p?: { key: string; value: string }[]) => (p ?? []).filter((x) => x.key.trim())
+function paramsEqual(a?: ProviderParam[], b?: ProviderParam[]): boolean {
+  const clean = (p?: ProviderParam[]) => (p ?? []).filter((x) => x.key.trim())
   const ca = clean(a)
   const cb = clean(b)
   if (ca.length !== cb.length) return false
@@ -48,10 +49,12 @@ export function summarizeOverride(file: ProviderCredentialFileInfo, app: Provide
   const badges: string[] = []
   const copy = file.providerConfig
   if (file.hasCredentials) badges.push('Own key')
+  if (file.problem) badges.push("Can't be shown")
+  if (file.otherAddress) badges.push(`Sends to: ${file.otherAddress}`)
   if (copy) {
     const model = norm(copy.defaultModel)
     if (model && model !== norm(app.defaultModel)) badges.push(`Model: ${model}`)
-    if (!paramsEqual(copy.params, app.params)) badges.push('Own params')
+    if (!paramsEqual(copy.params, usableParams(app.params))) badges.push('Own params')
     const delay = copy.requestDelayMs ?? 0
     if (delay !== (app.requestDelayMs ?? 0)) badges.push(`Delay: ${delay} ms`)
   }

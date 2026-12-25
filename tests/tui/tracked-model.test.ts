@@ -37,7 +37,7 @@ describe('tracked agents model', () => {
   it('keeps the not-loaded agents, by folder then relative path, with labels', () => {
     const t = buildTracked(list(), [summary(ID_1, 'agent-1', '/work/agents/agent-1.adf')], null)
     expect(t.stopped.map(s => s.relPath)).toEqual(['agent-3.adf', 'team/agent-4.adf', 'agent-5.adf'])
-    expect(t.stopped.map(s => stoppedLabel(s))).toEqual(['stopped', 'needs review', 'unreadable'])
+    expect(t.stopped.map(s => stoppedLabel(s))).toEqual(['stopped', 'needs review', "can't open"])
     expect(stoppedLabel(t.stopped[0], { '/work/agents/agent-3.adf': 'boom' })).toBe('load error')
     expect(relativeTo('C:\\work\\agents', 'C:\\work\\agents\\team\\a.adf')).toBe('team/a.adf')
     // A file loaded under another spelling (the daemon's summary path) is not listed as stopped.

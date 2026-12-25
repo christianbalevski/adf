@@ -2,6 +2,7 @@
  * GET /events resume semantics: ?since= / Last-Event-ID, the stream.hello
  * frame (epoch + cursor window) and stream.gap when a resume cannot be exact.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { request as httpRequest, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -16,7 +17,7 @@ let server: FastifyInstance | null = null
 afterEach(async () => { await server?.close(); server = null })
 
 async function start(bus: DaemonEventBus): Promise<number> {
-  server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), { eventBus: bus })
+  server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { eventBus: bus })
   await server.listen({ host: '127.0.0.1', port: 0 })
   return (server.server.address() as AddressInfo).port
 }

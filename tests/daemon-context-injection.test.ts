@@ -3,6 +3,7 @@
  * clients of the daemon live: one executor frame per row, in the row's loop,
  * reading as the row reads from history, and nothing on the umbilical.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -43,7 +44,7 @@ interface Injected { loop: string; seq: number; content: string; stripped: strin
 
 async function setup(opts: { config?: (c: AgentConfig) => AgentConfig; files?: Record<string, string>; onModelCall?: () => Promise<void> } = {}) {
   const dir = realpathSync.native(mkdtempSync(join(process.env.ADF_USER_DATA_DIR!, 'ctx-')))
-  const seeded = createHeadlessAgent({ filePath: join(dir, 'agent-1.adf'), name: 'agent-1', provider: new MockLLMProvider() })
+  const seeded = createHeadlessAgent({ networks: new AgentNetworks(), filePath: join(dir, 'agent-1.adf'), name: 'agent-1', provider: new MockLLMProvider() })
   const config = seeded.workspace.getAgentConfig()
   for (const [path, text] of Object.entries(opts.files ?? {})) seeded.workspace.writeFile(path, text)
   seeded.workspace.setAgentConfig(opts.config ? opts.config(config) : config)
@@ -63,7 +64,7 @@ async function setup(opts: { config?: (c: AgentConfig) => AgentConfig; files?: R
   bus.subscribe((e) => umbilical.push(JSON.stringify(e.event)))
 
   const sandbox = new CodeSandboxService()
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => provider, agentRuntimeBuilder: new AgentRuntimeBuilder({ codeSandboxService: sandbox }) })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => provider, agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService: sandbox }) })
   let agent!: AssembledAgent<'daemon'>
   runtime.on('agent-loaded', (e) => { agent = e.agent as AssembledAgent<'daemon'> })
   const sessions = new ClientSessionRegistry({ log: () => {} })

@@ -92,8 +92,8 @@ describe('runMcpAuthPreflight', () => {
   it('interactive: the dialog closes itself when the command exits 0; the server opens its own page', async () => {
     let sawUrl: string | null = null
     const waitForUser = vi.fn((info: { authUrl: () => string | null; signal: AbortSignal }) => new Promise<void>((resolve) => {
-      sawUrl = info.authUrl()
-      info.signal.addEventListener('abort', () => resolve(), { once: true })
+      // Read at the end: on a slow machine the dialog opens before the command has printed it.
+      info.signal.addEventListener('abort', () => { sawUrl = info.authUrl(); resolve() }, { once: true })
     }))
     const io = makeIO({ waitForUser, startupGraceMs: 100 })
     await runMcpAuthPreflight(

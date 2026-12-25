@@ -290,15 +290,17 @@ export const SILENCE_LIMIT_MS = 20 * 60_000
  * status, never their message (it can carry provider detail).
  */
 export type CloseReason =
-  | 'idle timeout' | 'evicted' | 'superseded' | 'aborted' | 'silent'
-  | `failed (status ${number})` | 'exited' | 'crashed' | 'truncated or refused' | 'shutdown'
+  | 'idle timeout' | 'evicted' | 'superseded' | 'finished' | 'aborted' | 'silent'
+  | `failed (status ${number})` | 'exited' | 'crashed' | 'truncated or refused' | 'shutdown' | 'agent stopped' | 'account changed'
 
 export class ClaudeCodeSession {
   /** Fingerprints of the ADF messages this session's conversation contains. */
   readonly fingerprints: string[] = []
   readonly configKey: string
-  /** Times this session was continued rather than freshly started. */
-  continuations = 0
+  /** Nothing continues it (compaction, model_invoke, or its loop was released meanwhile). */
+  endsWithTurn = false
+  /** The agent loop this conversation is of (CreateMessageOptions.promptCacheKey). */
+  loopKey: string | undefined
   private state: State = 'idle'
   private query!: Query
   private input = new InputQueue()
@@ -856,6 +858,12 @@ export class ClaudeCodeSession {
     if (this.state === 'closed') return
     this.failure = err
     this.close(reason)
+  }
+
+  /** End the session once Claude Code has ended its turn: its rate limit report can follow the answer. */
+  finish(): void {
+    if (this.state === 'running') this.idleWaiters.push(() => this.close('finished'))
+    else this.close('finished')
   }
 
   close(reason: CloseReason): void {

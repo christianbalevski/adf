@@ -3,6 +3,7 @@
 // a child from it (sys_create_adf → mergeTemplateWithOverrides) cannot change,
 // and the child keeps the locks. Leaving a locked field out, or setting it to
 // the value it already has, is fine; only a change is refused.
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { mergeTemplateWithOverrides } from '../../../src/main/adf/adf-template'
@@ -10,7 +11,7 @@ import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 
 const base: AgentConfig = (() => {
-  const agent = createHeadlessAgent({ provider: new MockLLMProvider() })
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(), provider: new MockLLMProvider() })
   const config = structuredClone(agent.workspace.getAgentConfig())
   agent.dispose()
   return config

@@ -179,7 +179,7 @@ Push topics. Each payload is the IPC payload of the named channel; `agentId`/`fi
 
 | Topic | Channel | Daemon source |
 |---|---|---|
-| `config_changed` | `DOC_AGENT_CONFIG_CHANGED` | `agent-runtime-signals` config change of a loaded agent; mesh-persisted defaults (`setConfigPersistedListener`) |
+| `config_changed` | `DOC_AGENT_CONFIG_CHANGED` | `agent-runtime-signals` config change of a loaded agent; mesh-persisted defaults (`setConfigPersistedListener`). Carries `modelNotInEffect`, and is also sent when a provider was only built again (keys unlocked, a late MCP server) |
 | `inbox` | None: counts only; Studio rereads the inbox on `workspace_data` | mesh `inbox_updated`; adapter `inbound`; `DELETE /agents/:id/inbox` (empty inbox) |
 | `workspace_data` | `WORKSPACE_DATA_CHANGED` | workspace data-change callback of a loaded agent, 250 ms per scope |
 | `approvals` | `APPROVALS_CHANGED` | `approvalHub.subscribe`: the full snapshot, not a delta (the hub coalesces; a late or resynced client is correct after one frame) |
@@ -761,7 +761,7 @@ Code: `src/main/backend/handover.ts` (moves, Electron-free), `mode-switch.ts` (d
 
 ## 12. Testing
 
-2026-12-23: the parity harness (item 2) has no embedded side. Each scenario runs on the built daemon and is compared with its committed recording (`tests/parity/recordings/<name>.local.txt`); the remote run is compared with the local one, and the difference is committed (`<name>.remote.diff`). Handover tests (item 6) cover the move into the daemon only.
+2026-12-23: the parity harness (item 2) has no embedded side. Each scenario runs on the built daemon and is compared with its committed recording (`tests/parity/recordings/<name>.local.txt`); the remote run is compared with the local one, and the difference is committed (`<name>.remote.diff`). 2026-12-24: the harness is now `tests/studio-daemon` and the recordings are gone; each scenario asserts the behaviour it exists for, on a local and on a remote daemon. Handover tests (item 6) cover the move into the daemon only.
 
 1. **Channel map test** (D2): every channel classified; every `proxied` channel has a handler; every `push` topic has a bridge mapping.
 2. **Parity harness** (`tests/parity/`): loads `registerAllIpcHandlers` and `registerDaemonModeHandlers` with a mocked `electron` (`ipcMain.handle` captured into a map, `webContents.send` recorded), the daemon in-process on port 0, a scripted mock provider, and fixture agents `agent-1`, `agent-2` (UUID ids). Each scenario runs the same IPC call sequence against both and diffs normalized results and push sequences (ids, timestamps, DIDs, paths normalized; ordering per agent compared exactly). Runs under Electron-as-Node vitest.

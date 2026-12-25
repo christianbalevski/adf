@@ -90,6 +90,8 @@ export function ProviderAgentOverrides({ provider, apiKeyPlaceholder, onCountCha
   const openRow = async (filePath: string) => {
     if (editing === filePath) { setEditing(null); return }
     setEditing(filePath)
+    // Nothing to edit: saving would replace values the owner has not seen.
+    if (files.some((f) => f.filePath === filePath && f.problem)) return
     setLoadErrors((prev) => { const n = { ...prev }; delete n[filePath]; return n })
     try {
       const loaded = credentialFormLoad(await api?.getProviderCredentials({ filePath, providerId: provider.id }))
@@ -134,12 +136,12 @@ export function ProviderAgentOverrides({ provider, apiKeyPlaceholder, onCountCha
         if (r && !r.success) throw new Error(r.error ?? 'Failed to save key')
       }
       setFiles((prev) => prev.map((f) => f.filePath === filePath
-        ? { ...f, hasCredentials: !!apiKey || f.hasCredentials, populatedKeys: apiKey ? ['apiKey'] : f.populatedKeys, providerConfig: { ...f.providerConfig, ...o } }
+        ? { ...f, hasCredentials: !!apiKey || f.hasCredentials, populatedKeys: apiKey ? ['apiKey'] : f.populatedKeys, providerConfig: { ...f.providerConfig, ...o }, otherAddress: undefined }
         : f))
       setStatus((prev) => ({ ...prev, [filePath]: 'ok' }))
       manualPaths.current.delete(filePath)
       onCountChangeRef.current?.(countOverrides(
-        files.map((f) => (f.filePath === filePath ? { ...f, hasCredentials: !!apiKey || f.hasCredentials, providerConfig: { ...f.providerConfig, ...o } } : f)),
+        files.map((f) => (f.filePath === filePath ? { ...f, hasCredentials: !!apiKey || f.hasCredentials, providerConfig: { ...f.providerConfig, ...o }, otherAddress: undefined } : f)),
         provider,
       ))
     } catch (err) {
@@ -226,7 +228,7 @@ export function ProviderAgentOverrides({ provider, apiKeyPlaceholder, onCountCha
                     <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">{isEditing ? '▼' : '▶'}</span>
                     <span className="truncate text-[12px] font-medium text-[var(--adf-ui-text)]">{nameFor(file.filePath, file.fileName)}</span>
                     {summary.isOverride ? summary.badges.map((b) => (
-                      <span key={b} className="truncate rounded bg-[var(--adf-ui-accent-subtle)] px-1 py-0.5 text-[9px] font-medium text-[var(--adf-ui-accent)]">{b}</span>
+                      <span key={b} title={b} className="truncate rounded bg-[var(--adf-ui-accent-subtle)] px-1 py-0.5 text-[9px] font-medium text-[var(--adf-ui-accent)]">{b}</span>
                     )) : (
                       <Tooltip tip="Unchanged copy: same values as the app, runs on the app key. Studio adds one to every new agent.">
                         <span className="rounded border border-[var(--adf-ui-border)] px-1 py-0.5 text-[9px] font-medium text-[var(--adf-ui-text-muted)]">Same as app</span>
@@ -236,7 +238,13 @@ export function ProviderAgentOverrides({ provider, apiKeyPlaceholder, onCountCha
                   <Button variant="ghost" size="compact" className="mr-1 text-[var(--adf-ui-danger)]" onClick={() => void remove(file.filePath)}>Remove</Button>
                 </div>
 
-                {isEditing && (
+                {isEditing && file.problem && (
+                  <div className="space-y-1 border-t border-[var(--adf-ui-separator)] px-2.5 pb-2.5 pt-2">
+                    <p className="truncate font-mono text-[10px] text-[var(--adf-ui-text-subtle)]" title={file.filePath}>{file.filePath}</p>
+                    <p className="text-[12px] text-[var(--adf-ui-danger)]">{file.problem}</p>
+                  </div>
+                )}
+                {isEditing && !file.problem && (
                   <div className="space-y-2 border-t border-[var(--adf-ui-separator)] px-2.5 pb-2.5 pt-2">
                     <p className="truncate font-mono text-[10px] text-[var(--adf-ui-text-subtle)]" title={file.filePath}>{file.filePath}</p>
                     <div>

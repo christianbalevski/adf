@@ -232,12 +232,12 @@ describe('workdir', () => {
 
     it('also for targets= and host=off', async () => {
       const r = withDefault('host', 'id-box', logs)
-      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('from box / logs (docker-box--logs) to shared')
+      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('from box / logs (docker-box--logs) to the shared container')
       await expect(r.run('agent', 'a1', 'targets=docker-box')).rejects.toThrow('from box / logs (docker-box--logs) to box (docker-box)')
       await r.run('agent', 'a1', 'targets=docker-box', '--yes')
       expect(r.state.config.compute?.default_target).toBe('id-box')
       const host = runtime({ config: { compute: { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' } } })
-      await expect(host.run('agent', 'a1', 'host=off')).rejects.toThrow('from host to shared')
+      await expect(host.run('agent', 'a1', 'host=off')).rejects.toThrow('from the host to the shared container')
       await host.run('agent', 'a1', 'host=off', '--yes')
       expect(host.state.config.compute).toMatchObject({ allowed_targets: ['shared'], default_target: 'shared', host_access: false })
     })
@@ -271,6 +271,57 @@ describe('workdir', () => {
   ])('refuses %j', async (args) => {
     const r = runtime({ config })
     await expect(r.run('workdir', 'a1', ...args, '--yes')).rejects.toThrow()
+    expect(r.writes()).toEqual([])
+  })
+})
+
+describe('allowed_targets that is not a list of target IDs', () => {
+  const odd = (compute: object = {}) => runtime({ config: { compute: { enabled: false, allowed_targets: 'host', ...compute } } as never })
+  const note = expect.stringContaining('allowed_targets in the agent file is not a list of target IDs')
+
+  it.each([['host'], ['an endpoint with a long name'], [{ a: 1 }], [5], [['shared', 5]]])('is shown as not usable: %j', async (allowed_targets) => {
+    const r = odd({ allowed_targets })
+    await expect(r.run('agent', 'a1')).resolves.toMatchObject({ compute: { allowed_targets }, note })
+    await expect(r.run('workdir', 'a1')).resolves.toMatchObject({ workdirs: [], note })
+    expect(r.writes()).toEqual([])
+  })
+
+  it.each([
+    [['agent', 'a1', 'workspace=shared'], ['shared']],
+    [['agent', 'a1', 'workspace=private'], ['isolated']],
+    [['agent', 'a1', 'workspace=inherit'], undefined],
+    [['agent', 'a1', 'targets=shared'], ['shared']],
+    [['agent', 'a1', 'default=host', 'host=on'], ['host']],
+    [['workdir', 'a1', 'add', 'docker-box', 'logs', '/logs'], ['id-box', 'id-box#logs:/logs']],
+  ])('%j replaces it, after a confirmation', async (args, ids) => {
+    const r = odd()
+    await expect(r.run(...args)).rejects.toThrow('--yes')
+    expect(r.writes()).toEqual([])
+    await expect(r.run(...args, '--yes')).resolves.not.toHaveProperty('note')
+    expect(r.state.config.compute?.allowed_targets).toEqual(ids)
+  })
+
+  it('host=off takes the host away and leaves the rest', async () => {
+    const r = odd({ host_access: true })
+    await expect(r.run('agent', 'a1', 'host=off')).resolves.toMatchObject({ note })
+    expect(r.state.config.compute).toEqual({ enabled: false, allowed_targets: 'host', host_access: false })
+  })
+
+  it.each([[['host']], [['host', 5]]])('host=off takes the host away from an agent with no other target: %j', async (allowed_targets) => {
+    const r = odd({ host_access: true, allowed_targets })
+    await expect(r.run('agent', 'a1', 'host=off')).rejects.toThrow('from the host to no target (they would fail)')
+    await r.run('agent', 'a1', 'host=off', '--yes')
+    expect(r.state.config.compute).toMatchObject({ host_access: false, allowed_targets })
+  })
+
+  it('a new grant names commands and MCP servers', async () => {
+    const r = odd({ host_access: false })
+    await expect(r.run('agent', 'a1', 'targets=shared,host')).rejects.toThrow('This lets researcher run commands and MCP servers on the host.')
+  })
+
+  it('workspace=inherit names the host when it opens it', async () => {
+    const r = odd({ host_access: true })
+    await expect(r.run('agent', 'a1', 'workspace=inherit')).rejects.toThrow(/This lets researcher run commands on the host\.[\s\S]*--yes/)
     expect(r.writes()).toEqual([])
   })
 })
@@ -329,7 +380,7 @@ describe('status, desktop and who uses an environment', () => {
   it('prints the desktop address once there is one', async () => {
     const agents = [agent('a1', 'researcher', { desktop: true }), agent('a2', 'writer')]
     const ready = runtime({ agents, reply: { '/compute/browser-info': { containerName: 'adf-x', hostPort: 6081, phase: 'ready' } } })
-    await expect(ready.run('desktop', 'researcher')).resolves.toMatchObject({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:6081\/vnc\.html/) })
+    await expect(ready.run('desktop', 'researcher')).resolves.toMatchObject({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:6081\/vnc\.html/), note: expect.stringContaining('The agent can change this page.') })
     await expect(ready.run('desktop', 'writer')).rejects.toThrow('no desktop')
     const starting = runtime({ agents, reply: { '/compute/browser-info': { containerName: 'adf-x', hostPort: null, phase: 'absent' } } })
     await expect(starting.run('desktop', 'a1')).resolves.toMatchObject({ url: null, phase: 'absent' })
@@ -350,6 +401,12 @@ describe('names with terminal sequences', () => {
     for (const text of [formatCompute(result), computeJson(result), JSON.stringify(printableResult(result))]) expect(lines(text)).not.toMatch(UNSAFE_DISPLAY_CHARS)
     // --json keeps the stored text, escaped.
     expect(JSON.parse(computeJson(result))).toEqual(JSON.parse(JSON.stringify(result)))
+  })
+
+  it('lists an agent whose config cannot be read, with the reason', async () => {
+    const problem = "This agent's config can't be read: it is nested more than 200 levels deep."
+    const rows = [{ name: 'deep', filePath: '/agents/deep.adf', problem, state: 'unreadable' }]
+    expect(formatCompute(rows)).toBe(`deep  ${problem}  /agents/deep.adf`)
   })
 
   it('a listed name cannot start a line of its own', async () => {

@@ -11,6 +11,7 @@
  * unaffected.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -102,13 +103,13 @@ async function agentWith(provider: LLMProvider) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-authorized-binding-'))
   dirs.push(dir)
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   // The owner authorizes a file that calls a restricted tool.
   workspace.writeFile(ADMIN, 'async function run() { await adf.sys_update_config({ path: "limits.max_loop_messages", value: 1 }) }')
   workspace.setFileAuthorized(ADMIN, true)
   workspace.writeFile('lib/mine.ts', 'async function run() {}')
-  const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
   return { workspace, agent }
 }
 
@@ -223,7 +224,7 @@ describe('code sets a timer on authorized code', () => {
       tools: [{ name: 'sys_set_timer', enabled: true, visible: true }],
       code_execution: { ...CODE_EXECUTION_DEFAULTS },
     } as unknown as AgentConfig
-    const h = new AdfCallHandler({ toolRegistry: registry as never, workspace: workspace as never, config, provider: {} as never })
+    const h = new AdfCallHandler({ networks: new AgentNetworks(), toolRegistry: registry as never, workspace: workspace as never, config, provider: {} as never })
     return { h, executed }
   }
 

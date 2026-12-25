@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,7 +37,7 @@ const PING_TOOL: McpToolInfo = { name: 'ping', description: 'ping', input_schema
 function makeAgentFile(name: string, patch: Partial<AgentConfig> = {}): { filePath: string; workspace: AdfWorkspace } {
   const dir = mkdtempSync(join(tmpdir(), 'adf-builder-parity-'))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   if (Object.keys(patch).length) workspace.setAgentConfig({ ...workspace.getAgentConfig(), ...patch })
   return { filePath, workspace }
@@ -72,7 +73,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
     let release!: (uv: string) => void
     vi.spyOn(uvManager, 'ensureUv').mockImplementation(() => new Promise((resolve) => { release = resolve }))
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder({ uvManager }).build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), uvManager }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(),
     })
     try {
@@ -104,7 +105,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
     const { filePath, workspace } = makeAgentFile('agent-1', {
       mcp: { servers: [stdioServer('srv', { command: 'uvx', pypi_package: 'demo' })] },
     })
-    const agent = await new AgentRuntimeBuilder({ uvManager, podmanService }).build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), uvManager, podmanService }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(),
     })
     try {
@@ -121,7 +122,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
     const connect = vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue([PING_TOOL])
     const disconnect = vi.spyOn(McpClientManager.prototype, 'disconnect').mockResolvedValue()
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       expect(connect).not.toHaveBeenCalled()
 
@@ -148,7 +149,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
     vi.spyOn(McpClientManager.prototype, 'getServerState').mockImplementation((name: string) =>
       name === 'srv' ? { name, status: 'connected', restartCount: 0, toolCount: 1, logs: [] } as never : null)
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       const next = { ...workspace.getAgentConfig(), mcp: { servers: [stdioServer('srv')] } }
       agent.applyConfigChange(next)
@@ -168,7 +169,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
         return undefined
       },
     }
-    const agent = await new AgentRuntimeBuilder({ settings }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       expect(agent.mcpManager).toBeInstanceOf(McpClientManager)
       expect(existsSync(scratchDirForAgent(filePath))).toBe(true)
@@ -184,16 +185,9 @@ describe('AgentRuntimeBuilder parity: start window (design §6.1 row 24)', () =>
   it('the MCP startup sync lands on a fresh read: a config write made while servers connect is kept', async () => {
     let release!: (tools: McpToolInfo[]) => void
     vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(() => new Promise((resolve) => { release = resolve as never }))
-    const base = makeAgentFile('agent-1')
-    const tools = [...(base.workspace.getAgentConfig().tools ?? []), { name: 'mcp_gone_ping', enabled: true, visible: true }]
-    base.workspace.setAgentConfig({
-      ...base.workspace.getAgentConfig(),
-      tools,
-      // `gone` is neither registered in Settings nor carries a source: skipped, so its tools are disabled.
-      mcp: { servers: [stdioServer('srv'), { name: 'gone', transport: 'stdio', command: 'node' }] },
-    })
+    const base = makeAgentFile('agent-1', { mcp: { servers: [stdioServer('srv')] } })
     const { workspace } = base
-    const building = new AgentRuntimeBuilder().build({ workspace, filePath: base.filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const building = new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath: base.filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     await waitFor(() => typeof release === 'function')
     // A config write during the build (a client's save through the open document).
     workspace.setAgentConfig({ ...workspace.getAgentConfig(), description: 'written during the start' })
@@ -202,7 +196,7 @@ describe('AgentRuntimeBuilder parity: start window (design §6.1 row 24)', () =>
     try {
       const saved = workspace.getAgentConfig()
       expect(saved.description).toBe('written during the start')
-      expect(saved.tools.find((t) => t.name === 'mcp_gone_ping')?.enabled).toBe(false)
+      expect(saved.tools.find((t) => t.name === 'mcp_srv_ping')?.enabled).toBe(true)
     } finally {
       await agent.disposeAsync()
     }
@@ -214,7 +208,7 @@ describe('AgentRuntimeBuilder parity: a connect after the start', () => {
     const connect = vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue([PING_TOOL])
     const base = makeAgentFile('agent-1', { mcp: { servers: [stdioServer('srv')] } })
     const { workspace } = base
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath: base.filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath: base.filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       connect.mockResolvedValue([PING_TOOL, { name: 'pong', description: 'pong', input_schema: { type: 'object', properties: {} } }])
       await mcpConnectorFor(agent.mcpManager)!('srv')
@@ -229,7 +223,7 @@ describe('AgentRuntimeBuilder parity: a connect after the start', () => {
     const connect = vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue([PING_TOOL])
     const base = makeAgentFile('agent-1', { mcp: { servers: [stdioServer('srv')] } })
     const { workspace } = base
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath: base.filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath: base.filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       let release!: (tools: McpToolInfo[]) => void
       connect.mockImplementation(() => new Promise((resolve) => { release = resolve as never }))
@@ -262,7 +256,7 @@ describe('AgentRuntimeBuilder parity: start window, tool toggles (review fix)', 
       mcp: { servers: [stdioServer('srv', { available_tools: [PING_TOOL] })] },
     })
     const { workspace } = base
-    const building = new AgentRuntimeBuilder().build({ workspace, filePath: base.filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const building = new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath: base.filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     await waitFor(() => typeof release === 'function')
     // The owner turns the tool off while the server is still connecting.
     const now = workspace.getAgentConfig()
@@ -298,7 +292,7 @@ describe('AgentRuntimeBuilder subsystem startup', () => {
     })
     const provider = new MockLLMProvider()
     const calls = vi.spyOn(provider, 'createMessage')
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider, autostart: true,
     })
     try {
@@ -332,7 +326,7 @@ describe('AgentRuntimeBuilder subsystem startup', () => {
     workspace.setAgentConfig(config)
     const provider = new MockLLMProvider()
     const calls = vi.spyOn(provider, 'createMessage')
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider, autostart: true })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider, autostart: true })
     try {
       await agent.dispatch(chat('first'))
       expect(calls.mock.calls[0][0].tools?.some(t => t.name === 'mcp_srv_ping')).toBe(false)
@@ -352,7 +346,7 @@ describe('AgentRuntimeBuilder subsystem startup', () => {
       new Promise<McpToolInfo[]>(resolve => { releases.set(server.name, resolve) }))
     const servers = Array.from({ length: 9 }, (_, i) => stdioServer('s' + i))
     const { filePath, workspace } = makeAgentFile('boot-edit', { mcp: { servers } })
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(), autostart: true,
     })
     try {
@@ -379,7 +373,7 @@ describe('AgentRuntimeBuilder subsystem startup', () => {
     vi.spyOn(McpClientManager.prototype, 'connect').mockReturnValue(new Promise(resolve => { release = resolve }))
     const { filePath, workspace } = makeAgentFile('stop-early', { mcp: { servers: [stdioServer('srv')] } })
     const provider = new MockLLMProvider()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider, autostart: true,
     })
     try {
@@ -406,7 +400,7 @@ describe('AgentRuntimeBuilder subsystem startup', () => {
       adapters: { telegram: { enabled: true, config: {} } },
     })
     let assembled = false
-    const build = new AgentRuntimeBuilder().build({
+    const build = new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(),
     }).then((agent) => { assembled = true; return agent })
 
@@ -435,7 +429,7 @@ describe('AgentRuntimeBuilder subsystem startup', () => {
       mcp: { servers: [stdioServer('srv')] },
     })
     const dispose = vi.spyOn(workspace, 'dispose')
-    const builder = new AgentRuntimeBuilder({
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       settings: {
         get: (key: string) => {
           if (key === 'adapters') throw failure
@@ -478,7 +472,7 @@ describe('AgentRuntimeBuilder parity: derived key', () => {
     expect(workspace.getIdentityDecrypted('mcp:srv:API_KEY', null)).toBeNull()
 
     const sandbox = new CodeSandboxService()
-    const builder = new AgentRuntimeBuilder({ settings: { get: () => undefined }, codeSandboxService: sandbox })
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings: { get: () => undefined }, codeSandboxService: sandbox })
     const agent = await builder.build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     const meshKeys: Array<Buffer | null> = []
     const unsubscribe = subscribeAgentRuntimeSignals(workspace, { onDerivedKeyChanged: k => meshKeys.push(k) })
@@ -528,7 +522,7 @@ describe('AgentRuntimeBuilder parity: derived key', () => {
     workspace.setIdentity('adapter:telegram:TELEGRAM_BOT_TOKEN', 'bot-secret')
     const key = workspace.setPassword('pw')
     const sandbox = new CodeSandboxService()
-    const builder = new AgentRuntimeBuilder({ settings: { get: () => undefined }, codeSandboxService: sandbox })
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings: { get: () => undefined }, codeSandboxService: sandbox })
     const agent = await builder.build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       await builder.applyDerivedKey(agent, key)
@@ -543,7 +537,7 @@ describe('AgentRuntimeBuilder parity: derived key', () => {
   })
 
   it('reports applied:false for an agent it did not build', async () => {
-    const result = await new AgentRuntimeBuilder().applyDerivedKey({}, Buffer.alloc(32))
+    const result = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).applyDerivedKey({}, Buffer.alloc(32))
     expect(result).toEqual({ applied: false, adaptersRestarted: [], mcpReconnected: [] })
   })
 })
@@ -562,7 +556,7 @@ describe('AgentRuntimeBuilder parity: umbilical taps', () => {
     })
     workspace.writeFile('lib/tap.ts', 'export async function onEvent() { return null }')
     const sandbox = new CodeSandboxService()
-    const agent = await new AgentRuntimeBuilder({ codeSandboxService: sandbox }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService: sandbox }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       expect(agent.tapManager).toBeInstanceOf(TapManager)
     } finally {
@@ -587,7 +581,7 @@ describe('AgentRuntimeBuilder parity: interactive MCP OAuth', () => {
   async function setup(flow: typeof runMcpHttpOAuthFlow) {
     const connect = vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue(null)
     const { filePath, workspace } = makeAgentFile('agent-1', { mcp: { servers: [oauthServer()] } })
-    const agent = await new AgentRuntimeBuilder({ mcpHttpOAuthFlow: flow }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), mcpHttpOAuthFlow: flow }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     return { agent, workspace, connect }
   }
 
@@ -613,7 +607,7 @@ describe('AgentRuntimeBuilder parity: interactive MCP OAuth', () => {
     })
     const registration = { id: 'reg-1', name: 'remote', type: 'http', url: 'https://mcp.example.test/mcp', oauth: true, oauthClientId: 'client-123', oauthScopes: ['read', 'write'] }
     const { filePath, workspace } = makeAgentFile('agent-1', { mcp: { servers: [oauthServer()] } })
-    const agent = await new AgentRuntimeBuilder({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       mcpHttpOAuthFlow: flow,
       settings: { get: (key: string) => (key === 'mcpServers' ? [registration] : undefined) },
     }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
@@ -713,7 +707,7 @@ describe('AgentRuntimeBuilder parity: interactive MCP OAuth', () => {
     const flow = vi.fn<typeof runMcpHttpOAuthFlow>()
     const connect = vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue(null)
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder({ mcpHttpOAuthFlow: flow }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), mcpHttpOAuthFlow: flow }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       const before = agent.executor.getState()
       const next = { ...workspace.getAgentConfig(), mcp: { servers: [oauthServer()] } }
@@ -741,7 +735,7 @@ describe('AgentRuntimeBuilder parity: interactive MCP OAuth', () => {
     const connect = vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue(null)
     const provider = new MockLLMProvider()
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder({ mcpHttpOAuthFlow: flow }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), mcpHttpOAuthFlow: flow }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
     try {
       const next = { ...workspace.getAgentConfig(), mcp: { servers: [oauthServer()] } }
       workspace.setAgentConfig(next)
@@ -933,9 +927,38 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     return { tokens: { access_token: token, token_type: 'Bearer', refresh_token: 'rt' }, updatedAt: 1000 } as McpOAuthRecord
   }
 
-  /** Build an agent whose credentials envelope is unlocked, and read its sealed row at the moment of the first connect. */
-  async function buildWith(mcpOAuthAppStore: DaemonAppOAuthStore) {
-    const { filePath, workspace } = makeAgentFile('agent-1', {
+  /** A sign-in flow that gets token-1, then token-2, … */
+  function signsIn() {
+    const flow = vi.fn<typeof runMcpHttpOAuthFlow>(async (url, target) => {
+      await target.save(url, { tokens: { access_token: `token-${flow.mock.calls.length}`, token_type: 'Bearer' }, serverUrl: url, updatedAt: Date.now() } as McpOAuthRecord)
+      return { authorized: true }
+    })
+    return flow
+  }
+
+  /** Calls mcp_restart and answers its sign-in requests; returns how many there were. */
+  async function restart(agent: Awaited<ReturnType<AgentRuntimeBuilder['build']>>, workspace: AdfWorkspace, approve = true): Promise<number> {
+    let asked = 0
+    let done = false
+    const call = agent.registry.get('mcp_restart')!.execute({ name: 'remote' }, workspace).finally(() => { done = true })
+    await waitFor(() => {
+      for (const { requestId, name } of agent.executor.getPendingApprovals()) {
+        expect(name).toBe(MCP_OAUTH_SIGNIN_APPROVAL)
+        asked++
+        agent.executor.resolveHilTask(requestId, approve)
+      }
+      return done
+    })
+    await call
+    return asked
+  }
+
+  /**
+   * Build an agent whose credentials envelope is unlocked. At each connect it notes the agent's sealed
+   * row, and the token the connection's own OAuth provider sends (also the one that stores a refresh).
+   */
+  async function buildWith(mcpOAuthAppStore: DaemonAppOAuthStore, { inSettings = true, name = 'agent-1', flow = vi.fn<typeof runMcpHttpOAuthFlow>() } = {}) {
+    const { filePath, workspace } = makeAgentFile(name, {
       mcp: { servers: [{ name: 'remote', transport: 'http', url: SERVER_URL, oauth: true, source: `http:${SERVER_URL}` }] },
     })
     workspace.provisionEnvelopes({
@@ -945,14 +968,20 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
       runtimeEncPublicKey: extractRawX25519PublicKey(generateX25519KeyPair().publicKey),
     })
     const atConnect: Array<string | null> = []
-    vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(async () => {
+    const used: Array<string | undefined> = []
+    let provider!: () => NonNullable<ReturnType<McpOAuthProviderFactory>>
+    vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(async function (this: McpClientManager, cfg: McpServerConfig) {
+      provider = () => (this as unknown as { oauthProviderFactory: McpOAuthProviderFactory }).oauthProviderFactory(cfg)!
       atConnect.push(workspace.getIdentityDecrypted(PURPOSE, null))
+      used.push((await provider().tokens())?.access_token)
       return [PING_TOOL]
     })
-    const agent = await new AgentRuntimeBuilder({ mcpOAuthAppStore }).build({
+    const registrations = inSettings ? [{ id: 'r', name: 'remote', type: 'http', url: SERVER_URL, oauth: true } as McpServerRegistration] : []
+    const settings = { get: (key: string) => (key === 'mcpServers' ? registrations : undefined) }
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings, mcpOAuthAppStore, mcpHttpOAuthFlow: flow }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(),
     })
-    return { agent, workspace, atConnect }
+    return { agent, workspace, atConnect, used, provider: () => provider() }
   }
 
   it('is sealed into the agent before its first connect, bound to the canonical server URL', async () => {
@@ -968,8 +997,8 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
       const row = workspace.getIdentityRow(PURPOSE)
       expect(row?.encryption_algo).toBe('env:credentials')
       expect(row?.code_access).toBeFalsy()
-      // Bound: the agent refuses it for another endpoint.
-      await expect(new AgentKeystoreOAuthStore(workspace, 'remote').get('https://evil.example.test/mcp')).rejects.toThrow(/refusing to send credentials/)
+      // Bound: for another endpoint it reads as signed out.
+      expect(await new AgentKeystoreOAuthStore(workspace, 'remote').get('https://evil.example.test/mcp')).toBeUndefined()
     } finally {
       await agent.disposeAsync()
     }
@@ -982,6 +1011,104 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     try {
       expect(atConnect).toEqual([null])
       expect(workspace.getIdentityRow(PURPOSE)).toBeNull()
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('is not given to an agent whose own server only has the same name and URL', async () => {
+    const store = appStore()
+    store.importBlob({ remote: appRecord('at-app') })
+    const { agent, workspace, atConnect } = await buildWith(store, { inSettings: false })
+    try {
+      expect(atConnect).toEqual([null])
+      expect(workspace.getIdentityRow(PURPOSE)).toBeNull()
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  // Of their own: an app-wide sign-in under the same name, left by an earlier version, is neither used nor changed.
+  it.each([
+    { server: 'in Settings', inSettings: true, stored: undefined, asked: [1, 0], tokens: [[undefined, 'token-1', 'token-1'], ['token-1', 'token-1', 'token-1']], shared: 'token-1' },
+    { server: 'of their own', inSettings: false, stored: 'at-old', asked: [1, 1], tokens: [[undefined, 'token-1', 'token-1'], [undefined, 'token-2', 'token-2']], shared: 'at-old' },
+  ])('two agents that sign in to the same server, $server', async ({ inSettings, stored, asked, tokens, shared }) => {
+    const store = appStore()
+    if (stored) store.importBlob({ remote: appRecord(stored) })
+    const flow = signsIn()
+    const seen: Array<{ asked: number[]; tokens: Array<string | undefined>; afterRefresh: string }> = []
+    for (const name of ['agent-1', 'agent-2']) {
+      const { agent, workspace, used, provider } = await buildWith(store, { inSettings, name, flow })
+      try {
+        // The second restart checks that a stored sign-in is not asked for again.
+        const count = [await restart(agent, workspace), await restart(agent, workspace)]
+        // A refresh during the connection is stored in this agent only.
+        await provider().saveTokens({ access_token: `refreshed-${name}`, token_type: 'Bearer' })
+        seen.push({ asked: count, tokens: used, afterRefresh: JSON.parse(workspace.getIdentityDecrypted(PURPOSE, null)!).tokens.access_token })
+      } finally {
+        await agent.disposeAsync()
+      }
+    }
+    expect(seen).toEqual(['agent-1', 'agent-2'].map((name, i) => ({ asked: [asked[i], 0], tokens: tokens[i], afterRefresh: `refreshed-${name}` })))
+    expect((await store.forServer('remote').get(SERVER_URL))?.tokens?.access_token).toBe(shared)
+  }, 20_000)
+
+  it('mcp_uninstall removes the agent\'s sign-in but not the owner\'s keys, so the server added again asks to sign in', async () => {
+    const flow = signsIn()
+    const { agent, workspace, used } = await buildWith(appStore(), { inSettings: false, flow })
+    try {
+      const withServer = workspace.getAgentConfig()
+      expect(await restart(agent, workspace)).toBe(1)
+      workspace.setIdentity('mcp:remote:API_KEY', 'owner-key')
+      await agent.registry.get('mcp_uninstall')!.execute({ name: 'remote' }, workspace)
+      expect(workspace.getIdentityRow(PURPOSE)).toBeNull()
+      expect(workspace.getIdentityRow('mcp:remote:API_KEY')).not.toBeNull()
+
+      workspace.setAgentConfig(withServer)
+      expect(await restart(agent, workspace)).toBe(1)
+      expect(used).toEqual([undefined, 'token-1', 'token-2'])
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('after the server\'s address changed, the agent is asked to sign in and the old token is not used', async () => {
+    const { agent, workspace, used } = await buildWith(appStore(), { inSettings: false, flow: signsIn() })
+    try {
+      expect(await restart(agent, workspace)).toBe(1)
+      const config = workspace.getAgentConfig()
+      config.mcp!.servers[0].url = 'https://moved.example.test/mcp'
+      workspace.setAgentConfig(config)
+      // Declined: the connect has no token, not the old one.
+      expect(await restart(agent, workspace, false)).toBe(1)
+      expect(await restart(agent, workspace)).toBe(1)
+      expect(used).toEqual([undefined, 'token-1', undefined, 'token-2'])
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it.each([
+    { server: 'in Settings', inSettings: true, error: 'Authorization required — sign in from Settings' },
+    { server: 'of its own', inSettings: false, error: 'Authorization required — turn on the tool mcp_restart in this agent\'s settings (Tools), then ask the agent to restart "remote". You are then asked to sign in.' },
+  ])('without a sign-in, the error for a server $server says how to sign in', async ({ inSettings, error }) => {
+    // The real connect, against a server that answers 401.
+    vi.spyOn(McpClientManager.prototype as unknown as { createHttpTransport: () => unknown }, 'createHttpTransport')
+      .mockImplementation(() => ({ start: async () => { throw new Error('401 Unauthorized') }, close: async () => {}, send: async () => {} }))
+    const server = { name: 'remote', transport: 'http', url: SERVER_URL, oauth: true, source: `http:${SERVER_URL}` } as McpServerConfig
+    const registrations = inSettings ? [{ id: 'r', name: 'remote', type: 'http', url: SERVER_URL, oauth: true } as McpServerRegistration] : []
+    const settings = { get: (key: string) => (key === 'mcpServers' ? registrations : undefined) }
+    const { filePath, workspace } = makeAgentFile('agent-1', { mcp: { servers: [server] } })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: vi.fn<typeof runMcpHttpOAuthFlow>() })
+      .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    try {
+      expect(agent.mcpManager?.getServerState('remote')?.error).toBe(error)
+
+      // mcp_restart does ask; declined, it reports the same error.
+      const restart = agent.registry.get('mcp_restart')!.execute({ name: 'remote' }, workspace)
+      await waitFor(() => agent.executor.getPendingApprovals().some(a => a.name === MCP_OAUTH_SIGNIN_APPROVAL))
+      agent.executor.resolveHilTask(agent.executor.getPendingApprovals()[0].requestId, false)
+      expect(JSON.parse(String((await restart).content)).connection_error).toBe(error)
     } finally {
       await agent.disposeAsync()
     }
@@ -1018,7 +1145,7 @@ describe('AgentRuntimeBuilder parity: owner OAuth client file', () => {
   async function build(mcpOAuthAppStore: McpAppOAuthStore | null, flow = vi.fn<typeof runMcpHttpOAuthFlow>(), s: typeof settings = settings) {
     vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue(null)
     const { filePath, workspace } = makeAgentFile('agent-1', { mcp: { servers: [server] } })
-    const agent = await new AgentRuntimeBuilder({ settings: s, mcpOAuthAppStore, mcpHttpOAuthFlow: flow }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings: s, mcpOAuthAppStore, mcpHttpOAuthFlow: flow }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     return { agent, workspace, flow }
   }
 
@@ -1070,7 +1197,7 @@ describe('AgentRuntimeBuilder parity: owner OAuth client file', () => {
       return null
     })
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder({ settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: vi.fn<typeof runMcpHttpOAuthFlow>() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: vi.fn<typeof runMcpHttpOAuthFlow>() })
       .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       const next = { ...workspace.getAgentConfig(), mcp: { servers: [server] } }
@@ -1097,7 +1224,7 @@ describe('AgentRuntimeBuilder parity: owner OAuth client file', () => {
     })
     const flow = vi.fn<typeof runMcpHttpOAuthFlow>()
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder({ settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: flow })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: flow })
       .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       const next = { ...workspace.getAgentConfig(), mcp: { servers: [server] } }
@@ -1130,7 +1257,7 @@ describe('AgentRuntimeBuilder parity: owner OAuth client file', () => {
     })
     const flow = vi.fn<typeof runMcpHttpOAuthFlow>()
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder({ settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: flow })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: flow })
       .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       const next = { ...workspace.getAgentConfig(), mcp: { servers: [server] } }
@@ -1182,7 +1309,7 @@ describe('AgentExecutor.requestApproval restoreState', () => {
   it('raised and settled during an active turn, it never changes the state', async () => {
     const provider = new GatedProvider()
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
     try {
       const turn = agent.dispatch(chat('hi'))
       await waitFor(() => agent.executor.isTurnActive() && agent.executor.getState() === 'thinking')
@@ -1202,7 +1329,7 @@ describe('AgentExecutor.requestApproval restoreState', () => {
 
   it('raised with no turn running, it shows awaiting_approval and restores the prior state', async () => {
     const { filePath, workspace } = makeAgentFile('agent-1')
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       const before = agent.executor.getState()
       const decision = agent.executor.requestApproval('mcp_oauth_signin', { server: 'remote' }, { canAlwaysApprove: false, restoreState: true })

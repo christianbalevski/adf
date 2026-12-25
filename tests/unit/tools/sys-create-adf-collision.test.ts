@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -30,7 +31,7 @@ describe('sys_create_adf collision handling', () => {
     writeFileSync(`${childPath}-shm`, shm)
 
     try {
-      const result = await new CreateAdfTool().execute({ name: 'child-agent' }, parent)
+      const result = await new CreateAdfTool(new AgentNetworks()).execute({ name: 'child-agent' }, parent)
 
       expect(result.isError).toBe(true)
       expect(result.content).toMatch(/Failed to create agent/)

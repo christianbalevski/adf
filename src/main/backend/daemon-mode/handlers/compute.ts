@@ -23,7 +23,7 @@ import { DesktopRelays } from '../remote/desktop-relay'
 /** Podman install, machine init/start and image pulls take minutes. */
 const LONG_MS = 15 * 60_000
 
-/** The browser viewer of a remote runtime whose daemon cannot relay the desktop (an older version). */
+/** The Computer tab of a remote runtime whose daemon cannot relay the desktop (an older version). */
 export function remoteBrowserSentence(name: string): string {
   return `Open on ${name}, or update ADF there to see this desktop here.`
 }
@@ -144,13 +144,15 @@ export const COMPUTE_HANDLERS: DaemonHandlerTable = {
     return client.request<{ entries: unknown[] }>('GET', '/compute/exec-log', { query: { name: args?.name } })
   },
 
+  [IPC.COMPUTE_CHECK_NETWORK]: async (ctx, _event, rule: unknown) => (await ctx.ready()).request('POST', '/compute/network/check', { body: rule ?? {} }),
+
   [IPC.COMPUTE_TEST_EXECUTION_TARGET]: async (ctx, _event, target: unknown) => {
     const client = await ctx.ready()
     return client.request('POST', '/compute/execution-targets/test', { body: target ?? {}, timeoutMs: 120_000 })
   },
 
   // Remote: the server's noVNC port is on its loopback (§9.3), so the viewer gets a loopback
-  // relay on this computer that forwards to GET /compute/desktop/:container/* (desktop-relay.ts).
+  // relay on this computer that forwards the VNC stream to GET /compute/desktop/:container/websockify (desktop-relay.ts).
   // A server without those routes keeps the old answer: no port, and the reason as the detail.
   [IPC.COMPUTE_BROWSER_INFO]: async (ctx, _event, args: { agentName: string; agentId: string }) => {
     const client = await ctx.ready()
@@ -162,7 +164,7 @@ export const COMPUTE_HANDLERS: DaemonHandlerTable = {
     const unreachable = { ...info, hostPort: null, detail: remoteBrowserSentence(remoteName(ctx)) }
     const page = await ctx.raw(`/compute/desktop/${enc(info.containerName)}/vnc.html`).catch(() => null)
     if (!page?.ok) return unreachable
-    return { ...info, hostPort: await desktopRelays(ctx).portFor(info.containerName) }
+    return { ...info, ...await desktopRelays(ctx).streamFor(info.containerName) }
   },
 
   // The dashboard tile (polled).

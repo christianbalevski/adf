@@ -4,6 +4,7 @@
  * small stdio servers that really run.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -88,7 +89,7 @@ async function startAgent(setup: Setup) {
   writeFileSync(script, SERVER)
   writeFileSync(join(dir, 'starts'), '')
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'mcp-approval', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'mcp-approval', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const entry = setup.entry(script)
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), compute: setup.agentCompute, mcp: { servers: [entry] } } as AgentConfig)
@@ -103,7 +104,7 @@ async function startAgent(setup: Setup) {
   const podmanService = new Proxy({ ensureRunning: async () => {}, ensureIsolatedRunning: async () => {}, findPodman: async () => setup.podmanBin ?? null } as Record<string, unknown>, {
     get: (target, key) => key in target ? target[key as string] : () => undefined,
   })
-  const agent = await new AgentRuntimeBuilder({ podmanService, settings: store, ...setup.options?.(script) } as never)
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), ...{ podmanService, settings: store, ...setup.options?.(script) } as never })
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
   cleanups.push(async () => {
     await agent.disposeAsync()
@@ -270,18 +271,17 @@ describe('a host approval covers the command', () => {
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
     let preparing = false
+    let compute!: Compute
     const starting = startAgent({
       entry: custom('late', { pypi_package: 'files', source: 'uvx:files' }),
-      compute: approved,
+      compute: (entry, agentId) => (compute = approved(entry, agentId)),
       options: () => ({ uvManager: { ensureUv: async () => { preparing = true; await gate; return process.execPath } } }),
     })
-    // The settings object is the one the builder reads: startAgent hands it out only once the start is over.
-    const get = vi.spyOn(AgentRuntimeBuilder.prototype as unknown as { getComputeRoutingSettings(): Compute }, 'getComputeRoutingSettings')
     await waitFor(() => preparing)
-    get.mockReturnValue({ hostAccessEnabled: true, hostApproved: [] })
+    compute.hostApproved = []
+    delete compute.hostApprovedCommands
     release()
     const agent = await starting
-    get.mockRestore()
     expect(agent.state()?.error).toContain('not host-approved')
     expect(agent.starts()).toEqual([])
   })

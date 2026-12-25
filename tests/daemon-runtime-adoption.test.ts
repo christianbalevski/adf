@@ -4,6 +4,7 @@
  * keychain entry, verified against the owner on record. Every keychain here is
  * in memory or a temp file; ADF_KEYCHAIN=0 keeps the real one out of reach.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,7 +45,7 @@ import { FileSecretBackend, OWNER_MNEMONIC_ACCOUNT, type SecretBackend, type Sha
 import { settingsScope } from '../src/main/services/provider-key-store'
 import { DaemonAppOAuthStore, SECRET_CHUNK_CHARS, daemonAppOAuthAccount, splitOnCodePoints } from '../src/main/services/mcp-oauth-store'
 import { createAttestation, readAdfAttestations, verifyAttestation } from '../src/main/services/attestation.service'
-import { deriveReviewIdentity, markConfigReviewed } from '../src/main/services/agent-review'
+import { AgentReviews, deriveReviewIdentity } from '../src/main/services/agent-review'
 import { AgentLeaseRegistry } from '../src/main/runtime/agent-lease'
 import { deriveOwnerIdentity, generateMnemonic } from '../src/main/crypto/mnemonic-identity'
 import { generateEd25519KeyPair } from '../src/main/crypto/identity-crypto'
@@ -103,7 +104,7 @@ function makeDaemon(backend: SecretBackend, opts: { eventBus?: DaemonEventBus } 
   const encKey = ensureDaemonEncKey(h.userDataDir)
   const identity = new DaemonIdentity({ settings, settingsPath, encKey, backend })
   setWorkspaceIdentityHooks(identity.workspaceHooks())
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   runtimes.push(runtime)
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory, eventBus: opts.eventBus, security: { localProof: PROOF } })
@@ -702,7 +703,7 @@ describe('POST /identity/import', () => {
     const file = join(agentsDir, 'agent-1.adf')
     studioAgent(s.svc, file)
     const cfg = AdfWorkspace.open(file)
-    settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), cfg.getAgentConfig()))
+    new AgentReviews(settings).accept(cfg.getAgentConfig())
     cfg.close()
     await runtime.loadAgent(file)
     const log = vi.spyOn(console, 'log')
@@ -914,7 +915,7 @@ describe('owner switch from the CLI with no Studio running', () => {
     const daemon = makeDaemon(keychain.backend)
     daemon.settings.set('trackedDirectories', [agentsDir])
     const cfg = AdfWorkspace.open(file)
-    daemon.settings.set('reviewedAgents', markConfigReviewed(daemon.settings.get('reviewedAgents'), cfg.getAgentConfig()))
+    new AgentReviews(daemon.settings).accept(cfg.getAgentConfig())
     cfg.close()
     await daemon.runtime.loadAgent(file)
     expect(daemon.runtime.listAgents()[0].degraded).toBeUndefined()

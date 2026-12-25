@@ -22,6 +22,7 @@ import {
   type AdfEventDispatch,
   type AgentConfig,
   type AgentConfigResult,
+  type AgentConfigSaved,
   type AgentRef,
   type AgentRuntimeDiagnostics,
   type AgentStatus,
@@ -618,8 +619,8 @@ export class DaemonClient {
     return this.get(`/agents/${enc(agentId)}/usage`)
   }
 
-  /** Load an .adf file from disk. Direct loads bypass review unless `requireReview`. */
-  load(filePath: string, requireReview = false): Promise<AgentRef> {
+  /** Load an .adf file from disk. Only a reviewed one, unless `requireReview` is false. */
+  load(filePath: string, requireReview = true): Promise<AgentRef> {
     return this.post('/agents/load', { filePath, requireReview })
   }
 
@@ -627,8 +628,14 @@ export class DaemonClient {
     return this.get('/agents/review', { filePath })
   }
 
-  acceptReview(filePath: string): Promise<ReviewInfo> {
-    return this.post('/agents/review/accept', { filePath })
+  /**
+   * `digest`: `summary.digest` of the review the owner was shown; 409
+   * review_changed when the file is another one now (isReviewChanged).
+   * `claim` when the summary says `identity.needsClaim`: refused without it
+   * (409 claim_required).
+   */
+  acceptReview(filePath: string, options: { digest: string | undefined; claim?: boolean }): Promise<ReviewInfo> {
+    return this.post('/agents/review/accept', { filePath, digest: options.digest, ...(options.claim ? { claim: true } : {}) })
   }
 
   start(agentId: string): Promise<StartAgentResult> {
@@ -735,8 +742,15 @@ export class DaemonClient {
     return this.get(`/agents/${enc(agentId)}/config`)
   }
 
-  putConfig(agentId: string, config: AgentConfig): Promise<AgentConfigResult & { success: true }> {
-    return this.put(`/agents/${enc(agentId)}/config`, config)
+  /** `422 saved_not_in_effect` is a save too: it answers with `modelNotInEffect`. */
+  async putConfig(agentId: string, config: AgentConfig, baseRevision?: number): Promise<AgentConfigSaved> {
+    try {
+      return await this.put(`/agents/${enc(agentId)}/config`, config, { baseRevision })
+    } catch (err) {
+      const body = err instanceof DaemonError ? err.body as Partial<AgentConfigSaved> & { code?: unknown } | null : null
+      if (body?.code !== 'saved_not_in_effect') throw err
+      return { agentId, success: true, config, revision: body.revision, modelNotInEffect: body.modelNotInEffect }
+    }
   }
 
   document(agentId: string): Promise<ContentResult> {
@@ -1069,9 +1083,12 @@ export class DaemonClient {
     return this.get(`/templates/${enc(id)}/review`)
   }
 
-  /** Claims the file under this owner. 400 password_required / 403 wrong_password / 409 identity_not_ready. */
-  acceptTemplateReview(id: string, password?: string): Promise<TemplateWriteResult & { reviewed: true }> {
-    return this.post(`/templates/${enc(id)}/review/accept`, password ? { password } : {})
+  /**
+   * Claims the file under this owner. `digest` as in acceptReview. 400
+   * password_required / 403 wrong_password / 409 identity_not_ready, review_changed.
+   */
+  acceptTemplateReview(id: string, options: { digest: string | undefined; password?: string }): Promise<TemplateWriteResult & { reviewed: true }> {
+    return this.post(`/templates/${enc(id)}/review/accept`, options)
   }
 
   putTemplateConfig(id: string, config: AgentConfig): Promise<{ id: string; success: true }> {

@@ -1,15 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
 import type { McpAccessList, McpAccessRow } from '../../../shared/types/mcp-access.types'
-import type { McpServerStatus } from '../../../shared/types/adf-v02.types'
 import { hostBindingView } from '../../../shared/utils/approval-text'
 import { accessWaits } from '../../../shared/utils/mcp-access'
 import { cleanText } from '../../../shared/utils/review-text'
 import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
-import { useDocumentStore } from '../../stores/document.store'
 import { reportFailure } from '../../stores/failure-notices.store'
-import { openApi, useOpenRuntime } from '../../utils/runtime-api'
-import { useConfirm, type ConfirmOptions } from '../common/ConfirmDialog'
+import { openApi } from '../../utils/runtime-api'
+import { ConfirmDialog, useConfirm, type ConfirmOptions } from '../common/ConfirmDialog'
 import { useSettingsApi } from '../settings/settings-runtime'
 import { Button, SettingsGroup } from '../ui'
 
@@ -148,40 +146,23 @@ export function McpAccessWaiting({ onOpen }: { onOpen: () => void }) {
 }
 
 /**
- * Asks when a server of the open agent does not start because the owner has not
- * allowed it (status `needs_approval`). Mounted once in AppShell. Once per
+ * Asks when servers of the open agent (`waiting`: status `needs_approval`) do
+ * not start because the owner has not allowed them. One at a time, once per
  * revision: after Cancel, the agent's MCP Servers has the button.
  */
-export function McpAccessPrompt() {
-  const filePath = useDocumentStore((s) => s.filePath)
-  const openRuntime = useOpenRuntime()
-  const [confirmDialog, confirm] = useConfirm()
-  const asked = useRef(new Set<string>())
-  useEffect(() => {
-    const api = openApi()
-    if (!filePath || !api) return
-    let cancelled = false
-    let asking = Promise.resolve()
-    const ask = async (): Promise<void> => {
-      const { servers } = await api.listMcpAccess({ agent: filePath })
-      for (const row of servers.filter(accessWaits)) {
-        const key = JSON.stringify([row.filePath, row.server, row.revision])
-        if (cancelled || row.revision === null || asked.current.has(key)) continue
-        asked.current.add(key)
-        if (!await confirm(accessQuestion(row)) || cancelled) continue
-        const error = await setAccess(api, row, true)
-        if (error) reportFailure(`${cleanText(row.server)} was not allowed`, new Error(error))
-      }
-    }
-    // One question at a time; a failed read leaves the agent's MCP Servers to say it.
-    const queue = (status: McpServerStatus | undefined): void => {
-      if (status === 'needs_approval') asking = asking.then(ask).catch(() => {})
-    }
-    void Promise.resolve(api.getMcpServerStatus?.()).then((res) => {
-      if (!cancelled) queue(res?.servers?.find(s => s.status === 'needs_approval')?.status)
-    }).catch(() => { /* no runtime for this agent */ })
-    const unsubscribe = api.onMcpServerStatusChanged?.((event) => { if (!cancelled) queue(event.status) })
-    return () => { cancelled = true; unsubscribe?.() }
-  }, [filePath, openRuntime, confirm])
-  return <>{confirmDialog}</>
+export function McpAccessPrompt({ filePath, waiting }: { filePath: string; waiting: string[] }) {
+  const api = openApi()
+  const { rows, load } = useMcpAccess(api, filePath, POLL_MS, waiting.length > 0)
+  const [answered, setAnswered] = useState<string[]>([])
+  const keyOf = (row: McpAccessRow): string => JSON.stringify([row.server, row.revision])
+  const row = rows?.find(r => accessWaits(r) && r.revision !== null && waiting.includes(r.server) && !answered.includes(keyOf(r)))
+  const answer = async (allowed: boolean): Promise<void> => {
+    if (!row || !api) return
+    setAnswered(before => [...before, keyOf(row)])
+    if (!allowed) return
+    const error = await setAccess(api, row, true)
+    if (error) reportFailure(`${cleanText(row.server)} was not allowed`, new Error(error))
+    await load()
+  }
+  return <ConfirmDialog options={row ? accessQuestion(row) : null} onAnswer={(allowed) => { void answer(allowed) }} />
 }

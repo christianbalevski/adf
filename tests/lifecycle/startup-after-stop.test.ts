@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,7 +13,7 @@ import { ToolRegistry } from '../../src/main/tools/tool-registry'
 /**
  * A startup dispatch on an agent that is not running is a caller error and
  * rejects. A start that schedules its startup dispatch on process.nextTick
- * runs it before any later IPC message can stop the agent. The parity harness
+ * runs it before any later IPC message can stop the agent. The studio-daemon harness
  * yields a macrotask after each invoke, so its next step cannot stop the
  * agent first either.
  */
@@ -34,7 +35,7 @@ function makeAgent(startInState: 'active' | 'idle') {
     autonomous: false,
     start_in_state: startInState,
   })
-  const agent = assembleAgent({
+  const agent = assembleAgent({ networks: new AgentNetworks(),
     profile: 'headlessLive',
     workspace,
     config: workspace.getAgentConfig(),

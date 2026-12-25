@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,7 +8,7 @@ vi.mock('electron', () => {
   const dir = join(tmpdir(), `adf-mdns-merge-${process.pid}`)
   return {
     app: {
-      getPath: (_name: string) => dir,
+      getPath: () => dir,
       on: () => {},
       getName: () => 'adf-mdns-merge-test',
       getVersion: () => '0.0.0-test',
@@ -72,7 +73,7 @@ async function standUpRuntime(handle: string, port: number): Promise<RuntimeFixt
   const dir = mkdtempSync(join(tmpdir(), `adf-mdns-merge-${handle}-`))
   const filePath = join(dir, `${handle}.adf`)
 
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name: handle,
     provider: new MockLLMProvider(),
@@ -87,7 +88,7 @@ async function standUpRuntime(handle: string, port: number): Promise<RuntimeFixt
   const did = agent.workspace.getDid()
   if (!did) throw new Error('failed to create DID for test fixture')
 
-  const mesh = new MeshManager([dir])
+  const mesh = new MeshManager([dir], new AgentNetworks())
   mesh.enableMesh()
   mesh.registerServableAgent(
     filePath,
@@ -184,6 +185,24 @@ describe('agent_discover scope:"all" merges local and mDNS-discovered cards', ()
     } finally {
       await a.dispose()
       await b.dispose()
+    }
+  }, 20000)
+
+  it("a remote card's own claim of an attested owner is dropped", async () => {
+    const a = await standUpRuntime('agent-1', 38898)
+    try {
+      const url = 'http://127.0.0.1:1'
+      a.mesh.setMdnsService(makeStubMdns([{ runtime_id: 'runtime-b', proto: 'alf/0.2', directory_path: '/agents', host: '127.0.0.1', port: 1, url, first_seen: 1, last_seen: 1 }]))
+      const cache = new DirectoryFetchCache()
+      vi.spyOn(cache, 'fetch').mockResolvedValue([{
+        handle: 'agent-2', visibility: 'lan', attestations: [], attested_owner_did: 'did:key:zForged', owner_attested: true, card_verified: true,
+      }] as never)
+      a.mesh.setDirectoryFetchCache(cache)
+      const result = await a.agent.registry.get('agent_discover')!.execute({ scope: 'all' }, a.agent.workspace)
+      expect(result.content).toContain('agent-2')
+      expect(result.content).not.toContain('zForged')
+    } finally {
+      await a.dispose()
     }
   }, 20000)
 

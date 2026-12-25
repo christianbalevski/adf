@@ -4,6 +4,7 @@
  * through killedByTimeout. (Node 22/24 already leave `killed` unset on the
  * maxBuffer error; these tests pin the behaviour either way.)
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
 import { killedByTimeout } from '../../../src/main/utils/exec-timeout'
@@ -32,13 +33,13 @@ describe('timeout vs maxBuffer on execFile', () => {
   })
 
   it('podman exec0 does not report output over its default maxBuffer (1 MiB) as a timeout', async () => {
-    const result = await new ExecProbe().probe(process.execPath, ['-e', 'process.stdout.write("x".repeat(2 * 1024 * 1024))'], 10_000)
+    const result = await new ExecProbe({ networks: new AgentNetworks() }).probe(process.execPath, ['-e', 'process.stdout.write("x".repeat(2 * 1024 * 1024))'], 10_000)
     expect(result.code).toBe(1)
     expect(result.timedOut).toBe(false)
   })
 
   it('podman exec0 still reports its own timeout', async () => {
-    const result = await new ExecProbe().probe(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], 200)
+    const result = await new ExecProbe({ networks: new AgentNetworks() }).probe(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], 200)
     expect(result.timedOut).toBe(true)
   })
 })

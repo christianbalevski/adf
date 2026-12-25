@@ -1,7 +1,7 @@
 /** Allowing an agent to use an MCP server of the settings, in Studio. */
 import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { AgentMcpAccess } from '../../../src/renderer/components/mcp/McpAccess'
+import { AgentMcpAccess, McpAccessPrompt } from '../../../src/renderer/components/mcp/McpAccess'
 import type { McpAccessRow } from '../../../src/shared/types/mcp-access.types'
 import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
 
@@ -36,6 +36,8 @@ const api = (first: McpAccessRow, error?: string) => {
     }),
   }
 }
+const openRuntimeApi = vi.hoisted(() => ({ api: undefined as unknown }))
+vi.mock('../../../src/renderer/utils/runtime-api', async (original) => ({ ...await original<object>(), openApi: () => openRuntimeApi.api }))
 const show = async (runtime: ReturnType<typeof api>) => {
   mounted = mount(<AgentMcpAccess server="tracker" filePath="/a/agent.adf" api={runtime as never} />)
   await settle()
@@ -70,4 +72,23 @@ it('Cancel allows nothing, and a refusal is shown', async () => {
 it('shows nothing for a server that needs no approval', async () => {
   await show(api({ ...row, needed: false }))
   expect(mounted!.text()).toBe('')
+})
+
+it('the question for a server that did not start is asked once; Cancel leaves it off, Allow allows it', async () => {
+  for (const [press1, calls] of [['Cancel', 0], ['Allow', 1]] as const) {
+    const runtime = api(row)
+    openRuntimeApi.api = runtime
+    mounted = mount(<McpAccessPrompt filePath="/a/agent.adf" waiting={['tracker']} />)
+    await settle()
+    expect(mounted.text()).toContain('TRACKER_API_URL=https://a.example')
+    await press(press1)
+    expect(runtime.setMcpAccess).toHaveBeenCalledTimes(calls)
+    expect(mounted.text()).not.toContain('TRACKER_API_URL')
+    mounted.unmount()
+  }
+  const runtime = api(row)
+  openRuntimeApi.api = runtime
+  mounted = mount(<McpAccessPrompt filePath="/a/agent.adf" waiting={[]} />)
+  await settle()
+  expect(runtime.listMcpAccess).not.toHaveBeenCalled()
 })

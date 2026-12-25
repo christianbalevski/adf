@@ -6,23 +6,30 @@ import { createTheme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { readRuntimeState } from '../../src/main/tui/views/runtime/state'
+import { REPORTS } from '../../src/main/tui/commands/builtin/reports'
 import { runtimeCommands } from '../../src/main/tui/views/runtime/commands'
 import { COMPUTE_COMMANDS, COMPUTE_HELP } from '../../src/main/cli/compute'
+import { enteredNetwork } from '../../src/main/services/network-rules'
 import { POLICY_DEFAULTS } from '../../src/shared/utils/compute-policy'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createInspectFixture } from './fixtures/inspect-daemon'
 import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
 
+const PROBLEM = "This agent's config can't be read: it is nested more than 200 levels deep."
 let mock: MockDaemon
 let store: TuiStore
 let tui: RenderedTui
 let writes: Array<{ path: string; body: unknown }>
 let names: { agent: string }
+let limit: { mode: 'offline' } | undefined
+let unreadable: Array<{ name: string; filePath: string; problem: string }> | undefined
 const INSTALL = 'winget install --exact --id RedHat.Podman --accept-package-agreements --accept-source-agreements'
 
 beforeEach(async () => {
   mock = await startMockDaemon({ stepMs: 5 })
   writes = []
+  limit = undefined
+  unreadable = undefined
   names = { agent: 'agent-1' }
   const next = createInspectFixture(mock.url).fetch
   const answers: Record<string, unknown> = {
@@ -31,12 +38,21 @@ beforeEach(async () => {
     '/settings/compute': { value: { executionTargets: [{ id: 't1', name: 'Build box', alias: 'docker-build', engine: 'docker', kind: 'local-container', containerRef: 'build', workdir: '/w' }] } },
     '/compute/containers': {
       containers: [{ id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }],
-      agents: [{ id: AGENT_1_ID, get name() { return names.agent }, workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
+      agents: [{ id: AGENT_1_ID, get name() { return names.agent }, get templateNetwork() { return limit }, ownModelSetup: true, workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
+      get unreadableAgents() { return unreadable },
     },
   }
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const { pathname } = new URL(input instanceof Request ? input.url : input)
     const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } })
+    if (init?.method === 'PUT' && pathname === '/settings/compute') {
+      const body = JSON.parse(String(init.body))
+      writes.push({ path: pathname, body })
+      return json(body)
+    }
+    if (pathname === '/compute/network/check') {
+      try { return json(enteredNetwork(JSON.parse(String(init!.body)))) } catch (err) { return new Response(JSON.stringify({ error: (err as Error).message }), { status: 400 }) }
+    }
     if (init?.method === 'POST' && pathname.includes('/compute/')) {
       const body = JSON.parse(String(init.body)) as { step?: string }
       if (body.step !== 'check') writes.push({ path: pathname, body })
@@ -63,6 +79,47 @@ async function slash(command: string) {
 const output = () => readRuntimeState(store.getState()).computeOutput
 
 describe('/compute', () => {
+  it('lists an agent whose config cannot be read, with the reason, next to the others', async () => {
+    unreadable = [{ name: 'deep', filePath: '/agents/deep.adf', problem: PROBLEM }]
+    await slash('/compute agents')
+    await tui.waitFor(() => !!output()?.includes('deep'))
+    expect(output()).toContain('agent-1')
+    expect(output()).toContain(`deep  ${PROBLEM}`)
+    const { lines } = await REPORTS.compute.load(store.client, store.getState())
+    expect(JSON.stringify(lines)).toContain(`deep: ${PROBLEM}`)
+  }, 15000)
+
+  it('confirms an agent allowlist and shows when it takes effect', async () => {
+    const command = `/compute network ${AGENT_1_ID} allowlist example.org`
+    await slash(command)
+    await tui.waitFor('--yes')
+    expect(writes).toEqual([])
+    await slash(command + ' --yes')
+    await tui.waitFor('restartRequired')
+    expect(output()).toContain('This agent has its own provider key or parameters; they keep working.')
+    expect(writes).toEqual([{ path: '/settings/compute', body: { value: { networkEdit: {
+      agentId: AGENT_1_ID, rule: { mode: 'allowlist', domains: ['example.org'] },
+    } } } }])
+  }, 15000)
+
+  it('names a wrong site before it asks for --yes', async () => {
+    await slash(`/compute network ${AGENT_1_ID} allowlist https://example.org`)
+    await tui.waitFor('is not a site')
+    expect(output()).not.toContain('--yes')
+    expect(writes).toEqual([])
+  }, 15000)
+
+  it('lifts a limit only after saying what that allows', async () => {
+    limit = { mode: 'offline' }
+    await slash(`/compute network ${AGENT_1_ID} unlimited`)
+    await tui.waitFor('--yes')
+    expect(output()).toContain('agent-1 will have no network limit. This opens any address that this runtime allows')
+    expect(writes).toEqual([])
+    await slash(`/compute network ${AGENT_1_ID} unlimited --yes`)
+    await tui.waitFor('restartRequired')
+    expect(writes).toEqual([{ path: '/settings/compute', body: { value: { networkEdit: { agentId: AGENT_1_ID, rule: { mode: 'unlimited' } } } } }])
+  }, 15000)
+
   it('copies a file to a named target, with quoted names', async () => {
     await slash('/compute cp agent-1 "vfs:notes/a b.md" "Build box:in/"')
     await tui.waitFor('dest_path')
@@ -96,6 +153,7 @@ describe('/compute', () => {
     await slash('/compute')
     const frame = await tui.waitFor('Environments (2)')
     expect(frame).toMatch(/adf-mcp\s+running\s+agent-1\s+Studio pid 42/)
+    expect(frame).toContain('Bridge')
     expect(frame).toMatch(/docker-build\s+unknown\s+agent-1/)
   }, 15000)
 

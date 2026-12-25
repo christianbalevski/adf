@@ -10,6 +10,7 @@ import { catalogEntryForProvider } from '../../shared/constants/provider-catalog
 import { AiSdkProvider } from './ai-sdk-provider'
 import { ALL_MEDIA, IMAGE_ONLY_MEDIA } from './media-capabilities'
 import { recordProviderOrigin } from './provider-origin'
+import { ProviderNotFoundError } from './provider-selection'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { getChatGptAuthManager } from './chatgpt-subscription/auth-manager'
 import { CHATGPT_SUBSCRIPTION_MEDIA, createChatGPTSubscriptionProvider } from './chatgpt-subscription'
@@ -122,6 +123,26 @@ export function mayBorrowAppKey(
   if (!appProvider || agentEntry.type !== appProvider.type) return false
   if (FIXED_ENDPOINT_TYPES.has(agentEntry.type)) return true
   return normalizeBaseUrl(agentEntry.baseUrl) === normalizeBaseUrl(appProvider.baseUrl)
+}
+
+/**
+ * Where an agent's provider entry sends requests, for its owner to read, or
+ * undefined when that is where the app's provider does. An entry comes from the
+ * agent's file, so it can hold anything: a login or query in it is left out,
+ * and the host is shown whole or not at all.
+ */
+export function otherAddress(entry: Partial<Pick<ProviderConfig, 'type' | 'baseUrl'>> | null, app: ProviderConfig | undefined): string | undefined {
+  const type = entry?.type as ProviderConfig['type']
+  const baseUrl = typeof entry?.baseUrl === 'string' ? entry.baseUrl : ''
+  if (mayBorrowAppKey({ type, baseUrl }, app)) return undefined
+  if (FIXED_ENDPOINT_TYPES.has(type) || (type === 'openrouter' && !baseUrl)) return type
+  try {
+    const { protocol, host, pathname } = new URL(baseUrl)
+    if (/^https?:$/.test(protocol) && host.length <= 260) {
+      return `${protocol}//${host}${pathname.length > 100 ? pathname.slice(0, 100) + '…' : pathname}`
+    }
+  } catch { /* said below */ }
+  return 'an address that is not valid'
 }
 
 /**
@@ -239,12 +260,16 @@ export function createProvider(
   const cfg = resolveEffectiveProviderConfig(providerKey, settings, resolvedProvider)
 
   if (!cfg) {
-    throw new Error(
-      `Provider "${providerKey}" not found. Configure it in Settings → Providers.`
-    )
+    throw new ProviderNotFoundError(providerKey)
   }
 
-  const provider = buildProvider(config, providerKey, cfg)
+  let provider: LLMProvider
+  try {
+    provider = buildProvider(config, providerKey, cfg)
+  } catch (error) {
+    // The name may be in the app's settings only: modelNotInEffect shows it.
+    throw error instanceof Error ? Object.assign(error, { providerName: cfg.name }) : error
+  }
   // Hosts fill a key-less agent copy with the app key before handing it over,
   // so an agent key equal to the app key counts as borrowed from the app.
   const appKey = settings.getProvider(providerKey)?.apiKey

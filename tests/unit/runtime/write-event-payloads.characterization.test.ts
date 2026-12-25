@@ -7,6 +7,7 @@
  * none. W3-F added `revision` (the one a read returns from then on) and
  * `writer` (the agent).
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -64,7 +65,7 @@ describe('write events an open editor follows', () => {
   it('file_updated and document_updated payloads of an agent turn; a Studio write raises none', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-write-events-'))
     dirs.push(dir)
-    const agent = createHeadlessAgent({ filePath: join(dir, 'agent-1.adf'), name: 'agent-1', provider: new WritingProvider() })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), filePath: join(dir, 'agent-1.adf'), name: 'agent-1', provider: new WritingProvider() })
     const events: AgentExecutionEvent[] = []
     agent.attachHost({ onEvent: (event) => { if (event.type === 'file_updated' || event.type === 'document_updated') events.push(event) } })
     try {
@@ -94,7 +95,7 @@ describe('write events an open editor follows', () => {
 
     const dir = mkdtempSync(join(tmpdir(), 'adf-write-events-'))
     dirs.push(dir)
-    const agent = createHeadlessAgent({ filePath: join(dir, 'agent-1.adf'), name: 'agent-1', provider: new WritingProvider() })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), filePath: join(dir, 'agent-1.adf'), name: 'agent-1', provider: new WritingProvider() })
     const events: AgentExecutionEvent[] = []
     agent.attachHost({ onEvent: (event) => { if (event.type === 'file_updated') events.push(event) } })
     try {

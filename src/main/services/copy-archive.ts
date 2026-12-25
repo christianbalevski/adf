@@ -8,6 +8,7 @@
 import { constants, type BigIntStats } from 'node:fs'
 import { copyFile, lstat, mkdir, open, readdir, rm, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
+import { isWindowsDeviceName } from '../../shared/utils/agent-file-name'
 import { CopyError, IncompleteArchiveError, show, visible } from './copy-errors'
 
 export interface CopyLimits { bytes: number; entries: number }
@@ -350,8 +351,7 @@ function segmentsOf(name: string): string[] {
 /** Whether a name means just itself here. Windows gives some names, characters and endings another meaning. */
 export function isLocalName(name: string, platform: NodeJS.Platform = process.platform): boolean {
   if (platform !== 'win32') return true
-  return !/[<>:"|?*\\]|\p{Cc}|[. ]$/u.test(name)
-    && !/^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.|$)/iu.test(name)
+  return !/[<>:"|?*\\]|\p{Cc}|[. ]$/u.test(name) && !isWindowsDeviceName(name)
 }
 
 interface TarEntry {
