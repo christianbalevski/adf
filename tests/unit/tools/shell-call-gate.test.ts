@@ -19,7 +19,7 @@ function harness(o: {
   const calls: Array<[string, Record<string, string>]> = []
   const asked: string[] = []
   const registry = {
-    get: () => undefined,
+    get: (name: string) => name === 'mcp_box_run' ? { toProviderFormat: () => ({ input_schema: {} }) } : undefined,
     getAll: () => [],
     executeTool: vi.fn(async (name: string, input: Record<string, string>) => {
       calls.push([name, input])

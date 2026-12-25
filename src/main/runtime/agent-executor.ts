@@ -61,6 +61,7 @@ import { currentResourceWriter, documentRevision } from './resource-revisions'
 import { SystemDispatchQueue, SystemDispatchDroppedError, MAX_QUEUE_DEPTH } from './system-dispatch-limits'
 import { isTextMime, isVisionMime, isAudioInputMime, isVideoInputMime, formatSize, mimeToExt } from '../tools/built-in/mime-utils'
 import { McpTool } from '../tools/mcp-tool'
+import { missingMcpTool } from '../services/mcp-tool-sync'
 import { AskInputSchema } from '../tools/built-in/ask.tool'
 import { LOOP_RESET_TOOLS, loopResetRefusal, offersAsync } from '../tools/built-in/loop-reset-tools'
 import { authorizedCodeIn } from './authorized-code-binding'
@@ -3098,6 +3099,13 @@ export class AgentExecutor extends EventEmitter {
             // Guard: reject tool calls not in the enabled set.
             if (!toolSnapshot.enabledNames.has(toolBlock.name)) {
               refuse(toolBlock, `Tool "${toolBlock.name}" is not enabled. Check your agent configuration to enable it.`)
+              continue
+            }
+
+            // Before the owner is asked: a yes could not make it run.
+            const missing = missingMcpTool(toolBlock.name, this.config, this.toolRegistry)
+            if (missing) {
+              refuse(toolBlock, missing)
               continue
             }
 

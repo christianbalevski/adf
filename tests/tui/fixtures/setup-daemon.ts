@@ -21,6 +21,10 @@ export interface SetupMockOptions {
   channels?: Record<string, string[]>
   /** agent id → MCP servers already attached (connected, with tools). */
   mcp?: Record<string, Array<Record<string, unknown>>>
+  /** Names of `mcp` servers that have not started. */
+  mcpNotStarted?: string[]
+  /** Names registered in the runtime's Settings. */
+  mcpRegistered?: string[]
   /** Status polls before a new channel reports connected. Default 1. */
   connectAfterPolls?: number
   /** Answer POST /runtime/providers with 409 secret_store_locked. */
@@ -108,7 +112,7 @@ export function createSetupFetch(options: SetupMockOptions = {}, next: typeof fe
     return { toolsDiscovered: tools.length, location: 'shared container' }
   }
   for (const [agentId, servers] of Object.entries(options.mcp ?? {})) {
-    for (const server of servers) { serversOf(idOf(agentId)).push(server); connectMcp(idOf(agentId), String(server.name)) }
+    for (const server of servers) { serversOf(idOf(agentId)).push(server); connectMcp(idOf(agentId), String(server.name)); if (options.mcpNotStarted?.includes(String(server.name))) statesOf(idOf(agentId)).delete(String(server.name)) }
   }
   const channelsOf = (agentId: string) => channels.get(agentId) ?? channels.set(agentId, new Map()).get(agentId)!
   const credsOf = (agentId: string, type: string) => {
@@ -130,6 +134,8 @@ export function createSetupFetch(options: SetupMockOptions = {}, next: typeof fe
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {}
     const log = () => calls.push(`${method} ${url.pathname}`)
+
+    if (url.pathname === '/runtime/mcp' && options.mcpRegistered) return json(200, { servers: options.mcpRegistered.map(name => ({ name })) })
 
     if (url.pathname === '/runtime/providers' && method === 'POST') {
       log()

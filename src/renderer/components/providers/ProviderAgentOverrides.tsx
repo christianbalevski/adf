@@ -90,6 +90,8 @@ export function ProviderAgentOverrides({ provider, apiKeyPlaceholder, onCountCha
   const openRow = async (filePath: string) => {
     if (editing === filePath) { setEditing(null); return }
     setEditing(filePath)
+    // Nothing to edit: saving would replace values the owner has not seen.
+    if (files.some((f) => f.filePath === filePath && f.problem)) return
     setLoadErrors((prev) => { const n = { ...prev }; delete n[filePath]; return n })
     try {
       const loaded = credentialFormLoad(await api?.getProviderCredentials({ filePath, providerId: provider.id }))
@@ -236,7 +238,13 @@ export function ProviderAgentOverrides({ provider, apiKeyPlaceholder, onCountCha
                   <Button variant="ghost" size="compact" className="mr-1 text-[var(--adf-ui-danger)]" onClick={() => void remove(file.filePath)}>Remove</Button>
                 </div>
 
-                {isEditing && (
+                {isEditing && file.problem && (
+                  <div className="space-y-1 border-t border-[var(--adf-ui-separator)] px-2.5 pb-2.5 pt-2">
+                    <p className="truncate font-mono text-[10px] text-[var(--adf-ui-text-subtle)]" title={file.filePath}>{file.filePath}</p>
+                    <p className="text-[12px] text-[var(--adf-ui-danger)]">{file.problem}</p>
+                  </div>
+                )}
+                {isEditing && !file.problem && (
                   <div className="space-y-2 border-t border-[var(--adf-ui-separator)] px-2.5 pb-2.5 pt-2">
                     <p className="truncate font-mono text-[10px] text-[var(--adf-ui-text-subtle)]" title={file.filePath}>{file.filePath}</p>
                     <div>

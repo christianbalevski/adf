@@ -119,7 +119,7 @@ function FleetView({ width, height, focused }: ViewProps) {
 
   const inner = Math.max(20, width - 2)
   const selectedSite = selected ? sites[selected.summary.id] ?? null : null
-  const detailRows = selectedStopped ? Math.min(5, Math.max(3, Math.floor(height / 3))) : selected ? Math.min(Math.max(3, (selected.loops?.length ?? 1) + 2 + (selectedSite ? 1 : 0)), Math.max(3, Math.floor(height / 3))) : 0
+  const detailRows = selectedStopped ? Math.min(cannotLoad(selectedStopped.agent) ? 8 : 5, Math.max(3, Math.floor(height / 3))) : selected ? Math.min(Math.max(3, (selected.loops?.length ?? 1) + 2 + (selectedSite ? 1 : 0)), Math.max(3, Math.floor(height / 3))) : 0
   const tableRows = Math.max(2, height - 4 - detailRows - 1 - (banner ? 1 : 0))
 
   if (offline && rows.length === 0) return <DaemonOffline width={width} height={height} />
@@ -384,21 +384,24 @@ function StoppedDetails({ entry, errors, busy, width }: { entry: TrackedAgent; e
     ? 'Not reviewed on this daemon yet. s reviews it: see what it can do, then accept and start it.'
     : a.status === 'password_protected'
       ? FILE_PASSWORD_TEXT
-      : a.status === 'unreadable'
-        ? 'Not a loadable agent file.'
-        : a.status === 'owner_locked'
-          ? 'Reviewed, but it cannot run yet.'
-          : `Not running. s (or Enter) loads it into the daemon and starts it.`
+      : cannotLoad(a)
+        ? null
+        : `Not running. s (or Enter) loads it into the daemon and starts it.`
   return (
     <Box flexDirection="column" width={width}>
-      <Text wrap="truncate-end">
-        <Text bold color={theme.color.text}>{a.name}</Text>
-        <Text color={glyph.color}>  {busy ?? label}</Text>
-        <Text color={theme.color.dim}>  {meta}</Text>
-      </Text>
-      {error ? <Text color={theme.color.error} wrap="truncate-end">{cannotLoad(a) ? '' : 'last load failed: '}{error}</Text> : null}
-      {busy ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} /> : <Text color={action ? theme.color.info : theme.color.muted} wrap="truncate-end">{next}</Text>}
-      <Text color={theme.color.dim} wrap="truncate-end">tracked folder {entry.folder}</Text>
+      {/* A long reason is cut when it needs more rows than there are; the other lines stay. */}
+      <Box flexShrink={0}>
+        <Text wrap="truncate-end">
+          <Text bold color={theme.color.text}>{a.name}</Text>
+          <Text color={glyph.color}>  {busy ?? label}</Text>
+          <Text color={theme.color.dim}>  {meta}</Text>
+        </Text>
+      </Box>
+      {error ? <Box overflow="hidden"><Text color={theme.color.error} wrap={cannotLoad(a) ? 'wrap' : 'truncate-end'}>{cannotLoad(a) ? '' : 'last load failed: '}{error}</Text></Box> : null}
+      <Box flexDirection="column" flexShrink={0}>
+        {busy ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} /> : next && <Text color={action ? theme.color.info : theme.color.muted} wrap="truncate-end">{next}</Text>}
+        <Text color={theme.color.dim} wrap="truncate-end">tracked folder {entry.folder}</Text>
+      </Box>
     </Box>
   )
 }

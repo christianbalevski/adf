@@ -9,8 +9,12 @@ import { useCoalesced, useDaemonEvents } from '../../state/hooks'
 import { List } from '../../ui/List'
 import { displayWidth, formatAgo, oneLine, truncate } from '../../ui/text'
 import type { InboxMessage, MetaEntry, OutboxMessage } from '../../api/types'
+import { cjs } from '../../interop'
+import * as outboxTextNs from '../../../../shared/utils/outbox-text'
 import { LIVE_RELOAD_MS, type FilesPane } from './state'
 import { Viewer } from './Viewer'
+
+const { outboxReason } = cjs(outboxTextNs)
 
 export type DataKind = 'inbox' | 'outbox' | 'meta'
 
@@ -89,8 +93,9 @@ function outboxRecord(m: OutboxMessage): Record_ {
       ['from', m.from],
       ['subject', m.subject],
       ['status', m.status_code ? `${m.status} (HTTP ${m.status_code})` : m.status],
+      ['reason', outboxReason(m.status, m.status_code) ?? undefined],
       ['created', iso(m.created_at)],
-      ['delivered', iso(m.delivered_at)],
+      ['delivered', m.status === 'delivered' ? iso(m.delivered_at) : undefined],
       ['thread', m.thread_id],
       ['address', m.address],
       ['network', m.network],

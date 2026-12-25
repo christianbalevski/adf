@@ -13,7 +13,7 @@
 
 import type { FastifyInstance } from 'fastify'
 import { AdfDatabase } from '../../adf/adf-database'
-import type { AgentConfig } from '../../../shared/types/adf-v02.types'
+import { readAgentConfig } from '../../adf/agent-config-read'
 import { FileOpError, requireAdfPath } from '../file-ops'
 import { storedDirs } from '../tracked-dirs'
 import type { DaemonRouteContext } from './index'
@@ -31,7 +31,7 @@ export function registerAgentFileConfigRoutes(server: FastifyInstance, ctx: Daem
       const config = AdfDatabase.peek(filePath, (db) => {
         const row = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string } | undefined
         if (!row) throw new FileOpError('Not a readable .adf: missing adf_config row', 400, 'not_an_adf')
-        return JSON.parse(row.config_json) as AgentConfig
+        return readAgentConfig(row.config_json)
       })
       return { filePath, agentId: config.id ?? null, loaded: false, config }
     } catch (err) {

@@ -26,6 +26,7 @@ import { omitShareTables } from './share-tables'
 import { vecExtensionPath } from './vec-extension'
 import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeCopy, type RecordedWrites } from './agent-copy'
 import { AdfSchemaAlteredError, checkAdfSchema, enforceAdfSchema, openAdfForWrite } from './schema-guard'
+import { AgentConfigUnreadableError, checkAgentConfig, parseAgentConfig, readAgentConfig, withoutUnusable } from './agent-config-read'
 import { hashContent } from './content-digest'
 import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import type { SignShareLineage } from './share-lineage'
@@ -133,7 +134,7 @@ export type AdfBootStatusResult =
       error?: undefined
       refused?: undefined
     }
-  /** `refused`: no open accepts the file (AdfSchemaAlteredError). */
+  /** `refused`: no open accepts the file (AdfSchemaAlteredError, AgentConfigUnreadableError). */
   | { status: null; config?: undefined; error: string; refused?: true }
 
 export interface AdfOpenOptions {
@@ -1273,9 +1274,12 @@ export class AdfDatabase {
         throw new AdfSchemaTooOldError(filePath, refused, { unchanged: !walExistedBeforeOpen && !repaired })
       }
 
-      // Before the first write: nothing in the file may act on the runtime's writes.
+      // Before the first write: nothing in the file may act on the runtime's writes,
+      // and its config must be one the runtime can use.
       try {
         enforceAdfSchema(db, basename(filePath))
+        const row = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string } | undefined
+        if (row) readAgentConfig(row.config_json)
       } catch (err) {
         if (AdfDatabase.isBusyError(err)) throw AdfDatabase.lockedError(filePath)
         throw err
@@ -2716,6 +2720,14 @@ export class AdfDatabase {
     return AdfDatabase.peekReadonly(filePath, fn)
   }
 
+  /** Throws for a file that no open accepts because of its schema or config, before something is done to it. */
+  static assertUsable(filePath: string): void {
+    AdfDatabase.peekReadonly(filePath, (db) => {
+      const row = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string } | undefined
+      if (row) readAgentConfig(row.config_json)
+    })
+  }
+
   /**
    * Run `fn` against a short-lived READONLY connection, then reap any WAL
    * sidecars the open itself created. Empirical (better-sqlite3 12.x): a
@@ -2946,7 +2958,7 @@ export class AdfDatabase {
           | undefined
         if (!row) return null
 
-        const config = JSON.parse(row.config_json) as AgentConfig
+        const config = readAgentConfig(row.config_json)
         // The DID seeds the agent's orbital avatar in the sidebar.
         let did: string | undefined
         try {
@@ -2991,7 +3003,7 @@ export class AdfDatabase {
         : undefined
       let agentId: string | null = null
       try {
-        const id = row ? (JSON.parse(row.config_json) as { id?: unknown }).id : undefined
+        const id = row ? readAgentConfig(row.config_json).id : undefined
         if (typeof id === 'string' && id) agentId = id
       } catch { /* unparsable config: no id */ }
       const identity = hasTable('adf_identity')
@@ -3009,7 +3021,7 @@ export class AdfDatabase {
           | undefined
         if (!row) return { status: null, error: 'Missing adf_config row.' }
 
-        const config = JSON.parse(row.config_json) as AgentConfig
+        const config = readAgentConfig(row.config_json)
         const hasEncrypted = !!db
           .prepare("SELECT 1 FROM adf_identity WHERE encryption_algo != 'plain' AND encryption_algo NOT LIKE 'env:%' LIMIT 1")
           .get()
@@ -3035,7 +3047,7 @@ export class AdfDatabase {
       return {
         status: null,
         error: err instanceof Error ? err.message : String(err),
-        ...(err instanceof AdfSchemaAlteredError ? { refused: true } : {}),
+        ...(err instanceof AdfSchemaAlteredError || err instanceof AgentConfigUnreadableError ? { refused: true } : {}),
       }
     }
   }
@@ -3074,7 +3086,7 @@ export class AdfDatabase {
           | { config_json: string }
           | undefined
         if (!row) return null
-        const config = JSON.parse(row.config_json) as AgentConfig
+        const config = readAgentConfig(row.config_json)
         return {
           autostart: config.autostart ?? false,
           autonomous: config.autonomous ?? false,
@@ -3111,7 +3123,7 @@ export class AdfDatabase {
         let config: AgentConfig | null = null
         if (row) {
           try {
-            config = JSON.parse(row.config_json) as AgentConfig
+            config = readAgentConfig(row.config_json)
           } catch {
             config = null
           }
@@ -3162,7 +3174,7 @@ export class AdfDatabase {
           | undefined
         if (!row) return []
 
-        const config = JSON.parse(row.config_json) as AgentConfig
+        const config = readAgentConfig(row.config_json)
         return (config.mcp?.servers ?? []).map((s) => s.name)
       })
     } catch {
@@ -3182,7 +3194,7 @@ export class AdfDatabase {
           | undefined
         if (!row) return []
 
-        const config = JSON.parse(row.config_json) as AgentConfig
+        const config = readAgentConfig(row.config_json)
         return Object.keys(config.adapters ?? {})
       })
     } catch {
@@ -3202,7 +3214,7 @@ export class AdfDatabase {
           | undefined
         if (!row) return []
 
-        const config = JSON.parse(row.config_json) as AgentConfig
+        const config = readAgentConfig(row.config_json)
         return (config.providers ?? []).map((p) => p.id)
       })
     } catch {
@@ -3222,7 +3234,7 @@ export class AdfDatabase {
           | { config_json: string }
           | undefined
         if (!row) return null
-        const config = JSON.parse(row.config_json) as AgentConfig
+        const config = readAgentConfig(row.config_json)
         return (config.providers ?? []).find((p) => p.id === providerId) ?? null
       })
     } catch {
@@ -3951,7 +3963,7 @@ export class AdfDatabase {
     if (!row) {
       throw new Error('Agent config not found')
     }
-    const config = JSON.parse(row.config_json) as AgentConfig
+    const config = parseAgentConfig(row.config_json)
 
     // Backfill handle from adf_meta so the stored handle is always the source of truth.
     // config.handle is optional in the JSON — without this, the mesh re-derives from
@@ -4045,7 +4057,7 @@ export class AdfDatabase {
       this.setConfig(config)
     }
 
-    return config
+    return withoutUnusable(config)
   }
 
   /**
@@ -4083,6 +4095,7 @@ export class AdfDatabase {
   }
 
   setConfig(config: AgentConfig): void {
+    checkAgentConfig(config)
     const now = new Date().toISOString()
     config.metadata.updated_at = now
     this.statement('setConfig').run(JSON.stringify(config), now)
@@ -4090,7 +4103,7 @@ export class AdfDatabase {
 
     // Keep denormalized meta keys in sync
     this.setMeta('adf_name', config.name)
-    if (config.handle) this.setMeta('adf_handle', config.handle)
+    if (typeof config.handle === 'string' && config.handle) this.setMeta('adf_handle', config.handle)
     this.setMeta('adf_updated_at', now)
   }
 

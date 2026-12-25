@@ -1,6 +1,6 @@
 import type { ExecutionTarget } from '../types/compute.types'
 import type { ComputeConfig } from '../types/adf-v02.types'
-import { resolveExecutionTargetAliases, isExecutionTarget, assignedTargets } from './compute-targets'
+import { resolveExecutionTargetAliases, isExecutionTarget, assignedTargets, configuredTargetIds } from './compute-targets'
 
 export function executionTargetsFromSettings(value: unknown): ExecutionTarget[] {
   const raw = value as { executionTargets?: unknown } | undefined
@@ -30,25 +30,26 @@ export function resolveAgentComputeTargetSelection(
   value: unknown,
   compute: ComputeConfig | undefined,
 ): AgentComputeTargetSelection {
-  const ids = compute?.allowed_targets ?? (compute?.target ? [compute.target] : [])
+  const configured = configuredTargetIds(compute)
+  const ids = configured ?? []
   const resolved = resolveExecutionTargetAliases(assignedTargets(executionTargetsFromSettings(value), ids))
   const externalTargets = Object.fromEntries(resolved.map(({ alias, target }) => [alias, target]))
   const byId = new Map(resolved.map(({ alias, target }) => [target.id, alias]))
   // A removed ID must never bind to another endpoint's alias.
   const mapKey = (key: string): string => byId.get(key) ?? (Object.hasOwn(externalTargets, key) ? 'missing:' + key : key)
 
-  if (compute?.allowed_targets) {
+  if (compute?.allowed_targets && configured) {
     return {
       externalTargets,
-      allowedTargets: [...new Set(compute.allowed_targets.map(mapKey))],
+      allowedTargets: [...new Set(configured.map(mapKey))],
       defaultTarget: compute.default_target ? mapKey(compute.default_target) : undefined,
     }
   }
 
   // Backward compatibility for the original single-target field.
-  if (compute?.target) {
-    const target = mapKey(compute.target)
-    return { externalTargets, allowedTargets: [target], defaultTarget: target }
+  if (configured) {
+    const allowedTargets = configured.map(mapKey)
+    return { externalTargets, allowedTargets, defaultTarget: allowedTargets[0] }
   }
 
   return {

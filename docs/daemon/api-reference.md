@@ -414,7 +414,7 @@ Operation `loadAgent` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 409 | [ErrorResponse](#schema-errorresponse) | Not loaded: the review of the agent can only be checked with the owner key, which is locked (`owner_locked`), another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own) |
-| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -651,7 +651,7 @@ Operation `getAgentReview` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
-| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -840,7 +840,7 @@ Operation `acceptAgentReview` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
-| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -1407,7 +1407,7 @@ Operation `startAgent` · bearer token
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [AmbiguousAgentResponse](#schema-ambiguousagentresponse) \| [ErrorResponse](#schema-errorresponse) | The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), its review can only be checked with the locked owner key (`owner_locked`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`) |
-| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -1772,7 +1772,7 @@ Example 200 (`application/json`):
 
 **Replace the agent config**
 
-Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route.
+Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route. Without a base revision, the save also replaces a stored config that cannot be read.
 
 Operation `setAgentConfig` · bearer token
 
@@ -6254,7 +6254,8 @@ Example 200 (`application/json`):
       }
     ],
     "requestDelayMs": 0
-  }
+  },
+  "problem": "string"
 }
 ```
 
@@ -6628,7 +6629,8 @@ Example 200 (`application/json`):
           }
         ],
         "requestDelayMs": 0
-      }
+      },
+      "problem": "string"
     }
   ]
 }
@@ -16700,6 +16702,7 @@ Example 200 (`application/json`):
     ],
     "requestDelayMs": 0
   },
+  "problem": "string",
   "filePath": "string",
   "loaded": true
 }
@@ -21934,6 +21937,7 @@ Attach adds a provider copy that takes a per-agent API key. Subscription types s
 | `providerConfig.params[].key` | string | yes |  |
 | `providerConfig.params[].value` | string | yes |  |
 | `providerConfig.requestDelayMs` | integer |  |  |
+| `problem` | string |  | Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type |
 
 <a id="schema-providercredentialwriteresponse"></a>
 
@@ -23329,6 +23333,7 @@ Claude sign-in as reported by the Claude Code CLI on the daemon host.
 | `providerConfig.params[].key` | string |  |  |
 | `providerConfig.params[].value` | string |  |  |
 | `providerConfig.requestDelayMs` | number |  |  |
+| `problem` | string |  | Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type |
 
 <a id="schema-providercredentialfilesresponse"></a>
 

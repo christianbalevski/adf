@@ -1372,7 +1372,7 @@
           "Agents"
         ],
         "summary": "Replace the agent config",
-        "description": "Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route.",
+        "description": "Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route. Without a base revision, the save also replaces a stored config that cannot be read.",
         "operationId": "setAgentConfig",
         "parameters": [
           {
@@ -19782,7 +19782,7 @@
         }
       },
       "AgentFileRefused": {
-        "description": "ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this",
+        "description": "ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this",
         "content": {
           "application/json": {
             "schema": {
@@ -26191,6 +26191,10 @@
                 "type": "integer"
               }
             }
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type"
           }
         }
       },
@@ -30317,6 +30321,10 @@
                   }
                 },
                 "description": "The agent's copy of the provider, without secrets"
+              },
+              "problem": {
+                "type": "string",
+                "description": "Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type"
               }
             }
           }

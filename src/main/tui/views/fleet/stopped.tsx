@@ -10,7 +10,7 @@ import { getPrefs, savePrefs } from '../../app/prefs'
 import { useStore } from '../../state/store'
 import { useTracked, useViewState } from '../../state/hooks'
 import { Spinner } from '../../ui/Spinner'
-import { cannotLoad, folderName, stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
+import { CANNOT_OPEN, cannotLoad, cannotLoadText, folderName, stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
 import { FILE_PASSWORD_TEXT } from './folders'
@@ -67,7 +67,7 @@ export function startStopped(store: TuiStore, entry: TrackedAgent): void {
 
 export function stoppedGlyph(theme: Theme, entry: TrackedAgent, errors: Record<string, string>): { glyph: string; color: string | undefined } {
   const label = stoppedLabel(entry, errors)
-  if (label === 'load error' || label === 'unreadable') return { glyph: theme.glyph.cross, color: theme.color.error }
+  if (label === 'load error' || label === CANNOT_OPEN) return { glyph: theme.glyph.cross, color: theme.color.error }
   if (label === 'needs review' || label === 'waits for unlock') return { glyph: theme.glyph.warn, color: theme.color.warn }
   return { glyph: theme.glyph.ring, color: theme.color.dim }
 }
@@ -98,10 +98,8 @@ export function StoppedAgentPanel({ entry, width, height, focused, what }: { ent
     ? `Not reviewed on this daemon yet, so it does not load${a.autostart ? ' (it is set to autostart)' : ''}. s reviews it: see what it can do, then accept and start it.`
     : a.status === 'password_protected'
       ? FILE_PASSWORD_TEXT
-      : a.status === 'unreadable'
-        ? 'Not a loadable agent file.'
-        : a.status === 'owner_locked'
-          ? 'Reviewed, but it cannot run yet.'
+      : cannotLoad(a)
+        ? cannotLoadText(a)
         : a.status === 'not_autostart'
           ? NOT_AUTOSTART_TEXT
           : 'Set to autostart, but not running in the daemon now.'

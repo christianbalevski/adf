@@ -21,7 +21,7 @@ import { dedupeToolDeclarations, toolIsRestricted } from '../../../../shared/uti
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import type { ShellNode, PipelineNode, CommandNode } from '../parser/ast'
 import type { CommandGrant, CommandResult, ShellGate } from '../commands/types'
-import { EXIT } from '../commands/types'
+import { err, EXIT } from '../commands/types'
 import { getCommand } from '../commands/index'
 
 export interface PreflightResult {
@@ -146,7 +146,7 @@ export function evaluateCommand(cmd: CommandNode, config: AgentConfig): CommandG
 
 /**
  * Enforce a gate evaluation: returns a blocking CommandResult (disabled 126 /
- * approval-denied 130) or null to proceed. Shared by the per-command executor
+ * cannot run 1 / approval-denied 130) or null to proceed. Shared by the per-command executor
  * gate AND dynamic-tool commands (mcp) that must gate on a tool name known only
  * after arg resolution. Authorized scripts bypass disabled+approval.
  * `input` is the tool input, when it is known.
@@ -165,6 +165,10 @@ export async function enforceToolGate(
     if (evalr.disabled.length > 0) {
       const tools = evalr.disabled.join(', ')
       return { exit_code: EXIT.DISABLED, stdout: '', stderr: `${tools} is disabled — this command needs the ${tools} tool${evalr.disabled.length > 1 ? 's' : ''} enabled in the agent's tool config` }
+    }
+    for (const tool of evalr.resolvedTools) {
+      const missing = gate.missingTool?.(tool, config)
+      if (missing) return err(missing)
     }
     if (evalr.approvalRequired.length > 0) {
       if (!gate.onApprovalRequired) {

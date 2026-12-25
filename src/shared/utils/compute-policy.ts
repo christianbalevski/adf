@@ -1,5 +1,6 @@
 import type { ComputeConfig } from '../types/adf-v02.types'
 import type { ComputePolicy } from '../types/compute.types'
+import { configuredTargetIds } from './compute-targets'
 
 export const POLICY_DEFAULTS: ComputePolicy = {
   workspace: 'shared', backend: 'podman', vmMonitor: 'firecracker', vmNetwork: 'none',
@@ -67,16 +68,16 @@ export function usesVm(id: string, policy: ComputePolicy): boolean {
 }
 
 export function commandTargets(c: ComputeConfig | undefined, policy: ComputePolicy): string[] {
-  return c?.allowed_targets ?? (c?.target ? [c.target] : [
+  return configuredTargetIds(c) ?? [
     ...(privateWorkspace(c, policy) ? ['isolated'] : []), 'shared', ...(c?.host_access ? ['host'] : []),
-  ])
+  ]
 }
 
 export function withWorkspace(c: ComputeConfig | undefined, choice: 'inherit' | 'shared' | 'private'): ComputeConfig {
   const { target, allowed_targets, default_target, ...rest } = c ?? { enabled: false }
   // host_access without a host command target is a grant for MCP servers only. Keep it that way.
   const host = routesHost(c)
-  const external = (allowed_targets ?? (target ? [target] : [])).filter(t => !['shared', 'isolated', 'host'].includes(t))
+  const external = (configuredTargetIds(c) ?? []).filter(t => !['shared', 'isolated', 'host'].includes(t))
   if (choice === 'inherit') {
     if (external.length) throw new Error('Remove additional targets before following the runtime default.')
     return { ...rest, enabled: false }
@@ -89,5 +90,5 @@ export function withWorkspace(c: ComputeConfig | undefined, choice: 'inherit' | 
 
 /** Whether agent commands can run on the host. host_access alone also covers MCP servers. */
 export function routesHost(c?: ComputeConfig): boolean {
-  return !!c?.host_access && (c.allowed_targets ?? (c.target ? [c.target] : ['host'])).includes('host')
+  return !!c?.host_access && (configuredTargetIds(c) ?? ['host']).includes('host')
 }

@@ -8,7 +8,7 @@ import type {
   HostProgramVariable,
   ProviderConfig,
 } from '../../shared/types/ipc.types'
-import { activeTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
+import { activeTargetIds, configuredTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
 import { HOST_BINDING_OFF, processVariables, serverCommand, serverVariables } from '../../shared/utils/review-mcp'
 import { isHostProcess, listHostBindings } from '../../shared/utils/host-stream-bindings'
@@ -273,7 +273,11 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: R
 
   const external = caps.externalTargets ?? {}
   const aliasOf = new Map(Object.entries(external).map(([alias, target]) => [target.id, alias]))
-  const ids = config.compute?.allowed_targets ?? (config.compute?.target ? [config.compute.target] : [])
+  const { allowed_targets, target: single } = config.compute ?? {}
+  const listed: unknown = allowed_targets ?? (single ? [single] : [])
+  const odd = Array.isArray(listed) ? listed.filter(id => typeof id !== 'string') : [listed]
+  for (const value of odd) targets.push(unresolved(JSON.stringify(value), 'missing', 'Not usable: not the ID of a target'))
+  const ids = configuredTargetIds(config.compute) ?? []
   const active = new Set(activeTargetIds(ids))
   for (const id of new Set(ids)) {
     if (id === 'isolated' || id === 'shared' || id === 'host') continue

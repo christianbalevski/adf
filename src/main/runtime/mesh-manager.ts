@@ -10,6 +10,7 @@ import { AgentDiscoverTool, type DirectoryEntry as AgentDiscoverEntry } from '..
 import { InboxCheckTool, InboxReadTool, InboxUpdateTool, WsConnectTool, WsDisconnectTool, WsConnectionsTool, WsSendTool, ChatInfoTool } from '../tools/built-in'
 import { AgentNetworks } from '../services/agent-network'
 import { deriveHandle } from '../utils/handle'
+import { afterDelivery } from './after-delivery'
 import { applyConfigSection } from './config-apply'
 import { canonicalizePath, containsPath } from '../utils/tracked-paths'
 import type { TriggerEvaluator } from './trigger-evaluator'
@@ -674,16 +675,17 @@ export class MeshManager extends EventEmitter {
       status: 'unread'
     })
 
-    this.emit('inbox_updated', { filePath, workspace: reg.workspace } satisfies MeshInboxUpdate)
+    const after = afterDelivery(reg.workspace, inboxId)
+    after('inbox_updated', () => this.emit('inbox_updated', { filePath, workspace: reg.workspace } satisfies MeshInboxUpdate))
 
     this.emitAgentIncoming(filePath, senderHandle, recipientName, msgContent)
 
     // Fire on_inbox trigger with source and message metadata
-    reg.triggerEvaluator?.onInbox(senderDid, msgContent, {
+    after('on_inbox', () => reg.triggerEvaluator?.onInbox(senderDid, msgContent, {
       mentioned, source: 'mesh',
       messageId: inboxId,
       parentId: message.replyTo
-    })
+    }))
   }
 
   /**
@@ -713,7 +715,8 @@ export class MeshManager extends EventEmitter {
       status: 'unread'
     })
 
-    this.emit('inbox_updated', { filePath, workspace: reg.workspace } satisfies MeshInboxUpdate)
+    const after = afterDelivery(reg.workspace, inboxId)
+    after('inbox_updated', () => this.emit('inbox_updated', { filePath, workspace: reg.workspace } satisfies MeshInboxUpdate))
 
     // Record the message in the loop NOW — the trigger turn may run much
     // later (busy agent, hold) or never (on_inbox disabled/filtered), and the
@@ -734,13 +737,13 @@ export class MeshManager extends EventEmitter {
       : reg.workspace.forLoop(targetLoop).appendToLoop('user', [{ type: 'text', text: content }])
 
     // Fire on_inbox trigger so the agent wakes on the message
-    reg.triggerEvaluator?.onInbox(ownerDid, content, {
+    after('on_inbox', () => reg.triggerEvaluator?.onInbox(ownerDid, content, {
       mentioned: true,
       source: 'user',
       messageId: inboxId,
       loopSeq,
       ...(targetLoop !== null ? { preAppendedLoop: targetLoop } : {})
-    })
+    }))
 
     return { success: true, messageId: inboxId }
   }
@@ -876,19 +879,21 @@ export class MeshManager extends EventEmitter {
         return recipientReg.workspace.addToInbox(flattened)
       })
 
+      const after = afterDelivery(recipientReg.workspace, inboxId)
+
       // Fire on_inbox trigger
       const content = typeof message.payload.content === 'string'
         ? message.payload.content
         : JSON.stringify(message.payload.content)
-      recipientReg.triggerEvaluator?.onInbox(senderDid, content, {
+      after('on_inbox', () => recipientReg.triggerEvaluator?.onInbox(senderDid, content, {
         mentioned: true,
         source: 'mesh',
         messageId: inboxId,
         parentId: flattened.parent_id,
         threadId: flattened.thread_id
-      })
+      }))
 
-      this.emit('inbox_updated', { filePath: recipientFilePath, workspace: recipientReg.workspace } satisfies MeshInboxUpdate)
+      after('inbox_updated', () => this.emit('inbox_updated', { filePath: recipientFilePath, workspace: recipientReg.workspace } satisfies MeshInboxUpdate))
       this.emitAgentIncoming(recipientFilePath, String(senderDid ?? 'unknown'), recipientReg.handle, content)
 
       // Fleet map: draw the incoming trace from the sender's base station.
@@ -1143,6 +1148,8 @@ export class MeshManager extends EventEmitter {
       original_message: tombstoneMessage(message)
     })
 
+    const afterSend = afterDelivery(senderReg.workspace, outboxId)
+
     // Attempt local delivery
     if (egressCtx.transport.method === 'local' && recipientLocal) {
       // Enforce recipient's messaging.visibility tier on in-process delivery.
@@ -1216,22 +1223,23 @@ export class MeshManager extends EventEmitter {
         } catch { /* audit is best-effort */ }
 
         // Update outbox: delivered (local, no status_code)
-        senderReg.workspace.updateOutboxStatus(outboxId, 'delivered', Date.now())
+        afterSend('outbox status', () => senderReg.workspace.updateOutboxStatus(outboxId, 'delivered', Date.now()))
 
-        this.emit('inbox_updated', { filePath: recipientLocal.filePath, workspace: recipientLocal.workspace } satisfies MeshInboxUpdate)
+        const afterReceipt = afterDelivery(recipientLocal.workspace, inboxId)
+        afterReceipt('inbox_updated', () => this.emit('inbox_updated', { filePath: recipientLocal.filePath, workspace: recipientLocal.workspace } satisfies MeshInboxUpdate))
         this.emitAgentIncoming(recipientLocal.filePath, senderHandle, recipientLocal.handle, content)
 
         // Fire on_inbox trigger
-        recipientLocal.triggerEvaluator?.onInbox(senderDid, content, {
+        afterReceipt('on_inbox', () => recipientLocal.triggerEvaluator?.onInbox(senderDid, content, {
           mentioned: true, source: 'mesh',
           messageId: inboxId,
           parentId,
           threadId
-        })
+        }))
 
         // Log to message bus
         const recipientHandle = recipientLocal.handle
-        this.messageBus.logEntry({
+        afterSend('message bus log', () => this.messageBus.logEntry({
           timestamp,
           messageId: outboxId,
           from: senderHandle,
@@ -1241,7 +1249,7 @@ export class MeshManager extends EventEmitter {
           content,
           delivered: true,
           deliveredTo: [recipientHandle]
-        })
+        }))
 
         // Fleet map: light the sender→recipient edge. Same event contract as
         // the peer-station and adapter emitters (filePath = source tile,
@@ -1249,11 +1257,11 @@ export class MeshManager extends EventEmitter {
         // traffic never pulsed and edges only appeared via the 5s debug poll.
         // Self-sends are skipped: a degenerate `x|x` route draws nothing useful.
         if (recipientLocal.filePath !== fromFilePath) {
-          this.emit('mesh_event', {
+          afterSend('mesh_event', () => this.emit('mesh_event', {
             type: 'message_routed',
             payload: { filePath: fromFilePath, toFilePaths: [recipientLocal.filePath] },
             timestamp: Date.now()
-          })
+          }))
         }
 
         console.log(`[Mesh] Local delivery: ${senderHandle} -> ${recipientHandle}`)
@@ -1275,7 +1283,7 @@ export class MeshManager extends EventEmitter {
         if (result.success) {
           // WS delivery has no HTTP status — bind SQL NULL, never `undefined`
           // (better-sqlite3 throws on undefined bind values).
-          senderReg.workspace.updateOutboxDeliveryFull(outboxId, 'delivered', null, Date.now())
+          afterSend('outbox status', () => senderReg.workspace.updateOutboxDeliveryFull(outboxId, 'delivered', null, Date.now()))
           console.log(`[Mesh] WS delivery to ${recipient} via ${egressCtx.transport.connection_id}`)
           this.emitPeerStationTraffic(senderReg.filePath, address, recipient)
           return { success: true, messageId: outboxId }
@@ -1307,7 +1315,7 @@ export class MeshManager extends EventEmitter {
       const deliveredAt = Date.now()
 
       if (statusCode >= 200 && statusCode < 300) {
-        senderReg.workspace.updateOutboxDeliveryFull(outboxId, 'delivered', statusCode, deliveredAt)
+        afterSend('outbox status', () => senderReg.workspace.updateOutboxDeliveryFull(outboxId, 'delivered', statusCode, deliveredAt))
         let messageId: string | undefined
         try {
           const answer = await readCapped(response, DELIVERY_RESPONSE_MAX_BYTES)
@@ -2005,7 +2013,8 @@ export class MeshManager extends EventEmitter {
 
     const result = await adapterManager.send(adapterType, outbound)
     if (result.success) {
-      if (result.sourceMeta) {
+      const after = afterDelivery(senderReg.workspace, outboxId)
+      if (result.sourceMeta) after('outbox metadata', () => {
         const meta = result.sourceMeta as Record<string, unknown>
         senderReg.workspace.updateOutboxMeta(outboxId, meta)
         if (meta.message_id != null) {
@@ -2021,17 +2030,17 @@ export class MeshManager extends EventEmitter {
             }
           }
         }
-      }
-      senderReg.workspace.updateOutboxStatus(outboxId, 'delivered', Date.now())
+      })
+      after('outbox status', () => senderReg.workspace.updateOutboxStatus(outboxId, 'delivered', Date.now()))
       console.log(`[Mesh] Adapter delivery to ${recipientLabel}: success`)
       // Fleet map: light the base station. This is the single outbound choke
       // point, so parent_id replies (which carry no recipient for the
       // renderer heuristic to sniff) draw their trace too.
-      this.emit('mesh_event', {
+      after('mesh_event', () => this.emit('mesh_event', {
         type: 'message_routed',
         payload: { filePath: senderReg.filePath, toFilePaths: [`station:${adapterType}`] },
         timestamp: Date.now()
-      })
+      }))
       return { success: true, messageId: outboxId }
     } else {
       senderReg.workspace.updateOutboxStatus(outboxId, 'failed')

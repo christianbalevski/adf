@@ -9,6 +9,7 @@ import { existsSync, realpathSync, renameSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
+import { AgentConfigUnreadableError } from '../adf/agent-config-read'
 import { scanAdfFiles } from '../utils/adf-file-scan'
 import { atomicBatchFailure, commitFileBatch, type AgentFileBatchResult } from './file-batch'
 import { readArchivedChatPage, type ArchivedChatPage } from '../adf/archived-loop-page'
@@ -66,6 +67,7 @@ import {
   createDispatch,
   createEvent,
 } from '../../shared/types/adf-event.types'
+import { readProviderCopy } from '../../shared/utils/agent-config-problem'
 import { OWNER_LOCKED_TEXT } from '../../shared/utils/review-text'
 import { parseLoopToDisplay } from '../../shared/utils/loop-parser'
 import {
@@ -2776,15 +2778,19 @@ export class RuntimeService extends EventEmitter {
    *
    * `baseRevision` (W3-F): save only over that revision of the config; any
    * other current revision refuses the save with `409 stale_revision`.
-   * Without it the save replaces whatever is there (last write wins).
+   * Without it the save replaces whatever is there (last write wins), a
+   * config that can't be read only with `replaceUnreadable`: a caller that
+   * changes one part of the agent's config would otherwise lose the rest.
    */
-  async setAgentConfig(agentId: string, config: AgentConfig, opts: { baseRevision?: number } = {}): Promise<{ agentId: string; success: true; config: AgentConfig; revision: number; filePath?: string; renameDeferred?: boolean; renameError?: string; modelNotInEffect?: ModelNotInEffect[] }> {
+  async setAgentConfig(agentId: string, config: AgentConfig, opts: { baseRevision?: number; replaceUnreadable?: boolean } = {}): Promise<{ agentId: string; success: true; config: AgentConfig; revision: number; filePath?: string; renameDeferred?: boolean; renameError?: string; modelNotInEffect?: ModelNotInEffect[] }> {
     const target = this.requireTarget(agentId)
-    this.assertBaseRevision('config', configRevision(target.workspace), opts.baseRevision, null)
+    const readCurrent = () => configRevision(target.workspace)
+    const current = opts.replaceUnreadable && opts.baseRevision === undefined ? ifReadable(readCurrent) : readCurrent()
+    if (current) this.assertBaseRevision('config', current, opts.baseRevision, null)
     if (!target.managed) {
       const doc = target.doc!
       stripLoopNameMarker(config)
-      const previousConfig = doc.workspace.getAgentConfig()
+      const previousConfig = ifReadable(() => doc.workspace.getAgentConfig()) ?? doc.config
       doc.workspace.setAgentConfig(config)
       // Not running, so no pool reconciles a removed loop: archive its stream
       // and drop its timers here, as the pool would.
@@ -3648,20 +3654,14 @@ export class RuntimeService extends EventEmitter {
     providerId: string
     credentials: Record<string, RuntimeIdentityMeta>
     providerConfig?: Pick<AdfProviderConfig, 'defaultModel' | 'params' | 'requestDelayMs'>
+    problem?: string
   } {
     const target = this.requireTarget(agentId)
-    const providerConfig = target.config.providers?.find(provider => provider.id === providerId)
     return {
       agentId: target.id,
       providerId,
       credentials: this.describeCredentials(target, `provider:${providerId}:`),
-      ...(providerConfig
-        ? { providerConfig: {
-            defaultModel: providerConfig.defaultModel,
-            params: providerConfig.params,
-            requestDelayMs: providerConfig.requestDelayMs,
-          } }
-        : {}),
+      ...readProviderCopy(target.config.providers?.find(provider => provider.id === providerId)),
     }
   }
 
@@ -3678,8 +3678,10 @@ export class RuntimeService extends EventEmitter {
 
   async detachAgentProvider(agentId: string, providerId: string): Promise<{ agentId: string; providerId: string; success: true; deletedCredentials: number; config: AgentConfig }> {
     const target = this.requireTarget(agentId)
-    const providers = (target.config.providers ?? []).filter(provider => provider.id !== providerId)
-    const nextConfig: AgentConfig = { ...target.config, providers }
+    // From the file: one that can't be read is refused here, before its key goes.
+    const { config } = this.getAgentConfig(target.id)
+    const providers = (config.providers ?? []).filter(provider => provider.id !== providerId)
+    const nextConfig: AgentConfig = { ...config, providers }
     if (providers.length === 0) delete nextConfig.providers
     // Keys first: the rebuild after the save can throw (no provider of that id
     // here), and the removed entry's key must not outlive it in the file.
@@ -4209,6 +4211,7 @@ export class RuntimeService extends EventEmitter {
         if (existsSync(`${filePath}-wal`) || existsSync(`${filePath}-shm`)) {
           return { error: 'WAL sidecars could not be checkpointed — rename aborted to avoid losing unflushed data.' }
         }
+        AdfDatabase.assertUsable(filePath)
         if (caseOnly) {
           // Through a temporary name, so the new spelling sticks on every case-insensitive filesystem.
           const temp = `${filePath}.${process.pid}-${Date.now()}.renaming`
@@ -4515,14 +4518,17 @@ export class RuntimeService extends EventEmitter {
    * read only when its stamp moved: a config write through this connection
    * (configWriteCount) or a commit by another one (`PRAGMA data_version`).
    * An unchanged file costs two counter reads, no table read. `reread`
-   * reads it regardless (getAgentConfig, which hands out a revision too).
+   * reads it regardless (getAgentConfig, which hands out a revision too) and
+   * throws when the config there can't be read.
    */
   private syncManagedConfig(managed: ManagedRuntimeAgent, opts: { reread?: boolean } = {}): AgentConfig {
     const workspace = managed.agent.workspace
     const dataVersion = workspace.dataVersion()
     const seen = managed.configSeen
     if (!opts.reread && seen && seen.writes === workspace.configWriteCount() && seen.dataVersion === dataVersion) return managed.config
-    const onDisk = workspace.getAgentConfig() as AgentConfig
+    // An unreadable one: the agent stays on the config it runs on, so that it
+    // can still be stopped or given a new config.
+    const onDisk = opts.reread ? workspace.getAgentConfig() : ifReadable(() => workspace.getAgentConfig()) ?? managed.config
     if (JSON.stringify(onDisk) !== JSON.stringify(managed.config)) managed.config = onDisk
     // Counted after the read: a write the read itself made (getConfig's
     // merges) is in `onDisk`. data_version is the one from before the read,
@@ -5045,12 +5051,20 @@ function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 }
 
+/** What `read` returns; undefined when the agent's config can't be read. */
+function ifReadable<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  } catch (err) {
+    if (err instanceof AgentConfigUnreadableError) return undefined
+    throw err
+  }
+}
+
 function matchesAgentIdentifier(config: AgentConfig, identifier: string): boolean {
   const normalized = identifier.toLowerCase()
-  return config.id === identifier
-    || config.id.toLowerCase() === normalized
-    || config.name.toLowerCase() === normalized
-    || (config.handle?.toLowerCase() === normalized)
+  // A file may have no id or name.
+  return [config.id, config.name, config.handle].some(value => value?.toLowerCase() === normalized)
 }
 
 function isTextLike(mimeType: string | null | undefined, path: string): boolean {

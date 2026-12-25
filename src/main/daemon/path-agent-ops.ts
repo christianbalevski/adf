@@ -23,6 +23,8 @@
 import { basename } from 'node:path'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
+import { readAgentConfig } from '../adf/agent-config-read'
+import { readProviderCopy } from '../../shared/utils/agent-config-problem'
 import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
 import { removeMcpServerHome } from '../services/mcp-server-home'
 import { AdapterInstanceConfigSchema } from '../adf/adf-schema'
@@ -128,7 +130,7 @@ function peekCredentials(filePath: string, prefix: string): { config: AgentConfi
         .all(prefix.length, prefix) as IdentityRowPeek[]
     } catch { /* no identity table in an old file */ }
     for (const row of rows) credentials[row.purpose.slice(prefix.length)] = describeRow(row)
-    return { config: JSON.parse(configRow.config_json) as AgentConfig, credentials }
+    return { config: readAgentConfig(configRow.config_json), credentials }
   })
 }
 
@@ -300,12 +302,11 @@ export class PathAgentOps {
     const t = await this.target(input)
     if (t.loadedId) return { ...this.runtime.getAgentProviderCredentials(t.loadedId, providerId), filePath: t.filePath, loaded: true }
     const { config, credentials } = peekCredentials(t.filePath, `provider:${providerId}:`)
-    const entry = config.providers?.find(p => p.id === providerId)
     return {
       agentId: config.id,
       providerId,
       credentials,
-      ...(entry ? { providerConfig: { defaultModel: entry.defaultModel, params: entry.params, requestDelayMs: entry.requestDelayMs } } : {}),
+      ...readProviderCopy(config.providers?.find(p => p.id === providerId)),
       filePath: t.filePath,
       loaded: false,
     }

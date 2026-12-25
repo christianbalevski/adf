@@ -184,7 +184,7 @@ describe('AgentRuntimeBuilder', () => {
     }
   })
 
-  it('skips unregistered MCP servers and disables their enabled tools', async () => {
+  it('skips unregistered MCP servers: their tools are not offered, and need approval from then on', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-mcp-'))
     const filePath = join(dir, 'mcp-agent.adf')
     const created = createHeadlessAgent({ networks: new AgentNetworks(),
@@ -209,16 +209,20 @@ describe('AgentRuntimeBuilder', () => {
     const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       settings: { get: () => [] },
     })
+    // A config write during the start is not overwritten.
+    const config = workspace.getAgentConfig()
+    workspace.setAgentConfig({ ...config, description: 'written during the start' })
 
     const agent = await builder.build({
       workspace,
       filePath,
-      config: workspace.getAgentConfig(),
+      config,
       provider: new MockLLMProvider({ tokensPerResponse: 120 }),
     })
 
     try {
-      expect(workspace.getAgentConfig().tools.find(t => t.name === 'mcp_ghost_ping')?.enabled).toBe(false)
+      expect(workspace.getAgentConfig().tools.find(t => t.name === 'mcp_ghost_ping')).toMatchObject({ enabled: true, restricted: true })
+      expect(workspace.getAgentConfig().description).toBe('written during the start')
       expect(agent.registry.get('mcp_ghost_ping')).toBeUndefined()
     } finally {
       await agent.disposeAsync()

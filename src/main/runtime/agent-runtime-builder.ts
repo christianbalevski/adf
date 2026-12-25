@@ -52,10 +52,10 @@ import type { UvManager } from '../services/uv-manager'
 import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { computeRoutingSettings, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
-import { syncDiscoveredMcpTools, registerMcpTools, storedMcpToolsAreCurrent, resyncServerTools, planMcpReconcile, isRoutableMcpServer, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, registerMcpTools, storedMcpToolsAreCurrent, resyncServerTools, planMcpReconcile, isRoutableMcpServer, restrictToolsOfServersNotSetUp, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
 import { McpTool } from '../tools/mcp-tool'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { mcpToolServer, oauthClientOpts, ownerClientFile, ownerClientResolver, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, ownerClientResolver, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterRegistration, ChannelAdapter, CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
@@ -1041,28 +1041,16 @@ export class AgentRuntimeBuilder {
     try {
       const registrations = new Map(this.getMcpRegistrations().map(r => [r.name, r]))
 
-      // Only missing registrations disable declarations. A queued, failed
-      // or slow connection must not persistently turn its tools off.
+      // The tools of the others are not registered, so nothing offers them. A
+      // queued, failed or slow connection must not change the tools' settings.
       const eligible = config.mcp.servers.filter(server => isRoutableMcpServer(server, [...registrations.values()]))
-      const attempted = new Set(eligible.map(server => server.name))
-      const disabled = new Set<string>()
-      for (const declaration of config.tools) {
-        if (!declaration.name.startsWith('mcp_')) continue
-        const serverName = mcpToolServer(declaration.name, config.mcp.servers)?.name
-        if (serverName && !attempted.has(serverName) && declaration.enabled) {
-          declaration.enabled = false
-          disabled.add(declaration.name)
-        }
-      }
 
-      // Onto a fresh read: the
-      // start-time config must not overwrite a config write made while the
-      // servers connected (the start window, design §6.1 row 24).
-      if (disabled.size) {
-        const fresh = workspace.getAgentConfig()
-        for (const declaration of fresh.tools ?? []) if (disabled.has(declaration.name)) declaration.enabled = false
-        workspace.setAgentConfig(fresh)
-      }
+      // In the config that this start uses, and saved onto a fresh read: the
+      // start-time config must not overwrite a config write made during the
+      // start (design §6.1 row 24).
+      restrictToolsOfServersNotSetUp(config, [...registrations.values()])
+      const fresh = workspace.getAgentConfig()
+      if (restrictToolsOfServersNotSetUp(fresh, [...registrations.values()])) workspace.setAgentConfig(fresh)
 
       const start = (server: McpServerConfig, reason: string, queued: boolean): Promise<void> => {
         const pending = new AbortController()

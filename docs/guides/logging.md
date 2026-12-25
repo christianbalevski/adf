@@ -62,6 +62,7 @@ Tool-level logging includes:
 Mesh message delivery logs:
 - Local delivery failures
 - HTTP delivery failures and non-2xx responses
+- **after_delivery_failed** — The message was delivered, but a step after it failed: the `on_inbox` trigger, an event or the outbox status (`target` says which, `message` has the message ID and the error). The sender is told that the message was delivered.
 
 ### Console Output
 

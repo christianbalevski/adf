@@ -202,6 +202,9 @@ export const FILE_PASSWORD_TEXT = 'It is protected with a file password. Open it
 /** A reviewed agent whose identity only the owner key can check, while that key is not readable. */
 export const OWNER_LOCKED_TEXT = 'Unlock the owner identity first (adf identity unlock, or adf identity restore): only its key can check that this is the agent you reviewed. If the agent is set to autostart, it then starts by itself.'
 
+/** The same in one line, where the full text is a tooltip. */
+export const OWNER_LOCKED_SHORT_TEXT = 'Waits for the owner identity to be unlocked.'
+
 /** Both, as the lines a terminal review shows. None when accepting makes no claim. */
 export function claimLines(identity: ReviewIdentitySummary | undefined, template = false): string[] {
   if (!identity || !(template || identity.needsClaim)) return []

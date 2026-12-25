@@ -180,11 +180,11 @@ describe('/mcp', () => {
     await tui.press(KEY.enter)
     frame = await tui.waitFor('npm @modelcontextprotocol/server-github')
     expect(frame).toContain('GITHUB_TOKEN')
-    expect(frame).toContain('3 on / 3')
+    expect(frame).toContain('3 on / 3 · 3 need approval')
     await tui.press('t')
-    await tui.waitFor('[✓] search')
+    await tui.waitFor('[✓] search  needs approval')
     await tui.press(KEY.space)
-    await tui.waitFor('[ ] search')
+    await tui.waitFor(f => f.includes('[ ] search') && !f.includes('search  needs approval'))
     expect(setup.mcpTools.get(AGENT_1_ID)?.find(t => t.name === 'mcp_github_search')?.enabled).toBe(false)
     await tui.press(KEY.esc)
     await tui.press('l')
@@ -199,6 +199,25 @@ describe('/mcp', () => {
     // restart a failing one: the error and stderr are shown
     await tui.press('r')
     await tui.waitFor(f => f.includes('spawn failed: command not found') && f.includes('sh: server: not found'))
+  }, 20000)
+
+  it('says how a server that has not started starts, and leaves out approval when no tool needs it', async () => {
+    const byHand = { transport: 'stdio', command: 'nope' }
+    const { tui, setup } = await mount({ setup: {
+      mcp: { 'agent-1': [{ name: 'by-hand', ...byHand }, { name: 'installed', ...byHand, source: 'npm:x' }, { name: 'registered', ...byHand }] },
+      mcpNotStarted: ['by-hand', 'installed', 'registered'], mcpRegistered: ['registered'],
+    } })
+    for (const tool of setup.mcpTools.get(AGENT_1_ID)!) if (tool.name.startsWith('mcp_by-hand_')) tool.restricted = false
+    await slash(tui, '/mcp')
+    await tui.waitFor(f => f.includes('by-hand') && f.includes('registered'))
+    for (const text of ['not running (r starts it now)', 'not running (starts with the agent; r connects it now)', 'not running (starts with the agent; r connects it now)']) {
+      await tui.press(KEY.enter)
+      const frame = await tui.waitFor(f => f.includes(text) && f.includes('on / 3'))
+      expect(frame.includes('need approval')).toBe(text.includes('with the agent'))
+      await tui.press(KEY.esc)
+      await tui.waitFor('MCP servers · agent-1')
+      await tui.press(KEY.down)
+    }
   }, 20000)
 
   it('Inspect › MCP: a adds, m manages', async () => {

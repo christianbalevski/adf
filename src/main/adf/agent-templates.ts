@@ -61,6 +61,7 @@ import {
 import { deriveHandle } from '../utils/handle'
 import { getUserDataPath } from '../utils/user-data-path'
 import { AdfDatabase } from './adf-database'
+import { readAgentConfig } from './agent-config-read'
 import { AgentConfigSchema } from './adf-schema'
 import { AdfWorkspace } from './adf-workspace'
 import { stripHistory } from './agent-history'
@@ -208,7 +209,7 @@ export async function instantiateTemplateFile(args: InstantiateFileArgs): Promis
         | { config_json: string }
         | undefined
       if (!configRow) throw new Error('Template is not a valid .adf file (no config row)')
-      const config = JSON.parse(configRow.config_json) as AgentConfig
+      const config = readAgentConfig(configRow.config_json)
       const nowIso = new Date().toISOString()
       config.id = nanoid(12)
       config.name = name
@@ -600,7 +601,7 @@ export class AgentTemplatesService {
           hasHistory = !!(db.prepare('SELECT EXISTS(SELECT 1 FROM adf_loop) AS present').get() as { present: number }).present
         } catch { /* no loop table */ }
         return {
-          config: JSON.parse(configRow.config_json) as AgentConfig,
+          config: readAgentConfig(configRow.config_json),
           agentDid: meta.get('adf_did') || null,
           ownerDid: meta.get('adf_owner_did') || null,
           shipped: meta.get(SHIPPED_TEMPLATE_META_KEY) || undefined,
@@ -1155,8 +1156,7 @@ export class AgentTemplatesService {
         const needsRepair = AdfDatabase.peek(path, (db) => {
           const row = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string } | undefined
           if (!row) return false
-          const config = JSON.parse(row.config_json) as { description?: string }
-          return config.description === MIGRATED_TEMPLATE_NOTE
+          return readAgentConfig(row.config_json).description === MIGRATED_TEMPLATE_NOTE
         })
         if (!needsRepair) continue
         const workspace = AdfWorkspace.open(path)

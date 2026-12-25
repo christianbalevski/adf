@@ -185,14 +185,7 @@ describe('AgentRuntimeBuilder parity: start window (design §6.1 row 24)', () =>
   it('the MCP startup sync lands on a fresh read: a config write made while servers connect is kept', async () => {
     let release!: (tools: McpToolInfo[]) => void
     vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(() => new Promise((resolve) => { release = resolve as never }))
-    const base = makeAgentFile('agent-1')
-    const tools = [...(base.workspace.getAgentConfig().tools ?? []), { name: 'mcp_gone_ping', enabled: true, visible: true }]
-    base.workspace.setAgentConfig({
-      ...base.workspace.getAgentConfig(),
-      tools,
-      // `gone` is neither registered in Settings nor carries a source: skipped, so its tools are disabled.
-      mcp: { servers: [stdioServer('srv'), { name: 'gone', transport: 'stdio', command: 'node' }] },
-    })
+    const base = makeAgentFile('agent-1', { mcp: { servers: [stdioServer('srv')] } })
     const { workspace } = base
     const building = new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath: base.filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     await waitFor(() => typeof release === 'function')
@@ -203,7 +196,7 @@ describe('AgentRuntimeBuilder parity: start window (design §6.1 row 24)', () =>
     try {
       const saved = workspace.getAgentConfig()
       expect(saved.description).toBe('written during the start')
-      expect(saved.tools.find((t) => t.name === 'mcp_gone_ping')?.enabled).toBe(false)
+      expect(saved.tools.find((t) => t.name === 'mcp_srv_ping')?.enabled).toBe(true)
     } finally {
       await agent.disposeAsync()
     }
