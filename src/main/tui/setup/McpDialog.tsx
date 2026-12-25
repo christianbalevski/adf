@@ -144,8 +144,8 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
     try {
       const outcome = await store.client.restartMcpServer(agentId, name)
       if (!alive.current) return
-      const ok = outcome.toolsDiscovered > 0 && !outcome.error
-      steps[steps.length - 1] = { label: `Connecting ${name}`, status: ok ? 'done' : 'failed', note: ok ? `${outcome.toolsDiscovered} tools · ${outcome.location ?? ''}` : outcome.error ?? 'no tools found' }
+      const ok = outcome.success
+      steps[steps.length - 1] = { label: `Connecting ${name}`, status: ok ? 'done' : 'failed', note: ok ? `${outcome.toolsDiscovered} tools · ${outcome.location ?? ''}` : outcome.error ?? 'did not connect' }
       setStep({ kind: 'work', name, done: true, steps: [...steps], outcome })
     } catch (err) {
       if (!alive.current) return

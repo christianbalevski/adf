@@ -25189,7 +25189,7 @@
           },
           "success": {
             "type": "boolean",
-            "description": "Connected with at least one tool"
+            "description": "Connected, with or without tools"
           },
           "toolsDiscovered": {
             "type": "integer"

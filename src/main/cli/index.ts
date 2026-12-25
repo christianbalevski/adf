@@ -468,7 +468,7 @@ async function agentMcp(io: CliIo, options: CliOptions, [agent, action, server, 
   else {
     if (result.success) io.stdout(`${name} is connected: ${result.toolsDiscovered} tools, runs in: ${result.location ?? 'unknown'}.\n`)
     else {
-      io.stderr(`${name} did not connect: ${printable(String(result.error ?? 'It reported no tools.'))}\n`)
+      io.stderr(`${name} did not connect: ${printable(String(result.error ?? 'no reason was given'))}\n`)
       for (const line of Array.isArray(result.stderrTail) ? result.stderrTail : []) io.stderr(`  ${printable(String(line))}\n`)
     }
     if (result.hostDenied) io.stderr(`${name} is not on the host: ${printable(String(result.hostDenied))}\n`)

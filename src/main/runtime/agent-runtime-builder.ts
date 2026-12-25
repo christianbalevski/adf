@@ -37,12 +37,12 @@ import type { SandboxPackagesService } from '../services/sandbox-packages.servic
 import type { LLMProvider } from '../providers/provider.interface'
 import type { AgentExecutor } from './agent-executor'
 import type { AdfWorkspace } from '../adf/adf-workspace'
-import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, McpServerConfig, McpToolInfo } from '../../shared/types/adf-v02.types'
 import type { SysUpdateConfigTool } from '../tools/built-in/sys-update-config.tool'
 import { executionTargetsFromSettings } from '../../shared/utils/execution-target-settings'
 import { buildComputeCapabilities, liveComputeCapabilities, type ComputeCapabilityInputs } from '../tools/built-in/compute-capabilities'
 import type { RuntimeSettingsStore } from './runtime-service'
-import { McpClientManager } from '../services/mcp-client-manager'
+import { McpClientManager, type McpConnectOptions } from '../services/mcp-client-manager'
 import { createScratchDir, prepareServerDir, removeScratchDir } from '../utils/scratch-dir'
 import { PackageResolver } from '../services/mcp-package-resolver'
 import { captureEnvSchema, resolveMcpEnvVars, resolveMcpSpawnConfig, resolveWindowsCommandPath, startsPackageRunner } from '../services/mcp-spawn-utils'
@@ -56,7 +56,7 @@ import { resolveContainerCommand } from '../services/container-command-resolver'
 import { syncDiscoveredMcpTools, registerMcpTools, storedMcpToolsAreCurrent, resyncServerTools, planMcpReconcile, isRoutableMcpServer, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
 import { McpTool } from '../tools/mcp-tool'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { approvedExactly } from '../../shared/utils/mcp-host-approval'
+import { approvedExactly, restartCommand } from '../../shared/utils/mcp-host-approval'
 import { hostSafeEnv } from '../../shared/utils/mcp-host-env'
 import { mcpToolServer, oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
@@ -194,6 +194,9 @@ interface McpConnectOpts {
   /** Return on the first failure, keeping the normal retries in the background. */
   backgroundRetry?: boolean
 }
+
+/** Where a server runs, as an install or restart reports it. */
+type McpLocation = 'host' | 'shared container' | 'isolated container' | 'remote http'
 
 /** Whether an OAuth token is stored after prepareHttpOAuth. */
 type OAuthReadiness = 'signed_in' | 'no_token' | 'no_client' | 'unknown'
@@ -671,7 +674,6 @@ export class AgentRuntimeBuilder {
       initialConnections.get(name)?.abort()
       initialConnections.delete(name)
     }
-    const network = this.networks.get(config.id)
     const lifecycle = new AbortController()
     const { signal } = lifecycle
     // Connects in progress by server, also before the manager holds it (uv,
@@ -708,28 +710,25 @@ export class AgentRuntimeBuilder {
 
     // Where a server runs, for its entry as the runtime uses it (`cfg`: the
     // registration's, or a copy of the agent file's before its env is
-    // resolved: the approval is for that entry).
+    // resolved: the approval is for that entry), under the settings of this moment.
     const placeServer = (cfg: McpServerConfig, registration: McpServerRegistration | undefined, agentConfig: AgentConfig) => {
-      const routing = (): ComputeSettings => ({ ...this.getComputeRoutingSettings(network), ...(registration ? { registeredServers: [cfg.name] } : {}) })
-      const settings = routing()
+      const network = this.networks.get(config.id)
+      const settings: ComputeSettings = { ...this.getComputeRoutingSettings(network), ...(registration ? { registeredServers: [cfg.name] } : {}) }
       const willContainerize = cfg.transport !== 'http' && shouldContainerize(cfg.name, cfg, agentConfig, settings)
-      const onHost = cfg.transport !== 'http' && !(willContainerize && this.podmanService)
+      const isolated = shouldIsolate(agentConfig, network) && !isServerForceShared(cfg)
+      const location: McpLocation = cfg.transport === 'http' ? 'remote http'
+        : !(willContainerize && this.podmanService) ? 'host'
+          : isolated ? 'isolated container' : 'shared container'
       const envApproved = !registration && approvedExactly(cfg.name, cfg, settings, agentConfig.id)
       return {
         willContainerize,
-        hostDenied: hostDenialReason(cfg.name, cfg, agentConfig, settings) ?? undefined,
+        isolated,
+        location,
+        hostDenied: cfg.transport === 'http' ? undefined : hostDenialReason(cfg.name, cfg, agentConfig, settings) ?? undefined,
         byApproval: !willContainerize && needsHostApproval(cfg, agentConfig, settings),
-        /** Asked again right before a host process starts: the owner may have revoked it since. */
-        hostStartProblem: (): string | null => {
-          if (willContainerize) return null
-          const now = routing()
-          const agentNow = workspace.getAgentConfig()
-          if (!shouldContainerize(cfg.name, cfg, agentNow, now)) return null
-          return hostDenialReason(cfg.name, cfg, agentNow, now) ?? `"${cfg.name}" may no longer run on the host — call mcp_restart to start it in a container`
-        },
         /** Env from the agent file or its keystore, without what decides which code a host process loads (mcp-host-env.ts). */
         agentEnv: (env: Record<string, string>, fromFile: boolean): Record<string, string> => {
-          if (!onHost || (fromFile && envApproved)) return env
+          if (location !== 'host' || (fromFile && envApproved)) return env
           const safe = hostSafeEnv(env)
           if (safe.dropped.length) {
             const message = `Not passed to "${cfg.name}" on the host: ${safe.dropped.join(', ')}. An agent may not set variables that decide which code runs there. If the server needs them, set it up with them in ADF Studio → Settings → MCP servers.`
@@ -738,6 +737,48 @@ export class AgentRuntimeBuilder {
           }
           return safe.env
         },
+      }
+    }
+
+    // What a server is now, asked before each start whatever its cause: its
+    // entry in the agent's config, its registration in Settings, the network
+    // limit and the place it runs in. Throws when it may not start at all.
+    // SECURITY: for a Settings-registered server, the executable identity
+    // (command/args/package/source/run_location/timeout/headers/...) comes
+    // from the registration, never the agent-writable .adf copy — see
+    // pinServerConfigToRegistration. The Settings "Runs on" toggle therefore
+    // also governs Settings-managed servers even when the attach-time .adf
+    // snapshot predates a location change.
+    const resolveServer = (serverName: string, agentConfig: AgentConfig) => {
+      const entry = agentConfig.mcp?.servers?.find(s => s.name === serverName)
+      if (!entry) throw new Error(`Server "${serverName}" not found.`)
+      const registrations = this.getMcpRegistrations()
+      if (!isRoutableMcpServer(entry, registrations)) throw new Error(`"${serverName}" is no longer set up in ADF Studio → Settings → MCP servers.`)
+      const registration = registrations.find(r => r.name === serverName)
+      // A copy: what was checked is what starts, whatever happens to the config meanwhile.
+      const cfg = structuredClone(registration
+        ? pinServerConfigToRegistration(entry, registration, shouldIsolate(agentConfig, this.networks.get(config.id)))
+        : entry)
+      const refusal = !this.podmanService || cfg.transport !== 'stdio' || cfg.run_location || cfg.host_requested
+        ? this.networks.refusal(config.id, 'remoteMcp') : null
+      if (refusal) throw new Error(refusal)
+      return { entry, registration, cfg, placement: placeServer(structuredClone(cfg), registration, agentConfig) }
+    }
+    // A server that ran in this load moves only with a restart: nobody asked for its other starts there.
+    const movedFrom = (place: McpLocation, serverName: string, { location, hostDenied }: ReturnType<typeof placeServer>): string | null => {
+      if (location === place) return null
+      if (place === 'host' && hostDenied) return hostDenied
+      const byAgent = workspace.getAgentConfig().tools.some(t => t.name === 'mcp_restart' && t.enabled)
+      return `"${serverName}" is now set to run elsewhere (${location}, not ${place}). Restart it in ADF Studio, with /mcp in the terminal app${byAgent ? ', ' : ' or '}with "${restartCommand(config.id, serverName)}"${byAgent ? " or with the agent's tool mcp_restart" : ''} to start it there.`
+    }
+    // Right before a host process starts: may the server, and the command checked for it, still run there?
+    const hostStartProblem = (checked: McpServerConfig, registration: McpServerRegistration | undefined) => (): string | null => {
+      const agentNow = workspace.getAgentConfig()
+      try {
+        return movedFrom('host', checked.name, resolveServer(checked.name, agentNow).placement)
+          ?? movedFrom('host', checked.name, placeServer(checked, registration, agentNow))
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err)
       }
     }
 
@@ -793,48 +834,27 @@ export class AgentRuntimeBuilder {
         if (!running.size && connecting.get(serverName) === running) connecting.delete(serverName)
       }
     }
-    const attemptConnect = async (
-      freshConfig: AgentConfig,
+    // Everything a start needs, from the settings, config and credentials of
+    // this moment. Null when `signal` ended it. `place`: where it ran before;
+    // throws when it no longer belongs there.
+    const prepareServer = async (
+      agentConfig: AgentConfig,
       serverName: string,
-      reason: string,
       connectOpts: McpConnectOpts,
-      attempt: AbortController,
-      initial?: AbortController,
-    ): Promise<McpConnectOutcome> => {
-      // A restart or unlock supersedes queued work and preflight too, before
-      // there is a transport in the manager for disconnect() to cancel.
-      if (!initial) cancelInitial(serverName)
-      // A sign-in is for the server and URL, not for one version of the entry:
-      // an edit does not end it, and the connect that follows joins it.
-      const signInSignal = initial ? AbortSignal.any([initial.signal, lifecycle.signal]) : lifecycle.signal
-      const signal = AbortSignal.any([signInSignal, attempt.signal])
-      if (signal.aborted) return stopped
-      const serverCfg = freshConfig.mcp?.servers?.find(s => s.name === serverName)
-      if (!serverCfg) throw new Error(`Server "${serverName}" not found.`)
-      lastAttempted.set(serverName, structuredClone(serverCfg))
-
-      const registrations = this.getMcpRegistrations()
-      const registration = registrations.find(r => r.name === serverCfg.name)
-      if (serverCfg.transport !== 'http') connectedWith.set(serverName, mcpConnectionHash(serverCfg, registration, installs))
-      // SECURITY: for a Settings-registered server, the executable identity
-      // (command/args/package/source/run_location/timeout/headers/...) comes
-      // from the registration, never the agent-writable .adf copy — see
-      // pinServerConfigToRegistration. The Settings "Runs on" toggle therefore
-      // also governs Settings-managed servers even when the attach-time .adf
-      // snapshot predates a location change.
-      // A copy: what was checked is what starts, whatever happens to the config meanwhile.
-      const connCfg = structuredClone(registration
-        ? pinServerConfigToRegistration(serverCfg, registration, shouldIsolate(freshConfig, network))
-        : serverCfg)
-      const refusal = !this.podmanService || connCfg.transport !== 'stdio' || connCfg.run_location || connCfg.host_requested
-        ? this.networks.refusal(config.id, 'remoteMcp') : null
-      if (refusal) throw new Error(refusal)
-      const placement = placeServer(structuredClone(connCfg), registration, freshConfig)
-      const { willContainerize } = placement
-      manager.setHostDenied(serverName, connCfg.transport !== 'http' && placement.hostDenied || null)
+      signal: AbortSignal,
+      signInSignal: AbortSignal,
+      place?: McpLocation,
+    ) => {
+      const { entry, registration, cfg: connCfg, placement } = resolveServer(serverName, agentConfig)
+      const { willContainerize, isolated, location, hostDenied } = placement
+      if (entry.transport !== 'http') connectedWith.set(serverName, mcpConnectionHash(entry, registration, installs))
+      manager.setHostDenied(serverName, hostDenied ?? null)
+      const moved = place && movedFrom(place, serverName, placement)
+      if (moved) throw new Error(moved)
+      const checked = structuredClone(connCfg)
       if (connCfg.env) connCfg.env = placement.agentEnv(connCfg.env, true)
       // Whose credentials it uses decides where they live (mcp-server-home.ts).
-      const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, freshConfig.id, agentCredentialStore())
+      const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, agentConfig.id, agentCredentialStore())
 
       const appEnv = registrationAppEnv(registration)
       const appEnvKeys = Object.keys(appEnv)
@@ -849,15 +869,12 @@ export class AgentRuntimeBuilder {
       let uvBinPath: string | undefined
       if (connCfg.transport !== 'http' && !(willContainerize && this.podmanService) && (connCfg.pypi_package || connCfg.command === 'uvx')) {
         try { uvBinPath = await this.uvManager?.ensureUv() } catch { /* uv not available */ }
-        if (signal.aborted) return stopped
+        if (signal.aborted) return null
       }
 
-      let connectOptions: import('../services/mcp-client-manager').McpConnectOptions | undefined
-      let location: McpConnectOutcome['location'] = 'host'
-      let hostDenied: string | undefined
+      let transportOptions: McpConnectOptions | undefined
       let oauthReadiness: OAuthReadiness | null = null
       if (connCfg.transport === 'http') {
-        location = 'remote http'
         if (connCfg.oauth && connCfg.url) {
           oauthReadiness = await this.prepareHttpOAuth({
             serverCfg: connCfg,
@@ -877,42 +894,36 @@ export class AgentRuntimeBuilder {
         // never the agent-writable serverCfg — so a tampered .adf command/args
         // can't reach the container spawn.
         const containerCmd = resolveContainerCommand(connCfg)
-        const isolated = shouldIsolate(freshConfig, network) && !isServerForceShared(connCfg)
-        location = isolated ? 'isolated container' : 'shared container'
-        // Why a host-preferring server runs in a container (mcp_install /
-        // mcp_restart report it to the agent).
-        hostDenied = placement.hostDenied
         if (hostDenied) {
           try { workspace.insertLog('warn', 'mcp', 'host_denied', serverName, `Runs in the ${location}: ${hostDenied}`) } catch { /* non-fatal */ }
         }
         // Fail plainly — never silently fall back to host execution when
         // routing decided this server must be containerized.
         const podman = this.podmanService
-        const podmanBin = await prepareAgentMcpContainer(podman, connCfg.name, isolated, freshConfig, filePathOrId).catch((err: unknown) => {
+        const podmanBin = await prepareAgentMcpContainer(podman, connCfg.name, isolated, agentConfig, filePathOrId).catch((err: unknown) => {
           if (signal.aborted) return undefined
-          if (err instanceof ComputeUnavailableError) manager.markFailed(serverCfg, err.message, 'needs_compute')
           throw err
         })
-        if (signal.aborted) return stopped
-        const containerName = isolated ? isolatedContainerName(freshConfig.name, freshConfig.id) : 'adf-mcp'
+        if (signal.aborted) return null
+        const containerName = isolated ? isolatedContainerName(agentConfig.name, agentConfig.id) : 'adf-mcp'
         // Materialize stored credential files into the server's home before spawn.
-        const agentHome = containerAgentHome(isolated, freshConfig.id)
+        const agentHome = containerAgentHome(isolated, agentConfig.id)
         const serverHome = mcpServerContainerHome(connCfg, agentHome)
         try { await this.podmanService.ensureWorkspace(containerName, serverHome) } catch { /* best effort */ }
-        if (signal.aborted) return stopped
+        if (signal.aborted) return null
         await materializeCredentialFiles(
           credFiles,
           connCfg,
           containerCredentialTarget(this.podmanService, containerName, serverHome),
         )
-        if (signal.aborted) return stopped
+        if (signal.aborted) return null
         if (podmanBin) {
           // Browser-dependent MCP servers need the container's browser
           // runtime env.
           let browserEnv: Record<string, string> = {}
           try { browserEnv = await this.podmanService.getBrowserRuntimeEnv(containerName) } catch { /* best effort */ }
-          if (signal.aborted) return stopped
-          connectOptions = {
+          if (signal.aborted) return null
+          transportOptions = {
             externalTransport: new PodmanStdioTransport({
               podmanBin,
               containerName,
@@ -921,14 +932,14 @@ export class AgentRuntimeBuilder {
               // Agent-scoped HOME first — an explicit serverCfg.env.HOME still
               // wins, except a server's own home (mcp-server-home.ts), last.
               env: { HOME: agentHome, ...connCfg.env, ...browserEnv, ...mcpContainerHomeEnv(connCfg, agentHome, connCfg.env) },
-              cwd: containerWorkspacePath(isolated, freshConfig.id),
+              cwd: containerWorkspacePath(isolated, agentConfig.id),
             }),
-            linkedFileReader: containerLinkedFileReader(this.podmanService, containerName, containerWorkspacePath(isolated, freshConfig.id)),
+            linkedFileReader: containerLinkedFileReader(this.podmanService, containerName, containerWorkspacePath(isolated, agentConfig.id)),
           }
         }
       }
 
-      if (!connectOptions && connCfg.transport !== 'http') {
+      if (!transportOptions && connCfg.transport !== 'http') {
         // Host credential materialization ONLY when routing actually chose
         // host — a container-intended server (e.g. builder constructed
         // without a podman service) must never write credentials to host.
@@ -946,32 +957,64 @@ export class AgentRuntimeBuilder {
         })
         if (spawn.command) connCfg.command = spawn.command
         if (spawn.args) connCfg.args = spawn.args
-        connectOptions = { hostStartProblem: placement.hostStartProblem, byApproval: placement.byApproval }
+        transportOptions = { hostStartProblem: hostStartProblem(checked, registration), byApproval: placement.byApproval }
         // Windows would look for a bare name in the working folder first.
         if (placement.byApproval && connCfg.command) connCfg.command = resolveWindowsCommandPath(connCfg.command)
         if (placement.byApproval && startsPackageRunner(connCfg.command ?? '', connCfg.args)) {
           // Nor does Windows then look for what the runner starts in the working folder.
           if (process.platform === 'win32') connCfg.env = { ...connCfg.env, NoDefaultCurrentDirectoryInExePath: '1' }
-          connectOptions.createCwd = () => {
+          transportOptions.createCwd = () => {
             const dir = prepareServerDir(serverDirs.get(serverName))
             serverDirs.set(serverName, dir)
             return dir
           }
-          connectOptions.linkedFileReader = {
+          transportOptions.linkedFileReader = {
             ...hostLinkedFileReader(scratchDir),
             resolve: (ref) => hostLinkedFileReader(serverDirs.get(serverName) ?? scratchDir).resolve(ref),
           }
         }
       }
 
-      if (signal.aborted) return stopped
-      console.log(`[AgentRuntimeBuilder][MCP] ${reason}: connecting "${serverName}" (${location})`)
-      const tools = await manager.connect(connCfg, {
-        ...connectOptions,
+      if (signal.aborted) return null
+      const options: McpConnectOptions = {
+        ...transportOptions,
         signal,
         backgroundRetry: connectOpts.backgroundRetry,
+        again: startAgain(serverName, location, signal),
         ...(registration ? {} : { signInMessage: `Authorization required — turn on the tool mcp_restart in this agent's settings (Tools), then ask the agent to restart "${serverName}". You are then asked to sign in.` }),
+      }
+      return { config: connCfg, options, location, hostDenied, oauthReadiness, appEnvKeys, agentEnvKeys }
+    }
+    const startAgain = (serverName: string, place: McpLocation | undefined, signal: AbortSignal): NonNullable<McpConnectOptions['again']> => async (attempt) => {
+      const now = await prepareServer(workspace.getAgentConfig(), serverName, { interactive: false, backgroundRetry: true }, signal, signal, place)
+      return now && attempt(now.config, now.options)
+    }
+    const attemptConnect = async (
+      freshConfig: AgentConfig,
+      serverName: string,
+      reason: string,
+      connectOpts: McpConnectOpts,
+      attempt: AbortController,
+      initial?: AbortController,
+    ): Promise<McpConnectOutcome> => {
+      // A restart or unlock supersedes queued work and preflight too, before
+      // there is a transport in the manager for disconnect() to cancel.
+      if (!initial) cancelInitial(serverName)
+      // A sign-in is for the server and URL, not for one version of the entry:
+      // an edit does not end it, and the connect that follows joins it.
+      const signInSignal = initial ? AbortSignal.any([initial.signal, lifecycle.signal]) : lifecycle.signal
+      const signal = AbortSignal.any([signInSignal, attempt.signal])
+      if (signal.aborted) return stopped
+      const entry = freshConfig.mcp?.servers?.find(s => s.name === serverName)
+      if (entry) lastAttempted.set(serverName, structuredClone(entry))
+      const prepared = await prepareServer(freshConfig, serverName, connectOpts, signal, signInSignal).catch((err: unknown) => {
+        if (err instanceof ComputeUnavailableError) manager.markFailed({ name: serverName, transport: 'stdio' }, err)
+        throw err
       })
+      if (!prepared) return stopped
+      const { location, hostDenied, oauthReadiness, appEnvKeys, agentEnvKeys } = prepared
+      console.log(`[AgentRuntimeBuilder][MCP] ${reason}: connecting "${serverName}" (${location})`)
+      const tools = await manager.connect(prepared.config, prepared.options)
       if (signal.aborted) return stopped
       if (!tools) {
         if (connectOpts.deferSignIn && oauthReadiness === 'no_token') {
@@ -980,13 +1023,13 @@ export class AgentRuntimeBuilder {
           // server status and in adf_logs until then.
           deferredSignIns.add(serverName)
           const message = `Sign-in required for "${serverName}": the OAuth sign-in is requested with this agent's next turn, or when the agent calls mcp_restart("${serverName}").`
-          manager.markNeedsSignIn(serverCfg, message)
+          manager.markNeedsSignIn(prepared.config, message)
           console.warn(`[AgentRuntimeBuilder][MCP] ${message}`)
           try { workspace.insertLog('warn', 'mcp', 'oauth_signin_pending', serverName, message) } catch { /* non-fatal */ }
         }
         const state = manager.getServerState(serverName)
         const stderrTail = state?.logs.filter(l => l.stream === 'stderr').slice(-5).map(l => l.message)
-        return { toolsDiscovered: 0, location, hostDenied, error: state?.error, stderrTail: stderrTail?.length ? stderrTail : undefined }
+        return { toolsDiscovered: 0, location, hostDenied, error: state?.error || 'It did not connect.', stderrTail: stderrTail?.length ? stderrTail : undefined }
       }
       deferredSignIns.delete(serverName)
 
@@ -1077,10 +1120,9 @@ export class AgentRuntimeBuilder {
           if (signal.aborted) return
           // One server's failure must not abort the others or the config save.
           // Recorded on the manager, so the server's status says why.
-          const message = err instanceof Error ? err.message : String(err)
-          console.error(`[AgentRuntimeBuilder][MCP] Reconcile: connect failed for "${name}":`, message)
+          console.error(`[AgentRuntimeBuilder][MCP] Reconcile: connect failed for "${name}":`, err instanceof Error ? err.message : err)
           // A needs_compute failure was already recorded where it was thrown.
-          if (!(err instanceof ComputeUnavailableError)) manager.markFailed(serverCfg, message)
+          if (!(err instanceof ComputeUnavailableError)) manager.markFailed(serverCfg, err)
         }
       }
     }
@@ -1133,14 +1175,11 @@ export class AgentRuntimeBuilder {
       },
     }
 
-    const firstCallStarts = new Map<string, Promise<void>>()
     const restart = async (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> => {
-      // The process a first call is just starting is a new one already.
-      const starting = firstCallStarts.get(serverName)
-      await starting
-      const state = starting && manager.getServerState(serverName)
-      if (state?.status === 'connected') return { toolsDiscovered: state.toolCount, location: 'host' }
-      return connectCurrent(serverName, reason, opts)
+      const started = manager.startForCallInProgress(serverName)
+      if (!started || !(await started)) return connectCurrent(serverName, reason, opts)
+      const { location } = resolveServer(serverName, workspace.getAgentConfig()).placement
+      return { toolsDiscovered: manager.getServerState(serverName)?.toolCount ?? 0, location }
     }
 
     // The owner's restart / connect-after-attach (POST /agents/:id/mcp/servers/:name/restart).
@@ -1164,10 +1203,8 @@ export class AgentRuntimeBuilder {
       if (installOptions?.auth && serverCfg.transport !== 'http') {
         // SECURITY: pin the executable identity to the Settings registration
         // (if any) so a tampered .adf command/args can't run under auth.
-        const authReg = this.getMcpRegistrations().find(r => r.name === serverName)
-        const pinned = structuredClone(authReg ? pinServerConfigToRegistration(serverCfg, authReg, shouldIsolate(freshConfig, network)) : serverCfg)
-        const placement = placeServer(pinned, authReg, freshConfig)
-        const { willContainerize } = placement
+        const { registration: authReg, cfg: pinned, placement } = resolveServer(serverName, freshConfig)
+        const { willContainerize, isolated } = placement
         // The approval covers the server's own arguments, not ones an agent adds.
         if (placement.byApproval && installOptions.authArgs?.length && JSON.stringify(installOptions.authArgs) !== JSON.stringify(authReg?.authArgs)) {
           throw new Error(`"${serverName}" runs on the host by your principal's approval, which does not cover these sign-in arguments. Ask your principal to set them on the server in ADF Studio → Settings → MCP servers.`)
@@ -1185,11 +1222,10 @@ export class AgentRuntimeBuilder {
         // server will run. ensure* failures propagate — fail plainly.
         let container: import('../services/mcp-auth-preflight').ContainerAuthTarget | undefined
         if (this.podmanService && willContainerize) {
-          const isolated = shouldIsolate(freshConfig, network) && !isServerForceShared(cfg)
           const podman = this.podmanService
           const podmanBin = await prepareAgentMcpContainer(podman, cfg.name, isolated, freshConfig, filePathOrId).catch((err: unknown) => {
             if (signal.aborted) return undefined
-            if (err instanceof ComputeUnavailableError) manager.markFailed(cfg, err.message, 'needs_compute')
+            if (err instanceof ComputeUnavailableError) manager.markFailed(cfg, err)
             throw err
           })
           if (!podmanBin || signal.aborted) return stopped
@@ -1221,7 +1257,7 @@ export class AgentRuntimeBuilder {
           : (!willContainerize ? { kind: 'host', home: mcpServerHostHome(cfg, owner) } : null)
         if (credTarget) await materializeCredentialFiles(credFiles, cfg, credTarget)
         if (signal.aborted) return stopped
-        const problem = placement.hostStartProblem()
+        const problem = placement.location === 'host' ? hostStartProblem(pinned, authReg)() : null
         if (problem) throw new Error(problem)
         await this.mcpAuthPreflight(authCfg, { authArgs: installOptions.authArgs, resolvedEnv, uvBinPath, container, authPort: installOptions.authPort })
         if (signal.aborted) return stopped
@@ -1281,7 +1317,7 @@ export class AgentRuntimeBuilder {
           } catch (err) {
             if (pending.signal.aborted) return
             console.error(`[AgentRuntimeBuilder][MCP] connect failed for "${server.name}":`, err)
-            if (!(err instanceof ComputeUnavailableError)) manager.markFailed(server, err instanceof Error ? err.message : String(err))
+            if (!(err instanceof ComputeUnavailableError)) manager.markFailed(server, err)
           } finally {
             if (initialConnections.get(server.name) === pending) initialConnections.delete(server.name)
           }
@@ -1297,19 +1333,22 @@ export class AgentRuntimeBuilder {
       // it. Remote servers cost no process, and those in a container start at load.
       const readWith = toolsReadWith()
       const holdUntilCalled = (server: McpServerConfig): boolean => {
-        // Under a network limit some servers may not start. Their connect says so at load.
-        if (network) return false
         try {
-          const registration = registrations.get(server.name)
+          const { registration, cfg, placement } = resolveServer(server.name, config)
           if (readWith[server.name] !== mcpConnectionHash(server, registration, installs)) return false
-          const pinned = structuredClone(registration ? pinServerConfigToRegistration(server, registration, shouldIsolate(config, network)) : server)
-          if (pinned.transport !== 'stdio' || placeServer(pinned, registration, config).willContainerize) return false
+          if (cfg.transport !== 'stdio' || placement.willContainerize) return false
           if (!storedMcpToolsAreCurrent(config, server)) return false
           registerMcpTools(server.name, server.available_tools!, registry, manager)
-          manager.holdUntilCalled(pinned, server.available_tools!, () => {
-            const started = start(server, 'First call', true).finally(() => firstCallStarts.delete(server.name))
-            firstCallStarts.set(server.name, started)
-            return started
+          // It has not run yet: the first call starts it where a load would now.
+          const again = startAgain(server.name, undefined, signal)
+          manager.holdUntilCalled(cfg, {
+            signal,
+            // First calls take their turn like the servers of a load.
+            again: async (attempt) => {
+              let tools: McpToolInfo[] | null = null
+              await this.localStarts.run(async () => { tools = await again(attempt) }, signal)
+              return tools
+            },
           })
           return true
         } catch {

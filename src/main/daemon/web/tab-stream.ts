@@ -34,17 +34,16 @@ export class TabStream {
     response.once('close', () => this.stop())
   }
 
-  /** False: the backlog bound was passed, the connection was cut and the frame is lost. */
-  write(data: string): boolean {
-    if (this.closed) return false
+  /** Past the backlog bound the connection is cut and the frame is lost. */
+  write(data: string): void {
+    if (this.closed) return
     const frame = Buffer.from(data)
     if (this.frames.length > 0) {
-      if (this.waitingBytes > 0 && this.waitingBytes + frame.length > MAX_WAITING_BYTES) { this.cut(); return false }
+      if (this.waitingBytes > 0 && this.waitingBytes + frame.length > MAX_WAITING_BYTES) return this.cut()
       this.waitingBytes += frame.length
     } else if (!this.blocked) this.progressAt = Date.now()
     this.frames.push(frame)
     this.flush()
-    return true
   }
 
   /** Keeps an idle connection open; cuts one that stopped taking a large backlog. */

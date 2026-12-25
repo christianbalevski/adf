@@ -16,6 +16,8 @@ import { createDispatch, createEvent } from '../../../src/shared/types/adf-event
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { mcpConnectorFor } from '../../../src/main/runtime/mcp-connectors'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
+import { PodmanStdioTransport } from '../../../src/main/services/podman-stdio-transport'
+import type { McpConnectOptions } from '../../../src/main/services/mcp-client-manager'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
 // Each case starts and stops real processes.
@@ -258,6 +260,22 @@ describe('a local server whose tools are known', () => {
     expect(most).toBeLessThanOrEqual(6)
   })
 
+  it('edited while its first start waits for a turn, it starts as edited', async () => {
+    const names = Array.from({ length: 7 }, (_, i) => `s${i}`)
+    const file = await agentFile(names)
+    await file.known()
+    file.behave({ delayMs: 1000 })
+    const env = await file.load()
+    const calls = names.map(name => env.call(name))
+    await waitFor(() => file.starts().length === 6)
+    const last = names.find(name => !file.starts().includes(name))!
+    env.save(config => { config.mcp!.servers.find(s => s.name === last)!.args = [file.script, 'edited'] })
+    await Promise.all(calls)
+    await waitFor(() => env.state(last)?.status === 'connected')
+    expect((await env.call(last)).content).toBe('edited')
+    expect(file.starts().filter(label => label === last)).toEqual([])
+  })
+
   it('the owner can start it, and removing it leaves nothing to call', async () => {
     const file = await agentFile(['one', 'two'])
     await file.known()
@@ -317,17 +335,159 @@ describe('a local server whose tools are known', () => {
     expect(env.state()).toBeNull()
   })
 
-  it('asks for the host approval when it starts: revoked meanwhile, it does not run on the host', async () => {
+  it('kept off the host meanwhile, the first call starts it in the container', async () => {
     const file = await agentFile(['one'])
-    const settings: Settings = { compute: { hostAccessEnabled: true, mcpOnHost: true } }
+    const settings: Settings = { ...ON_HOST }
     await file.known(settings)
-    const env = await file.load(settings, { podmanService: noPodman })
-    expect(env.state()).toMatchObject({ status: 'stopped' })
+    const ensureRunning = vi.fn(async () => {})
+    const podman = new Proxy({ ensureRunning, findPodman: async () => join(file.script, 'no-podman-here') } as Record<string, unknown>, {
+      get: (target, key) => key in target ? target[key as string] : () => undefined,
+    })
+    const env = await file.load(settings, { podmanService: podman })
     settings.compute = { hostAccessEnabled: false, mcpOnHost: false }
     await env.manager.stopRevokedServers()
-    expect(await env.call()).toMatchObject({ isError: true, content: expect.stringContaining('could not be started') })
-    expect(env.state()).toMatchObject({ status: 'needs_compute' })
+    expect(env.state()).toMatchObject({ status: 'stopped' })
+    const call = env.call()
+    await waitFor(() => env.state()?.status === 'error')
+    const server = (env.manager as unknown as { servers: Map<string, { connectOptions: McpConnectOptions }> }).servers.get('one')!
+    expect(ensureRunning).toHaveBeenCalledTimes(1)
+    expect(server.connectOptions.externalTransport).toBeInstanceOf(PodmanStdioTransport)
     expect(file.starts()).toEqual([])
+    await env.unload()
+    expect(await call).toMatchObject({ isError: true })
+  })
+
+  it('a first call that could not start it says why as a load does; back on the host, the next one starts it', async () => {
+    const file = await agentFile(['one'])
+    const settings: Settings = { ...ON_HOST }
+    await file.known(settings)
+    const env = await file.load(settings, { podmanService: noPodman })
+    settings.compute = { hostAccessEnabled: false, mcpOnHost: false }
+    const failed = await env.call()
+    const atLoad = (await file.load(settings, { podmanService: noPodman })).state()
+    expect(atLoad).toMatchObject({ status: 'needs_compute' })
+    expect(env.state()).toMatchObject({ status: 'needs_compute', error: atLoad!.error })
+    expect(failed).toMatchObject({ isError: true, content: expect.stringContaining(atLoad!.error!.replace(/\.$/, '')) })
+    expect(file.starts()).toEqual([])
+    settings.compute = ON_HOST.compute
+    expect((await env.call()).content).toBe('one')
+  })
+
+  it.each([true, false])('after it ran, a move is refused and says how to restart it (mcp_restart enabled: %s)', async (enabled) => {
+    const file = await agentFile(['one'])
+    const settings: Settings = { ...ON_HOST }
+    await file.known(settings)
+    file.change(config => {
+      config.tools = [...config.tools.filter(t => t.name !== 'mcp_restart'), { name: 'mcp_restart', enabled, visible: enabled }]
+    })
+    const env = await file.load(settings, { podmanService: noPodman })
+    await env.call()
+    settings.compute = {}
+    const server = (env.manager as unknown as { servers: Map<string, { transport: { close(): Promise<void> } }> }).servers.get('one')!
+    await server.transport.close()
+    const { content } = await env.call()
+    expect(content).toContain('(shared container, not host). Restart it in ADF Studio, with /mcp in the terminal app')
+    expect(content).toMatch(/"adf mcp \S+ restart one"/)
+    expect(content.includes('tool mcp_restart')).toBe(enabled)
+    expect(file.starts()).toEqual(['one'])
+  })
+})
+
+// The server of this block is set up in Settings and approved for the host.
+describe('every start uses what is set at that moment', () => {
+  type Setup = { settings: Settings; networks: AgentNetworks; file: Awaited<ReturnType<typeof agentFile>>; id: string }
+  type Env = Awaited<ReturnType<Setup['file']['load']>>
+  const registration = (file: Setup['file'], label: string, runLocation = 'host') =>
+    ({ id: 'one', name: 'one', type: 'custom', command: process.execPath, args: [file.script, label], runLocation })
+  const crash = (env: Env, restarts: number) => {
+    const server = (env.manager as unknown as { servers: Map<string, { restartCount: number; transport: { close(): Promise<void> } }> }).servers.get('one')!
+    server.restartCount = restarts
+    return server.transport.close()
+  }
+
+  const CHANGES: Record<string, { apply: (setup: Setup, env?: Env) => void; label?: string; reason?: RegExp; asked?: RegExp }> = {
+    'the server deleted in Settings': { apply: ({ settings }) => { settings.mcpServers = [] }, reason: /no longer set up/ },
+    'the server moved to the container': {
+      apply: ({ settings, file }) => { settings.mcpServers = [registration(file, 'old', 'shared')] },
+      reason: /shared container, not host/, asked: /runs in a container/,
+    },
+    'its command edited': { apply: ({ settings, file }) => { settings.mcpServers = [registration(file, 'new')] }, label: 'new' },
+    'its approval revoked': {
+      apply: ({ settings }) => { settings.compute = { hostAccessEnabled: true, hostApproved: [] } },
+      reason: /not host-approved/, asked: /runs in a container/,
+    },
+    'a network limit set': { apply: ({ networks, id }) => networks.bind(id, JSON.stringify({ mode: 'offline' })), reason: /network/ },
+    'its entry edited in the agent': {
+      apply: ({ settings, file }, env) => {
+        settings.compute = ON_HOST.compute
+        settings.mcpServers = []
+        const edit = (config: AgentConfig) => { Object.assign(config.mcp!.servers[0], { source: 'custom', args: [file.script, 'entry'] }) }
+        if (!env) return file.change(edit)
+        const config = env.workspace.getAgentConfig()
+        edit(config)
+        env.workspace.setAgentConfig(config)
+      },
+      label: 'entry',
+    },
+    'its entry removed from the agent': {
+      apply: ({ file }, env) => {
+        if (!env) return file.change(config => { config.mcp!.servers = [] })
+        env.workspace.setAgentConfig({ ...env.workspace.getAgentConfig(), mcp: { servers: [] } })
+      },
+      reason: /not found/,
+    },
+  }
+  /** What makes the server start after the change; resolves with what was said about it. `asked`: a start that may move it. */
+  const CAUSES: Record<string, { asked?: boolean; start: (setup: Setup, change: (env?: Env) => void) => Promise<{ env: Env; said: string }> }> = {
+    'a load': { asked: true, start: async (setup, change) => {
+      change()
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      return { env, said: env.state()?.error ?? 'Not taken on: no longer set up, or not found' }
+    } },
+    'the first call': { asked: true, start: async (setup, change) => {
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      expect(env.state()).toMatchObject({ status: 'stopped' })
+      change(env)
+      return { env, said: (await env.call()).content }
+    } },
+    'a call after it was given up': { start: async (setup, change) => {
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      await env.call()
+      await crash(env, 3)
+      await waitFor(() => !!env.state()?.error?.includes('after 3 restarts'))
+      change(env)
+      return { env, said: (await env.call()).content }
+    } },
+    'an automatic restart': { start: async (setup, change) => {
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      await env.call()
+      await crash(env, 0)
+      change(env)
+      await env.manager.settled('one')
+      return { env, said: env.state()?.error ?? '' }
+    } },
+    'the owner\'s restart': { asked: true, start: async (setup, change) => {
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      await env.call()
+      change(env)
+      const said = await mcpConnectorFor(env.manager)!('one').then(outcome => outcome.error ?? '', (err: Error) => err.message)
+      return { env, said }
+    } },
+  }
+
+  it.each(Object.keys(CAUSES).flatMap(cause => Object.keys(CHANGES).map(change => [cause, change] as const)))('%s, with %s', async (cause, change) => {
+    const file = await agentFile(['one'], { source: undefined })
+    const settings: Settings = { compute: { hostAccessEnabled: true, hostApproved: ['one'] }, mcpServers: [registration(file, 'old')] }
+    await file.known(settings)
+    let id = ''
+    file.change(config => { id = config.id })
+    const setup: Setup = { settings, networks: new AgentNetworks(), file, id }
+    const { apply, label, reason, asked } = CHANGES[change]
+    let before: string[] = []
+    const { env, said } = await CAUSES[cause].start(setup, (env) => { before = file.starts(); apply(setup, env) })
+    expect(file.starts().slice(before.length)).toEqual(label ? [label] : [])
+    if (label) expect((await env.call()).content).toBe(label)
+    else expect(said).toMatch(CAUSES[cause].asked && asked || reason!)
   })
 })
 

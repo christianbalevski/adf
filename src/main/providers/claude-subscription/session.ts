@@ -297,8 +297,8 @@ export class ClaudeCodeSession {
   /** Fingerprints of the ADF messages this session's conversation contains. */
   readonly fingerprints: string[] = []
   readonly configKey: string
-  /** Holds a request nothing continues (compaction, model_invoke, or its loop was released meanwhile). */
-  oneShot = false
+  /** Nothing continues it (compaction, model_invoke, or its loop was released meanwhile). */
+  endsWithTurn = false
   /** The agent loop this conversation is of (CreateMessageOptions.promptCacheKey). */
   loopKey: string | undefined
   private state: State = 'idle'

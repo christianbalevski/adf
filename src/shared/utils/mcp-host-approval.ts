@@ -125,10 +125,17 @@ export function describeHostCommand(server: McpServerConfig): string[] {
   ]
 }
 
-/** The terminal command that shows and approves a server. A name from the file that a shell could read is left out. */
+/** A name from the file as a word of a terminal command; one that a shell could read is left out. */
+const plain = (value: string, placeholder: string): string => (/^\w[\w.@-]*$/.test(value) ? value : placeholder)
+
+/** The terminal command that shows and approves a server. */
 export function approveCommand(agentId: string, serverName: string): string {
-  const plain = (value: string, placeholder: string): string => (/^\w[\w.@-]*$/.test(value) ? value : placeholder)
   return `adf compute approve ${plain(agentId, 'AGENT_ID')} ${plain(serverName, 'SERVER')}`
+}
+
+/** The terminal command that restarts a server. */
+export function restartCommand(agentId: string, serverName: string): string {
+  return `adf mcp ${plain(agentId, 'AGENT_ID')} restart ${plain(serverName, 'SERVER')}`
 }
 
 /** `name` or `name@version` of a registry package. npm and uv also read paths, archives, URLs and git here. */
