@@ -354,7 +354,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     if (!agent.desktop) throw new Error(shown(agent.name) + ' has no desktop. It needs workspace=private and desktop=on.')
     const info = await call<BrowserSessionInfo>('GET', '/compute/browser-info?' + new URLSearchParams({ agentName: agent.name, agentId: agent.id }))
     return { ...info, url: info.hostPort === null ? null : 'http://127.0.0.1:' + info.hostPort + '/vnc.html?autoconnect=1&resize=scale&reconnect=1',
-      note: 'Open it in a browser on the runtime’s computer. The address is not reachable from other computers.' }
+      note: 'Open it in a browser on the runtime’s computer. The address is not reachable from other computers. The agent can change this page. Open it only if you trust the agent.' }
   }
   throw new Error(COMPUTE_HELP)
 

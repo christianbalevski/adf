@@ -2965,12 +2965,9 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                         if (info && docPath) {
                           useEditorTabsStore.getState().openBrowserTab({
                             agentFilePath: docPath,
-                            containerName: info.containerName,
                             agentId: local.id,
                             agentName: local.name,
-                            hostPort: info.hostPort,
-                            phase: info.phase,
-                            detail: info.detail,
+                            ...info,
                           })
                         }
                       }}
