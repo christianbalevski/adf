@@ -1,4 +1,6 @@
-import { hasOwnModelSetup, type AgentNetworks, type UnloadedLimits } from './agent-network'
+import { rawParams, type AgentNetworks, type UnloadedLimits } from './agent-network'
+import { mayBorrowAppKey } from '../providers/provider-factory'
+import type { ProviderConfig } from '../../shared/types/ipc.types'
 import { listAdfFilesCached } from '../utils/adf-file-scan'
 import { maxDepthOf, peekBootStatusCachedAsync, storedDirs, type TrackedDirsSettings } from '../daemon/tracked-dirs'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
@@ -7,8 +9,20 @@ import { commandTargets, privateWorkspace } from '../../shared/utils/compute-pol
 import { activePolicy } from './compute-policy'
 import { isolatedContainerName } from './podman.service'
 
-/** Project only compute information. Never send credentials or the full config. */
-export function computeAgent(config: AgentConfig, filePath: string | null | undefined, network: ReturnType<AgentNetworks['peek']>, providerKey: boolean): ComputeAgent {
+/** The agent sends model requests to another address than the owner's providers
+ * do, or with its own parameters. A limit does not take that away. */
+function hasOwnModelSetup(config: AgentConfig, ownerProviders: ProviderConfig[]): boolean {
+  const ownerParams = new Set(rawParams(ownerProviders))
+  return rawParams(config).some(params => !ownerParams.has(params))
+    || Object.values(config.providers ?? {}).some((entry: Partial<ProviderConfig> | null) => !entry?.type || !mayBorrowAppKey(
+      { type: entry.type, baseUrl: String(entry.baseUrl ?? '') }, ownerProviders.find(provider => provider.id === entry.id)))
+}
+
+/** Project only compute information. Never send credentials or the full config.
+ * `ownerProviders` is the `providers` setting. */
+export function computeAgent(
+  config: AgentConfig, filePath: string | null | undefined, network: ReturnType<AgentNetworks['peek']>, providerKey: boolean, ownerProviders?: unknown,
+): ComputeAgent {
   const policy = activePolicy()
   const c = config.compute
   const { active: activeNetwork, inherited: templateNetwork } = network
@@ -19,7 +33,7 @@ export function computeAgent(config: AgentConfig, filePath: string | null | unde
     workspace: isolated ? isolatedContainerName(config.name, config.id) : 'adf-mcp',
     ...(activeNetwork && { activeNetwork }),
     ...(templateNetwork && { templateNetwork }),
-    ...((providerKey || hasOwnModelSetup(config)) && { ownModelSetup: true }),
+    ...((providerKey || hasOwnModelSetup(config, Array.isArray(ownerProviders) ? ownerProviders : [])) && { ownModelSetup: true }),
     defaultTarget: activeNetwork ? 'isolated' : c?.default_target ?? c?.target ?? targets[0],
     locked: !!config.locked_fields?.includes('compute'), host: !activeNetwork && c?.host_access === true,
     compute: { enabled: c?.enabled === true, host_access: c?.host_access, target: c?.target, allowed_targets: c?.allowed_targets, default_target: c?.default_target },
@@ -30,12 +44,11 @@ export function computeAgent(config: AgentConfig, filePath: string | null | unde
 /** The limits in all agent files of the tracked folders. A password protects an
  * agent's credentials, not its limit, so those files count too. */
 export async function trackedLimits(settings: TrackedDirsSettings): Promise<UnloadedLimits> {
-  const limits: UnloadedLimits = { files: [], unreadable: 0 }
+  const limits: UnloadedLimits = []
   for (const root of storedDirs(settings)) {
     for (const path of await listAdfFilesCached(root, maxDepthOf(settings))) {
       const peek = await peekBootStatusCachedAsync(path)
-      if (peek.status) limits.files.push({ id: peek.status.agentId, text: peek.networkFile })
-      else limits.unreadable++
+      if (peek.status) limits.push({ id: peek.status.agentId, text: peek.networkFile })
     }
   }
   return limits
@@ -67,7 +80,7 @@ export async function includeTrackedAgents(
         unchecked.add(path)
         continue
       }
-      agents.set(config.id, { ...computeAgent(config, path, networks.peek(config.id, peek.networkFile), peek.providerKey), closed: true })
+      agents.set(config.id, { ...computeAgent(config, path, networks.peek(config.id, peek.networkFile), peek.providerKey, settings.get('providers')), closed: true })
     }
   }
   return { agents: [...agents.values()], uncheckedAgents: unchecked.size }

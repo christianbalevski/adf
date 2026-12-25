@@ -173,15 +173,24 @@ describe('Studio and terminal inventory', () => {
     expect(getContainerDetail).toHaveBeenCalledWith('adf-mcp', 'processes')
   })
 
-  it('says when a loaded agent has a provider key of its own', async () => {
+  it('says when a loaded agent has a provider key or address of its own, not for a copy of the owner’s provider', async () => {
     const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const dir = mkdtempSync(join(tmpdir(), 'adf-own-key-'))
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
     const ref = await runtime.createAgent({ filePath: join(dir, 'a.adf'), name: 'a', provider: new MockLLMProvider() })
-    const server = createDaemonHttpApi(runtime, { computeService: fakeCompute() } as never)
+    const { workspace } = runtime.listLiveAgents()[0]
+    const provider = { id: 'p', type: 'openai-compatible', name: 'P', baseUrl: 'https://models.example.org/v1' } as const
+    workspace.setAgentConfig({ ...workspace.getAgentConfig(), providers: [provider] })
+    let owner = { ...provider, apiKey: 'owner-key' }
+    const server = createDaemonHttpApi(runtime, {
+      computeService: fakeCompute(), settingsStore: { get: (key: string) => key === 'providers' ? [owner] : undefined },
+    } as never)
     const own = async () => (await server.inject('/compute/containers?inventory=1')).json().agents[0].ownModelSetup
     expect(await own()).toBeUndefined()
-    runtime.listLiveAgents()[0].workspace.setIdentity('provider:p:apiKey', 'key')
+    workspace.setIdentity('provider:p:apiKey', 'key')
+    expect(await own()).toBe(true)
+    workspace.deleteIdentity('provider:p:apiKey')
+    owner = { ...owner, baseUrl: 'https://other.example.org/v1' }
     expect(await own()).toBe(true)
     await server.close()
     await runtime.unloadAgent(ref.id, { mode: 'immediate' })

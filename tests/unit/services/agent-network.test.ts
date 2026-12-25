@@ -119,7 +119,7 @@ describe('AgentNetworks', () => {
     expect(networks.get(id)).toBeUndefined()
   })
 
-  it('finds the limit of an agent that is not loaded, password or not, and says when it cannot', async () => {
+  it('finds the limit of an agent that is not loaded, password or not, and refuses only a limited workspace without it', async () => {
     const { dir, workspace, id } = parent()
     writeNetworkFile(workspace.getDatabase(), { mode: 'offline' })
     workspace.setIdentity('mcp:x:KEY', 'value')
@@ -133,23 +133,36 @@ describe('AgentNetworks', () => {
     await networks.learn(id, false)
     expect(networks.get(id)).toEqual({ mode: 'offline' })
 
-    await networks.learn('gone', false)
-    await expect(networks.learn('gone', true)).rejects.toThrow('network limit is unknown')
     writeFileSync(join(dir, 'broken.adf'), 'not an agent file')
     invalidateAdfFileScans()
-    await expect(networks.learn('gone', false)).rejects.toThrow('network limit is unknown')
+    await networks.learn('gone', false)
+    expect(networks.get('gone')).toBeUndefined()
+    await expect(networks.learn('gone', true)).rejects.toThrow('network limit is unknown')
     // The owner's setting replaces the file's limit, so no file is needed.
-    await new AgentNetworks(() => ({ networks: { gone: rule } }), () => trackedLimits(settings)).learn('gone', false)
+    await new AgentNetworks(() => ({ networks: { gone: rule } }), () => trackedLimits(settings)).learn('gone', true)
   })
 
   it('the owner’s list says when an agent has its own provider, key or request parameters', async () => {
-    const own = (more: object) => computeAgent({ ...config, ...more } as AgentConfig, null, {}, false).ownModelSetup
+    const provider = { id: 'p', type: 'openai-compatible', name: 'P', baseUrl: 'https://models.example.org/v1' }
+    const params = [{ key: 'top_k', value: '5' }]
+    const owner = [{ ...provider, apiKey: 'owner-key', params }]
+    const own = (more: object) => computeAgent({ ...config, ...more } as AgentConfig, null, {}, false, owner).ownModelSetup
     expect(own({ providers: [], model: { provider: 'p', model_id: 'm', params: [] } })).toBeUndefined()
-    expect(own({ providers: [{ id: 'p' }] })).toBe(true)
+    // What Studio writes: a copy without the key, and the provider's parameters on the model.
+    for (const copy of [provider, { ...provider, name: 'Q', params }]) {
+      expect(own({ providers: [copy], model: { provider: 'p', model_id: 'm', params } })).toBeUndefined()
+    }
+    for (const change of [{ baseUrl: 'https://other.example.org/v1' }, { baseUrl: 7 }, { type: 'openrouter' }, { id: 'unknown' }, { params: [{ key: 'top_k', value: '6' }] }]) {
+      expect(own({ providers: [provider, { ...provider, ...change }] }), JSON.stringify(change)).toBe(true)
+    }
+    expect(own({ providers: [null] })).toBe(true)
+    expect(own({ model: { provider: 'p', model_id: 'm', params: [{ key: 'plugins', value: '[]' }] } })).toBe(true)
     expect(own({ context: { compaction_model: { provider: 'p', model_id: 'm', provider_params: { a: 1 } } } })).toBe(true)
 
     const { dir, workspace, id } = parent()
-    const list = async () => (await includeTrackedAgents([], [], { get: key => key === 'trackedDirectories' ? [dir] : undefined }, new AgentNetworks())).agents
+    const settings = { get: (key: string) => key === 'trackedDirectories' ? [dir] : key === 'providers' ? owner : undefined }
+    const list = async () => (await includeTrackedAgents([], [], settings, new AgentNetworks())).agents
+    workspace.setAgentConfig({ ...workspace.getAgentConfig(), providers: [provider] } as AgentConfig)
     expect(await list()).toEqual([expect.not.objectContaining({ ownModelSetup: true })])
     workspace.setIdentity('provider:p:apiKey', 'key')
     workspace.close()

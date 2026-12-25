@@ -200,14 +200,14 @@ describe('the workspace of an agent that is not loaded', () => {
   const actions = ['startContainer', 'rebuildContainer'] as const
   const cases = setups.flatMap(([kind, vms]) => actions.map(action => [kind, vms, action] as const))
   /** A computer after a crash: the workspace of an earlier runtime, and a new one that has loaded nothing. */
-  async function restarted(vms: string, rule: unknown, files: { id: string; text: string | null }[], unreadable = 0) {
+  async function restarted(vms: string, rule: unknown, files: { id: string; text: string | null }[]) {
     vi.stubEnv('ADF_FIRECRACKER_AGENTS', vms)
     const fake = new FakePodman()
     await runtime(fake, rule).start()
     const name = isolatedContainerName('worker', id)
     fake.containers.get(name)!.running = false
     fake.calls.length = 0
-    const networks = new AgentNetworks(() => ({}), async () => ({ files, unreadable }))
+    const networks = new AgentNetworks(() => ({}), async () => files)
     const { service } = runtime(fake, undefined, networks)
     const use = () => withIsolatedCompute(service, { agentName: 'worker', agentId: id, isolatedContainerName: name } as ComputeCapabilities, false, async () => {})
     return { fake, service, networks, name, use }
@@ -252,14 +252,16 @@ describe('the workspace of an agent that is not loaded', () => {
     expect(fake.containers.get(isolatedContainerName('worker', id))?.running).toBe(true)
   })
 
-  it.each(actions)('%s: is refused, and nothing is removed, while its limit cannot be known', async action => {
-    const unread = await restarted('', undefined, [{ id: 'other', text: null }], 1)
-    await expect(unread.service[action](unread.name)).rejects.toThrow('network limit is unknown')
-    const gone = await restarted('', offline, [])
-    await expect(gone.service[action](gone.name)).rejects.toThrow('network limit is unknown')
-    for (const { fake, name } of [unread, gone]) {
-      expect(fake.calls.filter(a => ['run', 'start', 'rm'].includes(a[0]))).toEqual([])
-      expect(fake.containers.has(name)).toBe(true)
-    }
+  it.each(cases)('%s: starts without its file when it was made without a limit (%s%s)', async (_kind, vms, action) => {
+    const { fake, service, name } = await restarted(vms, undefined, [{ id: 'other', text: null }])
+    await service[action](name)
+    expect(fake.containers.get(name)?.running).toBe(true)
+  })
+
+  it.each(cases)('%s: is refused, and nothing is removed, without its file when it was made under a limit (%s%s)', async (_kind, vms, action) => {
+    const { fake, service, name } = await restarted(vms, offline, [{ id: 'other', text: null }])
+    await expect(service[action](name)).rejects.toThrow('network limit is unknown')
+    expect(fake.calls.filter(a => ['run', 'start', 'rm'].includes(a[0]))).toEqual([])
+    expect(fake.containers.has(name)).toBe(true)
   })
 })

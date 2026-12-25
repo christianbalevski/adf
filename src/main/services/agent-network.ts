@@ -23,19 +23,14 @@ type Messaging = { messaging?: { visibility?: string } }
 /** Raw parameters for model requests, as text. They reach the provider as they
  * are, and can make it open an address. Every model in a config can have them
  * (main, loops, compaction), so this looks everywhere in it. */
-function rawParams(value: unknown): string[] {
+export function rawParams(value: unknown): string[] {
   if (!value || typeof value !== 'object') return []
   return Object.entries(value).flatMap(([key, part]) => key !== 'params' && key !== 'provider_params' ? rawParams(part)
     : part && Object.keys(part).length ? [JSON.stringify(part)] : [])
 }
 
-/** The agent has its own provider or request parameters. A limit does not take them away. */
-export function hasOwnModelSetup(config: Routes): boolean {
-  return Object.keys(config.providers ?? {}).length > 0 || rawParams(config).length > 0
-}
-
-/** The limits in the files of agents that are not loaded (NETWORK_FILE's text), and how many files could not be read. */
-export interface UnloadedLimits { files: { id: string; text: string | null }[]; unreadable: number }
+/** The limits in the files of agents that are not loaded (NETWORK_FILE's text). */
+export type UnloadedLimits = { id: string; text: string | null }[]
 
 /** What the owner saved for an agent. A broken entry never means no limit. */
 function savedNetwork(value: unknown): NetworkSetting {
@@ -66,7 +61,7 @@ export class AgentNetworks {
   /** `compute` reads the runtime's compute settings as they are now, `unloaded` the files in its folders. */
   constructor(
     private readonly compute: () => unknown = () => undefined,
-    private readonly unloaded: () => Promise<UnloadedLimits> = async () => ({ files: [], unreadable: 0 }),
+    private readonly unloaded: () => Promise<UnloadedLimits> = async () => [],
   ) {
     this.atStart = ownerLimits(compute())
   }
@@ -83,22 +78,21 @@ export class AgentNetworks {
   }
 
   /** Before the owner starts the workspace of an agent that may not be loaded:
-   * take over the limit in its file. `limited`: the workspace was made under one. */
+   * take over the limit in its file. `limited`: the workspace was made under one,
+   * so it needs the file. Any other is made anew if its agent loads with a limit. */
   async learn(id: string, limited: boolean): Promise<void> {
     if (this.files.has(id) || this.atStart(id)) return
-    const { files, unreadable } = await this.unloaded()
-    const found = files.filter(file => file.id === id)
+    const found = (await this.unloaded()).filter(file => file.id === id)
     for (const { text } of found) this.bind(id, text)
-    if (!found.length && (unreadable || limited)) {
+    if (!found.length && limited) {
       throw new Error('The agent’s network limit is unknown, because its file was not found or could not be read. Open the agent, then try again.')
     }
   }
 
   /** The limit in force of every agent, loaded or not. */
   async all(): Promise<(id: string) => NetworkRule | undefined> {
-    const { files } = await this.unloaded()
     const rules = new Map<string, NetworkRule | undefined>()
-    for (const { id, text } of files) rules.set(id, intersectNetwork(rules.get(id), this.peek(id, text).active))
+    for (const { id, text } of await this.unloaded()) rules.set(id, intersectNetwork(rules.get(id), this.peek(id, text).active))
     return id => this.get(id) ?? rules.get(id)
   }
 
