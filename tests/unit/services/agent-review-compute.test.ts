@@ -51,7 +51,7 @@ describe('compute access in the review', () => {
 
   it.each([
     [{ target: 5 }, '5'], [{ target: {} }, '{}'], [{ target: ['host'] }, '["host"]'],
-    [{ allowed_targets: 5 }, '5'], [{ allowed_targets: { a: 1 } }, '{"a":1}'], [{ allowed_targets: 'host' }, '"host"'], [{ allowed_targets: [['host'], 'gone'] }, '["host"]'],
+    [{ allowed_targets: 5 }, '5'], [{ allowed_targets: { a: 1 } }, '{"a":1}'], [{ allowed_targets: 'host' }, '"host"'], [{ allowed_targets: 'x#y:/z' }, '"x#y:/z"'], [{ allowed_targets: [['host'], 'gone'] }, '["host"]'],
   ])('shows a target that is not text as not usable, and allows none for it: %j', (odd, name) => {
     const compute = { enabled: true, host_access: true, ...odd } as unknown as AgentConfig['compute']
     const { computeTargets } = review(compute)

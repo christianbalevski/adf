@@ -104,7 +104,7 @@ function whole(key: string, value: string): number {
 function targetsNote(compute: ComputeConfig | undefined): { note?: string } {
   const listed: unknown = compute?.allowed_targets ?? []
   if (Array.isArray(listed) && listed.every(id => typeof id === 'string')) return {}
-  return { note: 'allowed_targets in the agent file is not a list of target IDs. Anything else in it is not usable. Set it with adf compute agent ID targets=ALIAS,... or workspace=inherit|shared|private.' }
+  return { note: 'allowed_targets in the agent file is not a list of target IDs. What is not a target ID in it is not usable. Set it with adf compute agent ID targets=ALIAS,... or workspace=inherit|shared|private.' }
 }
 /** The change that adf compute network was given. The runtime checks the sites. */
 function networkEdit([word, sites, ...extra]: string[]): NetworkEdit {
@@ -641,9 +641,9 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       if (!target) throw new Error('Unknown target ' + key)
       return target.id
     }
-    // Without a target to keep, host=off only takes the host away.
+    // Without another target to keep, host=off only takes the access away and leaves the list.
     if (changes.host !== undefined && changes.targets === undefined && changes.default === undefined
-      && (inheritsWorkspace(c) || (!toggle(changes.host) && configuredTargetIds(c)?.length === 0))) {
+      && (inheritsWorkspace(c) || (!toggle(changes.host) && configuredTargetIds(c)?.every(t => t === 'host')))) {
       c.host_access = toggle(changes.host)
     } else if (editTargets || changes.targets !== undefined || changes.default !== undefined || changes.host !== undefined) {
       const { policy } = agentWorld()
@@ -674,8 +674,8 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     }
     if ((configuredTargetIds(c)?.length ?? 0) > 20) throw new Error('Choose up to 20 targets.')
     // One check for every edit above: a new grant, or an MCP-only grant that now reaches commands.
-    const commands = routesHost(c) && !routesHost(original)
-    if (commands || (c.host_access && !original?.host_access)) ask('This lets ' + shown(config.name) + ' run ' + (commands ? 'commands' : 'MCP servers') + ' on the host.')
+    const opened = [...(routesHost(c) && !routesHost(original) ? ['commands'] : []), ...(c.host_access && !original?.host_access ? ['MCP servers'] : [])]
+    if (opened.length) ask('This lets ' + shown(config.name) + ' run ' + opened.join(' and ') + ' on the host.')
     if (editing) await write({ ...config, compute: c }, changes.default === undefined ? undefined : c.default_target)
     const shared = editing ? [] : rows.filter(r => r.assigned.length > 1 && r.assigned.some(a => a.id === config.id))
     return { id: config.id, compute: c, ...targetsNote(c),

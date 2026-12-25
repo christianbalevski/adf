@@ -301,9 +301,10 @@ describe('compute.enabled and compute.host_access that are not true or false', (
     expect(JSON.parse(storedConfig(path)).compute).toEqual(compute)
   })
 
-  it('the review says so', async () => {
+  // Opening a file without the newest built-in tools saves it with them: that keeps the values too.
+  it.each([['of this version', 1000], ['of an older version', 3]])('the review of a file %s says so', async (_what, tools) => {
     const path = agent('odd')
-    rewriteConfig(path, edit(c => ({ ...c, compute: odd })))
+    rewriteConfig(path, edit(c => ({ ...c, tools: (c.tools as unknown[]).slice(0, tools), compute: odd })))
     const { status, body } = await daemon({ compute: { hostAccessEnabled: true } }).call('GET', `/agents/review?filePath=${encodeURIComponent(path)}`)
     expect(status, JSON.stringify(body)).toBe(200)
     const unusable = { nameFromFile: true, kind: 'external', status: 'missing', detail: 'Not usable: not true or false, so it counts as not set' }

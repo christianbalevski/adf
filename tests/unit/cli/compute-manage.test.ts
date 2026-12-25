@@ -307,6 +307,18 @@ describe('allowed_targets that is not a list of target IDs', () => {
     expect(r.state.config.compute).toEqual({ enabled: false, allowed_targets: 'host', host_access: false })
   })
 
+  it.each([[['host']], [['host', 5]]])('host=off takes the host away from an agent with no other target: %j', async (allowed_targets) => {
+    const r = odd({ host_access: true, allowed_targets })
+    await expect(r.run('agent', 'a1', 'host=off')).rejects.toThrow('from the host to no target (they would fail)')
+    await r.run('agent', 'a1', 'host=off', '--yes')
+    expect(r.state.config.compute).toMatchObject({ host_access: false, allowed_targets })
+  })
+
+  it('a new grant names commands and MCP servers', async () => {
+    const r = odd({ host_access: false })
+    await expect(r.run('agent', 'a1', 'targets=shared,host')).rejects.toThrow('This lets researcher run commands and MCP servers on the host.')
+  })
+
   it('workspace=inherit names the host when it opens it', async () => {
     const r = odd({ host_access: true })
     await expect(r.run('agent', 'a1', 'workspace=inherit')).rejects.toThrow(/This lets researcher run commands on the host\.[\s\S]*--yes/)
