@@ -42,6 +42,13 @@ describe('BackgroundEventBatcher', () => {
     expect(send.mock.calls[0][0]).toHaveLength(2)
   })
 
+  it('sends within 100 ms by default', () => {
+    const send = vi.fn()
+    new BackgroundEventBatcher(send).push(toolStart(AGENT_1, 'fs_read'))
+    vi.advanceTimersByTime(100)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it('collapses only equal-valued repeat state changes per agent', () => {
     const send = vi.fn()
     const batcher = new BackgroundEventBatcher(send, 50)

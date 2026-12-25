@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('electron', async () => (await import('./daemon-mode-electron')).electronStub.module)
 
 import { electronStub } from './daemon-mode-electron'
-import { actsOnFocusedWindow, initApplicationMenu } from '../../src/main/menu'
+import { actsOnFocusedWindow, buildApplicationMenu, initApplicationMenu } from '../../src/main/menu'
 import { IPC } from '../../src/shared/constants/ipc-channels'
 import { ACCELERATORS, SHORTCUT_SECTIONS } from '../../src/shared/constants/keyboard-shortcuts'
 
@@ -42,6 +42,26 @@ describe('application menu keyboard items', () => {
     expect(item('View', 'Mesh')?.accelerator).toBe(ACCELERATORS.fleetMap)
     expect(item('View', 'Toggle Sidebar')?.accelerator).toBe(ACCELERATORS.toggleSidebar)
     expect(item('View', 'Toggle Panel')?.accelerator).toBe(ACCELERATORS.togglePanel)
+  })
+
+  it('Windows and Linux get the same menu; macOS has Settings… and Quit in the app menu instead of Edit and File', () => {
+    initApplicationMenu(settings)
+    const on = (platform: NodeJS.Platform) => {
+      const real = Object.getOwnPropertyDescriptor(process, 'platform')!
+      Object.defineProperty(process, 'platform', { value: platform })
+      try { buildApplicationMenu() } finally { Object.defineProperty(process, 'platform', real) }
+      const names = (label: string) => (top(label)?.submenu ?? []).map((i) => i.label ?? i.role ?? `<${i.type}>`)
+      return { tops: menu().map((m) => m.label ?? m.role), first: names(menu()[0].label ?? ''), file: names('File'), edit: names('Edit'), window: names('Window') }
+    }
+    const [windows, linux, mac] = [on('win32'), on('linux'), on('darwin')]
+    expect(linux).toEqual(windows)
+    expect(windows.file.slice(-2)).toEqual(['<separator>', 'quit'])
+    expect(windows.edit.slice(-2)).toEqual(['<separator>', 'Settings…'])
+    expect(mac.tops.slice(1)).toEqual(windows.tops)
+    expect(mac.first).toEqual(['about', '<separator>', 'Settings…', '<separator>', 'services', '<separator>', 'hide', 'hideOthers', 'unhide', '<separator>', 'quit'])
+    expect(mac.file).toEqual(windows.file.slice(0, -2))
+    expect(mac.edit).toEqual(windows.edit.slice(0, -2))
+    expect(mac.window).toEqual([...windows.window, '<separator>', 'front'])
   })
 
   it('no two items share an accelerator', () => {
