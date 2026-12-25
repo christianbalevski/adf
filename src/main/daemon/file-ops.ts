@@ -20,7 +20,7 @@
  * W2-A/W2-B land, holds the file as a document.
  */
 
-import { constants as fsConstants, createReadStream, createWriteStream, existsSync, type ReadStream } from 'node:fs'
+import { constants as fsConstants, createReadStream, createWriteStream, existsSync, rmSync, type ReadStream } from 'node:fs'
 import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { agentFileNameProblem } from '../../shared/utils/agent-file-name'
@@ -35,7 +35,7 @@ import Database from 'better-sqlite3'
 import { nanoid } from 'nanoid'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
-import { cloneAdfFile } from '../adf/clone-fixup'
+import { cloneAdfFile, removeSqliteFiles, UNFINISHED_CLONE } from '../adf/clone-fixup'
 import { copiesDone } from '../adf/share-copy-writer'
 import { isConfigReviewed, markConfigReviewed } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
@@ -584,7 +584,7 @@ export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts:
     let lineage = false
     if (mode === 'share') ({ lineage } = await AdfDatabase.snapshotForSend(filePath, file, opts.contents ?? 'full', opts.signLineage, opts.omit))
     else {
-      await AdfDatabase.snapshotTo(filePath, file)
+      await AdfDatabase.copyTo(filePath, file, () => rmSync(dir, { recursive: true, force: true }))
       if (!opts.includeSecrets) secretsRemoved = stripPlainSecrets(file)
     }
     return { file, size: (await stat(file)).size, cleanup, secretsRemoved, lineage }
@@ -594,21 +594,31 @@ export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts:
   }
 }
 
-/** Snapshot folders older than this were left by a daemon that died mid-download (a download takes minutes at most). */
+/** Snapshot folders and unfinished clones older than this were left by a daemon that died meanwhile (a download or clone takes minutes at most). */
 export const STALE_SNAPSHOT_MS = 60 * 60 * 1000
 const SNAPSHOT_PREFIX = 'adf-snapshot-'
 
 /**
  * Daemon boot: remove `adf-snapshot-*` folders in the temp dir that a
- * previous run left behind (killed while a snapshot streamed). Only folders
- * older than STALE_SNAPSHOT_MS (another daemon on this machine may be
- * streaming one now) that hold plain files only: anything else (a link, a
- * subfolder) is left alone and never followed. Returns the folders removed.
+ * previous run left behind (killed while a snapshot was made or streamed), and
+ * unfinished clones in the `tracked` folders. Only those older than
+ * STALE_SNAPSHOT_MS (another daemon on this machine may be writing one now),
+ * and only folders that hold plain files: anything else (a link, a subfolder)
+ * is left alone and never followed. Returns what was removed.
  */
-export async function sweepStaleSnapshots(opts: { dir?: string; now?: number } = {}): Promise<string[]> {
+export async function sweepStaleSnapshots(opts: { dir?: string; now?: number; tracked?: string[]; maxDepth?: number } = {}): Promise<string[]> {
   const root = opts.dir ?? tmpdir()
   const cutoff = (opts.now ?? Date.now()) - STALE_SNAPSHOT_MS
   const removed: string[] = []
+  for (const file of await scanAdfFiles(opts.tracked ?? [], opts.maxDepth ?? 5, '.partial')) {
+    try {
+      if (!UNFINISHED_CLONE.test(file) || (await lstat(file)).ctimeMs > cutoff) continue
+      removeSqliteFiles(file, { strict: true })
+      removed.push(file)
+    } catch (err) {
+      console.warn(`[FileOps] Could not remove the unfinished clone ${file}:`, err instanceof Error ? err.message : err)
+    }
+  }
   let names: string[]
   try { names = await readdir(root) } catch { return removed }
   for (const name of names) {

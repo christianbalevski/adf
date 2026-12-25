@@ -1,6 +1,7 @@
 /**
  * Writes copies of an agent off the main thread: a shared copy
- * (AdfDatabase.snapshotForSend) and a clone (clone-fixup.ts).
+ * (AdfDatabase.snapshotForSend), a clone (clone-fixup.ts), an export and an
+ * agent made from a template.
  *
  * Copying, emptying the history tables and VACUUM INTO read and write the
  * whole file, which would stop every agent of the daemon for seconds. The main
@@ -67,6 +68,7 @@ const COPY_DEADLINE_MS = 30_000
  * takes and gives back its own lock, and a write in between starts it over.
  */
 const WORKER_SRC = `
+const { existsSync } = require('node:fs')
 const { parentPort, workerData } = require('node:worker_threads')
 const { driver, source, vet, working, destPath, statements, extensions, state } = workerData
 const proceed = () => { if (Atomics.load(state, ${STOP})) throw new Error('The copy was stopped') }
@@ -98,7 +100,7 @@ async function copySource(Database) {
       })
       return
     } catch (e) {
-      if (e !== AGAIN) throw e
+      if (e !== AGAIN) throw existsSync(source) ? e : new Error("The copy was not made: the agent's file was moved or deleted in the meantime")
     } finally {
       try { if (db) db.close() } catch { /* ignore */ }
       Atomics.store(state, ${READING}, 0)
@@ -129,9 +131,16 @@ async function run() {
   proceed()
   const db = new Database(working, { fileMustExist: true })
   try {
-    if (vet) vetCopy(db)
+    if (vet) {
+      vetCopy(db)
+      // The backup kept the source's WAL mode, in which the copy grows sidecars
+      // as soon as anyone reads it. The app that opens it sets it again.
+      db.pragma('journal_mode = DELETE')
+    }
     for (const path of extensions) db.loadExtension(path)
     db.transaction(() => {
+      // Tables that refer to each other can go in any order.
+      db.pragma('defer_foreign_keys = ON')
       for (const { sql, params } of statements) {
         proceed()
         db.prepare(sql).run(...params)
@@ -169,11 +178,12 @@ const EXIT_WAIT_MS = 30_000
 const newState = (): Int32Array => new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT))
 
 /** Run one job. `cleanUp` removes what it wrote: called when it fails, and when the process exits meanwhile. */
-function runCopyWorker(job: CopyJob, cleanUp: (exiting: boolean) => void, state = newState()): Promise<void> {
+function runCopyWorker(job: CopyJob, cleanUp: () => void, state = newState()): Promise<void> {
+  const tidy = (): void => { try { cleanUp() } catch { /* best-effort */ } }
   const onProcessExit = (): void => {
     Atomics.store(state, STOP, 1)
     Atomics.wait(state, CLOSED, 0, EXIT_WAIT_MS)
-    cleanUp(true)
+    tidy()
   }
 
   return new Promise<void>((resolve, reject) => {
@@ -190,37 +200,32 @@ function runCopyWorker(job: CopyJob, cleanUp: (exiting: boolean) => void, state 
     worker.once('exit', (exitCode) => {
       process.removeListener('exit', onProcessExit)
       if (result?.ok) return resolve()
-      cleanUp(false)
+      tidy()
       if (crash) reject(crash)
       else if (!result) reject(new Error(`The copy was not written: its worker stopped (exit code ${exitCode})`))
+      else if (result.code === 'SQLITE_FULL') reject(new Database.SqliteError('There is not enough free disk space to make the copy', result.code))
       else reject(result.code?.startsWith('SQLITE_') ? new Database.SqliteError(result.message, result.code) : new Error(result.message))
     })
   })
 }
 
 /**
- * Apply `writes` to the database at `working`, in the private folder
- * `workingDir`, and write what is left to `destPath`, which must not exist. A
- * failed run leaves no `destPath`; the caller removes `workingDir`, except
- * when the process exits meanwhile, which removes both.
+ * Apply `writes` to the database at `working` and write what is left to
+ * `destPath`, which must not exist: it holds live rows only, no trace of what
+ * was removed. A failed run leaves no `destPath`. `cleanUp` removes
+ * `working`, as in runCopyWorker.
  */
-export function writeShareCopy(workingDir: string, working: string, destPath: string, writes: RecordedWrites): Promise<void> {
+export function writeCopy(working: string, destPath: string, writes: RecordedWrites, cleanUp: () => void): Promise<void> {
   // VACUUM INTO refuses an existing file: never remove one this run did not write.
   const existed = existsSync(destPath)
-  return runCopyWorker({ working, destPath, ...writes }, (exiting) => {
+  return runCopyWorker({ working, destPath, ...writes }, () => {
     if (!existed) {
       for (const suffix of ['', '-journal']) {
         try { rmSync(`${destPath}${suffix}`, { force: true }) } catch { /* best-effort */ }
       }
     }
-    if (!exiting) return
-    try { rmSync(workingDir, { recursive: true, force: true }) } catch { /* swept at the next daemon start */ }
+    cleanUp()
   })
-}
-
-/** Run `writes` on the database at `path`. `cleanUp` as in runCopyWorker. */
-export function applyWrites(path: string, writes: RecordedWrites, cleanUp: () => void): Promise<void> {
-  return runCopyWorker({ working: path, ...writes }, cleanUp)
 }
 
 /** A copy reading an agent's file, for the code that needs the file to itself. */
@@ -241,9 +246,9 @@ const LET_GO_WAIT_MS = 250
 /**
  * Copy the .adf at `source`, `file` being its canonicalPathKey, to `dest`,
  * which must not exist, as one consistent snapshot: the source may be open and
- * written meanwhile, and nothing waits for the copy. The copy is vetted as
- * AdfDatabase.open would (`vet`: its clean-close key). `cleanUp` as in
- * runCopyWorker.
+ * written meanwhile, and nothing waits for the copy. The copy is one file in
+ * rollback-journal mode, vetted as AdfDatabase.open would (`vet`: its
+ * clean-close key). `cleanUp` as in runCopyWorker.
  */
 export async function copyAgentFile(source: string, file: string, dest: string, vet: string, cleanUp: () => void): Promise<void> {
   const state = newState()

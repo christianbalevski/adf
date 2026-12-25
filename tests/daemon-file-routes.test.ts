@@ -414,6 +414,20 @@ describe('daemon file routes: snapshots, export, save-as, import', () => {
     try { expect(basename(dirname(snap.file)).startsWith('adf-snapshot-')).toBe(true) } finally { await snap.cleanup() }
   })
 
+  it('daemon boot removes unfinished clones older than an hour from the tracked folders, and no other file', async () => {
+    const root = tempDir('adf-files-')
+    mkdirSync(join(root, 'sub'))
+    const ours = ['a_clone.adf.partial', 'a_clone.adf.partial-wal', 'a_clone_2.adf.cleared.partial', join('sub', 'b_clone.adf.partial')]
+    const others = ['a.adf', 'a_clone.adf', 'a.adf.partial', 'a_clone.adf.0123abcd.partial', 'movie.partial']
+    for (const name of [...ours, ...others]) writeFileSync(join(root, name), 'x')
+    const sweep = (now: number) => sweepStaleSnapshots({ dir: tempDir('adf-sweep-test-'), now, tracked: [root] })
+    // Another daemon may be writing them.
+    expect(await sweep(Date.now())).toEqual([])
+    expect((await sweep(Date.now() + STALE_SNAPSHOT_MS + 60_000)).map((file) => basename(file)).sort()).toEqual(['a_clone.adf.partial', 'a_clone_2.adf.cleared.partial', 'b_clone.adf.partial'])
+    expect(readdirSync(root).sort()).toEqual([...others, 'sub'].sort())
+    expect(readdirSync(join(root, 'sub'))).toEqual([])
+  })
+
   it('a full export needs the local proof and leaves plain secrets out unless includeSecrets', async () => {
     const root = tempDir('adf-files-')
     const a = seedAgent(root, 'agent-1')

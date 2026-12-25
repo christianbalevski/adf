@@ -64,7 +64,8 @@ import { sweepMcpSignIns } from './mcp-sign-in-sweep'
 import { trackedLimits } from '../services/compute-inventory'
 import { prewarmSharedContainer } from './shared-container-prewarm'
 import { testSeamsAllowed } from '../utils/test-seams'
-import { sweepStaleSnapshots } from './file-ops'
+import { STALE_SNAPSHOT_MS, sweepStaleSnapshots } from './file-ops'
+import { maxDepthOf, storedDirs } from './tracked-dirs'
 
 // Defined by the builds that ship the daemon (electron.vite.config.ts for
 // out/main/daemon.js, scripts/build-npm.mjs for the npm package).
@@ -450,10 +451,15 @@ const remoteAccess = new RemoteAccessService({
 getSubscriptionUsageService().onChange((state) => client.sessions.publishPush('subscription_usage', state))
 runtimeDiscovery.onPeersChanged(() => client.sessions.publishPush('remote_access', { type: 'peers_changed' }))
 agentFactory.startTemplatesWatcher()
-// Snapshot folders a previous run left in the temp dir (killed mid-download): they can hold a full .adf.
-void sweepStaleSnapshots().then((removed) => {
-  if (removed.length > 0) console.log(`[ADF Daemon] Removed ${removed.length} leftover snapshot folder(s) from the temp dir: ${removed.join(', ')}`)
-}).catch((err) => console.warn('[ADF Daemon] Leftover snapshot sweep failed:', err instanceof Error ? err.message : err))
+// Copies a previous run left unfinished (killed meanwhile): they can hold a full .adf.
+// Once more when those it left just before this start are old enough to be told from live ones.
+const sweepCopies = (): void => {
+  void sweepStaleSnapshots({ tracked: storedDirs(settings), maxDepth: maxDepthOf(settings) }).then((removed) => {
+    if (removed.length > 0) console.log(`[ADF Daemon] Removed ${removed.length} leftover copies: ${removed.join(', ')}`)
+  }).catch((err) => console.warn('[ADF Daemon] Leftover copy sweep failed:', err instanceof Error ? err.message : err))
+}
+sweepCopies()
+setTimeout(sweepCopies, STALE_SNAPSHOT_MS + 60_000).unref()
 
 // `adf compute cp`: the owner's copy, with the agent's own compute capabilities.
 const computeTransfer = createComputeTransfer({ runtime, podmanService, settings })
