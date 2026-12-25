@@ -30,7 +30,7 @@ import type {
   TaskEntry,
   TaskStatus
 } from '@shared/types/adf-v02.types'
-import { AdfDatabase, type LoopEntryRow } from './adf-database'
+import { AdfDatabase, type AdfOpenOptions, type LoopEntryRow } from './adf-database'
 import type { DbReadOptions, DbReadOutcome } from './db-reader'
 import { SkillIndexer, skillsRegistryRefusal, type SkillIndexResult, type SkillIndexRunResult } from './skill-indexer'
 import { existsAlready, fileRevision, staleRevision, staleRevisionMessage } from '../runtime/resource-revisions'
@@ -346,8 +346,8 @@ export class AdfWorkspace {
     this.startAutoCheckpoint()
   }
 
-  static open(filePath: string): AdfWorkspace {
-    const db = AdfDatabase.open(filePath)
+  static open(filePath: string, options?: AdfOpenOptions): AdfWorkspace {
+    const db = AdfDatabase.open(filePath, options)
     const workspace = new AdfWorkspace(db, filePath)
     workspace.materializeSkillRegistry()
     return workspace
