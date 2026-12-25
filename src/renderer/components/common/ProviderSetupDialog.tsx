@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { agentNameOf } from '../../stores/failure-notices.store'
@@ -7,9 +7,7 @@ import { changeAgentConfig } from '../../utils/edit-conflict'
 import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 import { useProviderManager } from '../providers/useProviderManager'
 import { useOwnedProviderList } from '../providers/useOwnedProviderList'
-
-// Shown only when a provider is missing, so it loads on first use.
-const ProviderModal = lazy(() => import('../providers/ProviderModal').then((m) => ({ default: m.ProviderModal })))
+import { ProviderModal } from '../providers/ProviderModal'
 
 /**
  * Provider at the moment of need. Mounted once in AppShell; opens whenever a
@@ -115,21 +113,19 @@ export function ProviderSetupDialog() {
       : `${who}'s model names a provider that is not configured on this computer.`
 
   return (
-    <Suspense fallback={null}>
-      <ProviderModal
-        {...m.modalProps}
-        open={m.modalOpen}
-        onClose={() => { void cancel() }}
-        onPick={onPick}
-        onDone={() => { void done() }}
-        requireDefaultModel={forNewAgent ? 'New agents start on this model.' : `Becomes ${who}'s model.`}
-        intro={
-          <>
-            {reason} Credentials are stored in app settings, not in the agent file.
-            {error && <span className="block pt-1 text-[var(--adf-ui-danger)]">{error}</span>}
-          </>
-        }
-      />
-    </Suspense>
+    <ProviderModal
+      {...m.modalProps}
+      open={m.modalOpen}
+      onClose={() => { void cancel() }}
+      onPick={onPick}
+      onDone={() => { void done() }}
+      requireDefaultModel={forNewAgent ? 'New agents start on this model.' : `Becomes ${who}'s model.`}
+      intro={
+        <>
+          {reason} Credentials are stored in app settings, not in the agent file.
+          {error && <span className="block pt-1 text-[var(--adf-ui-danger)]">{error}</span>}
+        </>
+      }
+    />
   )
 }
