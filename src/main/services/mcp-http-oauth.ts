@@ -76,11 +76,13 @@ export function refusedRedirectAdvice(refused: RedirectRefusedError, serverUrl: 
   const [from, to] = [new URL(serverUrl), new URL(refused.target)]
   if (new URL(refused.requested).href === from.href) {
     const moved = `This MCP server has moved to ${refused.target}. Nothing was sent there.`
-    if (from.protocol !== 'https:' || to.protocol === 'https:') return `${moved} If you trust that address, set it as the server's URL.`
+    // The query can hold a key: it is not shown.
+    const query = from.search ? ' Keep the part of the present URL from "?" on.' : ''
+    if (from.protocol !== 'https:' || to.protocol === 'https:') return `${moved} If you trust that address, set it as the server's URL.${query}`
     // A server behind a TLS proxy names the address it sees itself.
-    const secure = to.host === from.host ? refused.target.replace(/^http:/, 'https:') : from.href
-    return `${moved} That address is not encrypted: do not use it. ${secure === from.href
-      ? 'Its provider has to correct the redirect.' : `Set ${secure} as the server's URL instead.`}`
+    const secure = to.host === from.host ? refused.target.replace(/^http:/, 'https:') : urlWithoutQuery(from)
+    return `${moved} That address is not encrypted: do not use it. ${secure === urlWithoutQuery(from)
+      ? 'Its provider has to correct the redirect.' : `Set ${secure} as the server's URL instead.${query}`}`
   }
   return `The sign-in service at ${urlWithoutQuery(refused.requested)} redirects to ${refused.target}. No credentials were sent there. Changing the server's URL does not help: its provider has to publish the new sign-in address.`
 }
