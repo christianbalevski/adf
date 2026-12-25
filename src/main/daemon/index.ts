@@ -66,6 +66,7 @@ import { prewarmSharedContainer } from './shared-container-prewarm'
 import { testSeamsAllowed } from '../utils/test-seams'
 import { STALE_SNAPSHOT_MS, sweepStaleSnapshots } from './file-ops'
 import { maxDepthOf, storedDirs } from './tracked-dirs'
+import { removeTrialLeftovers } from '../adf/db-trial'
 
 // Defined by the builds that ship the daemon (electron.vite.config.ts for
 // out/main/daemon.js, scripts/build-npm.mjs for the npm package).
@@ -460,6 +461,8 @@ const sweepCopies = (): void => {
 }
 sweepCopies()
 setTimeout(sweepCopies, STALE_SNAPSHOT_MS + 60_000).unref()
+// Copies of agents' tables a previous run left behind (killed during a slow db_execute).
+void removeTrialLeftovers()
 
 // `adf compute cp`: the owner's copy, with the agent's own compute capabilities.
 const computeTransfer = createComputeTransfer({ runtime, podmanService, settings })

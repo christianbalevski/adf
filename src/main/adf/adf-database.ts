@@ -28,8 +28,10 @@ import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeCopy, 
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
-import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
-import { isQuick, type Opcode, type TableSize } from './statement-cost'
+import { previewRows } from './db-preview'
+import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, maxCopyBytes, memoryNote, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
+import { estimateMs, type Opcode, type TableSize } from './statement-cost'
+import { WalMark } from './wal-mark'
 import type {
   AdfProviderConfig,
   AgentConfig,
@@ -487,6 +489,9 @@ function readsSchema(sql: string, { reads, schema }: StatementAnalysis): boolean
   return [sql, ...views.map((row) => row.sql)].some((text) =>
     /sqlite_(sequence|stat)|dbstat|pragma_(?!(table_x?info|index_x?info|index_list|foreign_key_list)\b)/i.test(text!))
 }
+
+/** A write estimated to take longer is tried out elsewhere first: half of REPEAT_WITHIN_MS, as estimates can be wrong. */
+const MAX_IN_PLACE_MS = 150
 
 /** What became of a write that ran outside this process first (AdfDatabase.executeElsewhere). */
 export type DbWriteOutcome = { status: 'ok'; changes: number } | Exclude<DbReadOutcome, { status: 'ok' }>
@@ -5215,18 +5220,7 @@ export class AdfDatabase {
   querySQLPreview(sql: string, params: unknown[] | undefined, limit: number): { rows: unknown[]; total: number } {
     const stmt = this.db.prepare(sql)
     if (!stmt.readonly) throw new Error('Query preview requires a read-only statement')
-    const args = params ?? []
-    return this.transaction(() => {
-      const count = this.streamingCount(sql, args)
-      const rows: unknown[] = []
-      let total = 0
-      for (const row of stmt.iterate(...args)) {
-        if (total === limit && count) break
-        if (total < limit) rows.push(row)
-        total++
-      }
-      return { rows, total: count && total === limit ? count.get(...args) as number : total }
-    })
+    return this.transaction(() => previewRows(this.db, sql, params ?? [], limit))
   }
 
   /** Changes with every schema change, by any connection. */
@@ -5258,24 +5252,6 @@ export class AdfDatabase {
   }
 
   /**
-   * `count(*)` over a read query whose rows stream, which counts them without
-   * reading each one. null when the query cannot be wrapped (EXPLAIN), or
-   * sorts or materializes its rows (a sorter or ephemeral table in its plan):
-   * that work is done before its first row, and reading on costs less.
-   */
-  private streamingCount(sql: string, args: unknown[]): Database.Statement | null {
-    try {
-      const plan = this.db.prepare(`EXPLAIN ${sql}`).all(...args) as Array<{ opcode: string }>
-      if (plan.some((op) => op.opcode === 'SorterOpen' || op.opcode === 'OpenEphemeral')) return null
-      let end = sql.length
-      while (end > 0 && (sql[end - 1] === ';' || sql[end - 1].trim() === '')) end--
-      return this.db.prepare(`SELECT count(*) FROM (${sql.slice(0, end)}\n)`).pluck()
-    } catch {
-      return null
-    }
-  }
-
-  /**
    * Execute a write SQL statement. Only for local_* tables (enforced by tool).
    */
   executeSQL(sql: string, params?: unknown[]): { changes: number } {
@@ -5303,55 +5279,47 @@ export class AdfDatabase {
     }
   }
 
-  /** Whether executeSQL(sql) is certain to be done in no noticeable time (see statement-cost.ts). */
-  isQuickWrite(sql: string, params: unknown[] | undefined, { program, schema, reads, writes }: StatementAnalysis): boolean {
-    const own = schema.filter((row) => !row.tbl_name.startsWith('adf_'))
-    const touched = ({ tbl_name: name }: SchemaRow): boolean => reads.has(name.toLowerCase()) || writes.has(name.toLowerCase())
-    const fires = new Set(program.filter((op) => op.opcode === 'Init').map((op) => op.p4))
-    const sizes = new Map<string, TableSize>()
-    return isQuick(program, {
-      sql,
-      params: params ?? [],
-      ddl: own.filter((row) => row.type === 'view' || (row.type !== 'trigger' && (!row.rootpage || touched(row)))).map((row) => row.sql ?? '').join('\n'),
-      triggers: own.filter((row) => row.type === 'trigger' && fires.has(`-- TRIGGER ${row.name}`)).map((row) => row.sql ?? ''),
-      virtualTables: own.filter((row) => row.type === 'table' && !row.rootpage).map((row) => row.name),
-      table: (rootPage) => {
-        const row = rootPage === 1 ? { type: 'table', tbl_name: 'sqlite_master' } : schema.find((r) => r.rootpage === rootPage)
-        const size = (name: string): TableSize => {
-          if (!sizes.has(name)) sizes.set(name, this.tableSize(name))
-          return sizes.get(name)!
-        }
-        return row ? {
-          name: row.tbl_name,
-          own: row.type === 'table',
-          columns: () => (this.db.pragma(`table_info("${row.tbl_name.replace(/"/g, '""')}")`) as unknown[]).length,
-          size: () => size(row.tbl_name),
-        } : null
-      },
-    })
+  /** Whether executeSQL(sql) holds up the event loop for no more than MAX_IN_PLACE_MS, as far as that can be told (see statement-cost.ts). */
+  isQuickWrite(sql: string, params: unknown[] | undefined, analysis: StatementAnalysis): boolean {
+    return this.estimateWrite(sql, params, analysis) <= MAX_IN_PLACE_MS
   }
 
-  /** Bounds that take no time to find: exact for a small table, otherwise from what its rowids span and the size of the file. */
+  /** estimateMs() for a write to this file. With `rows`: of the triggers and foreign keys it sets off alone. */
+  private estimateWrite(sql: string, params: unknown[] | undefined, { program, schema, reads, writes }: StatementAnalysis, rows?: number): number {
+    const fires = new Set(program.filter((op) => op.opcode === 'Init').map((op) => op.p4))
+    const involved = schema.filter((row) => !row.tbl_name.startsWith('adf_') && (row.type === 'trigger' ? fires.has(`-- TRIGGER ${row.name}`)
+      : row.type === 'view' || reads.has(row.tbl_name.toLowerCase()) || writes.has(row.tbl_name.toLowerCase())))
+    const sizes = new Map<string, TableSize>()
+    return estimateMs(program, {
+      text: [sql, ...involved.map((row) => row.sql ?? '')].join('\n'),
+      params: params ?? [],
+      table: (rootPage) => {
+        const name = rootPage === 1 ? 'sqlite_master' : schema.find((row) => row.rootpage === rootPage)?.tbl_name
+        if (name && !sizes.has(name)) sizes.set(name, this.tableSize(name))
+        return name ? sizes.get(name)! : null
+      },
+    }, rows)
+  }
+
+  /** Upper bounds that take no time to find: exact for a small table, otherwise from what its rowids span and the size of the file. */
   private tableSize(table: string): TableSize {
     const name = `"${table.replace(/"/g, '""')}"`
-    const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name)
-    const small = 2000
+    const small = 20_000
     const rows = this.db.prepare(`SELECT count(*) FROM (SELECT 1 FROM ${name} LIMIT ${small + 1})`).pluck().get() as number
+    const bytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
+    const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name)
     if (rows <= small) {
-      // octet_length() of a stored value reads its size, not the value.
+      if (bytes < 32 * 1024 * 1024) return { rows, bytes }
+      // octet_length() of a stored value reads its size, not the value. Of a row, the file also stores a header.
       const row = columns.map((c) => `ifnull(octet_length("${c.replace(/"/g, '""')}"), 0)`).join(' + ')
-      const [bytes, largestRow] = this.db.prepare(`SELECT ifnull(sum(b), 0), ifnull(max(b), 0) FROM (SELECT ${row} AS b FROM ${name})`).raw().get() as number[]
-      // Of a row, the file also stores a header.
-      return { rows, bytes: bytes + rows * (16 + 9 * columns.length), largestRow }
+      return { rows, bytes: this.db.prepare(`SELECT ifnull(sum(16 + ${9 * columns.length} + ${row}), 0) FROM ${name}`).pluck().get() as number }
     }
-    const fileBytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
-    let span = Infinity
-    if (!columns.some((c) => c.toLowerCase() === '_rowid_')) {
-      try {
-        span = this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number
-      } catch { /* WITHOUT ROWID */ }
+    if (columns.some((c) => c.toLowerCase() === '_rowid_')) return { rows: Infinity, bytes }
+    try {
+      return { rows: this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number, bytes }
+    } catch {
+      return { rows: Infinity, bytes } // WITHOUT ROWID
     }
-    return { rows: span, bytes: fileBytes, largestRow: null }
   }
 
   /**
@@ -5359,42 +5327,52 @@ export class AdfDatabase {
    * on a copy of its tables, and only the changed rows are written here (see
    * db-trial.ts). The caller has checked `sql` against `schemaVersion`, with
    * `analysis` as the result, and that canReadElsewhere(). `confirm` is asked
-   * again right before the rows go in. 'retry': check and start over.
+   * again right before the rows go in. 'retry': check and start over, with
+   * the next `attempt`.
    */
   async executeElsewhere(
     sql: string, params: unknown[] | undefined, analysis: StatementAnalysis, schemaVersion: number,
-    confirm: () => boolean, opts: DbReadOptions = {},
+    confirm: () => boolean, attempt: number, opts: DbReadOptions = {},
   ): Promise<DbWriteOutcome> {
-    const seen = { dataVersion: this.dataVersion(), localWrites: this.localWrites }
-    const unchanged = (): boolean => !this.closed && this.dataVersion() === seen.dataVersion
-      && this.localWrites === seen.localWrites && this.schemaVersion() === schemaVersion
     if (readsSchema(sql, analysis)) {
       return { status: 'error', message: 'this statement may be slow, and reads the schema (sqlite_master, dbstat or a pragma) as well. First put what it needs from there into a local_* table, with a statement of its own.' }
     }
+    // The tables changed during the first attempt, or something else in the file did: from now on, look which.
+    const busy = attempt > 0
+    const seen = { dataVersion: this.dataVersion(), localWrites: this.localWrites, wal: busy ? WalMark.take(this.db, this.filePath) : null }
+    const allowed = (): boolean => !this.closed && this.schemaVersion() === schemaVersion && confirm()
+    const unchanged = (pages: number[] | null): boolean => !this.closed && this.schemaVersion() === schemaVersion
+      && ((this.dataVersion() === seen.dataVersion && this.localWrites === seen.localWrites) || (pages !== null && seen.wal?.wrote(pages) === false))
+    const target = analysis.program.find((op) => op.opcode === 'OpenWrite' && !(op.p5 & OPFLAG_P2ISREG))
     const request = {
       path: this.filePath, sql, params, writes: [...analysis.writes], usesVirtualTable: analysis.usesVirtualTable, schemaVersion,
+      target: this.estimateWrite(sql, params, analysis, 1000) <= MAX_IN_PLACE_MS
+        ? analysis.schema.find((row) => row.rootpage === target?.p2)?.tbl_name.toLowerCase() ?? null : null,
       encoding: this.db.pragma('encoding', { simple: true }) as string,
       pageSize: this.db.pragma('page_size', { simple: true }) as number,
       counters: this.db.prepare('SELECT changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[],
-      vecPath: vecExtensionPath(), maxGrowthBytes: MAX_GROWTH_BYTES, maxMemoryBytes: MAX_MEMORY_BYTES, repeatWithinMs: REPEAT_WITHIN_MS,
+      vecPath: vecExtensionPath(), maxGrowthBytes: MAX_GROWTH_BYTES, maxMemoryBytes: MAX_MEMORY_BYTES,
+      repeatWithinMs: REPEAT_WITHIN_MS, wantPages: busy,
     }
     const dir = await createTrialDir()
     try {
+      const space = await maxCopyBytes(dir)
       if (this.closed) return { status: 'retry' }
-      const trial = await tryElsewhere(AdfDatabase.canonicalKey(this.filePath), { ...request, dir }, opts)
+      const trial = await tryElsewhere(AdfDatabase.canonicalKey(this.filePath), { ...request, dir, memoryNote: memoryNote(dir), maxCopyBytes: space }, opts)
       if (trial.status !== 'ran') return trial
       // Another program can hold the write lock: wait for it as busy_timeout would, but not on the event loop.
       for (const deadline = Date.now() + 5000; ; await new Promise((resolve) => setTimeout(resolve, 20))) {
         if (opts.signal?.aborted) return { status: 'error', message: 'the statement was stopped' }
-        // Also when it failed: that may have been about data which is gone.
-        if (!unchanged() || !confirm()) return { status: 'retry' }
+        if (!allowed()) return { status: 'retry' }
         if (trial.result === null) return { status: 'ok', changes: this.executeSQL(sql, params).changes }
-        const applied = this.applyTrial(trial.result, unchanged)
+        const { pages, error, changes } = trial.result
+        // Also when it failed: that may have been about data which is gone.
+        if (!unchanged(pages)) return { status: 'retry' }
+        const applied = this.applyTrial(trial.result, () => unchanged(pages))
         if (applied === 'busy' && Date.now() < deadline) continue
         if (applied === 'busy') return { status: 'error', message: 'SqliteError: database is locked' }
         if (applied === 'stale') return { status: 'retry' }
-        if (trial.result.error !== null) return { status: 'error', message: trial.result.error }
-        return { status: 'ok', changes: trial.result.changes }
+        return error !== null ? { status: 'error', message: error } : { status: 'ok', changes }
       }
     } finally {
       void removeTrialDir(dir)

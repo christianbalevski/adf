@@ -29,6 +29,12 @@ export function currentToolSignal(): AbortSignal | undefined {
   return callContext.getStore()?.signal
 }
 
+/** Run `fn` so that the tool calls it makes stop at `signal` too. */
+export function withToolSignal<T>(signal: AbortSignal, fn: () => T): T {
+  const call = callContext.getStore()
+  return callContext.run({ ...call, signal: call?.signal ? AbortSignal.any([call.signal, signal]) : signal }, fn)
+}
+
 /**
  * Run `fn` outside any tool call. A turn is never part of the call that set
  * it off (a msg_send to a local agent, an fs_write that fires a trigger), so

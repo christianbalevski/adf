@@ -112,6 +112,9 @@ export function checkVirtualTable(sql: string): { error: string } | { contentTab
 /** Runs of one slow statement, each after a new check: its tables can change before it is done. */
 const MAX_ATTEMPTS = 5
 
+/** Whoever asked for the statement has been told that it did not run. */
+const STOPPED: ToolResult = { content: 'SQL error: the statement was stopped', isError: true }
+
 export class DbExecuteTool implements Tool {
   readonly name = 'db_execute'
   readonly description =
@@ -181,9 +184,10 @@ export class DbExecuteTool implements Tool {
       if (workspace.canReadElsewhere()) {
         for (let earlier = workspace.slowWrite(); earlier; earlier = workspace.slowWrite()) await untilAborted(earlier, call?.signal)
       }
+      if (call?.signal?.aborted) return STOPPED
       const access = check()
       if ('denied' in access) return access.denied
-      // Certain to be quick, or only this connection can do it.
+      // Quick, or only this connection can do it.
       if (workspace.isQuickWrite(sql, params, access.analysis) || !workspace.canReadElsewhere()) {
         return this.report(sql, params, workspace.executeSQL(sql, params).changes)
       }
@@ -199,16 +203,21 @@ export class DbExecuteTool implements Tool {
     check: () => { denied: ToolResult } | { analysis: StatementAnalysis }, signal: AbortSignal | undefined,
   ): Promise<ToolResult> {
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      if (signal?.aborted) return STOPPED
       const schemaVersion = workspace.schemaVersion()
       const access = check()
       if ('denied' in access) return access.denied
-      const write = await workspace.executeElsewhere(sql, params, access.analysis, schemaVersion, () => !('denied' in check()), {
+      const write = await workspace.executeElsewhere(sql, params, access.analysis, schemaVersion, () => !('denied' in check()), attempt, {
         timeoutMs: liveExecutionTimeout(workspace)(),
         signal,
       })
       if (write.status === 'ok') return this.report(sql, params, write.changes)
       if (write.status === 'error') return { content: `SQL error: ${write.message}`, isError: true }
-      if (write.status === 'unavailable') return this.report(sql, params, workspace.executeSQL(sql, params).changes)
+      if (write.status === 'unavailable') {
+        if (signal?.aborted) return STOPPED
+        const still = check()
+        return 'denied' in still ? still.denied : this.report(sql, params, workspace.executeSQL(sql, params).changes)
+      }
     }
     return { content: 'SQL error: the tables kept changing while the statement ran. Try again.', isError: true }
   }

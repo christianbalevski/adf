@@ -3,6 +3,7 @@ import { cpus } from 'os'
 import { randomUUID } from 'crypto'
 import { AsyncResource } from 'node:async_hooks'
 import { clampTimerDelay } from '../utils/timer-delay'
+import { withToolSignal } from '../tools/tool-registry'
 import { lambdaCallCode, transformCode, type LambdaCall } from './code-transform'
 
 export interface CodeResult {
@@ -30,6 +31,8 @@ export interface ToolConfig {
 const DEFAULT_TIMEOUT = 10_000
 /** The host-side worker guard fires this long after the in-worker timeout. */
 const WORKER_GUARD_BUFFER_MS = 2000
+/** CodeResult.errorCode of code that was stopped, not of code that failed. */
+const UNFINISHED = new Set(['TIMEOUT', 'ABORTED', 'SANDBOX_TERMINATED'])
 
 /** One in-flight execute() call, registered on its worker so the message router
  *  can dispatch to it and so worker death can settle it. */
@@ -399,7 +402,11 @@ export class CodeSandboxService {
     // The worker's message router runs in the async context the worker was
     // spawned in, not this caller's: bind the handler here so adf.* calls run
     // in the context of the execution that made them (its task, its signal).
-    onAdfCall = onAdfCall && AsyncResource.bind(onAdfCall)
+    // Its signal also fires once the caller has been told that the code did not
+    // finish: it may run it again, so a call still at work must not take effect.
+    const unfinished = new AbortController()
+    const handler = onAdfCall
+    onAdfCall = handler && AsyncResource.bind((...call: Parameters<OnAdfCallFn>) => withToolSignal(unfinished.signal, () => handler(...call)))
     if (options?.signal?.aborted) {
       return { stdout: '', error: 'Execution cancelled', errorCode: 'ABORTED' }
     }
@@ -461,6 +468,7 @@ export class CodeSandboxService {
         this.retire(entry, execId, { onAdfCall, isAuthorized })
         clearTimeout(timer)
         options?.signal?.removeEventListener('abort', onAbort)
+        if (r.errorCode && UNFINISHED.has(r.errorCode)) unfinished.abort()
         resolve(r)
       }
 

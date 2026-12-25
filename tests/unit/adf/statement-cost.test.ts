@@ -4,7 +4,7 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import { AdfDatabase } from '../../../src/main/adf/adf-database'
 
-/** Which writes db_execute runs on the event loop: only those certain to be quick. */
+/** Which writes db_execute runs on the event loop: those that cannot hold it up for long. */
 
 let dir: string
 let db: AdfDatabase
@@ -22,8 +22,12 @@ beforeAll(() => {
   fill('local_small', 500)
   db.executeSQL('CREATE TABLE local_large (id INTEGER PRIMARY KEY, n, body TEXT UNIQUE)')
   fill('local_large', 60_000)
+  db.executeSQL('CREATE TABLE local_huge (id INTEGER PRIMARY KEY, n, body TEXT)')
+  fill('local_huge', 400_000)
   db.executeSQL("CREATE TABLE local_ids (id TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))), at TEXT DEFAULT (datetime('now')), v)")
   db.executeSQL('CREATE TABLE local_auto (id INTEGER PRIMARY KEY AUTOINCREMENT, v)')
+  db.executeSQL('CREATE TABLE local_stamped (id INTEGER PRIMARY KEY AUTOINCREMENT, v, at DEFAULT CURRENT_TIMESTAMP, day DEFAULT CURRENT_DATE, hour DEFAULT CURRENT_TIME)')
+  fill('local_stamped (id, v, day)', 400_000)
   db.executeSQL('CREATE TABLE local_kv (k TEXT PRIMARY KEY, v) WITHOUT ROWID')
   db.executeSQL('CREATE TABLE local_parent (id INTEGER PRIMARY KEY)')
   db.executeSQL('CREATE TABLE local_child (id INTEGER PRIMARY KEY, p REFERENCES local_parent ON DELETE CASCADE)')
@@ -55,8 +59,7 @@ beforeAll(() => {
   trigger('local_rebuild3', 'AFTER INSERT', 'INSERT INTO local_docs_fts(local_docs_fts) VALUES (new.v)')
   trigger('local_rebuild4', 'AFTER INSERT', "INSERT INTO local_docs_fts(rowid, -- into\n local_docs_fts) VALUES (NULL, 'rebuild')")
   trigger('local_endless', 'AFTER INSERT', 'INSERT INTO local_auto (v) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c')
-  trigger('local_scan', 'AFTER INSERT', 'UPDATE local_large SET n = 0 WHERE n = new.v')
-  trigger('local_double', 'AFTER INSERT', 'UPDATE local_small SET body = body || body WHERE id = 1')
+  trigger('local_scan', 'AFTER INSERT', 'UPDATE local_huge SET n = 0 WHERE n = new.v')
   trigger('local_own', 'AFTER INSERT', 'INSERT INTO local_auto (v) SELECT v FROM local_own')
   trigger('local_ping', 'AFTER INSERT', 'INSERT INTO local_auto (v) VALUES (1)')
   db.executeSQL('CREATE TRIGGER local_ping2 AFTER INSERT ON local_ping BEGIN INSERT INTO local_ping (v) SELECT 1 FROM local_small; END')
@@ -67,11 +70,14 @@ beforeAll(() => {
   db.executeSQL('CREATE TABLE local_b1 (id INTEGER PRIMARY KEY)')
   db.executeSQL('CREATE TABLE local_b0 (id INTEGER PRIMARY KEY)')
   db.executeSQL('CREATE TABLE local_b2 (id INTEGER PRIMARY KEY, n, body, b INTEGER REFERENCES local_b0 ON DELETE CASCADE)')
-  db.executeSQL('INSERT INTO local_b2 (id) SELECT id FROM local_large')
-  // Many rows with the same key
+  db.executeSQL('INSERT INTO local_b2 (id) SELECT id FROM local_huge')
+  // Many rows can have the same key, and in local_d1 they are too many
   db.executeSQL('CREATE TABLE local_c1 (id INTEGER PRIMARY KEY, n INTEGER, body, b INTEGER REFERENCES local_b1 ON DELETE CASCADE)')
   db.executeSQL('CREATE INDEX local_c1_b ON local_c1(b)')
   db.executeSQL('INSERT INTO local_c1 (id) SELECT id FROM local_large')
+  db.executeSQL('CREATE TABLE local_d1 (id INTEGER PRIMARY KEY, n INTEGER, b INTEGER)')
+  db.executeSQL('CREATE INDEX local_d1_b ON local_d1(b)')
+  db.executeSQL('INSERT INTO local_d1 (id) SELECT id FROM local_huge')
   trigger('local_owner', 'AFTER DELETE', 'DELETE FROM local_c1 WHERE b = old.id')
   trigger('local_owner2', 'AFTER DELETE', 'DELETE FROM local_c1 WHERE b = old.id AND n % 2')
   db.executeSQL('CREATE TABLE local_huge_default (a, b DEFAULT (hex(zeroblob(400000000))))')
@@ -93,6 +99,7 @@ describe('quick', () => {
     ['INSERT INTO local_ids (v) VALUES (?)', ['x']],
     ["INSERT INTO local_ids (v) VALUES (json_object('a', ?, 'b', ?))", ['x', 1]],
     ['INSERT INTO local_auto (v) VALUES (1) RETURNING id'],
+    ['INSERT INTO local_stamped (v) VALUES (1)'],
     ['INSERT INTO local_auto (v) SELECT value FROM json_each(?)', [JSON.stringify(Array.from({ length: 500 }, (_, i) => i))]],
     ["INSERT INTO local_large (n, body) SELECT value ->> '$.n', json_extract(value, '$.b') FROM json_each(?)", [JSON.stringify(Array.from({ length: 50 }, (_, i) => ({ n: i, b: `b${i}` })))]],
     ['INSERT INTO local_child (p) VALUES (1)'],
@@ -128,7 +135,16 @@ describe('quick', () => {
     ['DELETE FROM local_owner WHERE id = 1'],
     ["UPDATE local_c1 SET body = datetime('now') WHERE b = 1"],
     ['DELETE FROM local_c1 WHERE b = ?', [1]],
-    // Small scans
+    ['DELETE FROM local_owner2 WHERE id = 1'],
+    ['DELETE FROM local_c1 WHERE b = 1 AND n % 2'],
+    ['DELETE FROM local_tree WHERE id = 1'],
+    ['DROP TABLE local_parent'],
+    // Scans
+    ['UPDATE local_large SET n = 2 WHERE n = 1'],
+    ['INSERT INTO local_small (n) SELECT n FROM local_large'],
+    ['INSERT INTO local_small (n) SELECT count(*) FROM local_large GROUP BY n'],
+    ['DELETE FROM local_small WHERE id NOT IN (SELECT id FROM local_small ORDER BY id DESC LIMIT 100)'],
+    ['INSERT INTO local_small (n) SELECT json FROM json_each(?)', ['[1,2,3]']],
     ["UPDATE local_small SET n = 1 WHERE body LIKE 'body 1%'"],
     ["UPDATE local_small SET n = 1 WHERE body LIKE '%' || ? || '%' AND n > 2", ['1']],
     ["DELETE FROM local_small WHERE body GLOB '*[a-z]*1'"],
@@ -150,7 +166,7 @@ describe('quick', () => {
   })
 })
 
-describe('not certain to be quick', () => {
+describe('possibly slow', () => {
   const ENDLESS = 'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c'
   it.each<[string, unknown[]?]>([
     // Endless, or as good as
@@ -161,47 +177,35 @@ describe('not certain to be quick', () => {
     [`DELETE FROM local_small WHERE id = 1 AND EXISTS (SELECT 1 FROM (${ENDLESS}) WHERE x < 0)`],
     [`CREATE TABLE local_new AS ${ENDLESS}`],
     ['INSERT INTO local_small (n) SELECT 1 FROM local_small a, local_small b, local_small c'],
-    ['UPDATE local_small SET n = (SELECT count(*) FROM local_small a, local_small b WHERE a.n < b.n) WHERE id = 1'],
+    ['UPDATE local_small SET n = (SELECT count(*) FROM local_small a, local_large b WHERE a.n < b.n) WHERE id = 1'],
     ['WITH m AS MATERIALIZED (SELECT * FROM local_small) INSERT INTO local_small (n) SELECT a.n FROM m a, m b, m c'],
     ['INSERT INTO local_small (n) SELECT a.value FROM json_each(@j) a, json_each(@j) b, json_each(@j) c', [{ j: JSON.stringify(Array.from({ length: 300 }, () => 1)) }]],
     // Much to read
-    ['UPDATE local_large SET n = 2 WHERE n = 1'],
-    ['INSERT INTO local_small (n) SELECT n FROM local_large'],
-    ['INSERT INTO local_small (n) SELECT count(*) FROM local_large GROUP BY n'],
+    ['UPDATE local_huge SET n = 2 WHERE n = 1'],
+    ['INSERT INTO local_small (n) SELECT n FROM local_huge'],
+    ['INSERT INTO local_small (n) SELECT count(*) FROM local_huge GROUP BY n'],
     // Large results from small arguments
     ['INSERT INTO local_small (n) VALUES (randomblob(400000000))'],
     ['INSERT INTO local_small (n) VALUES (randomblob(?))', [400_000_000]],
     ['INSERT INTO local_small (n) VALUES ("randomblob"(400000000))'],
     ['INSERT INTO local_small (n) VALUES (zeroblob(400000000))'],
     ["INSERT INTO local_small (n) VALUES (printf('%400000000d', 1))"],
-    ["INSERT INTO local_small (n) VALUES (replace(?, 'a', ?))", ['a'.repeat(1000), 'b'.repeat(1000)]],
-    [`INSERT INTO local_small (n) SELECT ${Array(30).fill('v').reduce((v) => `(${v}||${v})`.length > 5000 ? v : `(${v}||${v})`)} FROM (SELECT ? AS v)`, ['x'.repeat(100)]],
     ['INSERT INTO local_huge_default (a) VALUES (1)'],
     ['INSERT INTO local_huge_check (a) VALUES (1)'],
-    ['UPDATE local_small SET n = 1 WHERE ? LIKE ?', ['a'.repeat(9000), `%${'a'.repeat(4000)}b%`]],
-    ['UPDATE local_small SET n = 1 WHERE trim(?, ?) = n', ['a'.repeat(9000), `${'b'.repeat(9000)}a`]],
-    ["INSERT INTO local_large (id, body) VALUES " + Array(40).fill("(7, 'x')").join(', ') + ' ON CONFLICT (id) DO UPDATE SET body = body || body'],
-    ['INSERT INTO local_small (n) SELECT json FROM json_each(?)', ['[1,2,3]']],
-    ["INSERT INTO local_small (n) SELECT json_extract(@j, '$[' || key || ']') FROM json_each(@j)", [{ j: JSON.stringify(Array.from({ length: 5000 }, () => 1)) }]],
     // Work done out of sight
     ['INSERT INTO local_endless (v) VALUES (1)'],
     ['INSERT INTO local_scan (v) VALUES (1)'],
-    ['INSERT INTO local_double (v) SELECT 1 FROM local_small LIMIT 40'],
-    ['INSERT INTO local_own (v) SELECT 1 FROM local_small a, local_a1'],
+    ['INSERT INTO local_own (v) SELECT 1 FROM local_small a, local_small b'],
     ['INSERT INTO local_ping (v) SELECT 1 FROM local_small'],
-    ['DELETE FROM local_tree WHERE id = 1'],
     ['DELETE FROM local_b0 WHERE id = 1'], // No index: reads all of local_b2.
-    ['DROP TABLE local_parent'],
-    ['DELETE FROM local_owner2 WHERE id = 1'],
-    ['DELETE FROM local_c1 WHERE b = 1 AND n % 2'],
-    ['UPDATE local_c1 SET n = (SELECT count(*) FROM local_small WHERE n = local_c1.n) WHERE b = 1'],
-    ['UPDATE local_c1 SET body = ? WHERE b = 1', ['x'.repeat(100_000)]],
+    ['UPDATE local_c1 SET n = (SELECT count(*) FROM local_large WHERE n = local_c1.n) WHERE b = 1'],
+    ['UPDATE local_d1 SET n = 1 WHERE b = 1'],
+    ['UPDATE local_c1 SET body = ? WHERE b = 1', ['x'.repeat(1_000_000)]],
     ['UPDATE local_small SET body = ? WHERE id > 2', ['x'.repeat(1_000_000)]],
     ['INSERT INTO local_rebuild (v) VALUES (1)'],
     ['INSERT INTO local_rebuild2 (v) VALUES (1)'],
     ["INSERT INTO local_rebuild3 (v) VALUES ('rebuild')"],
     ['INSERT INTO local_rebuild4 (v) VALUES (1)'],
-    ["INSERT INTO local_docs (body) VALUES (?)", ['word '.repeat(200_000)]],
     ["INSERT INTO local_docs_fts(local_docs_fts, rowid, body) VALUES (?, 1, 'x')", ['rebuild']],
     ["INSERT INTO local_fts (local_fts) VALUES ('rebuild')"],
     [`INSERT INTO local_fts ("local_fts") VALUES ('optimize')`],

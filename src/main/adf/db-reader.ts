@@ -18,10 +18,12 @@
  */
 
 import { spawn, type ChildProcess } from 'child_process'
+import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { minimalNodeEnv } from '../utils/child-env'
 import { clampTimerDelay } from '../utils/timer-delay'
-import { ranOutOfMemory, TRIAL_SRC, type DbTrialRequest, type DbTrialResult } from './db-trial'
+import { ranOutOfMemory, type DbTrialOutcome, type DbTrialRequest } from './db-trial'
 
 export interface DbReadRequest {
   path: string
@@ -46,9 +48,6 @@ export type DbReadOutcome =
   /** No reader process can start here. */
   | { status: 'unavailable' }
 
-/** `ran`: to completion, or to an error of its own (result.error). Without a result: quick enough to run in place. */
-export type DbTrialOutcome = { status: 'ran'; result: DbTrialResult | null } | Exclude<DbReadOutcome, { status: 'ok' }>
-
 export interface DbReadOptions {
   timeoutMs?: number
   signal?: AbortSignal
@@ -63,128 +62,18 @@ const BOOT_TIMEOUT_MS = 30_000
 /** For copying tables and comparing them, around a trial: work of a known size, so only against a hang. */
 const COPY_TIMEOUT_MS = 10 * 60_000
 
-/**
- * The reader (CJS, run with -e). `preview` and `blobs` mirror
- * AdfDatabase.querySQLPreview and db_query's blobReplacer, which still serve
- * the queries only the agent's own connection can answer.
- */
-const READER_SRC = `
-'use strict'
-let Database = null, db = null, file = null, idle = null, counters = []
+export type ReaderOutcome = DbReadOutcome | DbTrialOutcome
 
-function blobs(_key, value) {
-  if (value && typeof value === 'object' && value.type === 'Buffer' && Array.isArray(value.data)) {
-    return 'base64:' + Buffer.from(value.data).toString('base64')
-  }
-  return value
-}
-
-function release() {
-  clearTimeout(idle)
-  if (db) db.close()
-  db = null
-  file = null
-  process.send({ t: 'released' })
-}
-
-function open(job) {
-  if (db && file === job.path) return
-  if (db) db.close()
-  db = null
-  const next = new Database(job.path, { readonly: true, fileMustExist: true })
-  try {
-    // No mmap: on Windows a mapping here would keep the agent from truncating its file.
-    next.pragma('cache_size = -65536')
-    next.pragma('temp_store = MEMORY')
-    next.loadExtension(job.vecPath)
-    // Per-connection in SQLite; the agent means its own connection's.
-    ;['changes', 'total_changes', 'last_insert_rowid'].forEach((name, i) => next.function(name, () => counters[i]))
-  } catch (e) {
-    next.close()
-    throw e
-  }
-  db = next
-  file = job.path
-}
-
-function streamingCount(sql, args) {
-  try {
-    const plan = db.prepare('EXPLAIN ' + sql).all(...args)
-    if (plan.some((op) => op.opcode === 'SorterOpen' || op.opcode === 'OpenEphemeral')) return null
-    let end = sql.length
-    while (end > 0 && (sql[end - 1] === ';' || sql[end - 1].trim() === '')) end--
-    return db.prepare('SELECT count(*) FROM (' + sql.slice(0, end) + '\\n)').pluck()
-  } catch {
-    return null
-  }
-}
-
-function preview(stmt, sql, args, limit) {
-  const count = streamingCount(sql, args)
-  const rows = []
-  let total = 0
-  for (const row of stmt.iterate(...args)) {
-    if (total === limit && count) break
-    if (total < limit) rows.push(row)
-    total++
-  }
-  return { rows, total: count && total === limit ? count.get(...args) : total }
-}
-
-function read(job) {
-  open(job)
-  counters = job.counters
-  // One read transaction: the schema checked here is the one the query sees.
-  return db.transaction(() => {
-    if (db.pragma('schema_version', { simple: true }) !== job.schemaVersion) return { status: 'retry' }
-    const stmt = db.prepare(job.sql)
-    const args = job.params || []
-    let rows, total
-    if (job.limit === undefined) {
-      rows = stmt.all(...args)
-      total = rows.length
-    } else {
-      ({ rows, total } = preview(stmt, job.sql, args, job.limit))
-    }
-    return { status: 'ok', json: JSON.stringify(rows, blobs, 2), count: rows.length, total }
-  })()
-}
-
-${TRIAL_SRC}
-
-process.on('message', (m) => {
-  if (m.t === 'init') {
-    Database = require(m.sqlite)
-    process.send({ t: 'ready' })
-  } else if (m.t === 'release') {
-    release()
-  } else if (m.t === 'job') {
-    clearTimeout(idle)
-    let outcome
-    try { outcome = (m.trial ? trial : read)(m.job) } catch (e) { outcome = { status: 'error', message: String(e) } }
-    process.send({ t: 'done', outcome })
-    idle = setTimeout(release, m.fileIdleMs)
-  }
-})
-process.on('disconnect', () => process.exit(0))
-// A reader inside a query cannot notice that its parent died. On Windows the
-// parent's job object ends it; elsewhere this thread does.
-if (process.platform !== 'win32') {
-  const { Worker } = require('worker_threads')
-  new Worker("const p = process.ppid; setInterval(() => { if (process.ppid !== p) process.kill(process.pid, 'SIGKILL') }, 2000)", { eval: true }).unref()
-}
-`
-
-type Outcome = DbReadOutcome | DbTrialOutcome
-
-type ReaderMessage = { t: 'ready' } | { t: 'released' } | { t: 'running' } | { t: 'ran' } | { t: 'done'; outcome: Outcome }
+/** To the process, and from it. */
+export type ReaderCommand = { t: 'job'; job: DbReadRequest | DbTrialRequest; fileIdleMs: number } | { t: 'release' }
+export type ReaderMessage = { t: 'ready' } | { t: 'released' } | { t: 'running' } | { t: 'ran' } | { t: 'done'; outcome: ReaderOutcome }
 
 interface Job {
   /** Pool key of the file (AdfDatabase.canonicalPathKey). */
   file: string
   request: DbReadRequest | DbTrialRequest
   timeoutMs: number
-  settle: (outcome: Outcome) => void
+  settle: (outcome: ReaderOutcome) => void
   reader?: Reader
 }
 
@@ -196,7 +85,7 @@ interface Reader {
   job: Job | null
   releasing: boolean
   /** Set when killed: what its job settles with once the process is gone. */
-  killed: Outcome | null
+  killed: ReaderOutcome | null
   timer: ReturnType<typeof setTimeout> | undefined
 }
 
@@ -213,9 +102,9 @@ export function tryElsewhere(file: string, request: DbTrialRequest, opts?: DbRea
   return enqueue(file, request, opts) as Promise<DbTrialOutcome>
 }
 
-function enqueue(file: string, request: DbReadRequest | DbTrialRequest, opts: DbReadOptions = {}): Promise<Outcome> {
+function enqueue(file: string, request: DbReadRequest | DbTrialRequest, opts: DbReadOptions = {}): Promise<ReaderOutcome> {
   const { signal } = opts
-  const stopped: Outcome = { status: 'error', message: `the ${noun(request)} was stopped` }
+  const stopped: ReaderOutcome = { status: 'error', message: `the ${noun(request)} was stopped` }
   if (signal?.aborted) return Promise.resolve(stopped)
   return new Promise((resolve) => {
     const onAbort = (): void => {
@@ -245,11 +134,16 @@ export function dbReadInFlight(file: string): boolean {
 }
 
 /**
- * Take `file` away from every reader that may hold it. Their queries settle
- * with 'retry'. True when there was one: its handles go when the killed
- * process is gone, a moment after this returns.
+ * Take `file` away from every reader that may hold it, and from the queries
+ * waiting for one, which would open it again. They all settle with 'retry'.
+ * True when a reader held it: its handles go when the killed process is gone,
+ * a moment after this returns.
  */
 export function stopDbReaders(file: string): boolean {
+  for (const job of waiting.filter((job) => job.file === file)) {
+    waiting.splice(waiting.indexOf(job), 1)
+    job.settle({ status: 'retry' })
+  }
   const holding = [...readers].filter((r) => r.file === file)
   for (const reader of holding) kill(reader, { status: 'retry' })
   return holding.length > 0
@@ -271,7 +165,7 @@ function pump(): void {
       // Every idle reader has another agent's file open: ask for one back.
       if (idle[0]) {
         idle[0].releasing = true
-        idle[0].child.send({ t: 'release' })
+        command(idle[0], { t: 'release' })
       }
       continue
     }
@@ -292,15 +186,23 @@ function assign(reader: Reader, job: Job): void {
   job.reader = reader
   reader.child.ref()
   reader.child.channel?.ref()
+  if (reader.ready) run(reader, job)
+  else reader.timer = setTimeout(() => kill(reader, { status: 'unavailable' }), BOOT_TIMEOUT_MS)
+}
+
+function command(reader: Reader, message: ReaderCommand): void {
+  reader.child.send(message)
+}
+
+function run(reader: Reader, job: Job): void {
   try {
-    reader.child.send({ t: 'job', trial: isTrial(job.request), job: job.request, fileIdleMs: FILE_IDLE_MS })
+    command(reader, { t: 'job', job: job.request, fileIdleMs: FILE_IDLE_MS })
   } catch (err) {
     // A parameter that cannot be sent.
     kill(reader, { status: 'error', message: String(err) })
     return
   }
-  if (reader.ready) startClock(reader, job)
-  else reader.timer = setTimeout(() => kill(reader, { status: 'unavailable' }), BOOT_TIMEOUT_MS)
+  startClock(reader, job)
 }
 
 function isTrial(request: DbReadRequest | DbTrialRequest): request is DbTrialRequest {
@@ -325,8 +227,17 @@ function startClock(reader: Reader, job: Job, copying = isTrial(job.request)): v
   )
 }
 
+/** How to run db-process.ts: built, next to this module or to the folder of its chunk, or from the sources. */
+function readerProgram(): string[] {
+  const path = (name: string): string => fileURLToPath(new URL(name, import.meta.url))
+  if (/\.ts$/.test(path(''))) return ['--import', pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href, path('./db-process.ts')]
+  const built = ['./db-process.js', '../db-process.js', './db-process.mjs', '../db-process.mjs'].map(path).find((file) => existsSync(file))
+  if (!built) throw new Error(`db-process is not part of this build (looked next to ${path('')})`)
+  return [built]
+}
+
 function startReader(): Reader {
-  const child = spawn(process.execPath, ['-e', READER_SRC], {
+  const child = spawn(process.execPath, readerProgram(), {
     env: minimalNodeEnv(),
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     serialization: 'advanced',
@@ -335,13 +246,12 @@ function startReader(): Reader {
   const reader: Reader = { child, ready: false, file: null, job: null, releasing: false, killed: null, timer: undefined }
   readers.add(reader)
   child.on('message', (m: ReaderMessage) => onMessage(reader, m))
-  child.on('exit', () => onGone(reader))
+  child.on('exit', (code) => onGone(reader, code))
   child.on('error', (err) => {
     console.error('[DbReader] Query process failed:', err)
     // A process that never started has no exit event.
     if (child.pid === undefined) onGone(reader)
   })
-  child.send({ t: 'init', sqlite: createRequire(import.meta.url).resolve('better-sqlite3') })
   return reader
 }
 
@@ -349,7 +259,8 @@ function onMessage(reader: Reader, m: ReaderMessage): void {
   if (reader.killed) return
   if (m.t === 'ready') {
     reader.ready = true
-    if (reader.job) startClock(reader, reader.job)
+    clearTimeout(reader.timer)
+    if (reader.job) run(reader, reader.job)
   } else if (m.t === 'running' || m.t === 'ran') {
     if (reader.job) startClock(reader, reader.job, m.t === 'ran')
   } else if (m.t === 'released') {
@@ -373,7 +284,7 @@ function onMessage(reader: Reader, m: ReaderMessage): void {
 }
 
 /** The job settles when the process is gone, so nobody sees a stopped query that still runs. */
-function kill(reader: Reader, outcome: Outcome): void {
+function kill(reader: Reader, outcome: ReaderOutcome): void {
   if (reader.killed) return
   clearTimeout(reader.timer)
   reader.killed = outcome
@@ -381,9 +292,12 @@ function kill(reader: Reader, outcome: Outcome): void {
   reader.child.kill('SIGKILL')
 }
 
-function onGone(reader: Reader): void {
+function onGone(reader: Reader, exitCode?: number | null): void {
   if (!readers.delete(reader)) return
   clearTimeout(reader.timer)
+  if (reader.killed ? reader.killed.status === 'unavailable' : !reader.ready) {
+    console.error(`[DbReader] The query process did not start (exit code ${exitCode ?? 'none'}). This query runs in the main process, where nothing can stop it.`)
+  }
   if (reader.job) reader.job.settle(reader.killed ?? (reader.ready ? { status: 'error', message: endedItself(reader.job.request) } : { status: 'unavailable' }))
   pump()
 }
