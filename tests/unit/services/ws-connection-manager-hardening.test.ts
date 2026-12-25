@@ -183,7 +183,7 @@ describe('WsConnectionManager hardening', () => {
       expect(socket.options).not.toHaveProperty('headers')
       socket.emit('close', 1006, Buffer.alloc(0))
       expect(mgr.getPendingReconnect(AGENT_PATH, entry.id)).toBe(1)
-      ;(mgr as unknown as { networks: AgentNetworks }).networks.bind('agent-1', '{"mode":"offline"}')
+      Object.assign(mgr, { networks: new AgentNetworks({ networks: { 'agent-1': { mode: 'offline' } } }) })
       await vi.advanceTimersByTimeAsync(100)
       expect(h.instances).toHaveLength(1)
     })
