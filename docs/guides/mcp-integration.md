@@ -185,7 +185,7 @@ These servers still start with the agent: a server with no stored tools, one who
 
 ADF cannot see that a script of your own, or a package that `npx` or `uvx` fetches at each start, has other tools now. After such a change, use **Restart** or `mcp_restart`: the agent is offered the new tools once the server has started.
 
-A connected server that exits is restarted up to three times, after 2, 4 and 8 seconds. The count starts again once the server has stayed connected for a minute. If it exits again after the third restart, its status is **Error** until it is restarted.
+A connected server that exits is restarted up to three times, after 2, 4 and 8 seconds. The count starts again once the server has stayed connected for a minute. If it exits again after the third restart, its status is **Error** and it is not restarted by itself any more. The next call to one of its tools starts it once more, and so does **Restart**.
 
 ### Adding, removing or editing a server applies at once
 
@@ -560,9 +560,9 @@ Text files work the same way but without the `encoding: 'base64'` parameter.
 - Servers are stopped when no active agents need them
 - The **Emergency Stop** button disconnects all MCP servers immediately
 - Server processes are managed by the runtime, not the agent
-- **Auto-restart:** if a server crashes, the supervisor attempts to reconnect with exponential backoff (2s, 4s, 8s, up to 3 retries). On successful reconnect, tools are automatically re-registered so the agent can use them again without a restart.
+- **Auto-restart:** if a server crashes, the supervisor attempts to reconnect with exponential backoff (2s, 4s, 8s, up to 3 retries; then only the next tool call or a restart starts it). On successful reconnect, tools are automatically re-registered so the agent can use them again without a restart.
 - Health checks use lightweight pings (not full tool listing) to minimize overhead
-- If a tool is called while its server is disconnected, the agent receives an error with the server's status and reason (e.g., `"status: error: Connection lost"`) rather than a generic failure
+- A tool call while its server is down waits for the start in progress, or starts the server. When that fails, the agent receives an error with the server's status and reason (e.g., `"status: error: Connection lost"`) rather than a generic failure
 
 ### Per-Agent Scratch Directory
 

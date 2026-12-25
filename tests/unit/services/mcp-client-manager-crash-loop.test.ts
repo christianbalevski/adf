@@ -5,9 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => {
   class MockClient {
     static instances: MockClient[] = []
+    static offline = false
     onclose: (() => void) | undefined
     constructor() { MockClient.instances.push(this) }
-    async connect(): Promise<void> {}
+    async connect(): Promise<void> { if (MockClient.offline) throw new Error('no licence') }
+    async callTool() { return { content: [{ type: 'text', text: 'pong' }] } }
     async listTools() { return { tools: [{ name: 'ping', inputSchema: { type: 'object' } }] } }
     getServerVersion() { return undefined }
     async close(): Promise<void> {}
@@ -35,6 +37,7 @@ let discovered: ReturnType<typeof vi.fn>
 beforeEach(async () => {
   vi.useFakeTimers()
   h.MockClient.instances.length = 0
+  h.MockClient.offline = false
   manager = new McpClientManager()
   discovered = vi.fn()
   manager.on('tools-discovered', discovered)
@@ -98,6 +101,64 @@ describe('McpClientManager crash loop', () => {
     crash()
     await vi.advanceTimersByTimeAsync(2000)
     expect(manager.getServerState('s')).toMatchObject({ status: 'connected', restartCount: 1 })
+  })
+
+  it('after it gave up, a call starts it once more, and only a call does', async () => {
+    crash()
+    await crashAfter(100, 1)
+    expect(starts()).toBe(4)
+    for (const started of [5, 6]) {
+      expect(await manager.callTool('s', 'ping', {})).toEqual({ content: 'pong', isError: false })
+      expect(starts()).toBe(started)
+      crash()
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(starts()).toBe(started)
+      expect(manager.getServerState('s')).toMatchObject({ status: 'error', error: expect.stringContaining('after 3 restarts') })
+    }
+    // Healthy for a minute, it is restarted like any other again.
+    await manager.callTool('s', 'ping', {})
+    await vi.advanceTimersByTimeAsync(60_000)
+    crash()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(manager.getServerState('s')).toMatchObject({ status: 'connected', restartCount: 1 })
+  })
+
+  it('a call to a server that still does not start makes one attempt and says why', async () => {
+    crash()
+    await crashAfter(100, 1)
+    h.MockClient.offline = true
+    const calls = await Promise.all([manager.callTool('s', 'ping', {}), manager.callTool('s', 'ping', {})])
+    for (const call of calls) expect(call).toMatchObject({ isError: true, content: expect.stringMatching(/could not be started: no licence\. The next call tries again/) })
+    expect(starts()).toBe(5)
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(starts()).toBe(5)
+  })
+
+  it('after a restart by the owner whose attempts all failed, a call starts it', async () => {
+    h.MockClient.offline = true
+    const restart = manager.connect({ name: 's', transport: 'stdio', command: 'fake' })
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    expect(await restart).toBeNull()
+    expect(starts()).toBe(5)
+    h.MockClient.offline = false
+    expect(await manager.callTool('s', 'ping', {})).toEqual({ content: 'pong', isError: false })
+    expect(starts()).toBe(6)
+  })
+
+  it('a call made while a restart is due waits for it', async () => {
+    crash()
+    const call = manager.callTool('s', 'ping', {})
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(await call).toEqual({ content: 'pong', isError: false })
+    expect(starts()).toBe(2)
+  })
+
+  it('a disconnect ends the wait for a restart', async () => {
+    crash()
+    const call = manager.callTool('s', 'ping', {})
+    await manager.disconnect('s')
+    expect(await call).toMatchObject({ isError: true })
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('leaves no timer behind after a disconnect', async () => {

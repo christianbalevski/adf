@@ -781,7 +781,8 @@ export class AgentRuntimeBuilder {
         ? { toolsDiscovered: 0, error: `"${serverName}" was edited or removed before it connected` }
         : null
       try {
-        const outcome = await attemptConnect(freshConfig, serverName, reason, connectOpts, attempt, initial)
+        // Tracked from here: a call made while the server is prepared waits for it.
+        const outcome = await manager.trackStart(serverName, attemptConnect(freshConfig, serverName, reason, connectOpts, attempt, initial))
         return replaced() ?? outcome
       } catch (err) {
         const outcome = replaced()
@@ -1132,9 +1133,19 @@ export class AgentRuntimeBuilder {
       },
     }
 
+    const firstCallStarts = new Map<string, Promise<void>>()
+    const restart = async (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> => {
+      // The process a first call is just starting is a new one already.
+      const starting = firstCallStarts.get(serverName)
+      await starting
+      const state = starting && manager.getServerState(serverName)
+      if (state?.status === 'connected') return { toolsDiscovered: state.toolCount, location: 'host' }
+      return connectCurrent(serverName, reason, opts)
+    }
+
     // The owner's restart / connect-after-attach (POST /agents/:id/mcp/servers/:name/restart).
     // Not interactive: the owner's restart reuses the stored connection and never prompts.
-    registerMcpConnector(manager, (serverName, reason = 'Owner restart') => connectCurrent(serverName, reason, { interactive: false }))
+    registerMcpConnector(manager, (serverName, reason = 'Owner restart') => restart(serverName, reason, { interactive: false }))
 
     // Register the MCP management tools UNCONDITIONALLY — declared/enabled
     // gating happens per-call in the shell/executor, not at registration time.
@@ -1220,7 +1231,7 @@ export class AgentRuntimeBuilder {
       return connectOneServer(freshConfig, serverName, 'Hot-load', { interactive: true })
     }, () => this.getMcpRegistrations()))
     registry.register(new McpRestartTool(async (serverName) => {
-      return connectCurrent(serverName, 'Agent reconnect', { interactive: true })
+      return restart(serverName, 'Agent reconnect', { interactive: true })
     }))
     registry.register(new McpUninstallTool((serverName) => {
       cancelConnects(serverName)
@@ -1295,7 +1306,11 @@ export class AgentRuntimeBuilder {
           if (pinned.transport !== 'stdio' || placeServer(pinned, registration, config).willContainerize) return false
           if (!storedMcpToolsAreCurrent(config, server)) return false
           registerMcpTools(server.name, server.available_tools!, registry, manager)
-          manager.holdUntilCalled(pinned, server.available_tools!, () => start(server, 'First call', true))
+          manager.holdUntilCalled(pinned, server.available_tools!, () => {
+            const started = start(server, 'First call', true).finally(() => firstCallStarts.delete(server.name))
+            firstCallStarts.set(server.name, started)
+            return started
+          })
           return true
         } catch {
           return false // its connect reports what is wrong with the entry

@@ -270,6 +270,41 @@ describe('a local server whose tools are known', () => {
     expect(file.starts()).toEqual(['one'])
   })
 
+  it.each(['the call', 'the restart'])('a first call together with the owner\'s restart starts one process, %s first', async (first) => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.behave({ delayMs: 300 })
+    const env = await file.load()
+    const restart = () => mcpConnectorFor(env.manager)!('one')
+    let call: ReturnType<typeof env.call>
+    let restarted: ReturnType<typeof restart>
+    if (first === 'the call') {
+      call = env.call()
+      await waitFor(() => file.starts().length === 1)
+      restarted = restart()
+    }
+    else { restarted = restart(); call = env.call() }
+    expect(await restarted).toMatchObject({ toolsDiscovered: 2, location: 'host' })
+    expect(await call).toMatchObject({ content: 'one', isError: false })
+    expect(file.starts()).toEqual(['one'])
+    // Connected, a restart is a new process.
+    expect(await restart()).toMatchObject({ toolsDiscovered: 2 })
+    expect(file.starts()).toEqual(['one', 'one'])
+  })
+
+  it('a restart does not wait for the retries of a first start that failed', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.behave({ fail: true })
+    const env = await file.load()
+    const call = env.call()
+    await waitFor(() => env.state()?.status === 'error')
+    file.behave({})
+    expect(await mcpConnectorFor(env.manager)!('one')).toMatchObject({ toolsDiscovered: 2 })
+    expect(await call).toMatchObject({ content: 'one', isError: false })
+    expect(file.starts()).toEqual(['one', 'one'])
+  })
+
   it('unloading the agent during the first start ends the call and leaves no server', async () => {
     const file = await agentFile(['one'])
     await file.known()
