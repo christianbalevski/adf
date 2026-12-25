@@ -387,17 +387,16 @@ export function Sidebar({ overlay = false, preview = false, onNavigate }: { over
   const { openFile, createFile, closeFile } = useAdfFile()
   // Which agents have their own window (daemon mode), for the row marker.
   useTrackAgentWindows()
-  const { loadDirectories, refreshDirectories, rescanDirectory, removeDirectory, addDirectory } = useTrackedDirs()
+  const { loadDirectories, rescanDirectory, removeDirectory, addDirectory } = useTrackedDirs()
   const directories = useTrackedDirsStore((s) => s.directories)
   const filesByDir = useTrackedDirsStore((s) => s.filesByDir)
 
   useAutoRefresh()
 
-  // The phone's list mounts on every open; the desktop sidebar once.
+  // The phone's list mounts on every open, and as a preview on every edge swipe; the desktop sidebar once.
   useEffect(() => {
-    if (preview) return
-    void (overlay ? refreshDirectories() : loadDirectories())
-  }, [overlay, preview, refreshDirectories, loadDirectories])
+    if (!preview) void loadDirectories()
+  }, [preview, loadDirectories])
 
   const foregroundAgentState = useAgentStore((s) => s.state)
 
