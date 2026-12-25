@@ -847,7 +847,7 @@ Auth timeout: 30s from connection open.
 
 ### WebSocket Limits
 
-A runtime accepts WebSocket messages of up to 64 MiB, which fits a 25 MB ALF message with encrypted payload. A longer message closes the connection with code `1009`.
+A runtime accepts WebSocket messages of up to 64 MiB, which fits a 25 MB ALF message with encrypted payload. A longer message closes the connection with code `1009`, so a sender MUST NOT send one and count it as delivered.
 
 ### WebSocket Close Codes
 

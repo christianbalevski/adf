@@ -36,7 +36,7 @@ import type { MeshManager, ServableAgent } from '../runtime/mesh-manager'
 import type { CodeSandboxService } from '../runtime/code-sandbox'
 import { loadLambdaSource } from '../runtime/ts-transpiler'
 import type { WsConnectionManager } from './ws-connection-manager'
-import { MAX_WS_PAYLOAD_BYTES } from './ws-handshake'
+import { MAX_WS_PAYLOAD_BYTES, MESH_INBOX_BODY_LIMIT } from './mesh-limits'
 import type { AgentConfig, AlfAgentCard, AlfAttestation, AlfMessage, HttpRequest, HttpResponse, ServingApiRoute } from '../../shared/types/adf-v02.types'
 import { RESERVED_AGENT_PATH_SEGMENTS } from '../../shared/types/adf-v02.types'
 import { readAdfAttestations } from './attestation.service'
@@ -56,14 +56,6 @@ import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { LanListeners, LanReach, type LanReachSnapshot } from './lan-reach'
 import { isLoopbackIp, isOwnInterfaceIp } from '../utils/ssrf-guard'
 import { serialQueue } from '../utils/concurrency'
-
-/**
- * Request body limit for the ALF inbox route. Inline attachments travel as
- * base64 (4 bytes per 3), so 25 MiB of files (ALF spec, Message Size) needs
- * about 33.4 MiB of JSON; the rest is room for the envelope. Other routes keep
- * Fastify's 1 MiB default.
- */
-export const MESH_INBOX_BODY_LIMIT = 34 * 1024 * 1024
 
 export interface MeshServerSettings {
   get(key: string): unknown

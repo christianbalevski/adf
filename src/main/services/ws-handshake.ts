@@ -12,14 +12,6 @@ export const WS_AUTH_VERSION = 2
 const WS_AUTH_DOMAIN = 'alf-ws-auth-v2'
 const NONCE = /^[0-9a-f]{64}$/
 
-/**
- * The largest message a socket accepts. A 25 MB ALF message is 45 MB on the
- * wire when it is encrypted: base64 inside base64.
- */
-export const MAX_WS_PAYLOAD_BYTES = 64 * 1024 * 1024
-/** Handshake messages are far smaller; a longer frame is not parsed as one. */
-export const MAX_AUTH_FRAME_BYTES = 4096
-
 /** Both sides of one handshake. Each signs all of it, under its own role. */
 export interface WsAuthTranscript {
   clientDid: string

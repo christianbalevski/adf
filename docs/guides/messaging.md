@@ -359,7 +359,7 @@ An inline attachment from another runtime is not written when its data is not va
 
 ### Cross-Machine Transport
 
-For HTTP and WebSocket transport (another runtime), the file bytes are base64-encoded in the attachment's `data` field before the message is signed, so the signature covers them. The HTTP inbox (`POST /agents/{handle}/inbox`) accepts request bodies up to 34 MiB, which fits 25 MiB of attachments after base64 encoding. Same-runtime delivery copies the file directly and does not put the bytes in the message.
+For HTTP and WebSocket transport (another runtime), the file bytes are base64-encoded in the attachment's `data` field before the message is signed, so the signature covers them. The HTTP inbox (`POST /agents/{handle}/inbox`) accepts request bodies up to 34 MiB, which fits 25 MiB of attachments after base64 encoding. A larger message is refused, and `msg_send` returns its size and the limit. Same-runtime delivery copies the file directly and does not put the bytes in the message.
 
 ### Per-Message Audit
 

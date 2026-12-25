@@ -22,6 +22,12 @@ vi.mock('../../src/main/utils/guarded-fetch', async (original) => ({
 import { createHeadlessAgent, MockLLMProvider } from '../../src/main/runtime/headless'
 import { MeshManager } from '../../src/main/runtime/mesh-manager'
 import { AgentNetworks } from '../../src/main/services/agent-network'
+import { CodeSandboxService } from '../../src/main/runtime/code-sandbox'
+import { MeshServer } from '../../src/main/services/mesh-server'
+import { WsConnectionManager } from '../../src/main/services/ws-connection-manager'
+import { MAX_WS_PAYLOAD_BYTES, MESH_INBOX_BODY_LIMIT } from '../../src/main/services/mesh-limits'
+import { extractRawPublicKey, generateEd25519KeyPair, publicKeyToDid } from '../../src/main/crypto/identity-crypto'
+import WebSocket, { WebSocketServer } from 'ws'
 
 const cleanups: Array<() => unknown> = []
 afterEach(async () => {
@@ -37,6 +43,11 @@ async function listen(handler: RequestListener): Promise<{ port: number; url: st
 }
 
 function sender(limit?: { mode: 'offline' }) {
+  const { mesh, filePath } = meshAgent(limit)
+  return (address: string) => mesh.sendMessage(filePath, 'did:key:zPeer', address, 'hello')
+}
+
+function meshAgent(limit?: { mode: 'offline' }) {
   const networks = new AgentNetworks()
   const dir = mkdtempSync(join(tmpdir(), 'adf-delivery-egress-'))
   const filePath = join(dir, 'agent-1.adf')
@@ -49,7 +60,34 @@ function sender(limit?: { mode: 'offline' }) {
   mesh.enableMesh()
   mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
   cleanups.push(() => { mesh.unregisterAgent(filePath); agent.dispose() })
-  return (address: string) => mesh.sendMessage(filePath, 'did:key:zPeer', address, 'hello')
+  return { mesh, filePath, agent, networks }
+}
+
+/** An agent here and a peer that is connected to it over a WebSocket. */
+async function connectedPeer() {
+  const local = meshAgent()
+  const connections = new WsConnectionManager(local.mesh.createWsDelegate(), local.networks)
+  local.mesh.setWsConnectionManager(connections)
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: MAX_WS_PAYLOAD_BYTES })
+  server.on('connection', (socket: WebSocket) => connections.handleInboundUpgrade(local.filePath, socket, { method: 'WS', path: '/ws' } as never))
+  await new Promise(done => server.once('listening', done))
+  cleanups.push(() => { connections.stopAll(); for (const client of server.clients) client.terminate(); server.close() })
+
+  const keys = generateEd25519KeyPair()
+  const did = publicKeyToDid(extractRawPublicKey(keys.publicKey))
+  const received: string[] = []
+  const peer = new WsConnectionManager({
+    getAgentDid: () => did,
+    getPrivateKey: () => keys.privateKey,
+    processIngressMessage: async (_file: string, message: { payload: { content: string } }) => { received.push(message.payload.content); return {} },
+    getWorkspace: () => ({ getAgentConfig: () => ({ id: 'peer-1' }), insertLog: () => {} }),
+  } as never, new AgentNetworks())
+  cleanups.push(() => peer.stopAll())
+  const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}`
+  expect((await peer.connectOutbound('peer.adf', { id: 'a', url, enabled: true, auto_reconnect: false })).error).toBeUndefined()
+  const send = (address: string, content: string) => local.mesh.sendMessage(local.filePath, did, address, content)
+  const outbox = () => local.agent.workspace.getOutbox().map(m => m.status).sort()
+  return { received, send, outbox }
 }
 
 describe('msg_send delivery to another runtime', () => {
@@ -94,4 +132,44 @@ describe('msg_send delivery to another runtime', () => {
     expect(result.error).toMatch(/network limit/)
     expect(reached).toEqual([])
   })
+})
+
+it('a delivery that ends without an answer names the limit when the message is over it', async () => {
+  const peer = await listen((req) => { req.socket.destroy() })
+  const { mesh, filePath } = meshAgent()
+  const send = (content: string) => mesh.sendMessage(filePath, 'did:key:zPeer', `${peer.url}/inbox`, content)
+  expect((await send('x'.repeat(MESH_INBOX_BODY_LIMIT))).error).toMatch(/an ADF inbox accepts up to 34 MiB/)
+  expect((await send('x')).error).not.toMatch(/34 MiB/)
+}, 30_000)
+
+describe('msg_send to a peer connected over a WebSocket', () => {
+  const large = 'x'.repeat(MAX_WS_PAYLOAD_BYTES)
+
+  it('goes over HTTP when the message is over the WebSocket limit, and the connection stays', async () => {
+    const sizes: number[] = []
+    const inbox = await listen((req, res) => {
+      let size = 0
+      req.on('data', (c: Buffer) => { size += c.length })
+      req.on('end', () => { sizes.push(size); res.writeHead(202); res.end('{}') })
+    })
+    const peer = await connectedPeer()
+    expect(await peer.send(`${inbox.url}/inbox`, large)).toMatchObject({ success: true, statusCode: 202 })
+    expect(sizes).toEqual([expect.any(Number)])
+    expect(sizes[0]).toBeGreaterThan(large.length)
+    expect((await peer.send(`${inbox.url}/inbox`, 'small')).success).toBe(true)
+    await vi.waitFor(() => expect(peer.received).toEqual(['small']))
+    expect(sizes).toHaveLength(1)
+  }, 60_000)
+
+  it('fails with the limit when the ADF inbox does not take it either', async () => {
+    const home = meshAgent()
+    const server = new MeshServer(new CodeSandboxService(), { get: (key) => (key === 'meshPort' ? 38931 : undefined) })
+    server.setMeshManager(home.mesh)
+    await server.start()
+    cleanups.push(() => server.stop())
+    const peer = await connectedPeer()
+    const result = await peer.send(`http://127.0.0.1:${server.getPort()}/agents/agent-1/inbox`, large)
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/The message is 64 MiB; an ADF inbox accepts up to 34 MiB/) })
+    expect(peer.outbox()).toEqual(['failed'])
+  }, 60_000)
 })

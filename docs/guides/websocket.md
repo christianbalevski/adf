@@ -251,7 +251,7 @@ Callers that don't await retain current fire-and-forget behavior — the drain w
 
 ## Limits
 
-A frame may be up to 64 MiB; a larger one closes the connection with code `1009`. A connection with more than 256 MiB of unsent data (or the high-water mark, if that is larger) is closed on the next send, because its peer is not reading. While an inbound client authenticates, up to 100 frames and 1 MiB are kept for the lambda, and the rest is dropped.
+A frame may be up to 64 MiB. A larger one is not sent: `ws_send` returns an error, and `msg_send` uses HTTP instead. A peer that sends one is disconnected with code `1009`. A connection with more than 256 MiB of unsent data (or the high-water mark, if that is larger) is closed on the next send, because its peer is not reading. While an inbound client authenticates, up to 100 frames and 1 MiB are kept for the lambda. A client that sends more is disconnected with code `1008`.
 
 ## Request metadata on `open`
 

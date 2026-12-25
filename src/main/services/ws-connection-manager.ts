@@ -29,9 +29,8 @@ import type {
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { CodeSandboxService } from '../runtime/code-sandbox'
 import type { AdfCallHandler } from '../runtime/adf-call-handler'
+import { MAX_AUTH_FRAME_BYTES, MAX_BUFFERED_BYTES, MAX_PENDING_BYTES, MAX_PENDING_MESSAGES, MAX_WS_PAYLOAD_BYTES, mib } from './mesh-limits'
 import {
-  MAX_AUTH_FRAME_BYTES,
-  MAX_WS_PAYLOAD_BYTES,
   WS_AUTH_VERSION,
   isAuthNonce,
   isKeyDid,
@@ -183,11 +182,6 @@ const PONG_TIMEOUT_MS = 10_000
 /** How long a refused peer gets to answer our close frame before its socket is terminated. */
 const REFUSED_CLOSE_GRACE_MS = 2_000
 const MAX_RECONNECT_ATTEMPTS = 5
-/** What an unauthenticated peer may leave waiting for the end of the handshake. */
-const MAX_PENDING_MESSAGES = 100
-const MAX_PENDING_BYTES = 1024 * 1024
-/** Unsent bytes at which a socket whose peer does not read is closed. */
-const MAX_BUFFERED_BYTES = 256 * 1024 * 1024
 /**
  * TTL for the transpiled-lambda cache. The workspace file-change callback is a
  * single sink already owned by the assembled runtime (see
@@ -732,15 +726,17 @@ export class WsConnectionManager {
           })
           return
         }
-        // Non-auth message during auth — buffer for replay (capped to prevent DoS)
-        const size = Buffer.byteLength(data)
-        if (pendingMessages.length < MAX_PENDING_MESSAGES && pendingBytes + size <= MAX_PENDING_BYTES) {
-          pendingMessages.push({ data, isBinary })
-          pendingBytes += size
-        } else {
+        // Non-auth message during auth — buffer for replay. Over the cap the
+        // client is disconnected: it would take a dropped message for sent.
+        pendingBytes += Buffer.byteLength(data)
+        if (pendingMessages.length >= MAX_PENDING_MESSAGES || pendingBytes > MAX_PENDING_BYTES) {
+          pendingMessages.length = 0
           this.log(agentFilePath, 'warn', 'ws_auth', null,
-            `Dropped message during auth for ${conn.id}: buffer full (${MAX_PENDING_MESSAGES} messages or ${MAX_PENDING_BYTES} bytes)`)
+            `Closed ${conn.id}: more than ${MAX_PENDING_MESSAGES} messages or ${mib(MAX_PENDING_BYTES)} sent before authentication`)
+          this.closeConnection(conn.id, 1008, 'Too much sent before authentication', REFUSED_CLOSE_GRACE_MS)
+          return
         }
+        pendingMessages.push({ data, isBinary })
       }
       pendingAuthHandler = authHandler
       socket.on('message', authHandler)
@@ -837,6 +833,7 @@ export class WsConnectionManager {
     return conn?.agentFilePath === agentFilePath ? conn : undefined
   }
 
+  /** `success` means that the peer accepts a message of this size and that it was handed to the socket. */
   async send(connectionId: string, data: string | Uint8Array | Buffer, agentFilePath: string): Promise<{ success: boolean; error?: string }> {
     const conn = this.ownedConnection(connectionId, agentFilePath)
     if (!conn) return { success: false, error: 'Connection not found' }
@@ -849,6 +846,10 @@ export class WsConnectionManager {
     const payload: string | Buffer = typeof data === 'string'
       ? data
       : (Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength))
+    const size = Buffer.byteLength(payload)
+    if (size > MAX_WS_PAYLOAD_BYTES) {
+      return { success: false, error: `Not sent: the message is ${mib(size)}, and a WebSocket message may be up to ${mib(MAX_WS_PAYLOAD_BYTES)}` }
+    }
 
     try {
       const bufferedBefore = (conn.socket as unknown as { bufferedAmount?: number }).bufferedAmount ?? 0
@@ -864,7 +865,7 @@ export class WsConnectionManager {
 
       // Backpressure: if buffered bytes now exceed the high-water mark, await drain.
       const hwm = conn.highWaterMarkBytes
-      const currentBuffered = bufferedBefore + (typeof payload === 'string' ? Buffer.byteLength(payload) : payload.byteLength)
+      const currentBuffered = bufferedBefore + size
       if (currentBuffered >= hwm) {
         const drain = await this.waitForDrain(conn)
         if (!drain.ok) {

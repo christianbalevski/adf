@@ -10,7 +10,8 @@ import WebSocket, { WebSocketServer } from 'ws'
 
 import { didToPublicKey, generateEd25519KeyPair, publicKeyToDid, extractRawPublicKey, rawPublicKeyToSpki, signEd25519, verifyEd25519 } from '../../../src/main/crypto/identity-crypto'
 import { WsConnectionManager } from '../../../src/main/services/ws-connection-manager'
-import { MAX_WS_PAYLOAD_BYTES, newAuthNonce, signTranscript, verifyTranscript } from '../../../src/main/services/ws-handshake'
+import { MAX_WS_PAYLOAD_BYTES } from '../../../src/main/services/mesh-limits'
+import { newAuthNonce, signTranscript, verifyTranscript } from '../../../src/main/services/ws-handshake'
 import type { ServingApiRoute, WsConnectionConfig } from '../../../src/shared/types/adf-v02.types'
 
 const cleanups: Array<() => unknown> = []
@@ -317,13 +318,13 @@ describe('a pinned DID', () => {
 })
 
 describe('memory', () => {
-  it('messages sent before the handshake ends are kept up to 1 MiB and handed on as they came', async () => {
+  it('messages sent before the handshake ends are kept and handed on as they came', async () => {
     const [a, b] = [identity(), identity()]
     const server = agent(b, { requireSignature: true })
     const client = await rawClient(await serve(server.manager))
     client.socket.send('early')
     client.socket.send(Buffer.from([1, 2]))
-    for (let i = 0; i < 3; i++) client.socket.send('x'.repeat(600 * 1024))
+    client.socket.send('x'.repeat(600 * 1024))
     const nonce = newAuthNonce()
     client.send({ type: 'auth', version: 2, did: a.did, nonce })
     await waitFor(() => client.messages.length === 1)
@@ -337,6 +338,30 @@ describe('memory', () => {
     expect(messages.find(m => m.data === 'early')).toMatchObject({ binary: false, remote_did: a.did })
     expect(messages.find(m => m.binary)?.data).toEqual(new Uint8Array([1, 2]))
   })
+
+  it('a client that sends more than that is disconnected, so no message is lost unnoticed', async () => {
+    const server = agent(identity(), { requireSignature: true })
+    for (const messages of [['x'.repeat(600 * 1024), 'x'.repeat(600 * 1024)], Array(101).fill('x')]) {
+      const client = await rawClient(await serve(server.manager))
+      for (const message of messages) client.socket.send(message)
+      await waitFor(() => client.state.code === 1008)
+    }
+    expect(server.lambda.filter(e => e.type === 'message')).toEqual([])
+  })
+
+  it('a message over the limit, counted in bytes, is refused before it is sent; one at the limit arrives', async () => {
+    const received: number[] = []
+    const url = await listen(socket => socket.on('message', data => received.push((data as Buffer).length)))
+    const client = agent(null)
+    const { connection_id: id } = await connect(client.manager, url, { auth: 'none' })
+    for (const tooLarge of ['\u00e9'.repeat(MAX_WS_PAYLOAD_BYTES / 2 + 1), Buffer.alloc(MAX_WS_PAYLOAD_BYTES + 1)]) {
+      expect(await client.manager.send(id!, tooLarge, FILE)).toEqual({ success: false, error: expect.stringContaining('up to 64 MiB') })
+    }
+    expect(await client.manager.send(id!, Buffer.alloc(MAX_WS_PAYLOAD_BYTES), FILE)).toEqual({ success: true })
+    await waitFor(() => received.length === 1, 20_000)
+    expect(received).toEqual([MAX_WS_PAYLOAD_BYTES])
+    expect(client.manager.getConnections(FILE)).toHaveLength(1)
+  }, 45_000)
 
   it('an outbound connection takes a 45 MB message and closes on one over the limit', async () => {
     let peer: WebSocket | undefined

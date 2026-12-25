@@ -199,7 +199,7 @@ describe('HTTP mesh inbox (POST /agents/:handle/inbox)', () => {
 
 it('the WebSocket server limits the size of a message', async () => {
   const { default: WebSocket } = await import('ws')
-  const { MAX_WS_PAYLOAD_BYTES } = await import('../../src/main/services/ws-handshake')
+  const { MAX_WS_PAYLOAD_BYTES } = await import('../../src/main/services/mesh-limits')
   const agent = await standUp('ws-limit', 0)
   try {
     const { websocketServer } = (agent.server as unknown as { server: { websocketServer: { options: { maxPayload: number } } } }).server

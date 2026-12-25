@@ -44,6 +44,7 @@ import { currentAgentDerivedKey, subscribeAgentRuntimeSignals } from './agent-ru
 import { isUrlRecipient, urlRecipientError } from '../utils/message-recipient'
 import { egressFetch, readCapped } from '../utils/guarded-fetch'
 import { PEER_EGRESS } from '../services/peer-fetch'
+import { DELIVERY_RESPONSE_MAX_BYTES, MAX_INLINE_ATTACHMENT_BYTES, MESH_INBOX_BODY_LIMIT, mib } from '../services/mesh-limits'
 import type { FetchGuardOptions } from '../utils/ssrf-guard'
 
 /**
@@ -126,12 +127,6 @@ export function isAllowedByList(
 }
 
 /**
- * Largest decoded inline attachment accepted from another runtime. Matches the
- * ALF protocol default message size (spec, Message Size: 25MB).
- */
-export const MAX_INLINE_ATTACHMENT_BYTES = 25 * 1024 * 1024
-
-/**
  * Message delivery to another runtime: every hop checked (peers on loopback,
  * the LAN and a tailnet allowed; the daemon control port and cloud metadata
  * refused). A redirect takes the message along, as fetch does.
@@ -139,8 +134,18 @@ export const MAX_INLINE_ATTACHMENT_BYTES = 25 * 1024 * 1024
 const deliverOverHttp = (guard: FetchGuardOptions): typeof fetch => egressFetch(guard, { replayBody: true, connectTimeoutMs: 10_000 })
 /** Whole delivery, large attachments over a slow link included. */
 const DELIVERY_TIMEOUT_MS = 10 * 60_000
-/** The answer is `{ message_id }`. */
-const DELIVERY_RESPONSE_MAX_BYTES = 64 * 1024
+
+/**
+ * What the sender can do about a failed HTTP delivery, or ''. A server may
+ * close the connection on a body that is too large before its 413 is read, so
+ * a delivery without an answer gets the limit too.
+ */
+function deliveryHint(body: string, statusCode?: number): string {
+  const size = Buffer.byteLength(body)
+  return statusCode === 413 || (statusCode === undefined && size > MESH_INBOX_BODY_LIMIT)
+    ? `. The message is ${mib(size)}; an ADF inbox accepts up to ${mib(MESH_INBOX_BODY_LIMIT)} over HTTP. Send smaller attachments, or split them over several messages.`
+    : ''
+}
 
 const RESERVED_IMPORT_ALIASES = new Set(['owner', 'system', 'user'])
 
@@ -1275,10 +1280,12 @@ export class MeshManager extends EventEmitter {
       }
     }
 
+    const body = JSON.stringify(message)
+
     // WebSocket delivery
     if (egressCtx.transport.method === 'ws' && egressCtx.transport.connection_id && this.wsConnectionManager) {
       try {
-        const result = await this.wsConnectionManager.send(egressCtx.transport.connection_id, JSON.stringify(message), fromFilePath)
+        const result = await this.wsConnectionManager.send(egressCtx.transport.connection_id, body, fromFilePath)
         if (result.success) {
           // WS delivery has no HTTP status — bind SQL NULL, never `undefined`
           // (better-sqlite3 throws on undefined bind values).
@@ -1302,7 +1309,7 @@ export class MeshManager extends EventEmitter {
       const response = await deliverOverHttp(this.networks.egressGuard(senderConfig.id, PEER_EGRESS()))(address, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(message),
+        body,
         signal: stop ? AbortSignal.any([stop, deadline]) : deadline,
       })
 
@@ -1313,24 +1320,26 @@ export class MeshManager extends EventEmitter {
         senderReg.workspace.updateOutboxDeliveryFull(outboxId, 'delivered', statusCode, deliveredAt)
         let messageId: string | undefined
         try {
-          const body = await readCapped(response, DELIVERY_RESPONSE_MAX_BYTES)
-          if (Buffer.isBuffer(body)) messageId = (JSON.parse(body.toString('utf8')) as { message_id?: string }).message_id
+          const answer = await readCapped(response, DELIVERY_RESPONSE_MAX_BYTES)
+          if (Buffer.isBuffer(answer)) messageId = (JSON.parse(answer.toString('utf8')) as { message_id?: string }).message_id
         } catch { /* ignore parse errors */ }
         console.log(`[Mesh] HTTP delivery to ${address}: ${statusCode}`)
         this.emitPeerStationTraffic(senderReg.filePath, address, recipient)
         return { success: true, messageId, statusCode }
       } else {
         void response.body?.cancel().catch(() => { /* best effort */ })
+        const hint = deliveryHint(body, statusCode)
         senderReg.workspace.updateOutboxDeliveryFull(outboxId, 'failed', statusCode, deliveredAt)
         console.warn(`[Mesh] HTTP delivery to ${address} failed: ${statusCode}`)
-        try { senderReg.workspace.insertLog('warn', 'egress', 'delivery_failed', recipient, `HTTP ${statusCode} from ${address}`) } catch { /* non-fatal */ }
-        return { success: false, statusCode, error: `HTTP ${statusCode}` }
+        try { senderReg.workspace.insertLog('warn', 'egress', 'delivery_failed', recipient, `HTTP ${statusCode} from ${address}${hint}`) } catch { /* non-fatal */ }
+        return { success: false, statusCode, error: `HTTP ${statusCode}${hint}` }
       }
     } catch (error) {
+      const hint = deliveryHint(body)
       senderReg.workspace.updateOutboxStatus(outboxId, 'failed')
       console.error(`[Mesh] HTTP delivery error:`, error)
-      try { senderReg.workspace.insertLog('error', 'egress', 'delivery_failed', recipient, `HTTP delivery failed: ${String(error).slice(0, 200)}`) } catch { /* non-fatal */ }
-      return { success: false, error: `HTTP delivery failed: ${error}` }
+      try { senderReg.workspace.insertLog('error', 'egress', 'delivery_failed', recipient, `HTTP delivery failed: ${String(error).slice(0, 200)}${hint}`) } catch { /* non-fatal */ }
+      return { success: false, error: `HTTP delivery failed: ${error}${hint}` }
     }
   }
 
