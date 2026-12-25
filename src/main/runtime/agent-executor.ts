@@ -1484,6 +1484,7 @@ export class AgentExecutor extends EventEmitter {
   }
 
   updateProvider(provider: LLMProvider): void {
+    if (this.provider?.providerId !== provider.providerId) this.provider?.endConversation?.(this.promptCacheKey())
     this.provider = provider
     this.dynamicTokenMemo = null
     // New provider instance — must re-validate on the next turn.
@@ -4823,6 +4824,7 @@ export class AgentExecutor extends EventEmitter {
     this._ownerStateTransitionRequested = false
     this._ownerTransitionReason = null
     this.abortController?.abort()
+    this.provider?.endConversation?.(this.promptCacheKey())
     this.cancelScheduledRecovery('abort')
     this._recoveryAttempts = 0
     this._lastRecoveryAttemptAt = null

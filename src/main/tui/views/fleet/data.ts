@@ -2,12 +2,16 @@
 // schedules), unread inbox counts, persisted token usage, and the daemon's
 // runtime overview. One poller per store, shared by the sidebar and the
 // dashboard (ref-counted), results kept in viewState so they survive view
-// switches. Refreshes on a timer and on the events that change them.
+// switches. Refreshes on a timer and on the events that change them. Usage is
+// read only while the dashboard shows it: the daemon reads every main-loop row
+// to add it up.
 
 import { useEffect } from 'react'
 import { useStore, useTuiSelector } from '../../state/store'
 import { eventsAfter } from '../../state/hooks'
+import type { Refreshed } from '../../state/agent-reads'
 import type { TuiStore } from '../../state/store'
+import type { DaemonClient } from '../../api/client'
 import type { RuntimeOverview, Timer } from '../../api/types'
 
 export const FLEET_DATA_KEY = 'fleet.data'
@@ -36,8 +40,11 @@ const RUNTIME_EVENTS = /^(agent\.loaded|agent\.unloaded|mesh\.|ws\.)/
 
 interface Poller {
   refs: number
+  /** Mounted surfaces that show token usage. */
+  usageRefs: number
   refresh(agentId?: string): Promise<void>
   refreshRuntime(): Promise<void>
+  refreshUsage(): Promise<void>
   stop(): void
 }
 
@@ -51,6 +58,15 @@ function write(store: TuiStore, patch: (data: FleetData) => FleetData) {
   store.actions.setViewState(FLEET_DATA_KEY, patch(readFleetData(store)))
 }
 
+/** One agent's new values, applied to whatever the other reads of the same frame left. */
+function extrasPatch(agentId: string, patch: Partial<AgentExtras>): Refreshed {
+  return state => {
+    const data = (state.viewState[FLEET_DATA_KEY] as FleetData | undefined) ?? EMPTY
+    const agents = { ...data.agents, [agentId]: { ...data.agents[agentId], ...patch, at: Date.now() } }
+    return { type: 'viewState/set', view: FLEET_DATA_KEY, value: { ...data, agents } }
+  }
+}
+
 function createPoller(store: TuiStore): Poller {
   let lastClient = store.client
   let stopped = false
@@ -60,23 +76,24 @@ function createPoller(store: TuiStore): Poller {
     timers.clear()
   }
 
-  const refreshAgent = async (agentId: string) => {
-    const client = store.client
-    const [timerList, inbox, usage] = await Promise.all([
-      client.timers(agentId).then(r => r.timers).catch(() => undefined),
-      client.inboxCount(agentId, 'unread').catch(() => undefined),
-      client.agentUsage(agentId).then(r => r.totals?.total).catch(() => undefined),
-    ])
-    if (stopped || !store.isCurrentClient(client)) return
-    write(store, data => ({
-      ...data,
-      agents: { ...data.agents, [agentId]: { timers: timerList, unread: inbox, usageTotal: usage, at: Date.now() } },
-    }))
-  }
+  const read = (agentId: string, what: string, get: (client: DaemonClient) => Promise<Partial<AgentExtras> | null>) =>
+    store.background(agentId, what, async client => {
+      const patch = await get(client)
+      return patch && !stopped ? extrasPatch(agentId, patch) : null
+    })
+  const readTimers = (id: string) => read(id, 'timers', c => c.timers(id).then(r => ({ timers: r.timers }), () => ({ timers: undefined })))
+  const readUnread = (id: string) => read(id, 'unread', c => c.inboxCount(id, 'unread').then(unread => ({ unread }), () => ({ unread: undefined })))
+  // The last known total stays when a read fails.
+  const readUsage = (id: string) => read(id, 'usage', c => c.agentUsage(id).then(r => (r.totals ? { usageTotal: r.totals.total } : null), () => null))
 
   const refresh = async (agentId?: string) => {
     const ids = agentId ? [agentId] : store.getState().agentOrder
-    await Promise.all(ids.map(refreshAgent))
+    const reads = [readTimers, readUnread, ...(poller.usageRefs > 0 ? [readUsage] : [])]
+    await Promise.all(reads.flatMap(readOne => ids.map(readOne)))
+  }
+
+  const refreshUsage = async () => {
+    await Promise.all(store.getState().agentOrder.map(readUsage))
   }
 
   const refreshRuntime = async () => {
@@ -124,15 +141,12 @@ function createPoller(store: TuiStore): Poller {
     }
   })
 
-  const agentTick = setInterval(() => { void refresh() }, AGENT_POLL_MS)
-  const runtimeTick = setInterval(() => { void refreshRuntime() }, RUNTIME_POLL_MS)
-  void refresh()
-  void refreshRuntime()
-
-  return {
+  const poller: Poller = {
     refs: 0,
+    usageRefs: 0,
     refresh,
     refreshRuntime,
+    refreshUsage,
     stop() {
       stopped = true
       unsubscribe()
@@ -141,10 +155,15 @@ function createPoller(store: TuiStore): Poller {
       clearPending()
     },
   }
+  const agentTick = setInterval(() => { void refresh() }, AGENT_POLL_MS)
+  const runtimeTick = setInterval(() => { void refreshRuntime() }, RUNTIME_POLL_MS)
+  void refresh()
+  void refreshRuntime()
+  return poller
 }
 
-/** Keep the fleet poller running while a fleet surface is mounted. */
-export function useFleetPoller(): void {
+/** Keep the fleet poller running while a fleet surface is mounted; `usage`: the surface shows token totals. */
+export function useFleetPoller({ usage = false }: { usage?: boolean } = {}): void {
   const store = useStore()
   useEffect(() => {
     let poller = pollers.get(store)
@@ -153,15 +172,17 @@ export function useFleetPoller(): void {
       pollers.set(store, poller)
     }
     poller.refs++
+    if (usage && poller.usageRefs++ === 0) void poller.refreshUsage()
     const held = poller
     return () => {
       held.refs--
+      if (usage) held.usageRefs--
       if (held.refs <= 0) {
         held.stop()
         if (pollers.get(store) === held) pollers.delete(store)
       }
     }
-  }, [store])
+  }, [store, usage])
 }
 
 /** Re-read timers/inbox/usage (one agent or all) and the runtime overview. */

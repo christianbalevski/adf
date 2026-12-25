@@ -67,7 +67,7 @@ export async function stopAgent(store: TuiStore, agentId: string, options: { con
   try {
     await store.client.stop(agentId)
     report(store, agentId, `Stopped and unloaded ${name}`, 'success')
-    await store.actions.refreshAgents()
+    await store.actions.refreshAgents([agentId])
     void store.actions.refreshTracked()
     return true
   } catch (err) {
@@ -164,7 +164,7 @@ export async function loadAgent(store: TuiStore, filePath: string, options: Load
   }
   const name = ref.config?.handle || ref.config?.name || ref.id
   report(store, ref.id, `Loaded ${name} from ${ref.filePath ?? filePath}`, 'success')
-  await store.actions.refreshAgents()
+  await store.actions.refreshAgents([ref.id])
   void store.actions.refreshTracked()
   store.actions.selectAgent(ref.id)
   if (options.start) await startAgent(store, ref.id)
@@ -233,7 +233,7 @@ export async function runAutostart(store: TuiStore, dirs?: string[]): Promise<bo
       result.failed.length ? `failed ${result.failed.map(f => `${f.name}: ${f.error}`).join('; ')}` : '',
     ].filter(Boolean).join(' · ')
     store.actions.toast(`Autostart: scanned ${result.scanned}, started ${result.started.length}${tail ? ` · ${tail}` : ''}`, result.failed.length ? 'warn' : 'success', 8000)
-    await store.actions.refreshAgents()
+    await store.actions.refreshAgents(result.started.map(s => s.agentId))
     await store.actions.refreshTracked()
     return true
   } catch (err) {

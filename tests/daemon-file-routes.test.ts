@@ -301,6 +301,24 @@ describe('daemon file routes: path → id, delete, rename, clone', () => {
     expect(changes.at(-1)).toEqual([root, elsewhere])
     expect(pushes).toContainEqual({ dirPath: elsewhere })
   })
+
+  it('a rename or delete of the source during a clone waits for the copy; both succeed', async () => {
+    const root = tempDir('adf-files-')
+    const a = seedAgent(root, 'agent-1')
+    const { server } = setup({ trackedDirectories: [root] })
+    await server.ready()
+    setWorkspaceIdentityHooks({ ensureIdentity: ws => { ws.generateIdentityKeys(null) }, unlockEnvelopes: () => {} })
+    const during = async (path: string, act: () => Promise<{ statusCode: number }>) => {
+      const cloning = server.inject({ method: 'POST', url: '/files/clone', payload: { path, selectedTables: ['adf_config', 'adf_meta', 'adf_files'] } })
+      for (let i = 0; i < 200 && !readdirSync(root).some(n => n.includes('.partial')); i++) await tick(1)
+      const [cloned, acted] = await Promise.all([cloning, act()])
+      expect([cloned.statusCode, acted.statusCode]).toEqual([201, 200])
+    }
+    const renamed = join(root, 'agent-2.adf')
+    await during(a.filePath, () => server.inject({ method: 'POST', url: '/files/rename', payload: { path: a.filePath, newName: 'agent-2' } }))
+    await during(renamed, () => server.inject({ method: 'DELETE', url: `/files?path=${q(renamed)}` }))
+    expect(readdirSync(root).sort()).toEqual(['agent-1_clone.adf', 'agent-2_clone.adf'])
+  })
 })
 
 describe('daemon file routes: the clone of an agent with a network limit', () => {
@@ -396,6 +414,20 @@ describe('daemon file routes: snapshots, export, save-as, import', () => {
     try { expect(basename(dirname(snap.file)).startsWith('adf-snapshot-')).toBe(true) } finally { await snap.cleanup() }
   })
 
+  it('daemon boot removes unfinished clones older than an hour from the tracked folders, and no other file', async () => {
+    const root = tempDir('adf-files-')
+    mkdirSync(join(root, 'sub'))
+    const ours = ['a_clone.adf.partial', 'a_clone.adf.partial-wal', 'a_clone_2.adf.cleared.partial', join('sub', 'b_clone.adf.partial')]
+    const others = ['a.adf', 'a_clone.adf', 'a.adf.partial', 'a_clone.adf.0123abcd.partial', 'movie.partial']
+    for (const name of [...ours, ...others]) writeFileSync(join(root, name), 'x')
+    const sweep = (now: number) => sweepStaleSnapshots({ dir: tempDir('adf-sweep-test-'), now, tracked: [root] })
+    // Another daemon may be writing them.
+    expect(await sweep(Date.now())).toEqual([])
+    expect((await sweep(Date.now() + STALE_SNAPSHOT_MS + 60_000)).map((file) => basename(file)).sort()).toEqual(['a_clone.adf.partial', 'a_clone_2.adf.cleared.partial', 'b_clone.adf.partial'])
+    expect(readdirSync(root).sort()).toEqual([...others, 'sub'].sort())
+    expect(readdirSync(join(root, 'sub'))).toEqual([])
+  })
+
   it('a full export needs the local proof and leaves plain secrets out unless includeSecrets', async () => {
     const root = tempDir('adf-files-')
     const a = seedAgent(root, 'agent-1')
@@ -446,7 +478,7 @@ describe('daemon file routes: snapshots, export, save-as, import', () => {
       expect(rows['crypto:signing:private_key']).toBeUndefined()
       expect(rows['provider:p1:apiKey']).toBeUndefined()
       expect(rows['crypto:signing:public_key']).toBeDefined() // public material stays
-      // secure_delete + VACUUM: neither the removed value nor an older version of it is left in free pages.
+      // Written anew: neither the removed value nor an older version of it is left in free pages.
       expect(stripped.rawPayload.includes(Buffer.from('sk-plain-secret'))).toBe(false)
       expect(stripped.rawPayload.includes(Buffer.from('sk-older-value-of-the-key'))).toBe(false)
       const copy = join(tempDir('adf-export-'), 'vacuumed.adf')
@@ -461,6 +493,46 @@ describe('daemon file routes: snapshots, export, save-as, import', () => {
       expect(all['crypto:signing:private_key']).toBeDefined()
       expect(all['provider:p1:apiKey']).toBe('sk-plain-secret')
     }
+  })
+
+  it('an export without secrets is written by a worker, keeps rowids and leaves only the export in its folder', async () => {
+    const { filePath } = seedAgent(tempDir('adf-files-'), 'agent-1')
+    const db = AdfDatabase.open(filePath)
+    db.setIdentity('provider:p1:apiKey', 'MARK-OLDER-KEY '.repeat(1000))
+    db.setIdentity('provider:p1:apiKey', 'MARK-KEY')
+    db.executeSQL('CREATE TABLE local_facts (fact TEXT)')
+    db.executeSQL("CREATE VIRTUAL TABLE local_facts_fts USING fts5(fact, content='local_facts', content_rowid='rowid')")
+    db.executeSQL('CREATE VIRTUAL TABLE local_facts_vec USING vec0(embedding float[2])')
+    for (const [i, fact] of ['one', 'two', 'three'].entries()) {
+      db.executeSQL('INSERT INTO local_facts (rowid, fact) VALUES (?, ?)', [i + 1, fact])
+      db.executeSQL('INSERT INTO local_facts_fts (rowid, fact) VALUES (?, ?)', [i + 1, fact])
+      db.executeSQL('INSERT INTO local_facts_vec (rowid, embedding) VALUES (?, ?)', [BigInt(i + 1), `[${i}, 0]`])
+    }
+    // A gap in the rowids: a copy that renumbers them points the indexes at the wrong rows.
+    db.executeSQL('DELETE FROM local_facts WHERE rowid = 1')
+    db.close()
+    expect(readFileSync(filePath).includes('MARK-OLDER-KEY')).toBe(true)
+
+    const exec = vi.spyOn(Database.prototype, 'exec')
+    const snap = await snapshotToTemp(filePath, 'export')
+    try {
+      expect(exec.mock.calls.filter(([sql]) => /VACUUM/i.test(sql))).toEqual([])
+      expect(snap.secretsRemoved).toBeGreaterThan(0)
+      expect(readdirSync(dirname(snap.file))).toEqual(['agent-1.adf'])
+      const bytes = readFileSync(snap.file)
+      expect(['MARK-KEY', 'MARK-OLDER-KEY'].filter((mark) => bytes.includes(mark))).toEqual([])
+      const copy = AdfDatabase.open(snap.file)
+      try {
+        expect(copy.querySQL('SELECT rowid, fact FROM local_facts ORDER BY rowid')).toEqual([{ rowid: 2, fact: 'two' }, { rowid: 3, fact: 'three' }])
+        expect(copy.querySQL("SELECT l.fact FROM local_facts_fts f JOIN local_facts l ON l.rowid = f.rowid WHERE local_facts_fts MATCH 'three'")).toEqual([{ fact: 'three' }])
+        expect(copy.querySQL("SELECT rowid FROM local_facts_vec WHERE embedding MATCH '[2, 0]' ORDER BY distance LIMIT 1")).toEqual([{ rowid: 3 }])
+        expect(copy.querySQL('PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }])
+      } finally { copy.close() }
+    } finally {
+      exec.mockRestore()
+      await snap.cleanup()
+    }
+    expect(existsSync(dirname(snap.file))).toBe(false)
   })
 
   it('serves an identity-free share snapshot and writes a copy with save-as (never over the source)', async () => {

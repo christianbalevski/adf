@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { McpServerConfig } from '../../../src/shared/types/adf-v02.types'
+import { ComputeUnavailableError } from '../../../src/main/services/mcp-container-ready'
 import { McpClientManager } from '../../../src/main/services/mcp-client-manager'
 
 /**
@@ -33,7 +34,7 @@ describe('McpClientManager.markFailed', () => {
     const manager = new McpClientManager()
     const events: Array<[string, string]> = []
     manager.on('status-changed', (name, status) => events.push([name, status]))
-    manager.markFailed(stdio(), 'MCP server "agent-1-tools" runs in a container, and the compute environment is not ready: Podman is not installed.', 'needs_compute')
+    manager.markFailed(stdio(), new ComputeUnavailableError('Podman is not installed'))
     expect(manager.getServerState('agent-1-tools')).toMatchObject({ status: 'needs_compute' })
     expect(events).toEqual([['agent-1-tools', 'needs_compute']])
   })

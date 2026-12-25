@@ -94,6 +94,13 @@ describe('inspect formatting', () => {
     expect(eventRow(event)).toBe(eventRow(event))
   })
 
+  it('calls an MCP server that waits for its first call idle, as /mcp does', () => {
+    const state = { name: 'files', status: 'stopped', toolCount: 1, restartCount: 0, logs: [] }
+    const lines = text(mcpLines({ agentId: AGENT_1_ID, configured: [], states: [state] } as never))
+    expect(lines).toMatch(/files\s+idle/)
+    expect(lines).not.toContain('stopped')
+  })
+
   it('says in full why an MCP server is not on the host', () => {
     const hostDenied = `${'x'.repeat(120)} adf compute approve a files`
     const state = { name: 'files', status: 'connected', toolCount: 1, restartCount: 0, logs: [] }

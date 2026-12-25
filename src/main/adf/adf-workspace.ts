@@ -30,7 +30,8 @@ import type {
   TaskEntry,
   TaskStatus
 } from '@shared/types/adf-v02.types'
-import { AdfDatabase, type LoopEntryRow } from './adf-database'
+import { AdfDatabase, type AdfOpenOptions, type DbWriteOutcome, type LoopEntryRow, type StatementAnalysis, type WriteCheck } from './adf-database'
+import type { DbReadOptions, DbReadOutcome } from './db-reader'
 import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import { refuseOwnerFile } from './network-file'
 import { SkillIndexer, skillsRegistryRefusal, type SkillIndexResult, type SkillIndexRunResult } from './skill-indexer'
@@ -347,8 +348,8 @@ export class AdfWorkspace {
     this.startAutoCheckpoint()
   }
 
-  static open(filePath: string): AdfWorkspace {
-    const db = AdfDatabase.open(filePath)
+  static open(filePath: string, options?: AdfOpenOptions): AdfWorkspace {
+    const db = AdfDatabase.open(filePath, options)
     const workspace = new AdfWorkspace(db, filePath)
     workspace.materializeSkillRegistry()
     return workspace
@@ -2932,6 +2933,20 @@ export class AdfWorkspace {
     return this.db.querySQLPreview(sql, params, limit)
   }
 
+  schemaVersion(): number {
+    return this.db.schemaVersion()
+  }
+
+  canReadElsewhere(): boolean {
+    return this.db.canReadElsewhere()
+  }
+
+  readElsewhere(
+    sql: string, params: unknown[] | undefined, limit: number | undefined, schemaVersion: number, opts?: DbReadOptions,
+  ): Promise<DbReadOutcome> {
+    return this.db.readElsewhere(sql, params, limit, schemaVersion, opts)
+  }
+
   /**
    * Static analysis of the objects a statement resolves to (see
    * AdfDatabase.analyzeStatement). Used by db_query/db_execute to enforce
@@ -2940,15 +2955,38 @@ export class AdfWorkspace {
   analyzeSQL(
     sql: string,
     params?: unknown[]
-  ): { readonly: boolean; reads: Set<string>; writes: Set<string>; usesVirtualTable: boolean } {
+  ): StatementAnalysis {
     return this.db.analyzeStatement(sql, params)
   }
 
-  executeSQL(sql: string, params?: unknown[]): { changes: number } {
-    const result = this.db.executeSQL(sql, params)
+  executeSQL(sql: string, params?: unknown[], verify?: WriteCheck): { changes: number } {
+    const result = this.db.executeSQL(sql, params, verify)
     // DDL (CREATE/DROP/ALTER) reports 0 changes but still mutates — emit unconditionally.
     this.emitDataChange('tables')
     return result
+  }
+
+  /** The slow write in progress on this file, if any (see AdfDatabase.asSlowWrite). */
+  slowWrite(): Promise<void> | null {
+    return this.db.slowWrite
+  }
+
+  asSlowWrite<T>(run: () => Promise<T>): Promise<T> {
+    return this.db.asSlowWrite(run)
+  }
+
+  isQuickWrite(sql: string, params: unknown[] | undefined, analysis: StatementAnalysis): boolean {
+    return this.db.isQuickWrite(sql, params, analysis)
+  }
+
+  /** Off the event loop, for a statement that may be slow: see AdfDatabase.executeElsewhere. */
+  async executeElsewhere(
+    sql: string, params: unknown[] | undefined, analysis: StatementAnalysis, schemaVersion: number,
+    confirm: () => boolean, attempt: number, opts?: DbReadOptions & { verify?: WriteCheck },
+  ): Promise<DbWriteOutcome> {
+    const outcome = await this.db.executeElsewhere(sql, params, analysis, schemaVersion, confirm, attempt, opts)
+    if (outcome.status === 'ok') this.emitDataChange('tables')
+    return outcome
   }
 
   // ===========================================================================

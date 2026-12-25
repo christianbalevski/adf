@@ -108,6 +108,7 @@ import { openApi, openAgentKey, useOpenAgentKey } from '../../../utils/runtime-a
 import { captureAgentView, isCurrentAgentView } from '../../../utils/agent-view'
 import { useGateFacts, useTimerContext } from '../../../hooks/useTimerContext'
 import { startForegroundAgent } from '../../../utils/start-agent'
+import { openConfigSection } from '../../../utils/open-config-section'
 import { Button } from '../../ui'
 
 const ORBITAL_SIZE = 64
@@ -134,11 +135,14 @@ export function readOverviewTimers(key: string) {
 }
 const readVitals: OverviewReader<AgentVitals> = (filePath, force) => openApi()?.getAgentVitals?.(filePath, { force })
 
-/** What the agent is doing right now, for the state line and orbital motion. */
-function useLiveActivity(nextWakeAt: number | undefined, now: number, starting: boolean): { state: AgentState; label: string; toolRunning: boolean; waiting: boolean } {
+/** Stable, so a hidden panel does not render for each log entry. */
+const NO_LOG: ReturnType<typeof useAgentStore.getState>['log'] = []
+
+/** What the agent is doing right now, for the state line and orbital motion. The log is followed only while `visible`. */
+function useLiveActivity(nextWakeAt: number | undefined, now: number, starting: boolean, visible: boolean): { state: AgentState; label: string; toolRunning: boolean; waiting: boolean } {
   const state = useAgentStore((s) => s.state)
-  const log = useAgentStore((s) => s.log)
-  const structuralVersion = useAgentStore((s) => s.structuralVersion)
+  const log = useAgentStore((s) => (visible ? s.log : NO_LOG))
+  const structuralVersion = useAgentStore((s) => (visible ? s.structuralVersion : 0))
   const approvals = useAgentStore((s) => s.pendingApprovals.size + Object.values(s.sideLoops).reduce((n, l) => n + l.pendingApprovals.size, 0))
   const asks = useAgentStore((s) => s.pendingAsks.size + Object.values(s.sideLoops).reduce((n, l) => n + l.pendingAsks.size, 0))
   const suspend = useAgentStore((s) => s.pendingSuspend !== null)
@@ -254,16 +258,8 @@ function useLevelUpPulse(did: string | undefined, level: number | undefined): bo
 /** Open the agent config sub-tab (or identity / timers) where a factor is set. */
 function openConfigFor(configPath: string): void {
   const target = configTargetFor(configPath)
-  const app = useAppStore.getState()
-  app.expandRightPanelToTab('agent', target.subTab)
-  if (!target.section) return
-  const section = target.section
-  app.setPendingConfigSection(section)
-  // Drop a request no Section picked up (config not loaded, section absent),
-  // so it cannot fire later when the user opens Config by hand.
-  setTimeout(() => {
-    if (useAppStore.getState().pendingConfigSection === section) useAppStore.getState().setPendingConfigSection(null)
-  }, 2000)
+  if (target.section) openConfigSection(target.section)
+  else useAppStore.getState().expandRightPanelToTab('agent', target.subTab)
 }
 
 // =============================================================================
@@ -272,6 +268,8 @@ function openConfigFor(configPath: string): void {
 
 export function AgentOverview({ compact = false, preview = false }: { compact?: boolean; preview?: boolean } = {}) {
   const detailsOpen = useCompactNavigationStore(s => compact && (preview || s.panel === 'details'))
+  // The phone's drawer stays mounted when closed, to keep unsaved forms; the dock is mounted only while it shows.
+  const visible = !compact || detailsOpen
   const filePath = useDocumentStore((s) => s.filePath)
   const config = useAgentStore((s) => s.config)
   const seed = useOpenAgentOrbitalSeed()
@@ -279,12 +277,12 @@ export function AgentOverview({ compact = false, preview = false }: { compact?: 
   const gateFacts = useGateFacts()
   const gate = gateFacts.state
   const timerCtx = useTimerContext()
-  const vitals = useOverviewRead(filePath, state, config, readVitals)
-  const activity = useOverviewRead(filePath, state, config, readActivity)
+  const vitals = useOverviewRead(filePath, state, config, readVitals, visible)
+  const activity = useOverviewRead(filePath, state, config, readActivity, visible)
   const openKey = useOpenAgentKey()
   // The Upcoming preview answers the next wake unless a timer outside it can fire sooner.
   const { needsTimers } = overviewNextWake(activity?.upcoming, undefined, gateFacts, timerCtx)
-  const timers = useOverviewRead(needsTimers ? openKey : null, state, config, readOverviewTimers)
+  const timers = useOverviewRead(needsTimers ? openKey : null, state, config, readOverviewTimers, visible)
   const rootRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const [metricsExpanded, setMetricsExpanded] = useState(false)
@@ -300,7 +298,7 @@ export function AgentOverview({ compact = false, preview = false }: { compact?: 
   const nextWakeAt = overviewNextWake(activity?.upcoming, timers?.timers, gateFacts, timerCtx).at
   // The store tracks starts in flight for every path (title bar, sidebar, here, reattach).
   const starting = useAppStore((s) => (openKey ? s.startingFilePaths.has(openKey) : false))
-  const live = useLiveActivity(nextWakeAt, now, starting)
+  const live = useLiveActivity(nextWakeAt, now, starting, visible)
   const pulsing = useLevelUpPulse(vitals?.did, vitals?.stats.experience.level)
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30_000)
@@ -324,7 +322,7 @@ export function AgentOverview({ compact = false, preview = false }: { compact?: 
   const age = vitals?.createdAt && Number.isFinite(vitals.ageDays) ? ageFooter(vitals.createdAt, vitals.ageDays) : null
   const size = vitals?.fileBytes !== undefined ? formatBytes(vitals.fileBytes) : null
   const footer = [age, size].filter(Boolean).join(' · ')
-  const surfaces = useAgentSurfaces()
+  const surfaces = useAgentSurfaces(visible)
   const hasSurfaces = !!(surfaces.website || surfaces.computer)
   // No config yet (still loading): no notice, rather than a flash of one.
   const notice = config
@@ -407,7 +405,7 @@ export function AgentOverview({ compact = false, preview = false }: { compact?: 
           {vitals && vitals.metrics?.length > 0 && <MetricList metrics={vitals.metrics} expanded={metricsExpanded} onExpand={setMetricsExpanded} />}
         </section>
 
-        <OverviewTasks />
+        {visible && <OverviewTasks />}
         <OverviewActivity activity={activity} now={now} chartFolded={chartFolded} contentsFolded={folded.contents} />
       </div>
 

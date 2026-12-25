@@ -157,21 +157,21 @@ describe('claudePlanName', () => {
 })
 
 describe('claude-subscription session pool', () => {
-  const session = (name: string, continuations: number, idleForMs: number, isAwaitingTools = false) =>
-    ({ name, continuations, idleForMs, isAwaitingTools })
+  const session = (name: string, idleForMs: number, { endsWithTurn = false, isAwaitingTools = false } = {}) =>
+    ({ name, endsWithTurn, idleForMs, isAwaitingTools })
 
-  it('evicts a session never continued before a conversation, however recent', () => {
-    const victim = evictionVictim([session('conversation', 3, 60_000), session('compaction', 0, 1_000)])
+  it('evicts a one-shot before a conversation, however recent', () => {
+    const victim = evictionVictim([session('conversation', 60_000), session('compaction', 1_000, { endsWithTurn: true })])
     expect(victim?.name).toBe('compaction')
   })
 
   it('evicts the least recently used conversation, and one waiting on tools last', () => {
     const victim = evictionVictim([
-      session('waiting', 2, 600_000, true),
-      session('recent', 2, 1_000),
-      session('stale', 2, 120_000),
+      session('waiting', 600_000, { isAwaitingTools: true }),
+      session('recent', 1_000),
+      session('stale', 120_000),
     ])
     expect(victim?.name).toBe('stale')
-    expect(evictionVictim([session('waiting', 0, 600_000, true)])?.name).toBe('waiting')
+    expect(evictionVictim([session('waiting', 600_000, { isAwaitingTools: true })])?.name).toBe('waiting')
   })
 })

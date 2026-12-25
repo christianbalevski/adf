@@ -212,7 +212,7 @@ at most every `ms`: firehose views like the event tail) · `useDaemonEvents(onEv
 `shallowEqual`, `useStore()`, `useActions()`, `useClient()` from
 `state/store.tsx`.
 
-Actions (`TuiActions`): `refreshAgents · refreshAgent · refreshLoops ·
+Actions (`TuiActions`): `refreshAgents(changedIds?) · refreshAgent · refreshLoops ·
 refreshHil · loadConfig · saveConfig(label, agentId, config, baseRevision?) (every config save goes through it) · startAgent · stopAgent · interrupt(agentId?, loop?) · abort(agentId?, loop?) ·
 setDisplayState · selectAgent · selectLoop · setView ·
 setFocus · pushOverlay · popOverlay · confirm · toast · dismissToast ·

@@ -27,6 +27,7 @@ import {
 import { getChatGptAuthManager } from '../providers/chatgpt-subscription/auth-manager'
 import { getGrokAuthManager } from '../providers/grok-subscription/auth-manager'
 import { getClaudeAuthManager } from '../providers/claude-subscription/auth-manager'
+import { releaseClaudeSessions } from '../providers/claude-subscription/provider'
 import type { ClaudeAuthStatus } from '../providers/claude-subscription/types'
 import { MIN_CLAUDE_CODE_VERSION } from '../providers/claude-subscription/claude-code'
 import { listProviderModelCatalog } from '../providers/model-catalog'
@@ -42,6 +43,7 @@ import type { AdapterInstanceConfig, AdapterRegistration } from '../../shared/ty
 import { withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { getLanAddresses } from '../utils/network'
 import { registerIdentityRoutes, requireLocalCaller, type IdentityRouteDeps } from './identity-routes'
+import { gzipJsonAnswer } from './gzip-json'
 import { behindProxyFromEnv, type LocalAccessOptions } from './local-access'
 import { requireLocalProof } from './routes/identity-import-routes'
 import { DaemonRequestGuard, type DaemonRequestGuardOptions } from './request-guard'
@@ -768,6 +770,27 @@ function recoverAfterSignIn(runtime: RuntimeService, providerType: string, label
   }
 }
 
+const GZIP_MIN_BYTES = 8 * 1024
+/**
+ * GET routes whose large answers are gzipped for other computers: reads of
+ * agent, fleet and catalog content. Any other route is sent uncompressed;
+ * credentials, identity, sign-in, settings, pairing and MCP server
+ * administration stay that way (see gzipJsonAnswer).
+ */
+const GZIP_ROUTES = new Set([
+  '/openapi.json',
+  '/agents',
+  ...['batch', 'header', 'config', 'document', 'mind', 'chat', 'chat/archived', 'loop', 'context', 'tools', 'timers', 'tasks',
+    'files', 'files/content', 'logs', 'logs/after', 'tables', 'tables/:table', 'umbilical/events',
+    'inbox', 'inbox/:messageId', 'outbox', 'vitals', 'activity'].map(path => `/agents/:id/${path}`),
+  '/files/agent/config', '/files/agent/tables', '/fs/browse',
+  '/tracked-dirs/agents', '/tracked-dirs/agents/all', '/tracked-dirs/tree',
+  '/approvals', '/approvals/history', '/approvals/input',
+  '/fleet/mesh', '/fleet/status', '/fleet/burn', '/fleet/map', '/fleet/recent-tools', '/fleet/vitals', '/fleet/activity',
+  '/dashboard/quick-stats', '/dashboard/agent-stats', '/runtime/usage', '/runtime/models', '/runtime/tools/descriptions',
+  '/templates', '/templates/:id', '/catalog/skills', '/catalog/skills/package', '/registry/agents', '/registry/mcp',
+])
+
 export function createDaemonHttpApi(
   runtime: RuntimeService,
   opts: DaemonHttpApiOptions = {},
@@ -838,8 +861,10 @@ export function createDaemonHttpApi(
   // Every 4xx/5xx JSON error body carries a machine-readable `code`: routes
   // set specific ones; anything without one (Fastify's own 404, a route
   // error without a code) gets the status default.
-  server.addHook('onSend', (_request, reply, payload, done) => {
-    done(null, withDefaultErrorCode(reply.statusCode, reply.getHeader('content-type'), payload))
+  server.addHook('onSend', (request, reply, payload, done) => {
+    if (reply.statusCode === 200 && request.method === 'GET' && GZIP_ROUTES.has(request.routeOptions.url ?? '')) {
+      gzipJsonAnswer(request, reply, payload, GZIP_MIN_BYTES).then(body => done(null, body), done)
+    } else done(null, withDefaultErrorCode(reply.statusCode, reply.getHeader('content-type'), payload))
   })
 
   registerOpenDocumentGuards(server, runtime, opts)
@@ -1560,6 +1585,8 @@ export function createDaemonHttpApi(
     flow.completion
       .then(() => {
         console.log('[ADF Daemon] Claude auth completed.')
+        // A kept process stays on the account it was started with.
+        releaseClaudeSessions('account changed')
         recoverAfterSignIn(runtime, 'claude-subscription', 'Claude')
       })
       .catch(err => console.error('[ADF Daemon] Claude auth failed:', err))
@@ -1585,6 +1612,7 @@ export function createDaemonHttpApi(
   server.post('/auth/claude/logout', async (_request, reply) => {
     try {
       await getClaudeAuthManager().logout()
+      releaseClaudeSessions('account changed')
     } catch (err) {
       return badRequest(reply, err instanceof Error ? err.message : String(err))
     }

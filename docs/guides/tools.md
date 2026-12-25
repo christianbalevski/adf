@@ -128,7 +128,7 @@ Tools for working with custom SQLite tables.
 
 **Parameters:** `sql`, `params?`
 
-Execute a read-only SELECT statement. Results are capped at **500 rows** by default — queries returning more are truncated with a footer showing the total count. Add a `LIMIT` clause to your query, or use [`_full: true`](#_full-parameter) from code execution to get all rows.
+Execute a read-only SELECT statement. Results are capped at **500 rows** by default — queries returning more are truncated with a footer showing the total count. Add a `LIMIT` clause to your query, or use [`_full: true`](#_full-parameter) from code execution to get all rows. A query still running after `limits.execution_timeout_ms` is stopped with an error.
 
 Can query:
 
@@ -144,6 +144,8 @@ Cannot query `adf_meta`, `adf_config`, or `adf_identity` — use `sys_get_config
 **Parameters:** `sql`, `params?`
 
 Execute INSERT, UPDATE, DELETE, CREATE TABLE, CREATE VIRTUAL TABLE, or DROP TABLE statements on `local_*` tables only. Cannot modify `adf_*` system tables. Supports creating `vec0` virtual tables for vector search — see [Vector Search](documents-and-files.md#vector-search).
+
+A statement still running after `limits.execution_timeout_ms` is stopped with an error and changes nothing. So is one that adds more than 1 GB to the database, or needs more than 1 GB of memory (a quarter of the machine's memory if that is less) for sorting and temporary results.
 
 ## Messaging Tools
 
@@ -174,7 +176,7 @@ Subject to [messaging mode](creating-agents.md#messaging-mode) restrictions:
 
 **Parameters:** `status?`, `limit?`, `include_original?`
 
-Fetch messages from the inbox. Filter by status (`unread`, `read`, `archived`; default `unread`). Messages returned when reading `unread` are automatically marked as `read`. By default the large raw platform payload (`original_message`) is stripped; set `include_original: true` to include the full Telegram/Slack/email object.
+Fetch messages from the inbox. Filter by status (`unread`, `read`, `archived`; default `unread`). Messages returned when reading `unread` are automatically marked as `read`. By default the large raw platform payload (`original_message`) is stripped; set `include_original: true` to include the full Telegram/Slack/email object (an email without the attachments that were saved as files).
 
 ### msg_list
 

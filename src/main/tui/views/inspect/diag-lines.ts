@@ -8,6 +8,7 @@ import type {
   AgentUsage,
   IdentityListResult,
 } from '../../api/types'
+import { mcpStatusText } from '../../setup/mcp'
 import type { LoopState, TokenTally } from '../../state/types'
 import { hardWrap, blank, formatNumber, heading, plain, tableLines, treeLines, redactSecrets, type Line } from './format'
 import { formatClock } from '../../ui/text'
@@ -52,7 +53,7 @@ export function runtimeLines(diag: AgentRuntimeDiagnostics, loops: LoopState[] |
   out.push(plain(`  configured ${diag.ws?.configured?.length ?? 0} ${'·'} active ${diag.ws?.active?.length ?? 0}`))
   for (const conn of diag.ws?.active ?? []) out.push(...treeLines(redactSecrets(conn), 4))
   out.push(blank(), heading('Services'))
-  out.push(plain(`  MCP servers ${diag.mcp?.states?.length ?? 0} live / ${diag.mcp?.configured?.length ?? 0} configured ${'·'} channels ${diag.adapters?.states?.length ?? 0} live / ${diag.adapters?.configured?.length ?? 0} configured`, 'muted'))
+  out.push(plain(`  MCP servers ${diag.mcp?.states?.filter(s => s.status !== 'stopped').length ?? 0} live / ${diag.mcp?.configured?.length ?? 0} configured ${'·'} channels ${diag.adapters?.states?.length ?? 0} live / ${diag.adapters?.configured?.length ?? 0} configured`, 'muted'))
   return out
 }
 
@@ -75,7 +76,7 @@ export function mcpLines(diag: AgentMcpDiagnostics, width = Infinity): Line[] {
   const out: Line[] = [heading('Live servers')]
   out.push(...tableLines(
     ['server', 'status', 'tools', 'restarts', 'connected', 'error'],
-    diag.states.map(s => [s.name, s.status, String(s.toolCount), String(s.restartCount), stamp(s.connectedAt), s.error ?? '']),
+    diag.states.map(s => [s.name, mcpStatusText(s.status), String(s.toolCount), String(s.restartCount), stamp(s.connectedAt), s.error ?? '']),
     { align: ['left', 'left', 'right', 'right', 'left', 'left'], maxWidth: 50 },
   ).map(indent))
   for (const s of diag.states) if (s.hostDenied) out.push(...hardWrap([plain(`  ${s.name} is not on the host: ${s.hostDenied}`, 'warn')], width))

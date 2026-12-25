@@ -242,6 +242,12 @@ function WebSession() {
     if (!authenticated || !client) return
     return installBrowserSessionControls({
       busy, signOut: logout, pushUnavailable: pushAvailability(),
+      reload: async () => {
+        const { flushEditorsBeforeNavigation } = await import('../renderer/utils/editor-save')
+        await flushEditorsBeforeNavigation()
+        // What could not be saved is kept for recovery.
+        await reset()
+      },
       push: (action, value) => configurePush(client, action, value),
       shareFile: typeof navigator.share === 'function' && typeof navigator.canShare === 'function' ? async (filePath, contents, wantLineage, omit) => {
         const { blob, lineage } = await fetchShareCopy(client, filePath, contents, wantLineage, omit)

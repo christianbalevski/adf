@@ -22,6 +22,8 @@ import { windowsTool } from '../utils/windows-tool'
 import { mcpAuth, mcpClient, mcpHttp, mcpStdio } from './mcp-sdk'
 import type { StreamableHTTPClientTransport, StreamableHTTPClientTransportOptions } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { OAuthClientMissingError, refusedRedirectAdvice, type AdfOAuthClientProvider } from './mcp-http-oauth'
+import { hashMcpToolInfo } from './mcp-tool-sync'
+import { ComputeUnavailableError } from './mcp-container-ready'
 
 /**
  * Connect-time OAuth provider factory. Given an http server config with
@@ -35,6 +37,8 @@ export type McpOAuthProviderFactory = (cfg: McpServerConfig) => AdfOAuthClientPr
 const MAX_LOG_ENTRIES = 500
 const MAX_RETRIES = 3
 const INITIAL_BACKOFF_MS = 2000
+/** How long a restarted server must stay connected before it gets its restarts back. */
+const STABLE_CONNECTION_MS = 60_000
 // 20s default — npx/uvx packages are pre-warmed/cached at install time, so a
 // healthy server should connect fast.  Slow setups (cold first-run downloads)
 // can raise it via ADF_MCP_CONNECT_TIMEOUT_MS.
@@ -44,15 +48,15 @@ const CONNECTION_TIMEOUT_MS = (() => {
 })()
 
 /**
- * Escalating timeout for background retries: cold npx/uvx first-run installs
- * (60-90s under a Defender scan) need longer than the 20s fast default, so
- * the 2nd attempt gets 60s and the 3rd 120s.  An explicit
- * ADF_MCP_CONNECT_TIMEOUT_MS override acts as a floor for every attempt.
+ * The attempts after a first one that failed. Cold npx/uvx first-run installs
+ * (60-90s under a Defender scan) need longer than the 20s fast default. An
+ * explicit ADF_MCP_CONNECT_TIMEOUT_MS override is a floor for every attempt.
  */
-function connectTimeoutForAttempt(retryIndex: number): number {
-  const escalated = retryIndex >= 2 ? 120_000 : retryIndex === 1 ? 60_000 : CONNECTION_TIMEOUT_MS
-  return Math.max(escalated, CONNECTION_TIMEOUT_MS)
-}
+const CONNECT_RETRIES = [
+  { waitMs: INITIAL_BACKOFF_MS, timeoutMs: CONNECTION_TIMEOUT_MS },
+  { waitMs: INITIAL_BACKOFF_MS, timeoutMs: Math.max(60_000, CONNECTION_TIMEOUT_MS) },
+  { waitMs: 2 * INITIAL_BACKOFF_MS, timeoutMs: Math.max(120_000, CONNECTION_TIMEOUT_MS) },
+]
 
 const HEALTH_CHECK_INTERVAL_MS = 60_000
 const TOOL_CALL_TIMEOUT_MS = 60_000
@@ -82,6 +86,8 @@ export interface McpConnectOptions {
    * nothing starts, and the reason is the server's error.
    */
   hostStartProblem?: () => string | null
+  /** Throws when the setup changed since config and options were made of it: that attempt fails, and the next one uses the new. */
+  checkCurrent?: () => void
   /** The server runs on the host by its own approval: a revoke stops it (stopRevokedServers). */
   byApproval?: boolean
   /** Host servers: makes the working folder of each start. Default: the agent's scratch folder. */
@@ -90,7 +96,16 @@ export interface McpConnectOptions {
   backgroundRetry?: boolean
   /** The error when an OAuth sign-in is needed, for a server that isn't in Settings. */
   signInMessage?: string
+  /**
+   * Every start but connect()'s first goes through this (a retry, an automatic
+   * restart, a start for a call): it makes config and options anew from what
+   * the owner and the agent have set by now, and passes them to `attempt`. It
+   * throws when the server may not start, with the reason. Default: as before.
+   */
+  again?: (attempt: McpAttempt) => Promise<McpToolInfo[] | null>
 }
+
+type McpAttempt = (config: McpServerConfig, options: McpConnectOptions) => Promise<McpToolInfo[] | null>
 
 interface McpManagedServer {
   config: McpServerConfig
@@ -105,8 +120,10 @@ interface McpManagedServer {
   /** Version the server reported in the MCP initialize handshake (serverInfo.version). */
   serverVersion?: string
   healthCheckTimer?: ReturnType<typeof setInterval>
-  /** Pending background retry after a failed connection attempt. */
-  retryTimer?: ReturnType<typeof setTimeout>
+  /** Ends the wait before a retry or restart. */
+  endWait?: () => void
+  /** Forgives earlier restarts once the connection has lasted STABLE_CONNECTION_MS. */
+  stableTimer?: ReturnType<typeof setTimeout>
   /** Ends the pending handshake or discovery, and waits for its transport to close. */
   cancelAttempt?: () => Promise<void>
   disconnecting?: boolean
@@ -116,17 +133,32 @@ interface McpManagedServer {
   connectOptions?: McpConnectOptions
 }
 
+/** The steps of a server's start that still run, and what ends the wait for them. */
+interface StartInProgress {
+  steps: number
+  settled: Promise<void>
+  settle: () => void
+}
+
 export interface McpClientManagerEvents {
   'status-changed': (name: string, status: McpServerStatus, error?: string) => void
   'tools-discovered': (name: string, tools: McpToolInfo[]) => void
   'log': (name: string, entry: McpServerLogEntry) => void
 }
 
+/** What is missing to start a server, or null. A container's transport has its command built in. */
+function incompleteConfig({ name, transport, command, url }: McpServerConfig, options?: McpConnectOptions): string | null {
+  if (options?.externalTransport) return null
+  if (transport === 'stdio') return command ? null : `No command to start "${name}"`
+  if (transport === 'http') return url ? null : `No URL for "${name}"`
+  return `Unsupported transport "${String(transport)}"`
+}
+
 /**
  * Full process supervisor for MCP servers.
  *
  * Features:
- * - Auto-restart with exponential backoff (up to 3 retries)
+ * - Auto-restart with exponential backoff (up to 3 times; then a tool call starts it)
  * - Per-server status tracking
  * - Ring buffer log capture (500 entries per server)
  * - Health check via periodic listTools()
@@ -138,6 +170,8 @@ export class McpClientManager extends EventEmitter {
   private scratchDir: string | undefined
   /** Server name → why it is not on the host, though it asks for it. */
   private hostDenials = new Map<string, string>()
+  /** Server name → its start in progress, from the first step until it is connected or the last retry ended (see settled). */
+  private starting = new Map<string, StartInProgress>()
 
   constructor(
     scratchDir?: string,
@@ -171,33 +205,28 @@ export class McpClientManager extends EventEmitter {
   /**
    * Connect to an MCP server, discover tools, and return them.
    * The server is then managed with auto-restart and health checks.
-   * Returns null on failure (graceful degradation).
+   * Returns null on failure (graceful degradation), after one quick retry or,
+   * with `backgroundRetry`, at once. More retries follow: settled() waits for
+   * them, and 'status-changed'/'tools-discovered' announce a late success.
    */
   async connect(serverConfig: McpServerConfig, options?: McpConnectOptions): Promise<McpToolInfo[] | null> {
     if (options?.signal?.aborted) return null
-    // Skip command check when an external transport is provided (e.g. container)
-    // — the command is embedded in the transport, not in the server config
     // Refused before any attempt: recorded as the server's error state, so
     // the status and its reason reach clients, not only the console.
-    if (!options?.externalTransport && serverConfig.transport === 'stdio' && !serverConfig.command) {
-      console.warn(`[MCP] Missing command for stdio server "${serverConfig.name}"`)
-      this.markFailed(serverConfig, `No command to start "${serverConfig.name}"`)
-      return null
-    }
-    if (!options?.externalTransport && serverConfig.transport === 'http' && !serverConfig.url) {
-      console.warn(`[MCP] Missing URL for HTTP server "${serverConfig.name}"`)
-      this.markFailed(serverConfig, `No URL for "${serverConfig.name}"`)
-      return null
-    }
-    if (!options?.externalTransport && serverConfig.transport !== 'stdio' && serverConfig.transport !== 'http') {
-      console.warn(`[MCP] Unsupported transport for "${serverConfig.name}": ${serverConfig.transport}`)
-      this.markFailed(serverConfig, `Unsupported transport "${String(serverConfig.transport)}"`)
+    const incomplete = incompleteConfig(serverConfig, options)
+    if (incomplete) {
+      console.warn(`[MCP] ${incomplete}`)
+      this.markFailed(serverConfig, incomplete)
       return null
     }
 
     // A cleanup may start while this replacement is waiting for an older
     // connection to close. It also belongs to the generation being stopped.
     const epoch = this.disconnectEpoch
+    // Known until it reports its tools anew: a call to one waits for this start, or starts it again.
+    const tools = this.servers.get(serverConfig.name)?.tools ?? []
+    // Nothing runs yet, so there is no stop to announce.
+    if (this.awaitsFirstCall(serverConfig.name)) this.servers.delete(serverConfig.name)
     while (this.servers.has(serverConfig.name)) {
       await this.disconnect(serverConfig.name)
       if (options?.signal?.aborted || epoch !== this.disconnectEpoch) return null
@@ -208,7 +237,7 @@ export class McpClientManager extends EventEmitter {
       client: null,
       transport: null,
       status: 'connecting',
-      tools: [],
+      tools,
       logs: [],
       restartCount: 0,
       autoRestart: true,
@@ -222,52 +251,125 @@ export class McpClientManager extends EventEmitter {
       : `command: ${serverConfig.command ?? '(none)'}, args: ${JSON.stringify(serverConfig.args ?? [])}`
     this.addLog(managed, 'system', `Connecting to "${serverConfig.name}"${mode} — ${target}`)
 
-    let tools = await this.attemptConnection(managed, 0, { scheduleRetryOnFailure: false })
-    if (!tools && this.servers.get(serverConfig.name) === managed && managed.autoRestart && !options?.signal?.aborted) {
-      if (options?.backgroundRetry) {
-        this.scheduleBackgroundRetry(managed, 0)
-        return null
-      }
-      // One fast inline retry (2s backoff) before returning — a server that
-      // needs a second attempt (transient bind/warm-up failure) still starts
-      // with its tools instead of flapping error→connected in the background.
-      this.addLog(managed, 'system', `Retrying inline in ${INITIAL_BACKOFF_MS / 1000}s...`)
-      await new Promise<void>((r) => { setTimeout(r, INITIAL_BACKOFF_MS).unref?.() })
-      if (this.servers.get(serverConfig.name) === managed && managed.autoRestart && !options?.signal?.aborted) {
-        tools = await this.attemptConnection(managed, 0)
-      }
+    // A server that needs a second attempt (transient bind/warm-up failure)
+    // still starts with its tools instead of flapping error→connected.
+    const answerAfter = options?.backgroundRetry ? 1 : 2
+    return new Promise((resolve, reject) => {
+      const first = this.attemptConnection(managed, CONNECTION_TIMEOUT_MS)
+      const connected = this.connectWithRetries(managed, first, CONNECT_RETRIES, (failures) => { if (failures === answerAfter) resolve(null) })
+      this.trackStart(serverConfig.name, connected).then(resolve, reject)
+    })
+  }
+
+  /** `work` starts the server, or is a part of that: settled() waits for it too. Returns `work`. */
+  trackStart<T>(serverName: string, work: Promise<T>): Promise<T> {
+    const start = this.starting.get(serverName) ?? this.beginStart(serverName)
+    start.steps++
+    const ended = (): void => { if (--start.steps === 0) start.settle() }
+    work.then(ended, ended)
+    return work
+  }
+
+  private beginStart(serverName: string): StartInProgress {
+    let resolve!: () => void
+    const start: StartInProgress = {
+      steps: 0,
+      settled: new Promise<void>((done) => { resolve = done }),
+      settle: () => {
+        if (this.starting.get(serverName) === start) this.starting.delete(serverName)
+        resolve()
+      },
     }
-    if (tools) {
-      this.startHealthCheck(managed)
+    this.starting.set(serverName, start)
+    return start
+  }
+
+  /** Resolves once the server is connected, or no start of it is in progress. */
+  async settled(serverName: string): Promise<void> {
+    while (this.starting.has(serverName)) await this.starting.get(serverName)!.settled
+  }
+
+  /** Attempts until the server is connected, no longer wanted or allowed, or `retries` are used up. */
+  private async connectWithRetries(
+    managed: McpManagedServer,
+    first: Promise<McpToolInfo[] | null>,
+    retries: typeof CONNECT_RETRIES,
+    onFailure?: (failures: number) => void,
+  ): Promise<McpToolInfo[] | null> {
+    let tools: McpToolInfo[] | null = null
+    try {
+      tools = await first
+      for (const [i, { waitMs, timeoutMs }] of retries.entries()) {
+        if (tools || !this.isWanted(managed)) break
+        onFailure?.(i + 1)
+        this.addLog(managed, 'system', `Retrying in ${waitMs / 1000}s (retry ${i + 1}/${retries.length}, ${timeoutMs / 1000}s timeout)...`)
+        if (!(await this.wait(managed, waitMs))) break
+        tools = await this.startAgain(managed, timeoutMs)
+      }
+    } catch (error) {
+      // It may not start as things are: only a call asks again.
+      if (this.isWanted(managed)) this.recordFailure(managed, error)
     }
+    if (tools) this.startHealthCheck(managed)
+    else if (this.isWanted(managed)) console.warn(`[MCP] Failed to connect to "${managed.config.name}" (set ADF_MCP_CONNECT_TIMEOUT_MS to raise the connect timeout): ${managed.error}`)
     return tools
   }
 
+  /** One attempt with the server as it is set up now (McpConnectOptions.again). */
+  private async startAgain(managed: McpManagedServer, timeoutMs = CONNECTION_TIMEOUT_MS): Promise<McpToolInfo[] | null> {
+    const attempt: McpAttempt = async (config, options) => {
+      if (!this.isWanted(managed)) return null
+      const incomplete = incompleteConfig(config, options)
+      if (incomplete) throw new Error(incomplete)
+      managed.config = config
+      managed.connectOptions = options
+      return this.attemptConnection(managed, timeoutMs)
+    }
+    const options = managed.connectOptions ?? {}
+    return options.again ? options.again(attempt) : attempt(managed.config, options)
+  }
+
+  /** The server is not running, and why. */
+  private recordFailure(managed: McpManagedServer, error: unknown): void {
+    managed.status = error instanceof ComputeUnavailableError ? 'needs_compute' : 'error'
+    managed.error = error instanceof Error ? error.message : String(error)
+    managed.client = null
+    managed.transport = null
+    managed.serverVersion = undefined
+    this.addLog(managed, 'system', managed.error)
+    this.emitStatusChange(managed)
+  }
+
+  /** Not disconnected, replaced, cancelled or stopped for good: it may be started and restarted. */
+  private isWanted(managed: McpManagedServer): boolean {
+    return this.servers.get(managed.config.name) === managed && managed.autoRestart && !managed.connectOptions?.signal?.aborted
+  }
+
+  /** Wait before a start. False when the server is not wanted any more; closing it ends the wait. */
+  private async wait(managed: McpManagedServer, ms: number): Promise<boolean> {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms)
+      // Never holds the process open.
+      timer.unref?.()
+      managed.endWait = () => { clearTimeout(timer); resolve() }
+    })
+    managed.endWait = undefined
+    return this.isWanted(managed)
+  }
+
   /**
-   * Single connection attempt.  On failure, schedules the next attempt in the
-   * background (exponential backoff 2s, 4s) instead of blocking the caller —
-   * connect() returns null after its inline retry fails and background success
-   * is surfaced through 'status-changed'/'tools-discovered' events, exactly
-   * like the auto-restart path.
-   *
-   * The managed entry may be disconnected or replaced while this attempt is
-   * awaiting (connect can take up to 120s) — after every await the attempt
-   * re-checks that it still owns the map entry; a stale attempt closes what
-   * it opened and abandons silently, never mutating the map or emitting.
+   * Single connection attempt. The managed entry may be disconnected or
+   * replaced while this attempt is awaiting (connect can take up to 120s) —
+   * after every await the attempt re-checks that it still owns the map entry;
+   * a stale attempt closes what it opened and abandons silently, never
+   * mutating the map or emitting.
    */
-  private async attemptConnection(
-    managed: McpManagedServer,
-    retryIndex = 0,
-    opts?: { scheduleRetryOnFailure?: boolean }
-  ): Promise<McpToolInfo[] | null> {
-    const scheduleRetryOnFailure = opts?.scheduleRetryOnFailure ?? true
-    const timeoutMs = connectTimeoutForAttempt(retryIndex)
+  private async attemptConnection(managed: McpManagedServer, timeoutMs: number): Promise<McpToolInfo[] | null> {
     let client: Client | null = null
     let transport: Transport | null = null
     const signal = managed.connectOptions?.signal
     let wasCancelled = false
-    const noLongerOwned = () => wasCancelled || !!signal?.aborted || this.servers.get(managed.config.name) !== managed
-    const isStale = () => noLongerOwned() || !managed.autoRestart
+    const isStale = () => wasCancelled || !this.isWanted(managed)
     let finishCancellation!: () => void
     const cancelled = new Promise<null>((resolve) => { finishCancellation = () => resolve(null) })
     let finishAttempt!: () => void
@@ -288,7 +390,7 @@ export class McpClientManager extends EventEmitter {
       if (managed.cancelAttempt === cancelAttempt) managed.cancelAttempt = undefined
       signal?.removeEventListener('abort', onAbort)
     }
-    if (isStale() || managed.cancelAttempt) return null
+    if (isStale()) return null
     managed.cancelAttempt = cancelAttempt
     signal?.addEventListener('abort', onAbort, { once: true })
 
@@ -296,6 +398,7 @@ export class McpClientManager extends EventEmitter {
       managed.status = 'connecting'
       this.emitStatusChange(managed)
       if (isStale()) return null
+      managed.connectOptions?.checkCurrent?.()
 
       if (managed.connectOptions?.externalTransport) {
         // Use pre-built transport (e.g. PodmanStdioTransport for container execution)
@@ -334,11 +437,8 @@ export class McpClientManager extends EventEmitter {
         const problem = managed.connectOptions?.hostStartProblem?.()
         if (problem) {
           managed.autoRestart = false
-          managed.status = 'error'
-          managed.error = problem
           this.hostDenials.set(managed.config.name, problem)
-          this.addLog(managed, 'system', problem)
-          this.emitStatusChange(managed)
+          this.recordFailure(managed, problem)
           return null
         }
         const expandHome = (p: string) => p.startsWith('~/') ? join(homedir(), p.slice(2)) : p
@@ -398,7 +498,8 @@ export class McpClientManager extends EventEmitter {
 
       const tools: McpToolInfo[] = (result.tools ?? []).map((t) => ({
         name: t.name,
-        description: t.description,
+        // Omitted, not undefined: the list must equal the one stored as JSON.
+        ...(t.description !== undefined ? { description: t.description } : {}),
         input_schema: (t.inputSchema ?? {}) as Record<string, unknown>
       }))
 
@@ -417,18 +518,27 @@ export class McpClientManager extends EventEmitter {
       managed.serverVersion = typeof reportedVersion === 'string' && reportedVersion.length ? reportedVersion : undefined
       this.emitStatusChange(managed)
       this.addLog(managed, 'system', `Connected, discovered ${tools.length} tools`)
+      if (managed.restartCount > 0) {
+        managed.stableTimer = setTimeout(() => {
+          managed.stableTimer = undefined
+          managed.restartCount = 0
+        }, STABLE_CONNECTION_MS)
+        managed.stableTimer.unref?.()
+      }
       this.safeEmit('tools-discovered', managed.config.name, tools)
+      this.starting.get(managed.config.name)?.settle()
 
       // Listen for unexpected disconnection
       client.onclose = () => {
         if (managed.status === 'connected' && managed.autoRestart) {
           this.addLog(managed, 'system', 'Connection lost unexpectedly')
+          this.clearStableTimer(managed)
           managed.client = null
           managed.transport = null
           managed.status = 'error'
           managed.error = 'Connection lost'
           this.emitStatusChange(managed)
-          this.handleAutoRestart(managed).catch((err) =>
+          this.trackStart(managed.config.name, this.autoRestart(managed)).catch((err) =>
             console.error(`[MCP] Auto-restart error for "${managed.config.name}":`, err)
           )
         }
@@ -447,9 +557,8 @@ export class McpClientManager extends EventEmitter {
       // http + oauth: an authorization failure is NOT a transient error. The
       // token is missing/expired/locked and only an interactive
       // sign-in fixes it — so surface a distinct, terminal status and stop
-      // retrying. Clearing autoRestart short-circuits the inline retry (connect),
-      // the background backoff, and the onclose auto-restart; a manual
-      // mcp_restart re-arms after the user signs in.
+      // retrying (autoRestart); a manual mcp_restart re-arms after the user
+      // signs in.
       const isOAuthHttp = managed.config.transport === 'http' && managed.config.oauth === true
       // The owner's OAuth client is not stored or was rejected, or the server
       // redirects to another address: no retry fixes that, and the tokens are
@@ -459,20 +568,11 @@ export class McpClientManager extends EventEmitter {
           : undefined
       if (ownerMustAct) {
         managed.autoRestart = false
-        this.clearRetryTimer(managed)
-        managed.status = 'error'
-        managed.error = ownerMustAct
-        managed.client = null
-        managed.transport = null
-        managed.serverVersion = undefined
-        this.addLog(managed, 'system', ownerMustAct)
-        this.emitStatusChange(managed)
+        this.recordFailure(managed, ownerMustAct)
         return null
       }
       if (isOAuthHttp && (error instanceof mcpAuth().UnauthorizedError ||
         (error instanceof Error && /\bunauthorized\b|\b401\b/i.test(error.message)))) {
-        managed.autoRestart = false
-        this.clearRetryTimer(managed)
         // Self-heal: the stored token was rejected by the server. auth() cannot
         // know a token is server-invalid (revoked/insufficient/wrong-audience)
         // if it hasn't expired by its own clock — it would return that same dead
@@ -482,7 +582,8 @@ export class McpClientManager extends EventEmitter {
         try {
           await Promise.race([this.oauthProviderFactory?.(managed.config)?.invalidateCredentials?.('tokens'), cancelled])
         } catch { /* best-effort; a locked/absent store just means nothing to clear */ }
-        if (noLongerOwned()) return null
+        if (isStale()) return null
+        managed.autoRestart = false
         managed.status = 'error'
         const signInMessage = managed.connectOptions?.signInMessage
         managed.error = signInMessage ?? 'Authorization required — sign in from Settings'
@@ -495,23 +596,8 @@ export class McpClientManager extends EventEmitter {
         return null
       }
 
-      const errorMsg = String(error instanceof Error ? error.message : error)
-      this.addLog(managed, 'system', `Connection attempt ${retryIndex + 1} failed: ${errorMsg}`)
-
-      managed.status = 'error'
-      managed.error = errorMsg
-      managed.client = null
-      managed.transport = null
-      managed.serverVersion = undefined
-      this.emitStatusChange(managed)
-
-      if (scheduleRetryOnFailure && !isStale()) {
-        if (retryIndex < MAX_RETRIES - 1) {
-          this.scheduleBackgroundRetry(managed, retryIndex + 1)
-        } else {
-          console.warn(`[MCP] Failed to connect to "${managed.config.name}" after ${MAX_RETRIES} attempts (set ADF_MCP_CONNECT_TIMEOUT_MS to raise the connect timeout):`, error)
-        }
-      }
+      this.addLog(managed, 'system', 'Connection attempt failed')
+      this.recordFailure(managed, error)
       return null
     } finally {
       releaseAttempt()
@@ -559,63 +645,29 @@ export class McpClientManager extends EventEmitter {
     })
   }
 
-  /**
-   * Schedule the next connection attempt without blocking the caller.
-   * The timer is unref'd so it can't hold the process open; on eventual
-   * success the attempt registers the connection, resumes health checks, and
-   * emits 'tools-discovered' just like a successful auto-restart.
-   */
-  private scheduleBackgroundRetry(managed: McpManagedServer, retryIndex: number): void {
-    this.clearRetryTimer(managed)
-    // Index zero replaces the inline retry with its original delay.
-    const backoff = INITIAL_BACKOFF_MS * Math.pow(2, Math.max(0, retryIndex - 1))
-    this.addLog(managed, 'system', `Retrying in ${backoff / 1000}s (background attempt ${retryIndex + 1}/${MAX_RETRIES}, ${connectTimeoutForAttempt(retryIndex) / 1000}s timeout)...`)
-    const timer = setTimeout(() => {
-      managed.retryTimer = undefined
-      // Server may have been disconnected or replaced while we waited
-      if (this.servers.get(managed.config.name) !== managed) return
-      if (!managed.autoRestart || managed.status === 'connected' || managed.status === 'stopped') return
-      this.attemptConnection(managed, retryIndex)
-        .then((tools) => { if (tools) this.startHealthCheck(managed) })
-        .catch((err) => console.error(`[MCP] Background retry error for "${managed.config.name}":`, err))
-    }, backoff)
-    timer.unref?.()
-    managed.retryTimer = timer
-  }
-
-  private clearRetryTimer(managed: McpManagedServer): void {
-    if (managed.retryTimer) {
-      clearTimeout(managed.retryTimer)
-      managed.retryTimer = undefined
-    }
+  private clearStableTimer(managed: McpManagedServer): void {
+    clearTimeout(managed.stableTimer)
+    managed.stableTimer = undefined
   }
 
   /**
-   * Handle auto-restart after unexpected disconnection.
+   * Restart after unexpected disconnection. The count is kept over a
+   * successful reconnect: a server that connects and then exits would
+   * otherwise restart forever (see stableTimer). Once it is used up, only a
+   * tool call starts the server (startForCall).
    */
-  private async handleAutoRestart(managed: McpManagedServer): Promise<void> {
+  private async autoRestart(managed: McpManagedServer): Promise<void> {
     if (managed.restartCount >= MAX_RETRIES) {
-      this.addLog(managed, 'system', `Max restart attempts (${MAX_RETRIES}) reached, giving up`)
-      managed.autoRestart = false
+      this.addLog(managed, 'system', `Max restart attempts (${MAX_RETRIES}) reached, giving up until it is called`)
+      managed.error = `Connection lost again after ${MAX_RETRIES} restarts. The next call to one of its tools starts it again, and so does a restart.`
+      this.emitStatusChange(managed)
       return
     }
 
     managed.restartCount++
     const backoff = INITIAL_BACKOFF_MS * Math.pow(2, managed.restartCount - 1)
     this.addLog(managed, 'system', `Auto-restart ${managed.restartCount}/${MAX_RETRIES} in ${backoff / 1000}s...`)
-
-    await new Promise((r) => { setTimeout(r, backoff).unref?.() })
-
-    // Check if still managed (identity, not just name — the entry may have
-    // been replaced by a fresh connect()) and wants restart
-    if (this.servers.get(managed.config.name) !== managed || !managed.autoRestart) return
-
-    const tools = await this.attemptConnection(managed)
-    if (tools) {
-      managed.restartCount = 0  // Reset on successful reconnect
-      this.startHealthCheck(managed)
-      this.safeEmit('tools-discovered', managed.config.name, tools)
-    }
+    if (await this.wait(managed, backoff)) await this.connectWithRetries(managed, this.startAgain(managed), CONNECT_RETRIES.slice(1))
   }
 
   /**
@@ -651,7 +703,70 @@ export class McpClientManager extends EventEmitter {
   }
 
   /**
-   * Call a tool on a connected MCP server.
+   * Take a server on without starting it: the first call to one of its tools
+   * does, through `options.again`. `config.available_tools` are the ones the
+   * model is offered meanwhile. The status is `stopped`, not announced:
+   * nothing changed.
+   */
+  holdUntilCalled(config: McpServerConfig, options: McpConnectOptions & Required<Pick<McpConnectOptions, 'again'>>): void {
+    const tools = config.available_tools ?? []
+    const managed: McpManagedServer = { config, client: null, transport: null, status: 'stopped', tools, logs: [], restartCount: 0, autoRestart: true, connectOptions: options }
+    this.servers.set(config.name, managed)
+    this.addLog(managed, 'system', `Starts with the first call to one of its ${tools.length} tools`)
+  }
+
+  /** The server has not been needed yet: no process, and nothing wrong with it. */
+  awaitsFirstCall(serverName: string): boolean {
+    return this.servers.get(serverName)?.status === 'stopped'
+  }
+
+  /** Not so when it was removed, or stopped for good (a sign-in or an approval is missing): callTool says that. */
+  private startsOnCall(name: string): boolean {
+    const managed = this.servers.get(name)
+    return !!managed && this.isWanted(managed)
+  }
+
+  /**
+   * Wait for the start in progress, or start a server that is held or was
+   * given up, up to the call's timeout or its interrupt. Neither stops the
+   * start: other calls may wait for it. Returns why the call cannot run, or null.
+   */
+  private async startForCall(name: string, offered: McpToolInfo, signal?: AbortSignal): Promise<string | null> {
+    const interrupted = `MCP tool call failed: interrupted before "${name}" had started`
+    if (signal?.aborted) return interrupted
+    const before = this.servers.get(name)
+    if (!before || !(this.starting.has(name) || this.startsOnCall(name))) return null
+    const timeoutMs = before.config.tool_call_timeout_ms ?? TOOL_CALL_TIMEOUT_MS
+    if (!this.starting.has(name)) {
+      // One attempt for a server that was given up: its restarts are used up.
+      const retries = this.awaitsFirstCall(name) ? CONNECT_RETRIES : []
+      void this.trackStart(name, this.connectWithRetries(before, this.startAgain(before), retries))
+    }
+    let onAbort!: () => void
+    const aborted = new Promise<void>((resolve) => { onAbort = resolve })
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const { timedOut } = await withDeadline(Promise.race([this.settled(name), aborted]), timeoutMs)
+    signal?.removeEventListener('abort', onAbort)
+    if (signal?.aborted) return interrupted
+
+    const managed = this.servers.get(name)
+    if (managed?.status !== 'connected') {
+      if (!this.startsOnCall(name)) return null
+      if (timedOut) return `MCP server "${name}" has not started after ${timeoutMs / 1000}s. It is still starting: call the tool again.`
+      return `MCP server "${name}" could not be started${managed?.error ? `: ${managed.error.replace(/\.$/, '')}` : ''}. The next call tries again.`
+    }
+    // The call was made (and approved) for the tool as it was offered.
+    const current = managed.tools.find((t) => t.name === offered.name)
+    if (!current) return `MCP server "${name}" no longer has the tool "${offered.name}". The call was not run.`
+    if (hashMcpToolInfo(offered) !== hashMcpToolInfo(current)) {
+      return `MCP server "${name}" changed the tool "${offered.name}" since its tools were last read. The call was not run, and the tool stays off until your principal has reviewed it.`
+    }
+    return null
+  }
+
+  /**
+   * Call a tool on an MCP server. When the server is not running, a call to a
+   * tool it is known to have starts it, or waits for its start.
    */
   async callTool(
     serverName: string,
@@ -659,6 +774,12 @@ export class McpClientManager extends EventEmitter {
     args: Record<string, unknown>,
     opts: { signal?: AbortSignal } = {}
   ): Promise<{ content: string; isError: boolean }> {
+    const known = this.isConnected(serverName) ? undefined
+      : this.servers.get(serverName)?.tools.find((t) => t.name === toolName)
+    if (known) {
+      const problem = await this.startForCall(serverName, known, opts.signal)
+      if (problem) return { content: problem, isError: true }
+    }
     const managed = this.servers.get(serverName)
     if (!managed?.client || managed.status !== 'connected') {
       const status = managed?.status ?? 'unknown'
@@ -778,16 +899,36 @@ export class McpClientManager extends EventEmitter {
   async disconnect(serverName: string): Promise<void> {
     const managed = this.servers.get(serverName)
     if (managed) {
-      managed.disconnecting = true
-      managed.autoRestart = false
-      this.stopHealthCheck(managed)
-      await this.closeConnection(managed)
+      await this.stop(managed)
       if (this.servers.get(serverName) !== managed) return
       managed.status = 'stopped'
       this.emitStatusChange(managed)
       this.addLog(managed, 'system', 'Disconnected')
       this.servers.delete(serverName)
     }
+  }
+
+  private stop(managed: McpManagedServer): Promise<void> {
+    managed.disconnecting = true
+    managed.autoRestart = false
+    this.stopHealthCheck(managed)
+    return this.closeConnection(managed)
+  }
+
+  /**
+   * End what runs or starts under this name, for a restart. Its tools stay
+   * known, so that a call waits for the start that follows (trackStart).
+   */
+  async endForRestart(serverName: string): Promise<void> {
+    const old = this.servers.get(serverName)
+    if (!old) return
+    const ended = this.stop(old)
+    const { config, tools, logs } = old
+    // A disconnect meanwhile waits for the old process too.
+    const next: McpManagedServer = { config, client: null, transport: null, status: 'stopped', tools, logs, restartCount: 0, autoRestart: false, cancelAttempt: () => ended }
+    this.servers.set(serverName, next)
+    if (old.status !== 'stopped') this.emitStatusChange(next)
+    await ended
   }
 
   /**
@@ -863,7 +1004,7 @@ export class McpClientManager extends EventEmitter {
     managed.status = 'needs_sign_in'
     managed.error = message
     managed.autoRestart = false
-    this.clearRetryTimer(managed)
+    managed.endWait?.()
     this.addLog(managed, 'system', message)
     this.emitStatusChange(managed)
   }
@@ -877,21 +1018,18 @@ export class McpClientManager extends EventEmitter {
    * `needs_compute` marks a failure because the compute environment is
    * missing (ComputeUnavailableError), which Studio offers to fix.
    */
-  markFailed(config: McpServerConfig, message: string, status: 'error' | 'needs_compute' = 'error'): void {
+  markFailed(config: McpServerConfig, error: unknown): void {
     let managed = this.servers.get(config.name)
     if (managed?.status === 'connected' || managed?.status === 'connecting') return
     if (!managed) {
       // Name and transport only: this entry is a status record, never a
       // spawn spec (a restart of it has nothing to start).
-      managed = { config: { name: config.name, transport: config.transport }, client: null, transport: null, status, tools: [], logs: [], restartCount: 0, autoRestart: false }
+      managed = { config: { name: config.name, transport: config.transport }, client: null, transport: null, status: 'error', tools: [], logs: [], restartCount: 0, autoRestart: false }
       this.servers.set(config.name, managed)
     }
-    managed.status = status
-    managed.error = message
     managed.autoRestart = false
-    this.clearRetryTimer(managed)
-    this.addLog(managed, 'system', message)
-    this.emitStatusChange(managed)
+    managed.endWait?.()
+    this.recordFailure(managed, error)
   }
 
   /**
@@ -926,7 +1064,8 @@ export class McpClientManager extends EventEmitter {
     // Concurrent callers can share the pending attempt's cleanup.
     managed.client = null
     managed.transport = null
-    this.clearRetryTimer(managed)
+    managed.endWait?.()
+    this.clearStableTimer(managed)
     if (!client && !transport) {
       await pending
       return

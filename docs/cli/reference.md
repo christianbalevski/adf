@@ -60,6 +60,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf answer <agent> <requestId> [--loop <name>] --answers '<json>'` | Answer an ask form: a JSON array with one entry per question, in order: text or an option label, an array of labels for a multi-pick question, or null to skip |
 | `adf identities <agent>` | List identity metadata without secret values |
 | `adf mcp [agent]` | Show daemon MCP registrations or agent MCP state |
+| `adf mcp <agent> restart <server>` | Connect one of the agent's MCP servers anew |
 | `adf mcp <agent> approval <server> on\|off` | Whether an MCP server needs approval as a whole: each call of its tools then waits for you, whatever the tool's own setting is |
 | `adf adapters [agent]` | Show daemon adapter registrations or agent adapter state |
 | `adf events [agent]` | Follow daemon SSE events |

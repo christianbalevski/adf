@@ -289,8 +289,8 @@ export async function waitHealthy(
   while (Date.now() < start + timeoutMs) {
     if (await isHealthy(url, fetchImpl, 1000)) return true
     if (!alive()) return false
-    // A daemon is often up within the first second: look often until then.
-    await sleep(Date.now() < start + 1000 ? 50 : 250)
+    // Most daemons are up within ten seconds: look often until then.
+    await sleep(Date.now() < start + 10_000 ? 50 : 250)
   }
   return false
 }

@@ -1,25 +1,24 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFile, realpath } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
-import { gzip } from 'node:zlib'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { ServerResponse } from 'node:http'
 import WebSocket from 'ws'
 import { pipeWebSockets } from '../../services/ws-pipe'
 import { isLoopbackName, type DaemonRequestGuard } from '../request-guard'
-import { hasProxyHeaders, isLoopbackAddress, LOCAL_PROOF_HEADER } from '../local-access'
+import { LOCAL_PROOF_HEADER } from '../local-access'
+import { acceptsGzip, gzipBytes, gzipJsonAnswer } from '../gzip-json'
 import { tokensEqual } from '../daemon-token'
 import { APPROVED_COLLECT_MS } from '../remote-access/pairing'
 import { BROWSER_REMEMBER_MS } from '../remote-access/device-store'
 import { cleanDisplayName } from '../remote-access/config'
 import type { RemoteAccessService } from '../remote-access/service'
-import { remoteListenerOf } from '../remote-access/listeners'
+import { isDirectLocal, remoteListenerOf } from '../remote-access/listeners'
 import { CHAT_BODY_LIMIT_BYTES } from '../../../shared/constants/chat-limits'
 import { IPC } from '../../../shared/constants/ipc-channels'
 import type { WebTab, WebTabOptions } from './context'
 import { findWebRoot, isWebAssetPath } from './assets'
 import { BrowserPush, type PushOptions } from './push'
+import { TabStream } from './tab-stream'
 import { approvalHub } from '../../runtime/approval-hub'
 export { findWebRoot } from './assets'
 
@@ -32,25 +31,32 @@ const SESSION_MS = 8 * 60 * 60_000
 const TAB_IDLE_MS = 5 * 60_000
 const MAX_SESSIONS = 128
 const MAX_TABS = 16
+/** Kept for a tab while it has no event stream. */
 const MAX_PENDING_BYTES = 1024 * 1024
+const GZIP_MIN_BYTES = 1024
+/**
+ * /web/invoke channels whose answers are gzipped: reads of agent, fleet and
+ * catalog content. Any other channel is sent uncompressed; credentials,
+ * identity, sign-in, settings, pairing and MCP server administration stay that
+ * way (see gzipJsonAnswer).
+ */
+const GZIP_CHANNELS = new Set<unknown>([
+  IPC.DOC_GET_DOCUMENT, IPC.DOC_GET_AGENT_CONFIG, IPC.DOC_GET_CHAT, IPC.DOC_GET_CHAT_OLDER, IPC.DOC_GET_CHAT_ARCHIVED,
+  IPC.DOC_GET_INBOX, IPC.DOC_GET_INBOX_MESSAGE, IPC.DOC_GET_OUTBOX, IPC.DOC_GET_BATCH, IPC.DOC_GET_HEADER,
+  IPC.DOC_GET_TIMERS, IPC.DOC_GET_FILES, IPC.DOC_READ_INTERNAL_FILE, IPC.DOC_GET_LOGS, IPC.DOC_GET_LOGS_AFTER, IPC.DOC_GET_TASKS,
+  IPC.DOC_LIST_LOCAL_TABLES, IPC.DOC_QUERY_LOCAL_TABLE, IPC.CONTEXT_BREAKDOWN_GET, IPC.AGENT_VITALS, IPC.AGENT_ACTIVITY,
+  IPC.APPROVALS_LIST, IPC.APPROVALS_HISTORY, IPC.APPROVALS_GET_INPUT,
+  IPC.TRACKED_DIRS_SCAN, IPC.REMOTE_FS_BROWSE, IPC.AGENT_REGISTRY_GET, IPC.BACKGROUND_AGENT_STATUS,
+  IPC.MESH_STATUS, IPC.MESH_FLEET_STATUS, IPC.MESH_MAP_POLL, IPC.MESH_TOKEN_BURN, IPC.MESH_GET_RECENT_TOOLS,
+  IPC.DASHBOARD_QUICK_STATS, IPC.DASHBOARD_AGENT_STATS, IPC.TOKEN_USAGE_GET, IPC.TOOLS_DESCRIPTIONS, IPC.MODELS_LIST,
+  IPC.TEMPLATES_LIST, IPC.TEMPLATE_GET_CONTENTS, IPC.SKILLS_CATALOG_GET, IPC.SKILLS_PACKAGE_GET, IPC.MCP_REGISTRY_GET,
+])
 const CLIENT_ID = /^[a-zA-Z0-9_-]{16,128}$/
 const BUILD_ASSET = /^assets\/[^/]+-[a-zA-Z0-9_-]{8}\.(?:js|css|wasm|woff2?)$/
-const gzipBytes = promisify(gzip)
-
-function acceptsGzip(header: string | undefined): boolean {
-  if (!header) return false
-  return header.split(',').some(value => {
-    const [encoding, ...params] = value.split(';')
-    if (encoding.trim().toLowerCase() !== 'gzip') return false
-    const quality = params.map(param => param.trim()).find(param => /^q\s*=/i.test(param))
-    return quality === undefined || Number(quality.slice(quality.indexOf('=') + 1)) > 0
-  })
-}
-
 interface TabEntry {
   generation: string
   tab: Promise<WebTab>
-  responses: Set<ServerResponse>
+  streams: Set<TabStream>
   pending: string[]
   bytes: number
   needsResync: boolean
@@ -163,8 +169,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   const endTab = (entry: TabEntry): void => {
     if (entry.closed) return
     entry.closed = true
-    for (const response of entry.responses) response.end()
-    entry.responses.clear()
+    for (const stream of entry.streams) stream.end()
+    entry.streams.clear()
     entry.pending = []; entry.bytes = 0
     entry.closing = entry.tab.then(tab => tab.close()).catch(() => {})
   }
@@ -191,11 +197,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
       const verdict = guard.authenticate('POST', '/web/invoke', { authorization: `Bearer ${session.token}`, host: loopbackHost() }, { remoteListener: session.remote })
       if (session.expires <= now || deviceSignedOut(session.deviceId) || verdict.rejection) { endSession(id); continue }
       for (const [key, entry] of session.tabs) {
-        if (entry.responses.size === 0 && entry.lastUsed + TAB_IDLE_MS < now) { session.tabs.delete(key); endTab(entry) }
-        else for (const response of entry.responses) {
-          if (response.writableLength > MAX_PENDING_BYTES) response.destroy()
-          else response.write(': heartbeat\n\n')
-        }
+        if (entry.streams.size === 0 && entry.lastUsed + TAB_IDLE_MS < now) { session.tabs.delete(key); endTab(entry) }
+        else for (const stream of entry.streams) stream.heartbeat()
       }
       for (const desktop of session.desktops) {
         if (unanswered.has(desktop)) { desktop.terminate(); continue }
@@ -281,13 +284,11 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   function sendTab(entry: TabEntry, channel: string, ...args: unknown[]): void {
     if (entry.closed) return
     const data = `data: ${JSON.stringify({ channel, args })}\n\n`
-    const bytes = Buffer.byteLength(data)
-    if (entry.responses.size > 0) {
-      for (const response of entry.responses) {
-        if (response.writableLength + bytes > MAX_PENDING_BYTES) { entry.needsResync = true; response.destroy(); continue }
-        response.write(data)
-      }
+    if (entry.streams.size > 0) {
+      // A stream cut here loses the frame; its close makes the next one resynchronize.
+      for (const stream of entry.streams) stream.write(data)
     } else {
+      const bytes = Buffer.byteLength(data)
       if (entry.bytes + bytes > MAX_PENDING_BYTES) { entry.pending = []; entry.bytes = 0; entry.needsResync = true }
       if (bytes <= MAX_PENDING_BYTES) { entry.pending.push(data); entry.bytes += bytes }
     }
@@ -297,10 +298,11 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     let entry = session.tabs.get(clientId)
     if (!entry) {
       if (session.tabs.size >= MAX_TABS) { reject(reply, 429, 'Too many Studio tabs. Close unused tabs and try again.', 'too_many_tabs'); return null }
-      const created: TabEntry = { generation: randomBytes(16).toString('hex'), tab: null!, responses: new Set(), pending: [], bytes: 0, needsResync: false, lastUsed: Date.now(), closed: false }
+      const created: TabEntry = { generation: randomBytes(16).toString('hex'), tab: null!, streams: new Set(), pending: [], bytes: 0, needsResync: false, lastUsed: Date.now(), closed: false }
       created.tab = createTab({
         baseUrl: `http://${loopbackHost()}`, token: session.token, version: options.version ?? process.env.ADF_VERSION ?? '0.0.0', settings: session.settings,
         send: (channel, ...args) => sendTab(created, channel, ...args),
+        drained: async () => { await Promise.all([...created.streams].map(stream => stream.drained())) },
         appearanceChanged: (changed) => {
           if (created.closed) return
           if (session.deviceId && typeof changed.finishedNotificationsEnabled === 'boolean') {
@@ -381,9 +383,6 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   function rememberBrowser(token: string): string | null {
     try { return store?.rememberBrowser(token) ?? null } catch { console.warn('[Studio] Could not remember the paired browser.'); return null }
   }
-  function directLocal(request: FastifyRequest): boolean {
-    return isLoopbackAddress(request.raw.socket.remoteAddress) && remoteListenerOf(request.raw.socket) === null && !hasProxyHeaders(request.headers)
-  }
   function createSession(request: FastifyRequest, reply: FastifyReply, token: string, remote: boolean, kind: 'launch' | 'paired' | 'remembered' = 'launch', replaceCookie = kind === 'paired'): FastifyReply {
     const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${token}` }, { remoteListener: remote })
     if (verdict.rejection) return reject(reply, verdict.rejection.status, verdict.rejection.body.error, verdict.rejection.body.code)
@@ -418,7 +417,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const verdict = guard.authenticate('POST', '/web/launch', request.headers, { remoteListener: remoteListenerOf(request.raw.socket) !== null })
     if (verdict.rejection) return reject(reply, verdict.rejection.status, verdict.rejection.body.error, verdict.rejection.body.code)
     const proof = request.headers[LOCAL_PROOF_HEADER]
-    if (verdict.auth.kind !== 'master' || !directLocal(request) || request.headers.origin !== undefined || typeof proof !== 'string' || !options.localProof || !tokensEqual(proof.trim(), options.localProof)) {
+    if (verdict.auth.kind !== 'master' || !isDirectLocal(request.raw) || request.headers.origin !== undefined || typeof proof !== 'string' || !options.localProof || !tokensEqual(proof.trim(), options.localProof)) {
       return reject(reply, 403, 'Open browser Studio from the desktop app on this computer.', 'loopback_only')
     }
     const origin = new URL(`http://${request.headers.host}`)
@@ -437,7 +436,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) return reject(reply, 400, 'Open Studio from the desktop app or pair this browser.', 'invalid_ticket')
     const launch = tickets.get(ticket)
     if (!launch || launch.expires <= Date.now()) { tickets.delete(ticket); return reject(reply, 401, 'This browser link expired or was already used. Open it again from Studio.', 'ticket_expired') }
-    if (!directLocal(request) || launch.authority !== (request.headers.host ?? '').toLowerCase()) return reject(reply, 403, 'This browser link belongs to another address.', 'ticket_origin_mismatch')
+    if (!isDirectLocal(request.raw) || launch.authority !== (request.headers.host ?? '').toLowerCase()) return reject(reply, 403, 'This browser link belongs to another address.', 'ticket_origin_mismatch')
     tickets.delete(ticket)
     return createSession(request, reply, launch.token, false)
   })
@@ -533,7 +532,14 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (pairId) pairs.delete(pairId)
     return reply.header('Set-Cookie', [cookie(request, '', 0), cookie(request, '', 0, DEVICE_COOKIE), cookie(request, '', 0, PAIR_COOKIE)]).send({ authenticated: false })
   })
-  server.post('/web/invoke', { bodyLimit: CHAT_BODY_LIMIT_BYTES }, async (request, reply) => {
+  server.post('/web/invoke', {
+    bodyLimit: CHAT_BODY_LIMIT_BYTES,
+    onSend: (request, reply, payload, done) => {
+      const channel = (request.body as { channel?: unknown } | null | undefined)?.channel
+      if (GZIP_CHANNELS.has(channel)) gzipJsonAnswer(request, reply, payload, GZIP_MIN_BYTES).then(body => done(null, body), done)
+      else done(null, payload)
+    },
+  }, async (request, reply) => {
     const session = authorize(request, reply, true)
     if (!session) return reply
     if (!takeRequest(session, reply)) return reply
@@ -653,21 +659,22 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     }
     if (reply.raw.destroyed) return reply
     // A browser tab owns one stream. A reconnect supersedes the old socket.
-    if (entry.responses.size > 0) entry.needsResync = true
-    for (const response of entry.responses) response.end()
-    entry.responses.clear()
+    if (entry.streams.size > 0) entry.needsResync = true
+    for (const old of entry.streams) old.end()
+    entry.streams.clear()
     reply.hijack()
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff' })
-    entry.responses.add(reply.raw)
+    const stream = new TabStream(reply.raw)
+    entry.streams.add(stream)
     streamTab.setConnected?.(true)
-    reply.raw.write(': connected\n\n')
-    reply.raw.write(`data: ${JSON.stringify({ channel: 'web:tab-generation', args: [entry.generation] })}\n\n`)
-    for (const pending of entry.pending) reply.raw.write(pending)
+    stream.write(': connected\n\n')
+    stream.write(`data: ${JSON.stringify({ channel: 'web:tab-generation', args: [entry.generation] })}\n\n`)
+    for (const pending of entry.pending) stream.write(pending)
     entry.pending = []; entry.bytes = 0
     request.raw.on('close', () => {
       // A successful write only queues bytes: the last frames may never have
       // reached the browser. Reconcile on every reconnect, not just overflow.
-      if (entry.responses.delete(reply.raw) && !entry.closed) {
+      if (entry.streams.delete(stream) && !entry.closed) {
         entry.needsResync = true
         streamTab.setConnected?.(false)
       }

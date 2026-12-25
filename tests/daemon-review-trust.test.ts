@@ -744,6 +744,23 @@ describe('clones and templates carry the review of their source', () => {
     expect((await review(await clone(filePath))).reviewed).toBe(true)
   })
 
+  it('clone: the review is recorded for the agent in the clone, not for another file with its id', async () => {
+    const { settings, call, review, accept } = await makeDaemon()
+    const { filePath } = (await call('POST', '/agents/create', { name: 'agent-1', directory: dir, load: false })).body
+    const made = (await call('POST', '/files/clone', { path: filePath, selectedTables: tables })).body.filePath
+    const cloneId = idOf(made)
+    expect(cloneId).not.toBe(idOf(filePath))
+    const record = (settings.get('reviewedAgents') as Record<string, string>)[cloneId]
+    expect([read(made, ws => ws.getDid()), 'accepted']).toContain(record)
+    expect((await review(file('stranger', { id: cloneId }))).reviewed).toBe(false)
+    // A reviewed agent of somebody else: its clone is this owner's, with a DID of its own.
+    const foreign = file('foreign')
+    expect((await accept({ filePath: foreign, claim: true })).status).toBe(200)
+    const copy = (await call('POST', '/files/clone', { path: foreign, selectedTables: tables })).body.filePath
+    expect((await review(copy)).reviewed).toBe(true)
+    expect(read(copy, ws => ws.getDid())).not.toBe(read(foreign, ws => ws.getDid()))
+  })
+
   it('template: naming the owner is not enough, and a duplicate needs the review its source needs', async () => {
     const { settings, identity, call } = await makeDaemon()
     const listed = async () => Object.fromEntries((await call('GET', '/templates')).body.templates.map(t => [t.id, t.reviewed]))

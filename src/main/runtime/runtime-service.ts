@@ -903,6 +903,7 @@ export class RuntimeService extends EventEmitter {
   private holderSweep: ReturnType<typeof setInterval> | null = null
   /** Runs while an agent is loaded. */
   private idleSweep: ReturnType<typeof setInterval> | null = null
+  private idleSweepRunning = false
   private readonly documentHoldTtlMs: number
   private childTemplatePath: (() => string | undefined) | null = null
 
@@ -1480,6 +1481,7 @@ export class RuntimeService extends EventEmitter {
         }
       }
       const mcpRestartNeeded = mcpServersWithSealedCredentials(workspace)
+        .filter(name => !managed.agent.mcpManager?.awaitsFirstCall(name))
       const message = `Credentials unlocked for ${managed.config.name} (${reason}); degraded cleared.` +
         (adaptersRestarted.length ? ` Restarted adapters: ${adaptersRestarted.join(', ')}.` : '') +
         (mcpRestartNeeded.length
@@ -2274,7 +2276,7 @@ export class RuntimeService extends EventEmitter {
 
   private ensureIdleSweep(): void {
     if (this.idleSweep) return
-    this.idleSweep = setInterval(() => { this.sweepIdleSessions() }, IDLE_SWEEP_INTERVAL_MS)
+    this.idleSweep = setInterval(() => { void this.sweepIdleSessions() }, IDLE_SWEEP_INTERVAL_MS)
     this.idleSweep.unref?.()
   }
 
@@ -2287,15 +2289,27 @@ export class RuntimeService extends EventEmitter {
    * Drop the in-memory messages of every idle loop of every loaded agent.
    * The agents stay loaded and keep their triggers. Runs for any number of
    * agents: one long-lived agent can hold most of the memory, and a release
-   * costs one read of its loop on the next turn.
+   * costs one read of its loop on the next turn. A release reads and compares
+   * the whole loop, so other work runs between two agents; sweepIdle decides
+   * from each agent's state at its own turn.
    */
-  private sweepIdleSessions(): void {
-    for (const managed of this.agents.values()) {
-      try {
-        managed.agent.loopPool.sweepIdle(IDLE_MEMORY_THRESHOLD_MS)
-      } catch (err) {
-        console.error(`[RuntimeService] Idle sweep failed for ${managed.filePath ?? managed.id}:`, err)
+  private async sweepIdleSessions(): Promise<void> {
+    if (this.idleSweepRunning) return
+    this.idleSweepRunning = true
+    try {
+      for (const [i, managed] of [...this.agents.values()].entries()) {
+        if (i > 0) await new Promise<void>(resolve => setImmediate(resolve))
+        // The timer is gone once the runtime shuts down or its last agent is unloaded.
+        if (!this.idleSweep) return
+        if (this.agents.get(managed.id) !== managed) continue
+        try {
+          managed.agent.loopPool.sweepIdle(IDLE_MEMORY_THRESHOLD_MS)
+        } catch (err) {
+          console.error(`[RuntimeService] Idle sweep failed for ${managed.filePath ?? managed.id}:`, err)
+        }
       }
+    } finally {
+      this.idleSweepRunning = false
     }
   }
 
@@ -3774,7 +3788,7 @@ export class RuntimeService extends EventEmitter {
     const connect = mcpConnectorFor(managed.agent.mcpManager)
     if (!connect) throw new RuntimeLoopError('The agent is not running here: start it, and its MCP servers connect.', 409)
     const outcome = await connect(serverName, 'Owner restart')
-    return { agentId: managed.id, serverName, success: outcome.toolsDiscovered > 0 && !outcome.error, ...outcome }
+    return { agentId: managed.id, serverName, success: !outcome.error, ...outcome }
   }
 
   /** The owner's host approvals changed: stop, in every agent, the servers that ran on the host by one that is gone. */

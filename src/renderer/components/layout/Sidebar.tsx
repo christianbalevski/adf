@@ -368,7 +368,8 @@ function useStableMap<V>(entries: [string, V][]): Map<string, V> {
   return mapRef.current!
 }
 
-export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; onNavigate?: () => void }) {
+/** `preview`: the phone's list during an edge swipe that may still be cancelled. */
+export function Sidebar({ overlay = false, preview = false, onNavigate }: { overlay?: boolean; preview?: boolean; onNavigate?: () => void }) {
   const storedCollapsed = useAppStore((s) => s.sidebarCollapsed)
   const collapsed = !overlay && storedCollapsed
   const toggleSidebar = useAppStore((s) => s.toggleSidebar)
@@ -392,9 +393,10 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
 
   useAutoRefresh()
 
+  // The phone's list mounts on every open, and as a preview on every edge swipe; the desktop sidebar once.
   useEffect(() => {
-    loadDirectories()
-  }, [])
+    if (!preview) void loadDirectories()
+  }, [preview, loadDirectories])
 
   const foregroundAgentState = useAgentStore((s) => s.state)
 

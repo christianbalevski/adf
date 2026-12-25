@@ -7,7 +7,7 @@ import * as sqliteVec from 'sqlite-vec'
 import { AdfDatabase } from '../../src/main/adf/adf-database'
 import { readTemplateFile } from '../../src/main/adf/adf-template'
 import { actsOnSystemTables, enforceAdfSchema, openAdfForWrite } from '../../src/main/adf/schema-guard'
-import { stripPlainSecrets } from '../../src/main/daemon/file-ops'
+import { snapshotToTemp } from '../../src/main/daemon/file-ops'
 
 let dir: string
 let filePath: string
@@ -125,7 +125,7 @@ describe('schema objects in an .adf', () => {
     db.close()
   })
 
-  it('stripIdentity, stripPlainSecrets and snapshotForSend remove them before they delete rows', async () => {
+  it('stripIdentity, exports and snapshotForSend remove them before they delete rows', async () => {
     const seed = `CREATE TABLE local_copy (v);
       INSERT INTO adf_identity (purpose, value) VALUES ('provider:p:apiKey', 'test-value'), ('crypto:signing:private_key', 'test-value');
       CREATE TRIGGER t_keep BEFORE DELETE ON adf_identity BEGIN INSERT INTO local_copy VALUES (old.value); END;`
@@ -139,8 +139,15 @@ describe('schema objects in an .adf', () => {
     expect(copied(out)).toBe(0)
     expect(objects(out)).toEqual([])
 
-    expect(stripPlainSecrets(filePath)).toBe(2)
-    expect(copied(filePath)).toBe(0)
+    for (const includeSecrets of [false, true]) {
+      const exported = await snapshotToTemp(filePath, 'export', { includeSecrets })
+      try {
+        expect(exported.secretsRemoved).toBe(includeSecrets ? 0 : 2)
+        expect(copied(exported.file)).toBe(0)
+        expect(objects(exported.file)).toEqual([])
+      } finally { await exported.cleanup() }
+    }
+    expect(objects()).toEqual(['t_keep'])
 
     const other = join(dir, 'agent-2.adf')
     AdfDatabase.create(other, { name: 'agent-2' }).close()
@@ -189,7 +196,7 @@ describe('schema objects in an .adf', () => {
     expect(() => AdfDatabase.open(filePath)).toThrow(refusal)
     expect(() => openAdfForWrite(filePath)).toThrow(refusal)
     expect(() => AdfDatabase.stripIdentity(filePath)).toThrow(refusal)
-    expect(() => stripPlainSecrets(filePath)).toThrow(refusal)
+    await expect(snapshotToTemp(filePath, 'export')).rejects.toThrow(refusal)
     await expect(AdfDatabase.snapshotForSend(filePath, join(dir, 'sent.adf'), 'full')).rejects.toThrow(refusal)
     expect(readFileSync(filePath).equals(bytes)).toBe(true)
   })
@@ -374,11 +381,18 @@ describe('schema objects in an .adf', () => {
 
   it('only AdfDatabase and openAdfForWrite open files for writing', () => {
     const src = join(__dirname, '../../src/main')
+    const allowed = [
+      // The copy worker: a copy that copyAgentFile has opened with openAdfForWrite before.
+      "adf/agent-copy.ts: new Database(working, { fileMustExist: true })",
+      // A new database of its own: the agent's file is attached to it and only read.
+      "adf/db-process-trial.ts: new Database(file, { fileMustExist: true })",
+    ]
     const found = (readdirSync(src, { recursive: true }) as string[])
       .map((name) => name.replace(/\\/g, '/'))
       .filter((name) => /\.tsx?$/.test(name) && !['adf/adf-database.ts', 'adf/schema-guard.ts'].includes(name))
-      .filter((name) => (readFileSync(join(src, name), 'utf-8').match(/new Database\([^\n]*/g) ?? []).some((call) => !call.includes('readonly: true')))
-    expect(found).toEqual([])
+      .flatMap((name) => (readFileSync(join(src, name), 'utf-8').match(/new Database\([^\r\n]*/g) ?? []).map((call) => `${name}: ${call}`))
+      .filter((call) => !call.includes('readonly: true'))
+    expect(found.sort()).toEqual(allowed)
   })
 
   it('new files and identity rows take no column default from the file', () => {

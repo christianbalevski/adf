@@ -20,8 +20,8 @@
  * W2-A/W2-B land, holds the file as a document.
  */
 
-import { constants as fsConstants, createReadStream, createWriteStream, existsSync, type ReadStream } from 'node:fs'
-import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { constants as fsConstants, createReadStream, createWriteStream, existsSync, rmSync, type ReadStream } from 'node:fs'
+import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { agentFileNameProblem, isWindowsDeviceName } from '../../shared/utils/agent-file-name'
 import type { ShareContents } from '../../shared/types/ipc.types'
@@ -32,9 +32,11 @@ import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:pa
 import { randomUUID } from 'node:crypto'
 import type { Readable } from 'node:stream'
 import { nanoid } from 'nanoid'
+import Database from 'better-sqlite3'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
-import { cloneAdfFile } from '../adf/clone-fixup'
+import { cloneAdfFile, removeSqliteFiles, UNFINISHED_CLONE } from '../adf/clone-fixup'
+import { copiesDone, recordWrites, writeCopy, type RecordedWrites } from '../adf/agent-copy'
 import { openAdfForWrite } from '../adf/schema-guard'
 import { AgentReviews } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
@@ -219,6 +221,11 @@ export async function removeAdfFiles(filePath: string): Promise<void> {
       throw err
     }
   }
+}
+
+/** Wait for the copies being made of `filePath`: Windows neither moves nor deletes a file that is being read. */
+function fileCopied(filePath: string): Promise<void> {
+  return copiesDone(AdfDatabase.canonicalPathKey(filePath))
 }
 
 function hasSidecars(filePath: string): boolean {
@@ -530,26 +537,21 @@ export interface TempSnapshot {
 const EXPORT_KEPT_PLAIN = /^crypto:(signing:public_key$|envelope:|kdf:)/
 
 /**
- * Remove the plain secrets from a snapshot copy (export without
- * `includeSecrets`): plain `crypto:*` key rows and plain credential rows.
- * Sealed rows stay (they open only with a key the receiver holds).
- * `secure_delete` zeroes the removed values, and a VACUUM rewrites the copy
- * so no freed page keeps an older value of any row. Returns how many rows
- * were removed.
+ * What removes the plain secrets from a snapshot copy (export without
+ * `includeSecrets`): plain `crypto:*` key rows and plain credential rows, one
+ * statement each. Sealed rows stay (they open only with a key the receiver
+ * holds).
  */
-export function stripPlainSecrets(file: string): number {
-  const db = openAdfForWrite(file)
+function plainSecretRemoval(file: string): RecordedWrites {
+  const db = new Database(file, { readonly: true, fileMustExist: true })
   try {
-    db.pragma('journal_mode = DELETE')
-    db.pragma('secure_delete = ON')
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_identity'").get()) return 0
-    const rows = db.prepare('SELECT purpose, encryption_algo FROM adf_identity').all() as Array<{ purpose: string; encryption_algo: string | null }>
+    const { view, writes } = recordWrites(db)
+    if (!view.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_identity'").get()) return writes
+    const rows = view.prepare('SELECT purpose, encryption_algo FROM adf_identity').all() as Array<{ purpose: string; encryption_algo: string | null }>
     const drop = rows.filter((r) => (r.encryption_algo ?? 'plain') === 'plain' && !EXPORT_KEPT_PLAIN.test(r.purpose)).map((r) => r.purpose)
-    const del = db.prepare('DELETE FROM adf_identity WHERE purpose = ?')
-    db.transaction(() => { for (const purpose of drop) del.run(purpose) })()
-    // Freed pages can still hold earlier versions of rows (an overwritten key, an older credential).
-    db.exec('VACUUM')
-    return drop.length
+    const del = view.prepare('DELETE FROM adf_identity WHERE purpose = ?')
+    for (const purpose of drop) del.run(purpose)
+    return writes
   } finally {
     try { db.close() } catch { /* closed */ }
   }
@@ -558,7 +560,7 @@ export function stripPlainSecrets(file: string): number {
 /**
  * A consistent copy of `filePath` in a fresh temp folder: `export` is the
  * whole file (SQLite online backup, safe while the agent runs and writes),
- * minus its plain secrets unless `includeSecrets` (stripPlainSecrets);
+ * minus its plain secrets unless `includeSecrets` (plainSecretRemoval);
  * `share` is the identity-free copy Studio's Share and Save a copy… make
  * (AdfDatabase.snapshotForSend), without its history when `contents` is 'agent'
  * and with signed lineage when `signLineage` is given and can sign.
@@ -566,19 +568,21 @@ export function stripPlainSecrets(file: string): number {
 export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts: { includeSecrets?: boolean; contents?: ShareContents; signLineage?: SignShareLineage; omit?: string[] } = {}): Promise<TempSnapshot & { secretsRemoved: number; lineage: boolean }> {
   const dir = await mkdtemp(join(tmpdir(), 'adf-snapshot-'))
   const file = join(dir, basename(filePath))
-  const cleanup = async () => {
-    for (const p of [file, `${file}-wal`, `${file}-shm`, `${file}-journal`]) {
-      try { await unlink(p) } catch { /* not there */ }
-    }
-    try { await rmdir(dir) } catch { /* not empty: leave it */ }
-  }
+  const discard = () => rmSync(dir, { recursive: true, force: true })
+  const cleanup = async () => { try { await rm(dir, { recursive: true, force: true }) } catch { /* swept at a later start */ } }
   try {
     let secretsRemoved = 0
     let lineage = false
     if (mode === 'share') ({ lineage } = await AdfDatabase.snapshotForSend(filePath, file, opts.contents ?? 'full', opts.signLineage, opts.omit))
+    else if (opts.includeSecrets) await AdfDatabase.copyTo(filePath, file, discard)
     else {
-      await AdfDatabase.snapshotTo(filePath, file)
-      if (!opts.includeSecrets) secretsRemoved = stripPlainSecrets(file)
+      const working = `${file}.working`
+      await AdfDatabase.copyTo(filePath, working, discard)
+      const removal = plainSecretRemoval(working)
+      secretsRemoved = removal.statements.length
+      // Written anew: freed pages can still hold earlier versions of rows (an overwritten key, an older credential).
+      await writeCopy(working, file, removal, discard)
+      await unlink(working)
     }
     return { file, size: (await stat(file)).size, cleanup, secretsRemoved, lineage }
   } catch (err) {
@@ -587,21 +591,31 @@ export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts:
   }
 }
 
-/** Snapshot folders older than this were left by a daemon that died mid-download (a download takes minutes at most). */
+/** Snapshot folders and unfinished clones older than this were left by a daemon that died meanwhile (a download or clone takes minutes at most). */
 export const STALE_SNAPSHOT_MS = 60 * 60 * 1000
 const SNAPSHOT_PREFIX = 'adf-snapshot-'
 
 /**
  * Daemon boot: remove `adf-snapshot-*` folders in the temp dir that a
- * previous run left behind (killed while a snapshot streamed). Only folders
- * older than STALE_SNAPSHOT_MS (another daemon on this machine may be
- * streaming one now) that hold plain files only: anything else (a link, a
- * subfolder) is left alone and never followed. Returns the folders removed.
+ * previous run left behind (killed while a snapshot was made or streamed), and
+ * unfinished clones in the `tracked` folders. Only those older than
+ * STALE_SNAPSHOT_MS (another daemon on this machine may be writing one now),
+ * and only folders that hold plain files: anything else (a link, a subfolder)
+ * is left alone and never followed. Returns what was removed.
  */
-export async function sweepStaleSnapshots(opts: { dir?: string; now?: number } = {}): Promise<string[]> {
+export async function sweepStaleSnapshots(opts: { dir?: string; now?: number; tracked?: string[]; maxDepth?: number } = {}): Promise<string[]> {
   const root = opts.dir ?? tmpdir()
   const cutoff = (opts.now ?? Date.now()) - STALE_SNAPSHOT_MS
   const removed: string[] = []
+  for (const file of await scanAdfFiles(opts.tracked ?? [], opts.maxDepth ?? 5, '.partial')) {
+    try {
+      if (!UNFINISHED_CLONE.test(file) || (await lstat(file)).ctimeMs > cutoff) continue
+      removeSqliteFiles(file, { strict: true })
+      removed.push(file)
+    } catch (err) {
+      console.warn(`[FileOps] Could not remove the unfinished clone ${file}:`, err instanceof Error ? err.message : err)
+    }
+  }
   let names: string[]
   try { names = await readdir(root) } catch { return removed }
   for (const name of names) {
@@ -915,6 +929,7 @@ export class AgentFileOps {
    */
   async delete(input: unknown): Promise<DeleteResult> {
     const filePath = await this.adfPath(input, { mustExist: false, destructive: true })
+    await fileCopied(filePath)
     const loaded = this.loadedAt(filePath)
     if (!loaded) await this.assertNotLeasedElsewhere(filePath)
     // Before the unload: a pending rename would move the file away from the delete.
@@ -965,6 +980,8 @@ export class AgentFileOps {
     if (newPath !== filePath && await pathExists(newPath) && !(await sameFile(newPath, filePath))) {
       throw new FileOpError(`A file named "${newName}.adf" already exists.`, 409, 'name_taken')
     }
+    // A running agent's file moves later, when it stops.
+    if (!this.loadedAt(filePath)) await fileCopied(filePath)
     const loaded = this.loadedAt(filePath)
     if (loaded) {
       const { config } = this.runtime.getAgentConfig(loaded.id)
@@ -1068,14 +1085,8 @@ export class AgentFileOps {
     if (identityMissing) console.warn(`[FileOps] ${identityMissing}`)
     const svc = identity?.service
     const ownerDid = svc?.getOwnerDid() ?? (this.deps.settings?.get('ownerDid') as string | undefined) ?? ''
-    // A running source: fold its WAL into the file the clone copies.
-    const live = this.liveAgent(filePath)
-    if (live) {
-      try { live.workspace.checkpoint() } catch (err) { console.warn(`[FileOps] Checkpoint before clone of ${basename(filePath)} failed:`, err) }
-    }
-    const { config } = AdfDatabase.peekBootStatusDetailed(filePath)
-    const trusted = !!config && new AgentReviews(this.deps.settings).covers(config, filePath) || svc?.ownershipOf(filePath) === 'held'
-    const result = cloneAdfFile(filePath, selectedTables as string[], {
+    const reviews = new AgentReviews(this.deps.settings)
+    const result = await cloneAdfFile(filePath, selectedTables as string[], {
       keys: {
         ownerDid,
         ownerPrivateKey: svc?.getOwnerSigningKey() ?? null,
@@ -1087,10 +1098,11 @@ export class AgentFileOps {
         else ensureWorkspaceIdentity(ws)
       },
       network: (id, file) => this.deps.runtime.networks.forCopy(id, file),
+      isTrusted: (config, copy) => reviews.covers(config, copy) || svc?.ownershipOf(copy) === 'held',
       onCreated: (fp) => this.fileCreated(fp),
     })
-    if (trusted) new AgentReviews(this.deps.settings).accept(result.config, result.filePath)
-    console.log(`[FileOps] Cloned ${filePath} -> ${result.filePath}${trusted ? '' : '; it needs review, as its source does'}`)
+    if (result.trusted) reviews.accept(result.config, result.filePath)
+    console.log(`[FileOps] Cloned ${filePath} -> ${result.filePath}${result.trusted ? '' : '; it needs review, as its source does'}`)
     return {
       success: true,
       filePath: result.filePath,
@@ -1279,6 +1291,7 @@ export class AgentFileOps {
   async relocate(input: unknown): Promise<RelocateResult> {
     const filePath = await this.adfPath(input, { destructive: true })
     if (this.isTracked(filePath)) return {}
+    await fileCopied(filePath)
     const inTemp = isTempLocation(dirname(filePath))
     const fallback = (err: unknown): RelocateResult => {
       console.warn(`[FileOps] Could not move ${basename(filePath)} to the agents folder:`, err)

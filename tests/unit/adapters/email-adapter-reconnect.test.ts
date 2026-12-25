@@ -46,6 +46,7 @@ vi.mock('imapflow', async () => {
       }
     })
     public getMailboxLock = vi.fn(async () => ({ release: () => {} }))
+    public search = vi.fn(async () => [])
     public fetch = vi.fn(async function* () { /* yield nothing */ })
     public messageFlagsAdd = vi.fn()
 

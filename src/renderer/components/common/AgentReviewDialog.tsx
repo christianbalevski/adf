@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo, type RefObject } from 'react'
 import { Dialog } from './Dialog'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -641,7 +641,14 @@ export async function refreshShownReview(): Promise<boolean> {
   }
 }
 
-export function AgentReviewDialog() {
+/**
+ * `reviewedPathRef`: the file this dialog is reviewing. Captured at open, by
+ * the mount site (this code may still be loading then), so accept correlates
+ * with the reviewed file even if the user navigates mid-flight (H1), and so
+ * tab/draft migration keys off the pre-move path even after main's
+ * FILE_RENAMED push already repointed the store (H2).
+ */
+export function AgentReviewDialog({ reviewedPathRef }: { reviewedPathRef: RefObject<string | null> }) {
   const agentOpen = useAppStore((s) => s.agentReviewDialogOpen)
   const agentSummary = useAppStore((s) => s.agentReviewSummary)
   // Reviewing a template file (Settings > Agent templates, or a send blocked
@@ -662,15 +669,6 @@ export function AgentReviewDialog() {
   const [model, setModel] = useState<ModelChoice | null>(null)
   const [acceptError, setAcceptError] = useState<string | null>(null)
   const successRef = useRef(false)
-  // The file this dialog is reviewing — captured at open so accept correlates
-  // with the reviewed file even if the user navigates mid-flight (H1), and so
-  // tab/draft migration keys off the pre-move path even after main's
-  // FILE_RENAMED push already repointed the store (H2).
-  const reviewedPathRef = useRef<string | null>(null)
-
-  useEffect(() => {
-    if (agentOpen) reviewedPathRef.current = useDocumentStore.getState().filePath
-  }, [agentOpen])
 
   // A template is always claimed: accepting it is what makes it usable.
   const needsClaim = templateMode || (summary?.identity.needsClaim ?? false)
@@ -761,7 +759,7 @@ export function AgentReviewDialog() {
     } finally {
       setLoading(false)
     }
-  }, [setDialog, loadFileContents, resetSteps, model, agentSummary, refreshSummary, startAgentNow])
+  }, [setDialog, loadFileContents, resetSteps, model, agentSummary, refreshSummary, startAgentNow, reviewedPathRef])
 
   const handleAccept = useCallback(() => finishAccept(false), [finishAccept])
 

@@ -71,7 +71,8 @@ mkdirSync(join(out, 'dist'), { recursive: true })
 
 const started = Date.now()
 const result = await build({
-  entryPoints: { adf: join(root, 'src/main/cli/bin.ts') },
+  // The second one runs agents' SQL in a process of its own (src/main/adf/db-reader.ts).
+  entryPoints: { adf: join(root, 'src/main/cli/bin.ts'), 'db-process': join(root, 'src/main/adf/db-process.ts') },
   outdir: join(out, 'dist'),
   bundle: true,
   splitting: true,
@@ -154,6 +155,6 @@ for (const file of Object.keys(result.metafile.outputs)) {
 }
 console.log(`[build-npm] @agentdocumentformat/cli@${rootPkg.version} -> ${out}`)
 console.log(`[build-npm] ${(bytes / 1024 / 1024).toFixed(1)} MB JS, ${Object.keys(result.metafile.outputs).length} files, ${bundledPkgs.size} packages bundled, ${Date.now() - started} ms`)
-if (!existsSync(join(out, 'dist', 'adf.mjs')) || statSync(join(out, 'dist', 'adf.mjs')).size === 0) {
-  throw new Error('build-npm: dist/adf.mjs missing')
+for (const file of ['adf.mjs', 'db-process.mjs']) {
+  if (!existsSync(join(out, 'dist', file)) || statSync(join(out, 'dist', file)).size === 0) throw new Error(`build-npm: dist/${file} missing`)
 }

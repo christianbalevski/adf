@@ -161,7 +161,7 @@ export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, revie
     }
     store.actions.toast(`${review ? 'Reviewed and loaded' : 'Loaded'} ${name}${started}${lockedNote(accepted?.lockedFields)}`, started.startsWith(' (') ? 'warn' : 'success', 6000)
     writeFolders(store, {}, true)
-    await store.actions.refreshAgents()
+    await store.actions.refreshAgents([ref.id])
     void store.actions.refreshTracked()
     return { ok: true, agentId: ref.id }
   } catch (err) {
@@ -193,7 +193,7 @@ export async function trackFolder(store: TuiStore, path: string, options: { toas
   const { text, level } = describeTrack(result)
   store.actions.toast(text, level, 8000)
   writeFolders(store, { directories: null, at: undefined }, true)
-  await store.actions.refreshAgents()
+  await store.actions.refreshAgents(result.autostart.started.map(s => s.agentId))
   await store.actions.refreshTracked()
   // What loaded, what needs review and why the rest did not: a list the owner
   // can act on (older daemons send no `agents`; the dialog then asks for them).
@@ -216,7 +216,7 @@ export async function untrackFolder(store: TuiStore, path: string, unload: boole
       6000,
     )
     writeFolders(store, { directories: null, at: undefined }, true)
-    if (result.unloaded.length) await store.actions.refreshAgents()
+    if (result.unloaded.length) await store.actions.refreshAgents(result.unloaded.map(a => a.agentId))
     await store.actions.refreshTracked()
     return result
   } catch (err) {

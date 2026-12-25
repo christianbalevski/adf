@@ -24,6 +24,7 @@ import {
   mkdirSync,
   readdirSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync
 } from 'fs'
@@ -177,9 +178,9 @@ export async function instantiateTemplateFile(args: InstantiateFileArgs): Promis
   if (!existsSync(templateFile)) throw new Error(`Template file not found: ${templateFile}`)
   const partial = `${destPath}.partial`
   try {
-    // A template may be open in the contents editor; snapshotTo takes a
+    // A template may be open in the contents editor; copyTo takes a
     // consistent copy from under a live writer and leaves it self-contained.
-    await AdfDatabase.snapshotTo(templateFile, partial)
+    await AdfDatabase.copyTo(templateFile, partial, () => rmSync(partial, { force: true }))
 
     // The template's DID, read BEFORE it is stripped — lineage, not identity.
     let parentDid = ''

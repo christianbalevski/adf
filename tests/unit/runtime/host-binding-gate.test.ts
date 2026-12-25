@@ -548,6 +548,23 @@ describe('what the switch covers', () => {
     expect(pin(base, { ...world(), inspect: () => facts })).not.toBe(pin(base, { ...world(), inspect: () => before }))
   })
 
+  it('looks the program and the folder up each time, and the notes only for the description', () => {
+    const command = [process.execPath, join(dir, 'agent.js')]
+    writeFileSync(command[1], '')
+    const context = hostBindingContext({ agentId: 'agent-1', filePath: join(dir, 'agent.adf') }, () => null)
+    const inspect = vi.fn(context.inspect!)
+    const request: StreamBindRequest = { a: { kind: 'process', isolation: 'host', command, cwd: dir }, b: { kind: 'tcp', host: 'h', port: 1 } }
+    pinHostBinding(request, { ...context, inspect })
+    pinHostBinding(request, { ...context, inspect })
+    const details = describeHostBinding(request, { ...context, inspect })
+    const [first, second, described] = inspect.mock.results.map(r => r.value as HostProcessFacts)
+    expect(inspect).toHaveBeenCalledTimes(3)
+    const { notes, ...facts } = described
+    expect(notes!.map(n => n.what)).toEqual(expect.arrayContaining(['argument', 'folder']))
+    expect(details.filter(d => d.label === WARNING)).toHaveLength(notes!.length)
+    expect([first, second]).toEqual([facts, facts])
+  })
+
   it('is not changed by key order or by a default written out', () => {
     const reordered = { options: { max_bytes: 0, idle_timeout_ms: 5 }, reconnect: false, b: base.b, a: { env: { KEY: 'one' }, cwd: '/work', command: ['node', 'a b'], isolation: 'host', kind: 'process' } } as StreamBindRequest
     expect(pin(reordered)).toBe(pin(base))

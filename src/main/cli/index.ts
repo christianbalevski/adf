@@ -6,10 +6,9 @@ import { readFileSync } from 'fs'
 import { basename } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
-import { computeJson, formatCompute, runCompute } from './compute'
-import { runHostBindings } from './host-bindings'
+import type { AgentConfig, McpServerState } from '../../shared/types/adf-v02.types'
+import { mcpStatusText } from '../../shared/utils/mcp-config'
 import { mcpServerApprovalText, withMcpServerRestricted } from '../../shared/utils/tool-declarations'
-import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
 import { writeOut } from '../../shared/utils/review-text'
@@ -282,6 +281,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
       case 'settings':
         return await printGet(io, options, '/runtime/settings', formatJsonPretty)
       case 'compute': {
+        const { computeJson, formatCompute, runCompute } = await import('./compute')
         const result = await runCompute(args, (method, path, body, timeoutMs) => requestJson(io, options, path, {
           method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
           ...(timeoutMs && { signal: AbortSignal.timeout(timeoutMs) }),
@@ -290,6 +290,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return 0
       }
       case 'host-bindings': {
+        const { runHostBindings } = await import('./host-bindings')
         const result = await runHostBindings(args, (method, path, body) => requestJson(io, options, path, {
           method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
         }), undefined, process.stdout.columns)
@@ -341,8 +342,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime`, formatJsonPretty))
       case 'mcp':
         if (!args[0]) return await printGet(io, options, '/runtime/mcp', formatGlobalMcp)
-        if (args.length > 1) return await mcpApproval(io, options, args)
-        return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime/mcp`, formatMcp))
+        return await agentMcp(io, options, args)
       case 'adapters':
         if (!args[0]) return await printGet(io, options, '/runtime/adapters', formatGlobalAdapters)
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime/adapters`, formatAdapters))
@@ -464,12 +464,8 @@ async function putConfig(io: CliIo, options: CliOptions, path: string, revision:
     .catch(err => { throw err instanceof DaemonRequestError && err.apiCode === 'stale_revision' ? new Error('Not saved: someone else changed the config just now. Try again.') : err })
 }
 
-/** adf mcp <agent> approval <server> on|off: whether an MCP server needs approval as a whole. */
-async function mcpApproval(io: CliIo, options: CliOptions, [agent, verb, name, value]: string[]): Promise<number> {
-  if (verb !== 'approval' || !name || (value !== 'on' && value !== 'off')) {
-    io.stderr('Usage: adf mcp <agent> approval <server> on|off\n')
-    return 2
-  }
+/** Whether an MCP server needs approval as a whole. */
+async function mcpApproval(io: CliIo, options: CliOptions, agent: string, name: string, value: 'on' | 'off'): Promise<number> {
   const path = `/agents/${enc(agent)}/config`
   const data = await requestJson(io, options, path)
   const config = (isRecord(data) ? data.config : null) as unknown as AgentConfig | null
@@ -487,6 +483,29 @@ function notInEffectLines(value: JsonValue, agent: string): string[] {
   const fixes = { retry: ` Fix the provider, then: adf config ${agent} retry`, provider: ' Choose a provider again with /model in adf tui.' }
   const states = isRecord(value) && Array.isArray(value.modelNotInEffect) ? value.modelNotInEffect as unknown as ModelNotInEffect[] : []
   return states.map(({ text, fix }) => printable(text) + (fix ? fixes[fix] : ''))
+}
+
+async function agentMcp(io: CliIo, options: CliOptions, [agent, action, server, ...extra]: string[]): Promise<number> {
+  if (!action) return printGet(io, options, `/agents/${enc(agent)}/runtime/mcp`, formatMcp)
+  const [value] = extra
+  if (action === 'approval' && server && (value === 'on' || value === 'off') && extra.length === 1) return mcpApproval(io, options, agent, server, value)
+  if (action !== 'restart' || !server || extra.length) {
+    io.stderr('Usage: adf mcp [agent] [restart <server> | approval <server> on|off]\n')
+    return 2
+  }
+  const data = await requestJson(io, options, `/agents/${enc(agent)}/mcp/servers/${enc(server)}/restart`, { method: 'POST' })
+  const result = isRecord(data) ? data : {}
+  const name = printable(server)
+  if (options.json) io.stdout(formatJsonPretty(data))
+  else {
+    if (result.success) io.stdout(`${name} is connected: ${result.toolsDiscovered} tools, runs in: ${result.location ?? 'unknown'}.\n`)
+    else {
+      io.stderr(`${name} did not connect: ${printable(String(result.error ?? 'no reason was given'))}\n`)
+      for (const line of Array.isArray(result.stderrTail) ? result.stderrTail : []) io.stderr(`  ${printable(String(line))}\n`)
+    }
+    if (result.hostDenied) io.stderr(`${name} is not on the host: ${printable(String(result.hostDenied))}\n`)
+  }
+  return result.success ? 0 : 1
 }
 
 /** Resolved per request: an auto-started daemon writes its token file on first start. */
@@ -1634,7 +1653,7 @@ function formatMcp(value: JsonValue): string {
     ? 'Runtime MCP: none\n'
     : `Runtime MCP:\n${table(['name', 'status', 'tools', 'error'], states.map(state => [
       String(state.name ?? ''),
-      String(state.status ?? ''),
+      mcpStatusText(state.status as McpServerState['status']),
       String(state.toolCount ?? ''),
       truncate(String(state.error ?? ''), 80),
     ]))}`
@@ -1841,6 +1860,7 @@ Commands:
                                   multi-pick question, or null to skip
   identities <agent>             List identity metadata without secret values
   mcp [agent]                    Show daemon MCP registrations or agent MCP state
+  mcp <agent> restart <server>   Connect one of the agent's MCP servers anew
   mcp <agent> approval <server> on|off
                                   Whether an MCP server needs approval as a
                                   whole: each call of its tools then waits

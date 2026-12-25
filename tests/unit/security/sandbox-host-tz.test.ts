@@ -31,7 +31,7 @@ describe('sandbox host time zone', () => {
 
   // Neither the machine zone (/etc/localtime) nor a typical CI/dev TZ.
   const ZONE = 'Pacific/Chatham'
-  // minimalEnv's existing Windows-only passthrough.
+  // minimalNodeEnv's Windows-only passthrough.
   const WINDOWS_KEYS = ['SystemRoot', 'SYSTEMROOT', 'windir', 'WINDIR']
   const probe = `return JSON.stringify({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, offset: new Date(Date.UTC(2026, 0, 1)).getTimezoneOffset() })`
 

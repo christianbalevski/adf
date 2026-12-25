@@ -185,7 +185,7 @@ export function mcpClientFileEnv(cfg: Pick<McpServerConfig, 'credential_files' |
   }
 }
 
-type AgentCredentialStore = CredentialStore & { setIdentitySealed: (purpose: string, value: string) => void }
+export type AgentCredentialStore = CredentialStore & { setIdentitySealed: (purpose: string, value: string) => void }
 
 /**
  * Where a server's credentials live, for one agent's connect:

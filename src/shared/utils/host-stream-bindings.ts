@@ -61,7 +61,8 @@ export interface HostProcessFacts {
   folder: string
   /** The file the program name leads to; `searched`: found by its bare name. */
   program: { path: string; real: string; searched: boolean } | null
-  notes: HostPathNote[]
+  /** Only for the description, and only when it was asked for. */
+  notes?: HostPathNote[]
 }
 
 export interface HostBindingContext {
@@ -69,7 +70,7 @@ export interface HostBindingContext {
   /** The absolute folder a command runs in; undefined is the runtime's own working folder. */
   resolveFolder(cwd: string | undefined): string
   /** Only where the files are at hand (the runtime): then the real paths are pinned too. */
-  inspect?(command: readonly string[], cwd: string | undefined): HostProcessFacts
+  inspect?(command: readonly string[], cwd: string | undefined, withNotes: boolean): HostProcessFacts
 }
 
 export interface HostBindingDetail {
@@ -234,7 +235,7 @@ export function pinHostBinding(request: StreamBindRequest, context: HostBindingC
     } else if (isHostProcess(endpoint)) {
       const refused = refusedEnv(endpoint)
       if (refused.length > 0) return { error: refusedEnvText(refused) }
-      const facts = context.inspect?.(endpoint.command, endpoint.cwd)
+      const facts = context.inspect?.(endpoint.command, endpoint.cwd, false)
       if (facts && !facts.program) return { error: `The program ${quoteArgument(endpoint.command[0] ?? '')} was not found on this computer.` }
       if (facts?.program) programs.set(endpoint, { program: facts.program.real, folder: facts.folder })
       ends.push({ ...endpoint, cwd: context.resolveFolder(endpoint.cwd), real: facts && { folder: facts.folder, program: facts.program?.real } })
@@ -278,7 +279,7 @@ export function describeHostBinding(request: StreamBindRequest, context: HostBin
   const ends = [['a', request.a, request.b], ['b', request.b, request.a]] as const
   for (const [end, endpoint, other] of ends) {
     if (!isHostProcess(endpoint)) continue
-    const facts = context.inspect?.(endpoint.command, endpoint.cwd)
+    const facts = context.inspect?.(endpoint.command, endpoint.cwd, true)
     details.push({ label: 'Command', value: commandText(endpoint.command) })
     if (facts && facts.program?.path !== endpoint.command[0]) details.push({ label: 'Program file', value: programText(facts.program) })
     details.push({

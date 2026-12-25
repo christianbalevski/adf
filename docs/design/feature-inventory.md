@@ -741,7 +741,7 @@ Grouped by area, then category.
 - **IMAP/SMTP with provider auto-detection** — Gmail/iCloud/Outlook/Fastmail/Yahoo host/port inference from address domain.
 - **IMAP IDLE with polling fallback** — `config.idle` (default true) or fixed `poll_interval` poll-only mode.
 - **Multipart outbound** — plain text + Markdown→HTML body construction.
-- **RFC 822 raw source capture** — `original_message` preserves the full email source for forensic access.
+- **RFC 822 raw source capture** — `original_message` preserves the email source, without the bodies of attachments saved as files.
 - **Reply-all/CC/BCC routing hints** — `message_meta.reply_all`/`cc`/`bcc` control delivery without touching content.
 - **In-Reply-To/References threading** — maps to ADF `thread_id`/`parent_id` and vice versa on send.
 - **\Seen-flag dedup** — processed messages marked seen so they aren't re-fetched.

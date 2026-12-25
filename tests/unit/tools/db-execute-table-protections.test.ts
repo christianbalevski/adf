@@ -9,6 +9,9 @@ function workspaceWithProtections(tableProtections: Record<string, 'none' | 'app
         table_protections: tableProtections
       }
     }),
+    analyzeSQL: () => ({ readonly: false, reads: new Set(), writes: new Set(), usesVirtualTable: false }),
+    canReadElsewhere: () => false,
+    isQuickWrite: () => true,
     executeSQL: () => ({ changes: 1 })
   } as unknown as AdfWorkspace
 }
