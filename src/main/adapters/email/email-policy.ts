@@ -1,6 +1,7 @@
 import { domainToASCII } from 'node:url'
 import type { MessageEnvelopeObject } from 'imapflow'
 import type { ParsedMail } from 'mailparser'
+import { getDomain } from 'tldts'
 import { isBlockedIpAddress, isLoopbackHostname } from '../../utils/ssrf-guard'
 
 interface EmailPolicy {
@@ -60,28 +61,30 @@ export function envelopeRefused(envelope: MessageEnvelopeObject | undefined, pol
 }
 
 /**
- * Whether the policy admits `sender`, the parsed From address. An allow-listed
- * sender is refused when the receiving provider reports the address as forged.
+ * What the policy does with a message from `sender`, the first From address.
+ * 'ignored' is mail the owner did not ask for. 'refused' is mail that names an
+ * allow-listed sender but may not be from there, which the owner should know.
  */
-export function senderAdmitted(
+export type SenderVerdict = 'admitted' | 'ignored' | { refused: string }
+
+export function judgeSender(
   sender: string,
-  mail: Pick<ParsedMail, 'headerLines'>,
+  mail: Pick<ParsedMail, 'headerLines' | 'from'>,
   policy: EmailPolicy,
-  account: EmailAccount,
-  log: (level: 'warn', message: string) => void
-): boolean {
+  account: EmailAccount
+): SenderVerdict {
   const dm = policy.dm ?? 'all'
-  if (dm === 'none') return false
-  if (dm !== 'allowlist') return true
-  if (!isAllowed(sender, policy)) return false
+  if (dm === 'none') return 'ignored'
+  if (dm !== 'allowlist') return 'admitted'
+  if (!isAllowed(sender, policy)) return 'ignored'
 
   const domain = sender.slice(sender.lastIndexOf('@') + 1)
-  const reason = isDisguised(domain, mail.headerLines)
-    ? 'the From header encodes the address in an invalid way'
-    : failedAuthentication(domain, mail.headerLines, account)
-  if (!reason) return true
-  log('warn', `Refused a message from allow-listed sender ${sender}: ${reason}.`)
-  return false
+  const reason = mail.headerLines.filter(({ key }) => key === 'from').length !== 1 || mail.from?.value.length !== 1
+    ? 'it names more than one From address'
+    : isDisguised(domain, mail.headerLines)
+      ? 'the From header encodes the address in an invalid way'
+      : failedAuthentication(domain, mail.headerLines, account)
+  return reason ? { refused: reason } : 'admitted'
 }
 
 /** A punycode label that ends in a hyphen is invalid, but decodes to plain ASCII. */
@@ -111,8 +114,15 @@ const PROVIDER_AUTHSERV: Array<{ imap: RegExp; names: string[]; oneHeaderPerMeth
 ]
 
 const within = (name: string, parent: string) => name === parent || name.endsWith(`.${parent}`)
-/** Relaxed alignment: the same domain, or one is a subdomain of the other. */
-const aligned = (a: string, b: string) => within(a, b) || within(b, a)
+
+/** The registrable domain, e.g. example.co.uk for mail.example.co.uk. */
+function organization(domain: string): string {
+  const ascii = domainToASCII(domain) || domain.toLowerCase()
+  return getDomain(ascii, { allowPrivateDomains: true }) ?? ascii
+}
+
+/** Relaxed alignment (RFC 7489, 3.1): both belong to one registrable domain. */
+const aligned = (a: string, b: string) => organization(a) === organization(b)
 
 interface AuthResult {
   method: string
@@ -160,7 +170,8 @@ function parseAuthResults(line: string): { name: string; results: AuthResult[] }
 /**
  * The results the receiving server added. Each server adds its header above
  * the ones already there, so only the topmost counts, and only under a name
- * that fits the account. The sender can write everything below it.
+ * that fits the account. The sender can write everything below it. Where a
+ * server adds one header per method, the topmost of each method counts.
  */
 function receivedResults(headerLines: ParsedMail['headerLines'], account: EmailAccount): AuthResult[] {
   const host = (account.imap.host || 'localhost').toLowerCase()
@@ -180,23 +191,27 @@ function receivedResults(headerLines: ParsedMail['headerLines'], account: EmailA
     const fits = header.name ? names.some(name => within(header.name, name)) : provider?.omitsName
     if (!fits || seen.has(header.name)) break
     seen.add(header.name)
-    results.push(...header.results)
+    const known = new Set(results.map(({ method }) => method))
+    results.push(...header.results.filter(({ method }) => !known.has(method)))
     if (!provider?.oneHeaderPerMethod) break
   }
   return results
 }
 
-/** Why the receiving server considers the From domain forged, or null. */
+/**
+ * Why the receiving server considers the From domain forged, or null. Only
+ * failures decide: a pass, or no result at all, never outweighs one.
+ */
 function failedAuthentication(
   fromDomain: string, headerLines: ParsedMail['headerLines'], account: EmailAccount
 ): string | null {
   const results = receivedResults(headerLines, account)
   const dmarc = results.filter(({ method, result }) => method === 'dmarc' && result !== 'none')
-  if (dmarc.length > 0) return dmarc.some(({ result }) => result === 'fail') ? 'DMARC failed' : null
+  if (dmarc.some(({ result }) => result === 'fail')) return 'DMARC failed'
+  if (dmarc.some(({ domains }) => domains.some(d => !aligned(d, fromDomain)))) return 'the DMARC result is about another domain'
 
-  const domain = domainToASCII(fromDomain) || fromDomain.toLowerCase()
   const failed = (method: string) => {
-    const own = results.filter(r => r.method === method && r.domains.some(d => aligned(d, domain)))
+    const own = results.filter(r => r.method === method && r.domains.some(d => aligned(d, fromDomain)))
     return own.length > 0 && own.every(({ result }) => result === 'fail')
   }
   return failed('spf') && failed('dkim') ? 'SPF and DKIM both failed' : null

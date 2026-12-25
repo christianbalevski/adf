@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { convert } from 'html-to-text'
 
-import { boundHtml, parseEmail, UnreadableMail } from '../../../src/main/adapters/email/email-parse'
+import { boundHtml, parseEmail, SkippedMail } from '../../../src/main/adapters/email/email-parse'
 
 const HEAD = 'From: a@example.com\r\nTo: user@example.com\r\nMIME-Version: 1.0\r\n'
 const html = (body: string) => Buffer.from(`${HEAD}Content-Type: text/html; charset=utf-8\r\n\r\n${body}`)
@@ -69,20 +69,20 @@ describe('email HTML bounds', () => {
   })
 })
 
-describe('UnreadableMail', () => {
+describe('SkippedMail', () => {
   const mailbox = { uidValidity: 1n }
   const oversized = Buffer.from(`From: a@example.com\r\n${'X-A: b\r\n'.repeat(80_000)}\r\nhi`)
 
   it('gives up on a message after three failed parses, and only on that one', async () => {
-    const unreadable = new UnreadableMail()
+    const skipped = new SkippedMail()
     const log = vi.fn()
     for (let i = 0; i < 3; i++) {
-      expect(unreadable.has(mailbox, 7)).toBe(false)
-      await expect(unreadable.parse(mailbox, 7, oversized, log)).rejects.toThrow()
+      expect(skipped.has(mailbox, 7)).toBe(false)
+      await expect(skipped.parse(mailbox, 7, oversized, log)).rejects.toThrow()
     }
-    expect(unreadable.has(mailbox, 7)).toBe(true)
-    expect(unreadable.has(mailbox, 8)).toBe(false)
-    expect(unreadable.has({ uidValidity: 2n }, 7)).toBe(false)
+    expect(skipped.has(mailbox, 7)).toBe(true)
+    expect(skipped.has(mailbox, 8)).toBe(false)
+    expect(skipped.has({ uidValidity: 2n }, 7)).toBe(false)
     expect(log).toHaveBeenCalledTimes(1)
     expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('UID 7'))
   })

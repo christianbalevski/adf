@@ -196,11 +196,11 @@ describe('EmailAdapter unparsable and refused mail', () => {
     } finally { await adapter.stop() }
   })
 
-  it('refuses an allow-listed sender whose mail failed DMARC at the mailbox provider', async () => {
+  it('tells the owner about refused mail once, leaves it unread and does not fetch it again', async () => {
     const adapter = new EmailAdapter()
     const ctx = makeCtx()
     ctx.getConfig().policy = { dm: 'allowlist', allow_from: ['sender@example.com'] }
-    const forged = makeEmail({ uid: 1 })
+    const forged = makeEmail({ uid: 1, subject: 'Invoice \u001b[2J42' })
     forged.source = Buffer.concat([
       Buffer.from('Authentication-Results: imap.example.com; dmarc=fail header.from=example.com\r\n'), forged.source!
     ])
@@ -209,7 +209,14 @@ describe('EmailAdapter unparsable and refused mail', () => {
       await startAndDrain(adapter, ctx)
       expect(ctx.ingest).toHaveBeenCalledTimes(1)
       expect(ctx.ingest.mock.calls[0][0].messageId).toBe('<ok@example.com>')
-      expect(ctx.logs.some(log => log.level === 'warn' && log.msg.includes('DMARC failed'))).toBe(true)
+      for (let i = 0; i < 2; i++) await (adapter as unknown as Internals).fetchUnseen()
+      const client = imapClientOf(adapter)
+      expect(client.messageFlagsAdd.mock.calls.every(call => call[0] === '2')).toBe(true)
+      const bodies = client.fetch.mock.calls.map(call => call[0]).filter(range => typeof range === 'string')
+      expect(bodies[0]).toBe('1,2')
+      expect(bodies.slice(1).some(range => range.split(',').includes('1'))).toBe(false)
+      const warnings = ctx.logs.filter(log => log.level === 'warn').map(log => log.msg)
+      expect(warnings).toEqual([expect.stringMatching(/sender@example\.com, subject "Invoice 42": DMARC failed\. .*stays unread in the mailbox.*ask the sender/)])
     } finally { await adapter.stop() }
   })
 })

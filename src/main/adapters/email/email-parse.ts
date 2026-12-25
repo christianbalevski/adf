@@ -146,13 +146,17 @@ export function parseEmail(source: Buffer): Promise<ParsedMail> {
 }
 
 /**
- * Counts failed parses per message, so mail that cannot be parsed is not
- * fetched again on every poll. The message stays unread in the mailbox.
+ * Mail that stays unread in the mailbox and is not fetched again until the
+ * adapter restarts: refused, or not parsed in several attempts.
  */
-export class UnreadableMail {
+export class SkippedMail {
   private attempts = new Map<string, number>()
 
-  /** True when `uid` failed too often. */
+  add(mailbox: { uidValidity: bigint } | false, uid: number): void {
+    this.attempts.set(this.key(mailbox, uid), MAX_PARSE_ATTEMPTS)
+  }
+
+  /** True when `uid` was added or failed too often. */
   has(mailbox: { uidValidity: bigint } | false, uid: number): boolean {
     return (this.attempts.get(this.key(mailbox, uid)) ?? 0) >= MAX_PARSE_ATTEMPTS
   }

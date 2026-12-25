@@ -853,7 +853,8 @@ The adapter can be configured per-agent. The `config` object is optional — wit
 - Attachments downloaded to `imported/email_{sender}/` with size limits
 - Threading via `References` and `In-Reply-To` headers → `thread_id` and `parent_id`
 - Dedup via IMAP `\Seen` flag — processed messages are not re-fetched
-- Policy filtering: `dm` mode with `all`, `allowlist`, or `none` (email has no group concept). `allowlist` also refuses mail from a listed address when the mailbox provider's `Authentication-Results` header reports that DMARC failed, or, without a DMARC result, that both SPF and DKIM failed
+- Policy filtering: `dm` mode with `all`, `allowlist`, or `none` (email has no group concept). `allowlist` also refuses mail from a listed address when it names more than one From address, or when the mailbox provider's `Authentication-Results` header reports that DMARC failed, that the DMARC result is about another domain, or that both SPF and DKIM failed for the sender's domain. Mail without such a header is accepted, so the check is as good as the provider's
+- Refused mail from a listed address stays unread in the mailbox. The agent log names the sender, the subject and the reason. It is not fetched again until the adapter restarts. Mail from other addresses is marked as read without a log entry
 - A message that cannot be parsed is skipped after three attempts and stays unread
 - `source_context` captures `message_id`, `to`, `cc`, `in_reply_to`, `references` for reply routing
 - `original_message` stores the raw RFC 822 email source for forensic access
