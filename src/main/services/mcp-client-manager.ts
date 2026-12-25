@@ -1,4 +1,4 @@
-import { McpAccessError } from '../../shared/utils/mcp-access'
+import { McpAccessError } from './mcp-access'
 import { join } from 'path'
 import { homedir } from 'os'
 import { filterBlockedEnv, inheritableEnv } from '../utils/child-env'

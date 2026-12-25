@@ -73,7 +73,7 @@ export function pickAgentFiles(all: AgentFiles, wanted: string | null | undefine
   const path = isAbsolute(wanted) ? canonicalizePath(wanted) : null
   const agents = all.agents.filter(a => (path ? canonicalizePath(a.filePath) === path : a.config.id === wanted || a.config.name === wanted))
   const unchecked = all.unchecked.filter(u => (path ? canonicalizePath(u.filePath) === path : basename(u.filePath, '.adf') === wanted))
-  if (agents.length + unchecked.length === 0) return { status: 404, error: `Unknown agent "${wanted}"` }
+  if (agents.length + unchecked.length === 0) return { status: 404, error: `Unknown agent "${wanted}"`, code: 'not_found' }
   if (agents.length + unchecked.length > 1) {
     return {
       status: 409,

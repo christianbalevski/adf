@@ -169,6 +169,27 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
     expect(connect).toHaveBeenCalledWith('drive', { auth: true, authArgs: ['auth'], authPort: undefined })
   })
 
+  it('signs in only as the registration says, new or installed', async () => {
+    for (const extra of [{ auth_args: ['other'] }, { auth_port: 9 }]) {
+      const { config, workspace } = ws()
+      const connect = vi.fn().mockResolvedValue({ toolsDiscovered: 3, location: 'host' })
+      const attached = vi.fn()
+      const tool = new McpInstallTool(new AgentNetworks(), connect, regs, attached)
+      for (let i = 0; i < 2; i++) {
+        const refused = await tool.execute({ package: '@x/drive', type: 'npm', name: 'drive', ...extra }, workspace as any)
+        expect(refused.isError).toBe(true)
+        expect(JSON.parse(refused.content).error).toContain('auth_args and auth_port are set there')
+        expect(connect).not.toHaveBeenCalled()
+        config.mcp.servers = [{ name: 'drive', transport: 'stdio' }]
+      }
+      config.mcp.servers = []
+      expect((await tool.execute({ package: '@x/drive', type: 'npm', name: 'drive', auth_args: ['auth'] }, workspace as any)).isError).toBe(false)
+      expect(attached.mock.calls).toEqual([['drive', false]])
+      await tool.execute({ package: '@x/drive', type: 'npm', name: 'drive' }, workspace as any)
+      expect(attached.mock.calls).toEqual([['drive', false], ['drive', true]])
+    }
+  })
+
   it('refuses an invisible registration with a plain error instead of duplicating it', async () => {
     const { config, workspace } = ws()
     const connect = vi.fn()

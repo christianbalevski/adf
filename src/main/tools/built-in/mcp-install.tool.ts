@@ -102,8 +102,8 @@ export class McpInstallTool implements Tool {
     private onServerInstalled?: (name: string, options?: { auth?: boolean; authArgs?: string[]; authPort?: number }) => Promise<McpConnectOutcome | void> | McpConnectOutcome | void,
     /** Settings registrations for attach mode; absent = attach unavailable in this runtime. */
     private getRegistrations?: () => McpServerRegistration[],
-    /** A local registration was attached: the owner had made it available to agents. */
-    private onAttached?: (name: string) => void,
+    /** The agent uses a local registration that the owner made available to agents. `start`: nothing else starts it now. */
+    private onAttached?: (name: string, start: boolean) => void,
   ) {}
 
   /**
@@ -121,6 +121,16 @@ export class McpInstallTool implements Tool {
       (parsed.url !== undefined && r.url === parsed.url))
     if (sameSource.length > 1) return { ambiguous: sameSource }
     return { reg: sameSource[0] ?? regs.find((r) => r.name === derivedName) }
+  }
+
+  private attached(registration: McpServerRegistration, start: boolean): void {
+    if (registration.type === 'http' || registration.url) return
+    try {
+      this.onAttached?.(registration.name, start)
+    } catch (err) {
+      // The connect then says that the server is not allowed.
+      console.error(`[mcp_install] "${registration.name}":`, err instanceof Error ? err.message : err)
+    }
   }
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
@@ -202,10 +212,19 @@ export class McpInstallTool implements Tool {
       }), isError: true }
     }
 
+    // Its sign-in is the one the owner set up.
+    if (attachReg && ((auth_args && JSON.stringify(auth_args) !== JSON.stringify(attachReg.authArgs)) || (auth_port !== undefined && auth_port !== attachReg.authPort))) {
+      return { content: JSON.stringify({
+        success: false,
+        error: `"${serverName}" is configured in ADF Studio Settings, and auth_args and auth_port are set there. Leave them out, or ask your principal to change them in Settings → MCP Servers.`,
+      }), isError: true }
+    }
+
     // Check if already installed
     if (!config.mcp) config.mcp = { servers: [] }
     const existing = config.mcp.servers.find((s) => s.name === serverName)
     if (existing) {
+      if (attachReg) this.attached(attachReg, auth !== true)
       // Already installed: a bare re-install is a no-op, but nothing requested
       // is ever silently dropped —
       //  - `env` / `credential_files` apply to the existing server (the
@@ -451,14 +470,7 @@ export class McpInstallTool implements Tool {
     config.mcp.servers.push(serverConfig)
     const refused = save()
     if (refused) return refused
-    if (attachReg && serverConfig.transport !== 'http') {
-      try {
-        this.onAttached?.(serverName)
-      } catch (err) {
-        // The connect below then says that the server is not allowed.
-        console.error(`[mcp_install] "${serverName}":`, err instanceof Error ? err.message : err)
-      }
-    }
+    if (attachReg) this.attached(attachReg, false)
 
     // Connect the server and discover tools (awaited so tools are ready when we return)
     let discoveredTools = 0

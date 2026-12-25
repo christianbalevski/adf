@@ -1,9 +1,12 @@
 /** Which agent may use which MCP server of the settings: the routes, `adf mcp-access`, and servers that really run. */
-import { copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
+import { extractRawX25519PublicKey, generateX25519KeyPair } from '../src/main/crypto/envelope-crypto'
+import { withOwnerChange } from '../src/main/daemon/mcp-access-owner'
+import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
 import { runMcpAccess } from '../src/main/cli/mcp-access'
 import { AgentNetworks } from '../src/main/services/agent-network'
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
@@ -87,19 +90,21 @@ function setup(over: { registration?: Partial<McpServerRegistration>; reviewed?:
       expect(res.statusCode, res.body).toBe(200)
       return (res.json() as { servers: McpAccessRow[] }).servers
     }
-    const change = ({ agentId, filePath, server: name, revision }: McpAccessRow, allowed: boolean) =>
-      send('PUT', '/mcp-access', { agentId, filePath, server: name, allowed, ...(allowed && { revision }) })
+    const change = ({ agentId, filePath, serverName, revision }: McpAccessRow, allowed: boolean) =>
+      send('PUT', '/mcp-access', { agentId, filePath, serverName, allowed, ...(allowed && { revision }) })
     const state = (id: string) => runtime.getAgentMcpDiagnostics(id).states.find(s => s.name === 'tracker')
     const cli = (...args: string[]) => runMcpAccess(args, async (method, url, body) => {
       const res = await send(method, url, body)
       if (res.statusCode !== 200) throw new Error((res.json() as { error: string }).error)
       return res.json()
     })
-    return { settings, runtime, send, list, change, state, cli }
+    return { settings, runtime, server, send, list, change, state, cli }
   }
   const starts = () => readFileSync(join(dir, 'starts'), 'utf-8').split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, string>)
   const patchSettings = (patch: Record<string, unknown>) => writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, 'utf-8')), ...patch }))
-  return { dir, file, open, starts, patchSettings, settingsPath }
+  /** The server as the owner sets it up now. */
+  const setServer = (d: ReturnType<typeof open>, patch: Partial<McpServerRegistration>) => d.settings.set('mcpServers', [{ ...registration, ...patch }])
+  return { dir, file, open, starts, patchSettings, settingsPath, registration, setServer }
 }
 
 const EXTRA = { env: { TRACKER_API_URL: 'https://api.example' } }
@@ -113,7 +118,7 @@ describe('an agent file that lists a server of the settings', () => {
     await vi.waitFor(() => expect(d.state(id)?.status).toBe('needs_approval'))
     expect(d.state(id)?.error).toContain('have not allowed this agent')
     const [row] = await d.list('a')
-    expect(row).toMatchObject({ state: 'off', needed: true, hasVariables: true })
+    expect(row).toMatchObject({ state: 'off', hasVariables: true })
     expect(JSON.stringify(row.details)).toContain('TRACKER_API_URL=https://api.example')
     expect(t.starts()).toEqual([])
 
@@ -150,11 +155,11 @@ describe('an agent file that lists a server of the settings', () => {
     workspace.setIdentityFromCode('mcp:tracker:READ_ONLY', '0')
     await d.runtime.restartAgentMcpServer(id, 'tracker').catch(() => {})
     await vi.waitFor(() => expect(d.state(id)?.status).toBe('needs_approval'))
-    expect(d.state(id)?.error).toContain('not the ones')
+    expect(d.state(id)?.error).toContain('not what they allowed')
     expect(t.starts().map(s => s.READ_ONLY)).toEqual(['1'])
     const [changed] = await d.list('a')
     expect(changed.state).toBe('changed')
-    expect(JSON.stringify(changed.details)).toContain('READ_ONLY replaces your value')
+    expect(JSON.stringify(changed.details)).toContain("The agent's READ_ONLY is used instead of yours")
     const refused = await d.change(plain, true)
     expect([refused.statusCode, refused.json().code]).toEqual([409, 'access_changed'])
   })
@@ -172,7 +177,7 @@ describe('an agent file that lists a server of the settings', () => {
   it('needs nothing where the owner has nothing in the server', async () => {
     const t = setup({ registration: { env: [], args: [], runLocation: 'shared' } })
     t.file('a', EXTRA)
-    expect((await t.open().list())[0]).toMatchObject({ needed: false, state: 'off' })
+    expect((await t.open().list())[0]).toMatchObject({ state: 'not_needed' })
   })
 })
 
@@ -229,7 +234,7 @@ describe('the first run with approvals', () => {
     expect((await states()).unknown).toBe('off')
     // Revoked: stays so after a restart.
     await d.change((await d.list('plain'))[0], false)
-    expect((await t.open().list('plain'))[0].state).toBe('off')
+    expect((await t.open().list('plain'))[0].state).toBe('revoked')
   })
 })
 
@@ -278,9 +283,9 @@ describe('the settings routes', () => {
     t.file('a')
     const d = t.open()
     const [row] = await d.list('a')
-    const body = { agentId: row.agentId, filePath: row.filePath, server: 'tracker', allowed: true, revision: row.revision }
+    const body = { agentId: row.agentId, filePath: row.filePath, serverName: 'tracker', allowed: true, revision: row.revision }
     for (const key of Object.keys(body)) expect((await d.send('PUT', '/mcp-access', { ...body, [key]: undefined })).statusCode, key).toBe(400)
-    expect((await d.send('PUT', '/mcp-access', { ...body, server: 'none' })).statusCode).toBe(404)
+    expect((await d.send('PUT', '/mcp-access', { ...body, serverName: 'none' })).statusCode).toBe(404)
     expect((await d.list('a'))[0].state).toBe('off')
   })
 })
@@ -297,4 +302,273 @@ it('adf mcp-access shows it, allows only with the revision, and revokes', async 
   const revision = (shown.data as { server: McpAccessRow }).server.revision!
   expect((await cli('allow', 'a', 'tracker', revision, '--yes')).text).toContain('Allowed: yes')
   expect((await cli('revoke', 'a', 'tracker')).text).toContain('Allowed: no')
+})
+
+describe('what an approval covers', () => {
+  it('the server it was given for, and no more of the owner than it held', async () => {
+    const t = setup()
+    t.file('a')
+    const d = t.open()
+    const state = async () => (await d.list('a'))[0].state
+    await d.change((await d.list('a'))[0], true)
+    const env = t.registration.env!
+    for (const [patch, expected] of [
+      [{ env: [{ key: 'TRACKER_TOKEN', value: 'renewed' }, env[1]] }, 'allowed'],
+      [{ env: [env[0]] }, 'allowed'],
+      [{ env: [...env, { key: 'OTHER', value: 'x' }] }, 'changed'],
+      [{ credentialFiles: [{ path: '~/.x' }] }, 'changed'],
+      [{ auth: true }, 'changed'],
+      [{ id: 'r2' }, 'changed'],
+      [{ type: 'npm', npmPackage: 'other' }, 'changed'],
+    ] as Array<[Partial<McpServerRegistration>, string]>) {
+      t.setServer(d, patch)
+      expect(await state(), JSON.stringify(patch)).toBe(expected)
+    }
+  })
+
+  it('not the host, when it was given for a container', async () => {
+    const t = setup({ registration: { runLocation: 'shared' } })
+    t.file('a')
+    const d = t.open()
+    await d.change((await d.list('a'))[0], true)
+    expect((await d.list('a'))[0].state).toBe('allowed')
+    t.setServer(d, { runLocation: 'host' })
+    expect((await d.list('a'))[0].state).toBe('changed')
+  })
+
+  it('is not recorded while none is needed', async () => {
+    const t = setup({ registration: { env: [], args: [], runLocation: 'shared' } })
+    t.file('a')
+    const d = t.open()
+    expect((await d.change((await d.list('a'))[0], true)).json().server.state).toBe('not_needed')
+    t.setServer(d, { env: [{ key: 'TRACKER_TOKEN', value: 'x' }] })
+    expect((await d.list('a'))[0].state).toBe('off')
+  })
+
+  it('never shows a stored value, whatever its name', async () => {
+    const t = setup()
+    t.file('a', { env_keys: ['DATABASE_URL'] }, { DATABASE_URL: 'stored-value' })
+    const d = t.open()
+    const res = await d.send('GET', '/mcp-access')
+    expect(res.body).toContain('DATABASE_URL (value hidden)')
+    expect(res.body).not.toContain('stored-value')
+    expect((await d.change((await d.list('a'))[0], true)).body).not.toContain('stored-value')
+  })
+})
+
+describe('the owner\'s answer', () => {
+  it('to allow what is allowed changes nothing, and a revoke stays until the owner lifts it', async () => {
+    const t = setup()
+    const agent = t.file('a')
+    const d = t.open()
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    await d.change((await d.list('a'))[0], true)
+    await vi.waitFor(() => expect(d.state(id)?.status).toBe('connected'), { timeout: 15_000 })
+    const [row] = await d.list('a')
+    expect((await d.change(row, true)).json().server.state).toBe('allowed')
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect([d.state(id)?.status, t.starts().length]).toEqual(['connected', 1])
+
+    expect((await d.change(row, false)).json().server.state).toBe('revoked')
+    await vi.waitFor(() => expect(d.state(id)?.error).toContain('your principal revoked it'))
+    const config = d.runtime.getAgentConfig(id).config
+    await d.send('DELETE', `/agents/${id}/mcp/servers/tracker`)
+    d.runtime.getAgentWorkspace(id)!.workspace.setAgentConfig(config)
+    expect((await t.open().list('a'))[0].state).toBe('revoked')
+    await d.send('DELETE', `/agents/${id}/mcp/servers/tracker`)
+    await d.send('POST', `/agents/${id}/mcp/servers`, { server: { name: 'tracker', transport: 'stdio' } })
+    expect((await d.list('a'))[0].state).toBe('allowed')
+  })
+
+  it('is refused when it cannot be saved', async () => {
+    const t = setup()
+    t.file('a')
+    const d = t.open()
+    const [row] = await d.list('a')
+    const saved = vi.spyOn(d.settings, 'isSaved').mockReturnValue(false)
+    const refused = await d.change(row, true)
+    expect([refused.statusCode, refused.json().error]).toEqual([500, expect.stringContaining('could not be saved')])
+    saved.mockRestore()
+    expect((await d.list('a'))[0].state).toBe('off')
+    await d.change(row, true)
+    vi.spyOn(d.settings, 'isSaved').mockReturnValue(false)
+    expect((await d.change(row, false)).statusCode).toBe(500)
+    expect((await d.list('a'))[0].state).toBe('revoked')
+  })
+
+  it('names an unknown agent with a code', async () => {
+    const res = await setup().open().send('GET', '/mcp-access?agent=nobody')
+    expect([res.statusCode, res.json().code]).toEqual([404, 'not_found'])
+  })
+})
+
+describe('an owner\'s change of stored values', () => {
+  it.each([['plain', false], ['sealed', true]])('in a closed file keeps the approval, one after another and at once: %s', async (_name, sealed) => {
+    const t = setup()
+    const agent = t.file('closed', null)
+    if (sealed) {
+      const [owner, runtime] = [generateX25519KeyPair(), generateX25519KeyPair()]
+      const workspace = AdfWorkspace.open(agent.filePath)
+      workspace.provisionEnvelopes({
+        ownerDid: 'did:key:zOwner', ownerEncPublicKey: extractRawX25519PublicKey(owner.publicKey),
+        runtimeDid: 'did:key:zRuntime', runtimeEncPublicKey: extractRawX25519PublicKey(runtime.publicKey),
+      })
+      workspace.close()
+      setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: (ws) => { ws.unlockEnvelopes({ runtimeEncPrivateKey: runtime.privateKey }) } })
+      cleanups.push(() => setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {} }))
+    }
+    const d = t.open()
+    const at = `path=${encodeURIComponent(agent.filePath)}`
+    const store = (envKey: string, value: string) => d.send('PUT', `/files/agent/mcp/credentials?${at}`, { serverName: 'tracker', envKey, value })
+    expect((await d.send('POST', `/files/agent/mcp/servers?${at}`, { server: { name: 'tracker', transport: 'stdio', env_keys: ['OTHER', 'TRACKER_API_URL'] } })).statusCode).toBe(200)
+    expect((await store('OTHER', 'one')).statusCode).toBe(200)
+    expect((await store('OTHER', 'two')).statusCode).toBe(200)
+    await Promise.all([store('OTHER', 'three'), store('TRACKER_API_URL', 'https://api.example')])
+    invalidateAdfFileScans()
+    expect((await d.list('closed'))[0].state).toBe('allowed')
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    await vi.waitFor(() => expect(d.state(id)?.status).toBe('connected'), { timeout: 15_000 })
+    expect(t.starts()[0]).toMatchObject({ OTHER: 'three', TRACKER_API_URL: 'https://api.example' })
+    if (sealed) {
+      const row = d.runtime.getAgentWorkspace(id)!.workspace.getIdentityRow('mcp:tracker:OTHER')
+      expect(row!.encryption_algo).toBe('env:credentials')
+    }
+  })
+
+  it('through the identity routes keeps it too', async () => {
+    const t = setup()
+    const agent = t.file('a', { env_keys: ['OTHER'] })
+    const d = t.open()
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    await d.change((await d.list('a'))[0], true)
+    const purpose = encodeURIComponent('mcp:tracker:OTHER')
+    const put = () => d.send('PUT', `/agents/${id}/identity/${purpose}`, { value: 'x' })
+    for (const step of [put, () => d.send('DELETE', `/agents/${id}/identity/${purpose}`), put, () => d.send('DELETE', `/agents/${id}/identity-prefix?prefix=${encodeURIComponent('mcp:tracker:')}`)]) {
+      expect((await step()).statusCode).toBe(200)
+      expect((await d.list('a'))[0].state).toBe('allowed')
+    }
+  })
+
+  it('goes by what is stored when the change fails', async () => {
+    const t = setup()
+    const agent = t.file('a', null)
+    const d = t.open()
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    const at = () => ({ config: d.runtime.getAgentConfig(id).config, filePath: agent.filePath })
+    const servers = (names: string[]) => (config: AgentConfig) => ({ config: { ...config, mcp: { servers: names.map(name => ({ name, transport: 'stdio' as const })) } } })
+    const change = (names: string[], stores: boolean) => withOwnerChange({ runtime: d.runtime, settings: d.settings }, at, servers(names), async () => {
+      if (stores) await d.runtime.setAgentConfig(id, servers(names)(at().config).config)
+      throw new Error('failed')
+    })
+    const grants = () => (d.settings.get('mcpServerAccess') as { grants: unknown[] }).grants.length
+    await expect(change(['tracker'], false)).rejects.toThrow('failed')
+    expect(grants()).toBe(0)
+    await expect(change(['tracker'], true)).rejects.toThrow('failed')
+    expect((await d.list('a'))[0].state).toBe('allowed')
+    await expect(change([], false)).rejects.toThrow('failed')
+    expect(grants()).toBe(1)
+    await expect(change([], true)).rejects.toThrow('failed')
+    expect(grants()).toBe(0)
+  })
+
+  it('does not allow what waits', async () => {
+    const t = setup()
+    const agent = t.file('a', { ...EXTRA, env_keys: ['OTHER'] })
+    const d = t.open()
+    await d.send('PUT', `/files/agent/mcp/credentials?path=${encodeURIComponent(agent.filePath)}`, { serverName: 'tracker', envKey: 'OTHER', value: 'x' })
+    expect((await d.list('a'))[0].state).toBe('off')
+  })
+})
+
+describe('agents accepted before approvals existed', () => {
+  it('are gone through once, when the runtime listens; what turns up later waits', async () => {
+    const t = setup()
+    const [plain, empty, later] = [t.file('plain'), t.file('empty', null), t.file('later')]
+    const away = join(t.dir, 'away')
+    mkdirSync(away)
+    copyFileSync(later.filePath, join(away, 'later.bak'))
+    rmSync(later.filePath)
+    t.patchSettings({ reviewedAgents: [plain.id, empty.id, later.id] })
+    const d = t.open()
+    await d.server.listen({ port: 0, host: '127.0.0.1' })
+    await vi.waitFor(() => expect(d.settings.get('mcpServerAccess')).toMatchObject({ pending: [], grants: [{ agentId: plain.id }] }))
+
+    copyFileSync(join(away, 'later.bak'), later.filePath)
+    const workspace = AdfWorkspace.open(empty.filePath)
+    workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: [{ name: 'tracker', transport: 'stdio' }] } } as AgentConfig)
+    workspace.close()
+    invalidateAdfFileScans()
+    expect(Object.fromEntries((await d.list()).map(r => [r.agentName, r.state]))).toEqual({ plain: 'allowed', empty: 'off', later: 'off' })
+  })
+
+  it('keep nothing when several files answer to a record without an identity, and all when it names one', async () => {
+    for (const [reviewed, expected] of [['accepted', ['off', 'off']], ['did:key:zAgent', ['allowed', 'allowed']]] as const) {
+      const t = setup()
+      const agent = t.file('a')
+      copyFileSync(agent.filePath, join(t.dir, 'backup.adf'))
+      t.patchSettings({ reviewedAgents: { [agent.id]: reviewed } })
+      setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {}, ...(reviewed !== 'accepted' && { fileIdentity: () => ({ did: 'did:key:zAgent', opensWith: 'machine' }) as never }) })
+      cleanups.push(() => setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {} }))
+      expect((await t.open().list()).map(r => r.state)).toEqual(expected)
+    }
+  })
+
+  it('can be revoked at once', async () => {
+    const t = setup()
+    const agent = t.file('a')
+    t.patchSettings({ reviewedAgents: [agent.id] })
+    const res = await t.open().send('PUT', '/mcp-access', { agentId: agent.id, filePath: agent.filePath, serverName: 'tracker', allowed: false })
+    expect(res.json().server.state).toBe('revoked')
+  })
+})
+
+describe('the agent\'s file', () => {
+  it('keeps the approval when it is renamed, and loses it when it is deleted', async () => {
+    const t = setup()
+    const agent = t.file('a')
+    const d = t.open()
+    await d.change((await d.list('a'))[0], true)
+    const renamed = await d.send('POST', '/files/rename', { path: agent.filePath, newName: 'b' })
+    expect(renamed.statusCode, renamed.body).toBe(200)
+    invalidateAdfFileScans()
+    const [row] = await d.list()
+    expect([row.filePath.endsWith('b.adf'), row.state]).toEqual([true, 'allowed'])
+
+    const backup = join(t.dir, 'b.bak')
+    copyFileSync(row.filePath, backup)
+    expect((await d.send('DELETE', `/files?path=${encodeURIComponent(row.filePath)}`)).statusCode).toBe(200)
+    copyFileSync(backup, row.filePath)
+    invalidateAdfFileScans()
+    expect((await d.list())[0].state).toBe('off')
+  })
+
+  it('locked: the last answer stands, nothing can be allowed, and the server says what to do', async () => {
+    const t = setup()
+    const agent = t.file('a', { env_keys: ['OTHER'] }, { OTHER: 'x' })
+    const d = t.open()
+    await d.change((await d.list('a'))[0], true)
+    const owner = generateX25519KeyPair()
+    const workspace = AdfWorkspace.open(agent.filePath)
+    const key = extractRawX25519PublicKey(owner.publicKey)
+    workspace.provisionEnvelopes({ ownerDid: 'did:key:zO', ownerEncPublicKey: key, runtimeDid: 'did:key:zR', runtimeEncPublicKey: key })
+    workspace.setIdentity('mcp:tracker:OTHER', 'x')
+    workspace.close()
+    const [row] = await d.list('a')
+    expect(row).toMatchObject({ state: 'allowed', revision: null, reason: expect.stringContaining('Unlock the agent, then restart the server.') })
+    expect((await d.send('PUT', '/mcp-access', { agentId: agent.id, filePath: agent.filePath, serverName: 'tracker', allowed: true, revision: 'x' })).json().code).toBe('not_checkable')
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    await vi.waitFor(() => expect(d.state(id)?.error).toContain('Unlock the agent, then restart the server.'))
+    expect(t.starts()).toEqual([])
+  })
+})
+
+it('the settings route by key shows nothing, and the CLI quotes no unsafe name', async () => {
+  const t = setup()
+  t.file('a $(b)')
+  const d = t.open()
+  await d.change((await d.list())[0], true)
+  expect((await d.send('GET', '/settings/mcpServerAccess')).body).not.toContain('digest')
+  await d.change((await d.list())[0], false)
+  const { text } = await d.cli('allow', 'a $(b)', 'tracker')
+  expect(text).toMatch(/\n {2}adf mcp-access allow [0-9a-f]{16} --yes$/)
 })

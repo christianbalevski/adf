@@ -9,8 +9,7 @@ import type { PodmanService } from '../services/podman.service'
 import type { UvManager } from '../services/uv-manager'
 import type { McpClientManager, McpConnectOptions } from '../services/mcp-client-manager'
 import type { AgentCredentialStore } from '../services/mcp-server-home'
-import { serverUse, type AgentIdentity, type AgentServerUse } from '../services/mcp-access'
-import { McpAccessError } from '../../shared/utils/mcp-access'
+import { McpAccessError, serverUse, type AgentIdentity, type AgentServerUse } from '../services/mcp-access'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { RuntimeSettingsStore } from './runtime-service'
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
@@ -22,7 +21,7 @@ import { resolveMcpEnvVars, resolveMcpSpawnConfig, resolveWindowsCommandPath, st
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
 import { prepareAgentMcpContainer } from '../services/mcp-container-ready'
 import { containerLinkedFileReader, hostLinkedFileReader } from '../services/mcp-linked-files'
-import { computeRoutingSettings, shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, needsHostApproval, type ComputeSettings } from '../services/container-routing'
+import { computeRoutingSettings, runsOnHost, shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, needsHostApproval, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { isRoutableMcpServer, mcpConnectionHash } from '../services/mcp-tool-sync'
 import { approvedExactly, restartWays } from '../../shared/utils/mcp-host-approval'
@@ -99,7 +98,7 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     const willContainerize = cfg.transport !== 'http' && shouldContainerize(cfg.name, cfg, agentConfig, routing)
     const isolated = shouldIsolate(agentConfig, limit) && !isServerForceShared(cfg)
     const location: McpLocation = cfg.transport === 'http' ? 'remote http'
-      : !(willContainerize && podman) ? 'host'
+      : runsOnHost(cfg, agentConfig, routing, !!podman) ? 'host'
         : isolated ? 'isolated container' : 'shared container'
     const envApproved = !registration && approvedExactly(cfg.name, cfg, routing, agentConfig.id)
     return {

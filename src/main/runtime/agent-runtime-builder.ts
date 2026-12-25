@@ -32,9 +32,7 @@ import { isolatedContainerName, containerAgentHome } from '../services/podman.se
 import { resolveHostEnv } from '../services/host-exec.service'
 import { HostBindingGrants } from '../services/host-binding-grants'
 import { McpAccessGrants } from '../services/mcp-access-grants'
-import { AgentReviews } from '../services/agent-review'
-import { McpAccessError } from '../../shared/utils/mcp-access'
-import { accessProblem, adoptExisting, agentServerUses, NO_VARIABLES, type AgentIdentity } from '../services/mcp-access'
+import { accessProblem, agentServerUses, hasVariables, McpAccessError, type AgentIdentity } from '../services/mcp-access'
 import type { WsConnectionManager } from '../services/ws-connection-manager'
 import type { PodmanService } from '../services/podman.service'
 import type { CodeSandboxService } from './code-sandbox'
@@ -992,8 +990,10 @@ export class AgentRuntimeBuilder {
         const resolved = resolveServer(serverName, freshConfig, false)
         const { registration: authReg, cfg: pinned, placement } = resolved
         const { willContainerize, isolated } = placement
+        // A server of the settings signs in as it is set up there.
+        const { authArgs, authPort } = authReg ?? installOptions
         // The approval covers the server's own arguments, not ones an agent adds.
-        if (placement.byApproval && installOptions.authArgs?.length && JSON.stringify(installOptions.authArgs) !== JSON.stringify(authReg?.authArgs)) {
+        if (placement.byApproval && !authReg && authArgs?.length) {
           throw new Error(`"${serverName}" runs on the host by your principal's approval, which does not cover these sign-in arguments. Ask your principal to set them on the server in ADF Studio → Settings → MCP servers.`)
         }
         const { file: fileEnv, stored: resolvedEnv, problem: notAllowed } = agentEnvironment(resolved)
@@ -1047,15 +1047,19 @@ export class AgentRuntimeBuilder {
         if (signal.aborted) return stopped
         const problem = placement.location === 'host' ? hostStartProblem(resolved)() : null
         if (problem) throw new Error(problem)
-        await this.mcpAuthPreflight(authCfg, { authArgs: installOptions.authArgs, resolvedEnv, uvBinPath, container, authPort: installOptions.authPort })
+        await this.mcpAuthPreflight(authCfg, { authArgs, resolvedEnv, uvBinPath, container, authPort })
         if (signal.aborted) return stopped
         // Auth succeeded: capture files the flow stored (tokens) into the store.
         if (credTarget && credCapture) await writeBackCredentialFiles(credCapture, cfg, credTarget, new Date().toISOString(), (m) => { console.log(m); try { workspace.insertLog('info', 'mcp', 'credential_writeback', cfg.name, m.slice(0, 500)) } catch { /* non-fatal */ } })
       }
       return connectOneServer(freshConfig, serverName, 'Hot-load', { interactive: true })
-    }, () => this.getMcpRegistrations(), (serverName) => {
-      // The owner made the server available to agents. Variables the agent adds still wait.
-      access?.allow(accessAgent, serverName, NO_VARIABLES, { tell: false })
+    }, () => this.getMcpRegistrations(), (serverName, start) => {
+      // The owner made the server available to agents. Variables the agent adds still wait, and a revoke stands.
+      if (!access) return
+      const use = agentServerUses(workspace.getAgentConfig(), {
+        registrations: this.getMcpRegistrations(), compute: this.settings?.get('compute'), network: this.networks.get(config.id), hasPodman: !!this.podmanService,
+      }, identity).find(u => u.server === serverName)
+      if (use?.needed && !hasVariables(use) && access.state(accessAgent, use) === 'off') access.allow(accessAgent, use, { tell: start })
     }))
     registry.register(new McpRestartTool(async (serverName) => {
       return restart(serverName, 'Agent reconnect', { interactive: true })
@@ -1069,7 +1073,6 @@ export class AgentRuntimeBuilder {
     }))
 
     if (!config.mcp?.servers?.length) return runtime
-    if (access) adoptExisting(access, accessAgent, () => new AgentReviews(this.settings).covers(config, filePathOrId), () => agentServerUses(config, this.getMcpRegistrations(), this.settings?.get('compute'), identity, this.networks.get(config.id)))
 
     try {
       const registrations = new Map(this.getMcpRegistrations().map(r => [r.name, r]))

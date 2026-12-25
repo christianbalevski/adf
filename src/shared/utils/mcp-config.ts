@@ -1,4 +1,4 @@
-import type { McpEnvKeySchema, McpHeaderEnvSchema, McpServerConfig, McpServerState } from '../types/adf-v02.types'
+import type { AgentConfig, McpEnvKeySchema, McpHeaderEnvSchema, McpServerConfig, McpServerState } from '../types/adf-v02.types'
 import type { McpServerRegistration } from '../types/ipc.types'
 import { isWindowsDeviceName } from './agent-file-name'
 
@@ -469,4 +469,15 @@ export function isReservedMcpRuntimePurpose(purpose: string): boolean {
  */
 export function mcpEnvCredentialsOnly<T>(prefix: string, byKey: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(byKey).filter(([key]) => !isReservedMcpRuntimePurpose(prefix + key)))
+}
+
+/** The config with the server attached; as it is when it has one by that name. */
+export function withMcpServer(config: AgentConfig, entry: McpServerConfig): AgentConfig {
+  const servers = config.mcp?.servers ?? []
+  return { ...config, mcp: { ...(config.mcp ?? {}), servers: servers.some(s => s.name === entry.name) ? servers : [...servers, entry] } }
+}
+
+/** The config without the server. */
+export function withoutMcpServer(config: AgentConfig, name: string): AgentConfig {
+  return { ...config, mcp: { ...(config.mcp ?? {}), servers: (config.mcp?.servers ?? []).filter(s => s.name !== name) } }
 }

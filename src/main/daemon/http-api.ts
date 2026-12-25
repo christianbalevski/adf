@@ -75,7 +75,7 @@ import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provide
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
 import { MCP_ACCESS_KEY } from '../services/mcp-access-grants'
 import { withOwnerChange, type OwnerChange } from './mcp-access-owner'
-import { withMcpServer } from './path-agent-ops'
+import { withMcpServer, withoutMcpServer } from '../../shared/utils/mcp-config'
 import { SECRET_STORAGE_POLICY_KEY, SETTINGS_SECRET_KEYS, isSecretSettingsKey } from '../services/secret-storage-policy'
 import { decodeArchiveCursor } from '../adf/archived-loop-page'
 import { isUnusableFile, serverError } from './routes/route-helpers'
@@ -880,16 +880,8 @@ export function createDaemonHttpApi(
   registerOpenDocumentGuards(server, runtime, opts)
 
   /** An owner's change of an agent's MCP servers or their stored values (mcp-access-owner.ts). */
-  const changeMcp = <T>(id: string, next: (config: AgentConfig) => OwnerChange, change: () => T | Promise<T>): Promise<T> => {
-    let agent: { config: AgentConfig; filePath: string | null | undefined }
-    try {
-      agent = { config: runtime.getAgentConfig(id).config, filePath: runtime.getAgentWorkspace(id)?.filePath }
-    } catch {
-      // Unknown, or a config that cannot be read: the change says so, or replaces it. Its servers then wait.
-      return Promise.resolve().then(change)
-    }
-    return withOwnerChange({ runtime, settings: opts.settingsStore }, agent, next(agent.config), change)
-  }
+  const changeMcp = <T>(id: string, next: (config: AgentConfig) => OwnerChange, change: () => T | Promise<T>): Promise<T> =>
+    withOwnerChange({ runtime, settings: opts.settingsStore }, () => ({ config: runtime.getAgentConfig(id).config, filePath: runtime.getAgentWorkspace(id)?.filePath }), next, change)
 
   // Keep the API reference out of the startup bundle until someone requests it.
   server.get('/openapi.json', async () => (await import('../../../docs/daemon/openapi.json')).default)
@@ -2450,7 +2442,7 @@ export function createDaemonHttpApi(
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
     try {
       const { id, serverName } = request.params
-      return await changeMcp(id, config => ({ config: { ...config, mcp: { ...config.mcp, servers: (config.mcp?.servers ?? []).filter(s => s.name !== serverName) } } }), () => runtime.detachAgentMcpServer(id, serverName))
+      return await changeMcp(id, config => ({ config: withoutMcpServer(config, serverName) }), () => runtime.detachAgentMcpServer(id, serverName))
     } catch (err) {
       return handleRuntimeError(reply, err)
     }

@@ -1,6 +1,6 @@
 /** What an agent supplies to an MCP server of the settings, and when that needs the owner. */
 import { describe, expect, it } from 'vitest'
-import { accessContent, agentVariables, describeAccess, needsAccess } from '../../../src/shared/utils/mcp-access'
+import { accessContent, agentVariables, describeAccess, needsAccess } from '../../../src/main/services/mcp-access'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
 const reg = (over: Partial<McpServerRegistration> = {}): McpServerRegistration => ({ id: 'r', name: 'tracker', type: 'npm', npmPackage: 'tracker-mcp', ...over })
@@ -44,15 +44,15 @@ describe('a server needs the owner', () => {
 
 it('what the owner reads has every variable, warns, hides secrets and writes out invisible characters', () => {
   const env = [...TOKEN, { key: 'READ_ONLY', value: '1' }]
-  const variables = agentVariables(reg({ env }), { TRACKER_API_URL: 'https://a\u202e.example' }, { READ_ONLY: '0', OTHER_KEY: 's3cret' })
+  const variables = agentVariables(reg({ env }), { TRACKER_API_URL: 'https://a\u202e.example' }, { READ_ONLY: '0', DATABASE_URL: 's3cret' })
   const text = describeAccess({ name: 'tracker', transport: 'stdio' }, reg({ env }), true, variables, ['LOCKED']).map(d => `${d.label}: ${d.value}`)
   expect(text).toEqual(expect.arrayContaining([
-    'The agent gets: runs on this computer, with your permissions',
-    'The agent gets: your values for TRACKER_TOKEN, READ_ONLY',
+    'Runs: on this computer, with your permissions',
+    'Uses: your values for TRACKER_TOKEN, READ_ONLY',
     'The agent sets: TRACKER_API_URL=https://a\\u{202e}.example',
-    'The agent sets (stored in its identity): OTHER_KEY (value hidden)',
+    'The agent sets (stored in its identity): DATABASE_URL (value hidden)',
     'The agent sets (stored in its identity): LOCKED (value not readable now)',
-    'Warning: READ_ONLY replaces your value',
+    "Warning: The agent's READ_ONLY is used instead of yours",
   ]))
   expect(text.join()).not.toMatch(/s3cret|owner-token/)
 })

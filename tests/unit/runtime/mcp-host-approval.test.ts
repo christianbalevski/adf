@@ -16,7 +16,7 @@ import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/
 import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 import { McpAccessGrants } from '../../../src/main/services/mcp-access-grants'
-import { accessContent } from '../../../src/shared/utils/mcp-access'
+import { accessContent, accessCovers } from '../../../src/main/services/mcp-access'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
@@ -98,7 +98,8 @@ async function startAgent(setup: Setup) {
   const store = { get: (key: string) => settings[key], set: (key: string, value: unknown) => { settings[key] = value } }
   if (setup.allow) {
     const variables = Object.entries(setup.allow).map(([name, value]) => ({ name, value }))
-    McpAccessGrants.for(store).allow({ agentId: workspace.getAgentConfig().id, filePath }, entry.name, accessContent(variables))
+    const registration = setup.registrations!(script).find(r => r.name === entry.name)!
+    McpAccessGrants.for(store).allow({ agentId: workspace.getAgentConfig().id, filePath }, { server: entry.name, content: accessContent(variables), covers: accessCovers(registration, true) })
   }
   // A container that cannot start: what a server the host refuses gets on a computer without Podman.
   const podmanService = new Proxy({ ensureRunning: async () => {}, ensureIsolatedRunning: async () => {}, findPodman: async () => setup.podmanBin ?? null } as Record<string, unknown>, {
@@ -113,7 +114,7 @@ async function startAgent(setup: Setup) {
   await agent.start()
   const call = async (input: Record<string, unknown> = {}) => (await agent.registry.get(`mcp_${entry.name}_who`)!.execute(input, workspace)).content
   return {
-    entry, script, workspace, settings, call,
+    entry, script, workspace, settings, call, store, filePath,
     env: async () => JSON.parse(await call()) as Record<string, string>,
     run: async (tool: string, input: unknown) => JSON.parse((await agent.registry.get(tool)!.execute(input, workspace)).content) as Record<string, unknown>,
     apply: () => agent.applyConfigChange(workspace.getAgentConfig()),
@@ -390,6 +391,29 @@ describe('a server of the settings waits for the owner', () => {
     expect(preflight).not.toHaveBeenCalled()
     await (await startAgent({ ...setup, allow: { API_URL: 'https://api.example' } })).run('mcp_install', install)
     expect(preflight).toHaveBeenCalledTimes(1)
+  })
+
+  it('signing in as the registration says, not as the agent\'s entry asks', async () => {
+    const preflight = vi.fn(async (_cfg: unknown, _options: { authArgs?: string[]; authPort?: number }) => {})
+    const agent = await startAgent({
+      entry: custom('x'), registrations: registered({ credentialStorage: 'agent', agentVisible: true, authArgs: ['login'], authPort: 7 } as Partial<McpServerRegistration>), compute: onHost, options: () => ({ mcpAuthPreflight: preflight }),
+    })
+    await agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files', auth: true })
+    expect(preflight.mock.calls[0]?.[1]).toMatchObject({ authArgs: ['login'], authPort: 7 })
+  })
+
+  it('also when the agent removes and attaches one again after a revoke; one that is in its file already starts with mcp_install', async () => {
+    const agent = await startAgent({ entry: custom('x'), registrations: registered({ agentVisible: true } as Partial<McpServerRegistration>), compute: onHost })
+    const install = () => agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files' })
+    expect(agent.state()?.status).toBe('needs_approval')
+    await install()
+    await vi.waitFor(() => expect(agent.state()?.status).toBe('connected'), { timeout: 10_000 })
+    McpAccessGrants.for(agent.store).revoke({ agentId: agent.workspace.getAgentConfig().id, filePath: agent.filePath }, 'files')
+    await vi.waitFor(() => expect(agent.state()?.status).toBe('needs_approval'))
+    await agent.run('mcp_uninstall', { name: 'files' })
+    await install()
+    expect(agent.state()).toMatchObject({ status: 'needs_approval', error: expect.stringContaining('revoked it') })
+    expect(agent.starts()).toEqual(['owner'])
   })
 
   it('unless the agent attaches one made available to agents; a value it adds waits', async () => {

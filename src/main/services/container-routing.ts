@@ -164,3 +164,8 @@ export function shouldIsolate(agentConfig: AgentConfig, network: NetworkRule | u
 export function isServerForceShared(serverConfig: McpServerConfig): boolean {
   return effectiveRunLocation(serverConfig) === 'shared'
 }
+
+/** Whether a local server, as the runtime starts it, runs on the host. */
+export function runsOnHost(cfg: McpServerConfig, agentConfig: Parameters<typeof shouldContainerize>[2], routing: Parameters<typeof shouldContainerize>[3], hasPodman = true): boolean {
+  return cfg.transport !== 'http' && !(hasPodman && shouldContainerize(cfg.name, cfg, agentConfig, routing))
+}

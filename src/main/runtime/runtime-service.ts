@@ -13,7 +13,7 @@ import { AgentConfigUnreadableError } from '../adf/agent-config-read'
 import { scanAdfFiles } from '../utils/adf-file-scan'
 import { atomicBatchFailure, commitFileBatch, type AgentFileBatchResult } from './file-batch'
 import { readArchivedChatPage, type ArchivedChatPage } from '../adf/archived-loop-page'
-import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
+import { mcpEnvCredentialsOnly, withoutMcpServer } from '../../shared/utils/mcp-config'
 import { mcpToolPrefix, restrictingMcpServer } from '../../shared/utils/tool-declarations'
 import { removeMcpServerHome } from '../services/mcp-server-home'
 import { teardownRemovedLoopsOffline } from '../adf/loop-teardown'
@@ -3730,11 +3730,7 @@ export class RuntimeService extends EventEmitter {
 
   async detachAgentMcpServer(agentId: string, serverName: string): Promise<{ agentId: string; serverName: string; success: true; deletedCredentials: number; config: AgentConfig }> {
     const target = this.requireTarget(agentId)
-    const servers = (target.config.mcp?.servers ?? []).filter(server => server.name !== serverName)
-    const result = await this.setAgentConfig(target.id, {
-      ...target.config,
-      mcp: { ...(target.config.mcp ?? {}), servers },
-    })
+    const result = await this.setAgentConfig(target.id, withoutMcpServer(target.config, serverName))
     const deletedCredentials = target.workspace.deleteIdentityByPrefix(`mcp:${serverName}:`)
     removeMcpServerHome(serverName, { kind: 'agent', agentId: target.id })
     return { agentId: target.id, serverName, success: true, deletedCredentials, config: result.config }
