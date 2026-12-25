@@ -227,7 +227,7 @@ export function agentOAuthSignInScenario(serverUrl: () => string): Scenario {
     description: 'agent-1 reconnects its OAuth MCP server (mcp_restart): the owner approves the sign-in, the authorization page opens, the server connects.',
     // Read when the run starts: the fake server's URL is known by then.
     get fixtures() {
-      return [{ name: 'agent-1' as const, enableTools: ['mcp_restart'], mcpServers: [{ name: 'docs', transport: 'http', url: serverUrl(), oauth: true }] }]
+      return [{ name: 'agent-1' as const, enableTools: ['mcp_restart'], mcpServers: [{ name: 'docs', transport: 'http', url: serverUrl(), oauth: true, source: `http:${serverUrl()}` }] }]
     },
     llm: (req) => {
       if (req.isPreflight) return { text: 'ok' }
@@ -239,6 +239,8 @@ export function agentOAuthSignInScenario(serverUrl: () => string): Scenario {
     held: ['agent-1'],
     // It connects twice, the first time signed out; `check` has the exact list.
     repeats: [IPC.MCP_SERVER_STATUS_CHANGED],
+    // Tried at the load, signed out.
+    warnings: ['agent-1 status'],
     shows: oauthShows,
     async run(ctx) {
       const { filePath } = ctx.agent('agent-1')
@@ -266,8 +268,8 @@ export function agentOAuthSignInScenario(serverUrl: () => string): Scenario {
       const snapshots = pushed<Snapshot>(run, IPC.APPROVALS_CHANGED)
       expect(snapshots.some((s) => asks('mcp_oauth_authorize')(s))).toBe(true)
       expect(snapshots.at(-1)!.pending).toEqual([])
-      // The first connect is refused for want of a sign-in, the second follows it.
-      expect(pushed(run, IPC.MCP_SERVER_STATUS_CHANGED)).toMatchObject(['connecting', 'connecting', 'connected'].map((status) => ({ name: 'docs', status, toolCount: status === 'connected' ? 1 : 0 })))
+      // The restart ends the connection tried at the load. Its first connect is refused for want of a sign-in, the second follows it.
+      expect(pushed(run, IPC.MCP_SERVER_STATUS_CHANGED)).toMatchObject(['stopped', 'connecting', 'connecting', 'connected'].map((status) => ({ name: 'docs', status, toolCount: status === 'connected' ? 1 : 0 })))
       expect(JSON.parse(run.llm.at(-1)!.last!.text)).toMatchObject({ success: true, name: 'docs', tools_discovered: 1 })
       expect(storedChat(run, 'agent-1').at(-1)).toBe('assistant "Reconnected."')
     },
