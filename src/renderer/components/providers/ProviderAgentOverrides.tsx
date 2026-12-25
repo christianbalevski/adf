@@ -226,7 +226,7 @@ export function ProviderAgentOverrides({ provider, apiKeyPlaceholder, onCountCha
                     <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">{isEditing ? '▼' : '▶'}</span>
                     <span className="truncate text-[12px] font-medium text-[var(--adf-ui-text)]">{nameFor(file.filePath, file.fileName)}</span>
                     {summary.isOverride ? summary.badges.map((b) => (
-                      <span key={b} className="truncate rounded bg-[var(--adf-ui-accent-subtle)] px-1 py-0.5 text-[9px] font-medium text-[var(--adf-ui-accent)]">{b}</span>
+                      <span key={b} title={b} className="truncate rounded bg-[var(--adf-ui-accent-subtle)] px-1 py-0.5 text-[9px] font-medium text-[var(--adf-ui-accent)]">{b}</span>
                     )) : (
                       <Tooltip tip="Unchanged copy: same values as the app, runs on the app key. Studio adds one to every new agent.">
                         <span className="rounded border border-[var(--adf-ui-border)] px-1 py-0.5 text-[9px] font-medium text-[var(--adf-ui-text-muted)]">Same as app</span>

@@ -61,6 +61,8 @@ it('says that a new limit leaves the agent’s own provider as it is, and only t
   expect(note({ ownModelSetup: true, templateNetwork: offline }, { mode: 'inherit' })).not.toBe('')
   expect(note({ ownModelSetup: true, savedNetwork: offline }, { mode: 'unlimited' })).toBe('')
   expect(note({}, offline)).toBe('')
+  expect(note({ ownModelSetup: true, ownAddresses: ['https://other.example.org/v1'] }, offline))
+    .toBe('This agent has its own provider settings; they keep working. It can send model requests to https://other.example.org/v1.')
 })
 
 it('names ten sites in a review or a question, and every site where the owner looks one agent up', () => {

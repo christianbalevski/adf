@@ -30242,7 +30242,7 @@
             "properties": {
               "otherAddress": {
                 "type": "string",
-                "description": "Where the copy sends requests, when that is not where the provider in the settings does. Without a login or query"
+                "description": "Where the copy sends requests, when that is not where the provider in the settings does: an address without a login or query, or the type of a provider with a fixed address"
               },
               "providerConfig": {
                 "type": "object",

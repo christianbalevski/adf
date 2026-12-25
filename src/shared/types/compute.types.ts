@@ -219,6 +219,8 @@ export interface ComputeAgent {
   savedNetwork?: NetworkSetting
   /** It has its own provider key, provider address or request parameters. */
   ownModelSetup?: boolean
+  /** Where its model requests can go besides the owner's providers. */
+  ownAddresses?: string[]
   closed?: boolean
   id: string
   name: string

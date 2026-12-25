@@ -30,7 +30,7 @@ export function networkRefusal(what: string, rule?: NetworkRule): string {
 }
 
 /** The first ten and how many more. */
-const someSites = (sites: string[]): string => sites.slice(0, 10).join(', ') + (sites.length > 10 ? ` and ${sites.length - 10} more` : '')
+export const someSites = (sites: string[]): string => sites.slice(0, 10).join(', ') + (sites.length > 10 ? ` and ${sites.length - 10} more` : '')
 
 /** describeNetwork for a review, a question or a list. A list can have a thousand sites; adf compute network ID shows them all. */
 export function summarizeNetwork(rule?: NetworkEdit): string {

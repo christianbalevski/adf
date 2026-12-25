@@ -5,7 +5,7 @@
  */
 import type { ComputeConfig } from '../types/adf-v02.types'
 import type { ComputeAgent, ComputeAppSettings, ComputeInventory, ComputePolicy, ExecutionTarget } from '../types/compute.types'
-import { effectiveNetwork, networkGain, type NetworkEdit } from './agent-network'
+import { effectiveNetwork, networkGain, someSites, type NetworkEdit } from './agent-network'
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace } from './compute-policy'
 import { availableTargets, resolveTarget } from './compute-target'
 import { registeredEndpoint, resolveExecutionTargetAliases } from './compute-targets'
@@ -133,7 +133,9 @@ export function networkChange(agent: ComputeAgent, edit: NetworkEdit, stored: Pl
   const before = effectiveNetwork(agent.savedNetwork, agent.templateNetwork)
   const after = effectiveNetwork(edit, agent.templateNetwork)
   const gain = networkGain(shown(agent.name), before, after, !!stored.hostAccessEnabled && !!agentCompute(agent).host_access)
-  const note = after && agent.ownModelSetup ? 'This agent has its own provider key or parameters; they keep working. Check them under Providers.' : ''
+  const note = !after || !agent.ownModelSetup ? '' : agent.ownAddresses
+    ? 'This agent has its own provider settings; they keep working. It can send model requests to ' + someSites(agent.ownAddresses) + '.'
+    : 'This agent has its own provider key or parameters; they keep working. Check them under Providers.'
   return { after, note, gain: gain && 'After the runtime restarts, ' + gain, lifted: !!before && !after }
 }
 

@@ -21,8 +21,7 @@
 import { readdir } from 'fs/promises'
 import { basename, join } from 'path'
 import { AdfDatabase } from '../adf/adf-database'
-import { mayBorrowAppKey } from '../providers/provider-factory'
-import { redactUrl } from '../runtime/effective-runtime'
+import { otherAddress } from '../providers/provider-factory'
 import type { ProviderConfig, ProviderCredentialFileInfo } from '../../shared/types/ipc.types'
 
 export interface CredentialFileInfo {
@@ -146,15 +145,15 @@ function providerCheck(providerId: string, app: ProviderConfig | undefined): Fil
     const providerConfig = copy
       ? { defaultModel: copy.defaultModel, params: copy.params, requestDelayMs: copy.requestDelayMs }
       : undefined
-    const otherAddress = copy && app && !mayBorrowAppKey(copy, app) ? redactUrl(copy.baseUrl) ?? copy.type : undefined
+    const address = copy && app ? otherAddress(copy, app) : undefined
 
     if (populatedKeys.length > 0) {
-      return { filePath, fileName: basename(filePath), hasCredentials: true, populatedKeys, providerConfig, otherAddress }
+      return { filePath, fileName: basename(filePath), hasCredentials: true, populatedKeys, providerConfig, otherAddress: address }
     }
 
     // Also include if the file references this provider in its config
     if (copy) {
-      return { filePath, fileName: basename(filePath), hasCredentials: false, populatedKeys: [], providerConfig, otherAddress }
+      return { filePath, fileName: basename(filePath), hasCredentials: false, populatedKeys: [], providerConfig, otherAddress: address }
     }
     return null
   }

@@ -161,6 +161,11 @@ describe('AgentNetworks', () => {
       expect(own({ providers: [provider, { ...provider, ...change }] }), JSON.stringify(change)).toBe(true)
     }
     expect(own({ providers: [null] })).toBe(true)
+    const addresses = (...providers: unknown[]) => computeAgent({ ...config, providers } as AgentConfig, null, {}, false, owner).ownAddresses
+    expect(addresses(provider)).toBeUndefined()
+    // Also of a provider that the owner does not have, each once, and never a login.
+    const other = { ...provider, id: 'unknown', baseUrl: 'https://user:pass@other.example.org/v1?key=1' }
+    expect(addresses(provider, other, other, { ...provider, type: 'openai' }, { id: 'p' })).toEqual(['https://other.example.org/v1', 'openai', 'an address that is not valid'])
     expect(own({ model: { provider: 'p', model_id: 'm', params: [{ key: 'plugins', value: '[]' }] } })).toBe(true)
     expect(own({ context: { compaction_model: { provider: 'p', model_id: 'm', provider_params: { a: 1 } } } })).toBe(true)
 

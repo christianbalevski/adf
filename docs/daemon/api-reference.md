@@ -23299,7 +23299,7 @@ Claude sign-in as reported by the Claude Code CLI on the daemon host.
 | `fileName` | string | yes |  |
 | `hasCredentials` | boolean | yes |  |
 | `populatedKeys` | string[] | yes | Names of the stored keys; never their values |
-| `otherAddress` | string |  | Where the copy sends requests, when that is not where the provider in the settings does. Without a login or query |
+| `otherAddress` | string |  | Where the copy sends requests, when that is not where the provider in the settings does: an address without a login or query, or the type of a provider with a fixed address |
 | `providerConfig` | object |  | The agent's copy of the provider, without secrets |
 | `providerConfig.defaultModel` | string |  |  |
 | `providerConfig.params` | object[] |  |  |
