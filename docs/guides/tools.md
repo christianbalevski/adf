@@ -174,7 +174,7 @@ Subject to [messaging mode](creating-agents.md#messaging-mode) restrictions:
 
 **Parameters:** `status?`, `limit?`, `include_original?`
 
-Fetch messages from the inbox. Filter by status (`unread`, `read`, `archived`; default `unread`). Messages returned when reading `unread` are automatically marked as `read`. By default the large raw platform payload (`original_message`) is stripped; set `include_original: true` to include the full Telegram/Slack/email object.
+Fetch messages from the inbox. Filter by status (`unread`, `read`, `archived`; default `unread`). Messages returned when reading `unread` are automatically marked as `read`. By default the large raw platform payload (`original_message`) is stripped; set `include_original: true` to include the full Telegram/Slack/email object (an email without the attachments that were saved as files).
 
 ### msg_list
 

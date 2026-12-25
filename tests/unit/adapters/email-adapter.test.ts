@@ -11,6 +11,13 @@ interface MockFetchMessage {
   uid: number
   envelope: { date?: Date }
   source?: Buffer
+  /** Server arrival date; the envelope date when omitted */
+  arrived?: Date
+}
+
+interface MockSearch {
+  uid?: string
+  or?: Array<{ since?: Date; sentSince?: Date }>
 }
 
 declare global {
@@ -22,6 +29,10 @@ declare global {
     fetchImpl: (() => AsyncGenerator<MockFetchMessage>) | null
     /** Mailbox state exposed on client.mailbox (uidValidity/uidNext) */
     mailbox: { uidValidity: bigint; uidNext: number } | false
+    /** Server without ESEARCH: a COUNT search returns the UIDs */
+    noEsearch?: boolean
+    /** Server that answers NO to the date search */
+    refuseDateSearch?: boolean
   }
 }
 
@@ -33,6 +44,23 @@ vi.mock('imapflow', async () => {
     public connect = vi.fn(async () => {})
     public getMailboxLock = vi.fn(async () => ({ release: () => {} }))
     public messageFlagsAdd = vi.fn(async () => true)
+    // Unread mail is whatever fetchMessages holds. Dates compare by day, as in IMAP.
+    public search = vi.fn(async (query: MockSearch, options: { returnOptions?: string[] }) => {
+      const mocks = globalThis.__emailCatchupMocks
+      if (query.or && mocks.refuseDateSearch) return false
+      const messages = mocks.fetchImpl ? [{ uid: 1, envelope: {} } as MockFetchMessage] : mocks.fetchMessages
+      const day = (date: Date) => date.toISOString().slice(0, 10)
+      const floor = query.uid ? Number(query.uid.split(':')[0]) : 0
+      const last = messages.at(-1)?.uid
+      const uids = messages.filter(message => {
+        if (message.uid < floor && message.uid !== last) return false
+        const arrived = message.arrived ?? message.envelope.date ?? new Date()
+        const sent = message.envelope.date
+        return !query.or || query.or.some(({ since, sentSince }) =>
+          since ? day(arrived) >= day(since) : sent != null && day(sent) >= day(sentSince!))
+      }).map(message => message.uid)
+      return options.returnOptions && !mocks.noEsearch ? { count: uids.length, max: uids.at(-1) } : uids
+    })
     public fetch = vi.fn(async function* (range: unknown, query: { source?: boolean }) {
       if (globalThis.__emailCatchupMocks.fetchImpl) {
         yield* globalThis.__emailCatchupMocks.fetchImpl()
@@ -150,6 +178,7 @@ afterEach(() => {
 
 /** Grab the (single) mocked ImapFlow instance the adapter created. */
 function imapClientOf(adapter: EmailAdapter): {
+  search: ReturnType<typeof vi.fn>
   fetch: ReturnType<typeof vi.fn>
   messageFlagsAdd: ReturnType<typeof vi.fn>
 } {
@@ -221,7 +250,7 @@ describe('EmailAdapter fetch reentrancy', () => {
     const ctx = makeCtx()
     await startAndDrain(adapter, ctx) // initial drain: empty mailbox
     const client = imapClientOf(adapter)
-    expect(client.fetch).toHaveBeenCalledTimes(1)
+    expect(client.search).toHaveBeenCalledTimes(1)
 
     // Hold the next fetch open so a concurrent call races against it.
     let release!: () => void
@@ -238,14 +267,15 @@ describe('EmailAdapter fetch reentrancy', () => {
     await Promise.all([first, second])
 
     // One metadata pass and one body fetch. The concurrent call was skipped.
-    expect(client.fetch).toHaveBeenCalledTimes(3)
+    expect(client.fetch).toHaveBeenCalledTimes(2)
     expect(ctx.ingest).toHaveBeenCalledTimes(1)
 
     // The guard releases: a later sequential call fetches again.
     globalThis.__emailCatchupMocks.fetchImpl = null
     globalThis.__emailCatchupMocks.fetchMessages = []
+    const searches = client.search.mock.calls.length
     await invoke.fetchUnseen.call(adapter)
-    expect(client.fetch).toHaveBeenCalledTimes(4)
+    expect(client.search).toHaveBeenCalledTimes(searches + 1)
     await adapter.stop()
   })
 })
@@ -304,7 +334,7 @@ describe('EmailAdapter catch-up phase', () => {
     // Only the ingested messages were flagged \Seen — capped-out ones stay
     // UNSEEN so the next cycle picks them up.
     const client = imapClientOf(adapter)
-    expect(client.fetch).toHaveBeenNthCalledWith(1, { seen: false }, { envelope: true, uid: true })
+    expect(client.fetch).toHaveBeenNthCalledWith(1, '1,2,3,4', { envelope: true, uid: true }, { uid: true })
     expect(client.fetch).toHaveBeenNthCalledWith(2, '1,2', expect.objectContaining({ source: true }), { uid: true })
     expect(client.messageFlagsAdd).toHaveBeenCalledTimes(1)
     expect(client.messageFlagsAdd).toHaveBeenCalledWith('1,2', ['\\Seen'], { uid: true })
@@ -364,6 +394,198 @@ describe('EmailAdapter catch-up phase', () => {
     // can still ingest it.
     expect(client.messageFlagsAdd).toHaveBeenCalledTimes(1)
     expect(client.messageFlagsAdd).toHaveBeenCalledWith('51', ['\\Seen'], { uid: true })
+    await adapter.stop()
+  })
+})
+
+describe('EmailAdapter unread search', () => {
+  const HOUR = 3_600_000
+  const ago = (hours: number) => new Date(Date.now() - hours * HOUR)
+  const poll = (adapter: EmailAdapter) =>
+    (adapter as unknown as { fetchUnseen: (initial?: boolean) => Promise<void> }).fetchUnseen()
+  /** UID lists of the envelope fetches so far. */
+  const envelopeFetches = (adapter: EmailAdapter) =>
+    imapClientOf(adapter).fetch.mock.calls.filter(call => !call[1].source).map(call => call[0])
+
+  for (const noEsearch of [false, true]) {
+    it(`does not download aged-out mail again after the backlog (${noEsearch ? 'no ' : ''}ESEARCH)`, async () => {
+      const adapter = new EmailAdapter()
+      const ctx = makeCtx()
+      globalThis.__emailCatchupMocks.noEsearch = noEsearch
+      globalThis.__emailCatchupMocks.fetchMessages = Array.from({ length: 1200 }, (_, i) =>
+        makeEmail({ uid: i + 1, date: ago(24 * 30) }))
+      await startAndDrain(adapter, ctx)
+      expect(envelopeFetches(adapter)).toHaveLength(3)
+      const isSkipLog = (log: { msg: string }) => log.msg.includes('1200 unread older than 24h skipped')
+      expect(ctx.logs.filter(isSkipLog)).toHaveLength(1)
+
+      globalThis.__emailCatchupMocks.fetchMessages.push(makeEmail({ uid: 1201, messageId: '<new@example.com>' }))
+      await poll(adapter)
+      expect(envelopeFetches(adapter).slice(3)).toEqual(['1201'])
+      expect(ctx.ingest).toHaveBeenCalledTimes(1)
+      // The count of skipped mail is unchanged, so it is not logged again.
+      expect(ctx.logs.filter(log => log.msg.includes('Catch-up limits'))).toHaveLength(1)
+      await adapter.stop()
+    })
+  }
+
+  it('ingests the same mail as the exact date check, whatever the arrival date', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    await startAndDrain(adapter, ctx)
+    globalThis.__emailCatchupMocks.fetchMessages = [
+      { ...makeEmail({ uid: 1, messageId: '<sent-recently>', date: ago(1) }), arrived: ago(24 * 30) },
+      { ...makeEmail({ uid: 2, messageId: '<sent-long-ago>', date: ago(24 * 30) }), arrived: ago(1) },
+      { ...makeEmail({ uid: 3, messageId: '<at-the-limit>', date: ago(23.9) }), arrived: ago(23.9) },
+      { ...makeEmail({ uid: 4, messageId: '<just-past>', date: ago(24.1) }), arrived: ago(24.1) },
+      { ...makeEmail({ uid: 5, messageId: '<no-date>' }), envelope: {}, arrived: ago(1) },
+      { ...makeEmail({ uid: 6, messageId: '<future>', date: ago(-24 * 30) }), arrived: ago(24 * 30) }
+    ]
+    await poll(adapter)
+    expect(ctx.ingest.mock.calls.map(call => call[0].messageId))
+      .toEqual(['<sent-recently>', '<at-the-limit>', '<no-date>', '<future>'])
+    expect(ctx.logs.some(log => log.msg.includes('2 unread older than 24h skipped'))).toBe(true)
+    await adapter.stop()
+  })
+
+  it('finds old mail without a date in the backlog, past the message cap too', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx({ max_messages: 1 })
+    const undated = (uid: number) =>
+      ({ ...makeEmail({ uid, messageId: `<${uid}>` }), envelope: {}, arrived: ago(24 * 30) })
+    globalThis.__emailCatchupMocks.fetchMessages = [undated(1), undated(2)]
+    await startAndDrain(adapter, ctx)
+    globalThis.__emailCatchupMocks.fetchMessages.shift()
+    await poll(adapter)
+    expect(ctx.ingest.mock.calls.map(call => call[0].messageId)).toEqual(['<1>', '<2>'])
+    await adapter.stop()
+  })
+
+  it('checks all unread mail when the server refuses the date search', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    await startAndDrain(adapter, ctx)
+    globalThis.__emailCatchupMocks.refuseDateSearch = true
+    globalThis.__emailCatchupMocks.fetchMessages = [makeEmail({ uid: 1 })]
+    await poll(adapter)
+    expect(ctx.ingest).toHaveBeenCalledTimes(1)
+    await adapter.stop()
+  })
+
+  it('searches from the UID floor and does not count mail below it', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx({ enabled: false })
+    globalThis.__emailCatchupMocks.mailbox = { uidValidity: 42n, uidNext: 50 }
+    globalThis.__emailCatchupMocks.fetchMessages = [48, 49].map(uid => makeEmail({ uid, date: ago(24 * 30) }))
+    await startAndDrain(adapter, ctx)
+    await poll(adapter)
+    await poll(adapter)
+    for (const [query] of imapClientOf(adapter).search.mock.calls) expect(query.uid).toBe('50:*')
+    expect(ctx.ingest).not.toHaveBeenCalled()
+    expect(ctx.logs.some(log => log.msg.includes('skipped'))).toBe(false)
+    await adapter.stop()
+  })
+})
+
+describe('EmailAdapter body batches', () => {
+  type Invokable = { fetchUnseen: (initial?: boolean) => Promise<void>; client: unknown }
+  const twelve = () => Array.from({ length: 12 }, (_, i) => makeEmail({ uid: i + 1, messageId: `<${i + 1}>` }))
+  const ingestedIds = (ctx: TestCtx) => ctx.ingest.mock.calls.map(call => call[0].messageId)
+  const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `<${from + i}>`)
+
+  it('processes and flags each batch before fetching the next, in order, in one catch-up phase', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    await adapter.start(ctx)
+    const steps: string[] = []
+    const client = imapClientOf(adapter)
+    const fetch = client.fetch.getMockImplementation()!
+    client.fetch.mockImplementation((range, query, options) => {
+      if (query.source) steps.push(`fetch ${range}`)
+      return fetch(range, query, options)
+    })
+    client.messageFlagsAdd.mockImplementation(async (range: string) => { steps.push(`seen ${range}`) })
+    ctx.ingest.mockImplementation(msg => { steps.push(msg.messageId); return 'row-id' })
+    globalThis.__emailCatchupMocks.fetchMessages = twelve()
+    await new Promise(r => setTimeout(r, 0))
+    await (adapter as unknown as Invokable).fetchUnseen(true)
+    expect(steps).toEqual([
+      'fetch 1,2,3,4,5', ...ids(1, 5), 'seen 1,2,3,4,5',
+      'fetch 6,7,8,9,10', ...ids(6, 10), 'seen 6,7,8,9,10',
+      'fetch 11,12', ...ids(11, 12), 'seen 11,12'
+    ])
+    expect(ctx.beginCatchUp).toHaveBeenCalledTimes(1)
+    expect(ctx.endCatchUp).toHaveBeenCalledTimes(1)
+    await adapter.stop()
+  })
+
+  it('leaves the unprocessed rest unread when a fetch fails midway, and ingests it next cycle', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    await startAndDrain(adapter, ctx)
+    const client = imapClientOf(adapter)
+    const fetch = client.fetch.getMockImplementation()!
+    client.fetch.mockImplementation((range, query, options) => {
+      if (query.source && range.startsWith('6,')) throw new Error('Connection closed')
+      return fetch(range, query, options)
+    })
+    globalThis.__emailCatchupMocks.fetchMessages = twelve()
+    const invoke = adapter as unknown as Invokable
+    await expect(invoke.fetchUnseen(true)).rejects.toThrow('Connection closed')
+    expect(ingestedIds(ctx)).toEqual(ids(1, 5))
+    expect(client.messageFlagsAdd.mock.calls.map(call => call[0])).toEqual(['1,2,3,4,5'])
+    expect(ctx.endCatchUp).toHaveBeenCalledTimes(1)
+
+    client.fetch.mockImplementation(fetch)
+    globalThis.__emailCatchupMocks.fetchMessages.splice(0, 5)
+    await invoke.fetchUnseen()
+    expect(ingestedIds(ctx)).toEqual(ids(1, 12))
+    await adapter.stop()
+  })
+
+  it('stops after the current message when the client is replaced', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    await startAndDrain(adapter, ctx)
+    const client = imapClientOf(adapter)
+    const invoke = adapter as unknown as Invokable
+    ctx.ingest.mockImplementation(msg => {
+      if (msg.messageId === '<2>') invoke.client = { removeAllListeners() {}, close() {} }
+      return 'row-id'
+    })
+    globalThis.__emailCatchupMocks.fetchMessages = twelve()
+    await invoke.fetchUnseen(true)
+    expect(ingestedIds(ctx)).toEqual(ids(1, 2))
+    expect(client.messageFlagsAdd).not.toHaveBeenCalled()
+    expect(ctx.endCatchUp).toHaveBeenCalledTimes(1)
+    await adapter.stop()
+  })
+})
+
+describe('EmailAdapter stored source', () => {
+  it('drops the body of a saved attachment only', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    ctx.getConfig().limits = { max_attachment_size: 1000 }
+    ctx.writeAttachment = vi.fn((path: string) => {
+      if (path.endsWith('failed.bin')) throw new Error('disk full')
+      return path.replace('.bin', '-2.bin')
+    })
+    const body = (fill: number, size: number) => Buffer.alloc(size, fill).toString('base64')
+    const part = (name: string, data: string) => [
+      '--B', `Content-Type: application/octet-stream; name=${name}`, 'Content-Transfer-Encoding: base64',
+      `Content-Disposition: attachment; filename=${name}`, '', data
+    ]
+    const source = [
+      'From: Sender <sender@example.com>', 'Subject: Files', 'Content-Type: multipart/mixed; boundary=B', '',
+      '--B', 'Content-Type: text/plain', '', 'Hello body',
+      ...part('failed.bin', body(1, 900)), ...part('large.bin', body(2, 1001)), ...part('saved.bin', body(3, 900)),
+      '--B--', ''
+    ].join('\r\n')
+    globalThis.__emailCatchupMocks.fetchMessages = [{ uid: 7, envelope: {}, source: Buffer.from(source) }]
+    await startAndDrain(adapter, ctx)
+    expect(ctx.ingest.mock.calls[0][0].originalMessage).toBe(source.replace(body(3, 900),
+      '[Attachment body removed. Saved as "imported/email_sender@example.com/saved-2.bin" (application/octet-stream, 900 bytes)]'))
     await adapter.stop()
   })
 })
