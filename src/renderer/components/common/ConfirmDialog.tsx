@@ -21,6 +21,8 @@ export interface ConfirmOptions {
   danger?: boolean
   /** A statement the user must tick before the button works: an explicit acceptance of the risk. */
   acknowledge?: string
+  /** The button does not work yet. */
+  paused?: boolean
 }
 
 export function ConfirmDialog({ options, onAnswer }: { options: ConfirmOptions | null; onAnswer: (confirmed: boolean) => void }) {
@@ -29,7 +31,7 @@ export function ConfirmDialog({ options, onAnswer }: { options: ConfirmOptions |
   const commands = options?.hostCommands ?? []
   const { box, read } = useReadToEnd(commands.join('\n'))
   const unread = commands.length > 0 && !read
-  const blocked = unread || (!!options?.acknowledge && !acknowledged)
+  const blocked = unread || !!options?.paused || (!!options?.acknowledge && !acknowledged)
   return (
     <Dialog open={!!options} onClose={() => onAnswer(false)} title={options?.title ?? ''} lightDismiss={false}>
       <div className="space-y-4">

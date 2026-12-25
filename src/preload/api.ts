@@ -241,6 +241,10 @@ export interface AdfApi {
   listHostBindings: (args?: { agent?: string; environment?: boolean }) => Promise<import('../shared/types/host-bindings.types').HostBindingList>
   setHostBinding: (change: import('../shared/types/host-bindings.types').HostBindingChange) => Promise<{ success: boolean; error?: string }>
 
+  // Agents that use an MCP server of the runtime's settings
+  listMcpAccess: (args?: { agent?: string }) => Promise<import('../shared/types/mcp-access.types').McpAccessList>
+  setMcpAccess: (change: import('../shared/types/mcp-access.types').McpAccessChange) => Promise<{ success: boolean; error?: string }>
+
   // Compute environment
   computeStatus: () => Promise<{ privateByDefault?: boolean; status: string; activeAgents: string[]; error?: string }>
   computeInit: () => Promise<{ success: boolean; error?: string }>

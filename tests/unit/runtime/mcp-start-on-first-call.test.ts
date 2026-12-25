@@ -18,13 +18,15 @@ import { createDispatch, createEvent } from '../../../src/shared/types/adf-event
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { mcpConnectorFor } from '../../../src/main/runtime/mcp-connectors'
 import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
+import { accessCovers, NO_VARIABLES } from '../../../src/main/services/mcp-access'
+import { McpAccessGrants } from '../../../src/main/services/mcp-access-grants'
 import { missingMcpTool } from '../../../src/main/services/mcp-tool-sync'
 import { ToolRegistry } from '../../../src/main/tools/tool-registry'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { PodmanStdioTransport } from '../../../src/main/services/podman-stdio-transport'
 import { McpClientManager, type McpConnectOptions } from '../../../src/main/services/mcp-client-manager'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
-import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
+import type { McpServerRegistration, AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
 
 // Each case starts and stops real processes.
 vi.setConfig({ testTimeout: 40_000 })
@@ -95,7 +97,15 @@ async function agentFile(names: string[], extra: Partial<McpServerConfig> = {}) 
   const load = async (settings: Settings = ON_HOST, options: Record<string, unknown> = {}, build: { autostart?: boolean } = {}) => {
     const workspace = AdfWorkspace.open(filePath)
     const provider = new MockLLMProvider()
-    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings: { get: (key: string) => settings[key] }, ...options } as never)
+    // The owner has allowed this agent the servers it lists, as they are in Settings.
+    const own: Settings = {}
+    const store = { get: (key: string) => key in own ? own[key] : settings[key], set: (key: string, value: unknown) => { own[key] = value } }
+    const { id, mcp } = workspace.getAgentConfig()
+    for (const { name } of mcp?.servers ?? []) {
+      const registration = (settings.mcpServers as McpServerRegistration[] | undefined)?.find(r => r.name === name)
+      if (registration) McpAccessGrants.for(store).allow({ agentId: id, filePath }, { server: name, content: NO_VARIABLES, covers: accessCovers(registration, true) })
+    }
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings: store, ...options } as never)
       .build({ workspace, filePath, config: workspace.getAgentConfig(), provider, ...build })
     let stopped = false
     const unload = async () => { if (!stopped) { stopped = true; await agent.disposeAsync() } }

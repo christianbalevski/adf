@@ -1,4 +1,4 @@
-import type { McpEnvKeySchema, McpHeaderEnvSchema, McpServerConfig, McpServerState } from '../types/adf-v02.types'
+import type { AgentConfig, McpEnvKeySchema, McpHeaderEnvSchema, McpServerConfig, McpServerState } from '../types/adf-v02.types'
 import type { McpServerRegistration } from '../types/ipc.types'
 import { isWindowsDeviceName } from './agent-file-name'
 
@@ -462,6 +462,39 @@ export function isReservedMcpRuntimePurpose(purpose: string): boolean {
   return MCP_OAUTH_PURPOSE_RE.test(purpose) || MCP_CREDENTIAL_FILE_PURPOSE_RE.test(purpose)
 }
 
+/** Whether `key` of a server names what the runtime keeps for it, not a variable: whatever the server's name is. */
+export function isMcpRuntimeKey(serverName: string, key: string): boolean {
+  return isReservedMcpRuntimePurpose(`mcp:${serverName}:${key}`) || /(?:^|:)(?:oauth$|file:)/.test(key)
+}
+
+/** The parts of a remote server's address that can hold a key: names only. */
+export function mcpUrlKeyParts(url: string | undefined): string[] {
+  try {
+    const u = new URL(url ?? '')
+    return [...(u.username || u.password ? ['user'] : []), ...new Set(u.search ? [...u.searchParams.keys()].map(name => `query ${name}`) : [])]
+  } catch {
+    return []
+  }
+}
+
+/** Why a remote server's address cannot be used, without the address, or null. */
+export function mcpUrlProblem(url: string | undefined): string | null {
+  return mcpUrlKeyParts(url).includes('user')
+    ? 'The address of this server contains a user name or password, which ADF does not send. Remove it from the address and use a token or a header instead.'
+    : null
+}
+
+/** A server's address for people and logs: without what can hold a key. */
+export function shownMcpUrl(url: string | undefined): string {
+  if (!url) return '(none)'
+  try {
+    const u = new URL(url)
+    return `${u.origin}${u.pathname}${u.search || u.username || u.password ? ' (the rest is hidden)' : ''}`
+  } catch {
+    return '(not a valid address)'
+  }
+}
+
 /**
  * A server's env credentials among its `mcp:<name>:*` rows (`byKey` keyed by
  * what follows `prefix`): its sealed OAuth token and credential files share
@@ -469,4 +502,15 @@ export function isReservedMcpRuntimePurpose(purpose: string): boolean {
  */
 export function mcpEnvCredentialsOnly<T>(prefix: string, byKey: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(byKey).filter(([key]) => !isReservedMcpRuntimePurpose(prefix + key)))
+}
+
+/** The config with the server attached; as it is when it has one by that name. */
+export function withMcpServer(config: AgentConfig, entry: McpServerConfig): AgentConfig {
+  const servers = config.mcp?.servers ?? []
+  return { ...config, mcp: { ...(config.mcp ?? {}), servers: servers.some(s => s.name === entry.name) ? servers : [...servers, entry] } }
+}
+
+/** The config without the server. */
+export function withoutMcpServer(config: AgentConfig, name: string): AgentConfig {
+  return { ...config, mcp: { ...(config.mcp ?? {}), servers: (config.mcp?.servers ?? []).filter(s => s.name !== name) } }
 }

@@ -32,6 +32,8 @@ export interface McpOAuthRecord {
    * those still return.
    */
   serverUrl?: string
+  /** In an agent: a copy of the owner's sign-in in Settings, used only for that server and while the owner allows it. */
+  fromSettings?: true
   /** Epoch millis of the last write (freshness / audit). */
   updatedAt: number
 }

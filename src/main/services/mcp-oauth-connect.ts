@@ -15,7 +15,7 @@
  * runtime builder and unit tests.
  */
 import { AdfOAuthClientProvider, type McpHttpOAuthIO } from './mcp-http-oauth'
-import type { McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
+import { shownMcpUrl, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import type { McpOAuthStore } from './mcp-oauth.types'
 import type { McpServerConfig } from '../../shared/types/adf-v02.types'
 import type { McpOAuthProviderFactory } from './mcp-client-manager'
@@ -156,7 +156,7 @@ export async function gateInteractiveOAuthSignIn(params: GateInteractiveOAuthSig
   // (3) Blocking human approval — synthetic approval, so no "Always approve".
   const approved = await executor.requestApproval(
     MCP_OAUTH_SIGNIN_APPROVAL,
-    { server: server.name, url: server.url },
+    { server: server.name, url: shownMcpUrl(server.url) },
     { canAlwaysApprove: false },
   )
   if (!approved) {

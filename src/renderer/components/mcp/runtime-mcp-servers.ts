@@ -4,6 +4,7 @@ import type { McpServerRegistration } from '../../../shared/types/ipc.types'
 import { reconcileHostApprovedRegistrations, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
 import { hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
 import { usedServerPlacement, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
+import { accessWaits } from '../../../shared/utils/approval-text'
 import { shownText } from '../../../shared/utils/review-text'
 import { agentNameOf, reportFailure } from '../../stores/failure-notices.store'
 import { invalidateConfigCaches } from '../../utils/config-caches'
@@ -293,8 +294,25 @@ export async function addAgentServerToRuntime(api: AdfApi, srv: McpServerConfig,
       .catch((err: unknown) => ({ success: false, error: err instanceof Error ? err.message : String(err) }))
     if (!stored.success) failed.push(`The value of its header ${shownText(header)} could not be stored in the agent: ${stored.error ?? 'unknown error'} ${enterValue(srv, key).map((part) => (typeof part === 'string' ? part : shownText(part.fileText))).join('')}`)
   }
+  if (filePath) await allowForSource(api, filePath, srv.name)
   if (failed.length) reportFailure(`${shownText(srv.name)} of ${shownText(agentNameOf(filePath ?? ''))} was added to the runtime. ${failed.join(' ')}`)
   return true
+}
+
+/**
+ * The agent the server was copied from keeps using it. Variables it sets were
+ * not shown here, so with any of them it asks like the other agents do.
+ */
+async function allowForSource(api: AdfApi, filePath: string, server: string): Promise<void> {
+  try {
+    const row = (await api.listMcpAccess({ agent: filePath })).servers.find((r) => r.serverName === server)
+    if (!row?.revision || row.hasVariables || !accessWaits(row)) return
+    const { agentId, revision } = row
+    const result = await api.setMcpAccess({ agentId, filePath: row.filePath, serverName: server, allowed: true, revision })
+    if (!result.success) throw new Error(result.error)
+  } catch (err) {
+    reportFailure(`${shownText(server)} was added to the runtime, but is not allowed for its agent yet. Allow it in the agent's MCP Servers.`, err)
+  }
 }
 
 function refuseRegisteredName(current: McpServerRegistration[], name: string): void {

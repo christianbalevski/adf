@@ -7,6 +7,7 @@ import { openApi, useOpenRuntime } from '../../utils/runtime-api'
 import { changeAgentConfig } from '../../utils/edit-conflict'
 import { writeSettings } from '../settings/settings-save'
 import { ComputeNeededSheet } from '../mcp/ComputeNeededSheet'
+import { McpAccessPrompt } from '../mcp/McpAccess'
 import { allowHostPatch, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { shownText } from '../../../shared/utils/review-text'
 import { describeHostCommand, hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
@@ -21,7 +22,8 @@ import type { AppSettings, McpServerRegistration } from '../../../shared/types/i
  * isn't set up (status `needs_compute`, from an mcp_install or the agent's
  * start), the sheet opens once for that server; the config panel's "Set up"
  * opens it again. Once Podman is ready or a host choice is saved, the
- * servers reconnect.
+ * servers reconnect. One that waits for the owner's approval (status
+ * `needs_approval`) asks here too (McpAccessPrompt).
  */
 export function ComputeSetupDialog() {
   const filePath = useDocumentStore((s) => s.filePath)
@@ -159,17 +161,23 @@ export function ComputeSetupDialog() {
     return outcome.ok
   }, [])
 
+  const notAllowed = statuses.filePath === filePath
+    ? Object.entries(statuses.byName).filter(([, status]) => status === 'needs_approval').map(([name]) => name) : []
+
   return (
-    <ComputeNeededSheet
-      open={open}
-      servers={servers}
-      api={openApi()}
-      onClose={closeSheet}
-      onResolved={reconnect}
-      runOnHost={runOnHost}
-      hostCommands={hostCommands}
-      acceptMcpOnHost={mcpOnHostWouldHelp ? acceptMcpOnHost : undefined}
-      remote={openRuntime !== LOCAL_RUNTIME}
-    />
+    <>
+      <ComputeNeededSheet
+        open={open}
+        servers={servers}
+        api={openApi()}
+        onClose={closeSheet}
+        onResolved={reconnect}
+        runOnHost={runOnHost}
+        hostCommands={hostCommands}
+        acceptMcpOnHost={mcpOnHostWouldHelp ? acceptMcpOnHost : undefined}
+        remote={openRuntime !== LOCAL_RUNTIME}
+      />
+      {filePath && <McpAccessPrompt key={`${openRuntime} ${filePath}`} runtime={openRuntime} filePath={filePath} waiting={notAllowed} />}
+    </>
   )
 }

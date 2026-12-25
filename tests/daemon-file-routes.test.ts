@@ -261,7 +261,7 @@ describe('daemon file routes: path → id, delete, rename, clone', () => {
   it('clones before the owner identity exists, as Studio does: no identity keys, a warning in the answer (review fix)', async () => {
     const root = tempDir('adf-files-')
     const a = seedAgent(root, 'agent-1')
-    const notReady = { isReady: () => false, status: () => ({ status: 'none', message: 'No owner identity yet.' }), service: undefined }
+    const notReady = { onReady: () => {}, isReady: () => false, status: () => ({ status: 'none', message: 'No owner identity yet.' }), service: undefined }
     const { server } = setup({ trackedDirectories: [root] }, { identity: notReady })
     await server.ready()
     // Without an owner the identity hooks mint plain keys, as Studio's owner service does.

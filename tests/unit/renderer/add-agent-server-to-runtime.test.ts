@@ -327,3 +327,16 @@ describe('credential files', () => {
     expect(pinServerConfigToRegistration(own, local.reg)).toMatchObject({ transport: 'stdio', npm_package: '@example/notes' })
   })
 })
+
+describe('the agent a server was added from', () => {
+  it.each([[false, 1], [true, 0]])('is allowed without a question only when it sets no variables (sets some: %s)', async (hasVariables, calls) => {
+    const rt = runtime()
+    const setMcpAccess = vi.fn(async () => ({ success: true }))
+    Object.assign(rt.api, {
+      listMcpAccess: async () => ({ servers: [{ agentId: 'id', filePath: OWN, serverName: 'notes', state: 'off', hasVariables, revision: 'rev' }], unchecked: [] }), setMcpAccess,
+    })
+    await add(rt, stdio, { filePath: OWN })
+    expect(setMcpAccess).toHaveBeenCalledTimes(calls)
+    if (calls) expect(setMcpAccess).toHaveBeenCalledWith({ agentId: 'id', filePath: OWN, serverName: 'notes', allowed: true, revision: 'rev' })
+  })
+})

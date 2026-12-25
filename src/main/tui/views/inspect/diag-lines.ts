@@ -76,9 +76,10 @@ export function mcpLines(diag: AgentMcpDiagnostics, width = Infinity): Line[] {
   const out: Line[] = [heading('Live servers')]
   out.push(...tableLines(
     ['server', 'status', 'tools', 'restarts', 'connected', 'error'],
-    diag.states.map(s => [s.name, mcpStatusText(s.status), String(s.toolCount), String(s.restartCount), stamp(s.connectedAt), s.error ?? '']),
+    diag.states.map(s => [s.name, mcpStatusText(s.status), String(s.toolCount), String(s.restartCount), stamp(s.connectedAt), s.status === 'needs_approval' ? 'see below' : s.error ?? '']),
     { align: ['left', 'left', 'right', 'right', 'left', 'left'], maxWidth: 50 },
   ).map(indent))
+  for (const s of diag.states) if (s.status === 'needs_approval' && s.error) out.push(...hardWrap([plain(`  ${s.error}`, 'warn')], width))
   for (const s of diag.states) if (s.hostDenied) out.push(...hardWrap([plain(`  ${s.name} is not on the host: ${s.hostDenied}`, 'warn')], width))
   out.push(blank(), heading('Configured'))
   out.push(...tableLines(

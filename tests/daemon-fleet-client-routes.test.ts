@@ -123,6 +123,7 @@ describe('POST /fleet/found', () => {
           }),
         } as unknown as DaemonHttpApiOptions['agentFactory'],
         identity: {
+          onReady: () => {},
           service: {
             ensureWorkspaceIdentity: (ws: { getFilePath?: () => string }) => {
               if (identityFails) throw new Error('owner identity is locked')

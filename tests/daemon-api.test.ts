@@ -189,6 +189,9 @@ describe('daemon HTTP API', () => {
       },
     })
     servers.push(server)
+    // The daemon notes the agents of the first run with approvals for itself.
+    expect(set.mock.calls.map(([key]) => key)).toEqual(['mcpServerAccess'])
+    set.mockClear()
 
     const trustPut = await server.inject({
       method: 'PUT',

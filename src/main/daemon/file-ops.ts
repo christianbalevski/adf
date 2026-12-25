@@ -40,6 +40,7 @@ import { copiesDone, recordWrites, writeCopy, type RecordedWrites } from '../adf
 import { openAdfForWrite } from '../adf/schema-guard'
 import { AgentReviews } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
+import { McpAccessGrants } from '../services/mcp-access-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
 import { scanAdfFiles } from '../utils/adf-file-scan'
@@ -951,6 +952,7 @@ export class AgentFileOps {
     // The open document (D4) goes with the file, for every client holding it.
     if (this.runtime.closeDocument?.(filePath, 'deleted')) console.log(`[FileOps] Closed the open document ${filePath} before deleting it`)
     await removeAdfFiles(filePath)
+    this.forgetAccess(filePath)
     forgetTrackedFile(filePath)
     console.log(`[FileOps] Deleted ${filePath}`)
     this.deps.events.notifyPathChanged(filePath)
@@ -1059,9 +1061,17 @@ export class AgentFileOps {
     return { success: true, filePath: newPath, renameDeferred: false, agentId }
   }
 
-  /** A file this module moved: the owner's host binding switches follow it, and the runtime's path indexes and lease if it holds the path (W1-A). */
+  /** What the owner allowed the agent of a file that is gone does not pass to the next one there. */
+  private forgetAccess(filePath: string): void {
+    if (this.deps.settings) McpAccessGrants.for(this.deps.settings).forgetFile(filePath)
+  }
+
+  /** A file this module moved: the owner's host binding switches and MCP server approvals follow it, and the runtime's path indexes and lease if it holds the path (W1-A). */
   private async rekey(oldPath: string, newPath: string): Promise<void> {
-    if (this.deps.settings) HostBindingGrants.for(this.deps.settings).moved(oldPath, newPath)
+    if (this.deps.settings) {
+      HostBindingGrants.for(this.deps.settings).moved(oldPath, newPath)
+      McpAccessGrants.for(this.deps.settings).moved(oldPath, newPath)
+    }
     try {
       await this.runtime.rekeyAgentPath(oldPath, newPath)
     } catch (err) {
@@ -1151,6 +1161,7 @@ export class AgentFileOps {
       if (overwrite) {
         for (const side of ['-wal', '-shm']) { try { await unlink(`${dest}${side}`) } catch { /* none */ } }
         await rename(partial, dest)
+        this.forgetAccess(dest)
       } else {
         await moveNoClobber(partial, dest, basename(dest))
       }

@@ -480,6 +480,22 @@ describe('client sessions: producers', () => {
     return Object.assign(new EventEmitter(), { listAgents: () => [] as Array<{ id: string; filePath: string | null }> })
   }
 
+  it('sends the MCP statuses an agent already has when it is loaded', async () => {
+    const sessions = registry()
+    const runtime = fakeRuntime()
+    const unwire = wireRuntimeToClientSessions(sessions, runtime as never)
+    const { sink } = open(sessions, { focus: AGENT_1 })
+    const agent = fakeAgent()
+    Object.assign(agent.mcpManager, { getServerStates: () => [{ name: 'fs', status: 'needs_approval', error: 'why' }, { name: 'web', status: 'needs_compute' }] })
+    runtime.emit('agent-loaded', { agentId: AGENT_1, filePath: FILE_1, ref: {}, agent })
+    await tick()
+    expect(sink.frames().filter(f => f.kind === 'push' && f.topic === 'mcp_status').map(f => f.kind === 'push' && [f.filePath, f.payload])).toEqual([
+      [FILE_1, { name: 'fs', status: 'needs_approval', error: 'why', toolCount: 4 }],
+      [FILE_1, { name: 'web', status: 'needs_compute' }],
+    ])
+    unwire()
+  })
+
   it('maps runtime events, and the loaded agent\'s MCP, adapter, inbox, workspace and config signals', async () => {
     const sessions = registry()
     const runtime = fakeRuntime()

@@ -5,8 +5,17 @@
  * view that shows all rows, and approves there after the last one was on
  * screen, if `complete`.
  */
+import type { McpAccessRow } from '../types/mcp-access.types'
 import { withoutSecretEnv, type HostBindingDetail } from './host-stream-bindings'
 import { writeOut } from './review-text'
+
+/** In the reason of a server that is off by a revoke (services/mcp-access.ts). */
+export const REVOKED_BY_OWNER = 'your principal revoked it'
+
+/** The status `needs_approval` for the owner: a server they revoked waits for nothing. */
+export function needsApprovalLabel(reason: string | undefined): string {
+  return reason?.includes(REVOKED_BY_OWNER) ? 'Not allowed' : 'Waiting for approval'
+}
 
 export interface ApprovalQuestion {
   /** Why the call waits. Undefined when the daemon does not say. */
@@ -165,4 +174,9 @@ export function wrapText(text: string, width: number): string[] {
 /** Whether a surface of this size shows the whole text, so that it may approve directly. */
 export function approvalFits(view: ApprovalView, width: number, lines: number): boolean {
   return !view.cut && wrapRows(view.rows, width).length <= lines
+}
+
+/** An agent's use of an MCP server of the settings that waits for the owner's answer. A revoked one has it. */
+export function accessWaits({ state }: Pick<McpAccessRow, 'state'>): boolean {
+  return state === 'off' || state === 'changed'
 }

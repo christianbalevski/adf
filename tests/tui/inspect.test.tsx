@@ -101,6 +101,11 @@ describe('inspect formatting', () => {
     expect(lines).not.toContain('stopped')
   })
 
+  it('says in full how to allow an MCP server that waits', () => {
+    const error = `${'x'.repeat(120)} /mcp-access`
+    expect(text(mcpLines({ agentId: AGENT_1_ID, configured: [], states: [{ name: 'files', status: 'needs_approval', error, toolCount: 0, restartCount: 0, logs: [] }] } as never))).toContain(error)
+  })
+
   it('says in full why an MCP server is not on the host', () => {
     const hostDenied = `${'x'.repeat(120)} adf compute approve a files`
     const state = { name: 'files', status: 'connected', toolCount: 1, restartCount: 0, logs: [] }

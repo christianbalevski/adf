@@ -73,6 +73,9 @@ import { FILE_BATCH_BODY_LIMIT } from '../runtime/file-batch'
 import { acceptAgentReview, checkAgentReview, ReviewError } from './review-ops'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
+import { MCP_ACCESS_KEY } from '../services/mcp-access-grants'
+import { withOwnerChange, type OwnerChange } from './mcp-access-owner'
+import { withMcpServer, withoutMcpServer } from '../../shared/utils/mcp-config'
 import { SECRET_STORAGE_POLICY_KEY, SETTINGS_SECRET_KEYS, isSecretSettingsKey } from '../services/secret-storage-policy'
 import { decodeArchiveCursor } from '../adf/archived-loop-page'
 import { isUnusableFile, serverError } from './routes/route-helpers'
@@ -664,6 +667,8 @@ const SETTINGS_WRITE_DENY_KEYS = [
   ...SETTINGS_SECRET_KEYS,
   // Changed only through /host-bindings, which checks and pins the binding.
   HOST_BINDING_GRANTS_KEY,
+  // Changed only through /mcp-access, and by the owner's changes of an agent's servers.
+  MCP_ACCESS_KEY,
   // How Studio stores those secrets: the user's own choice in Studio, never set over HTTP.
   SECRET_STORAGE_POLICY_KEY,
   'trustedDaemonEncKeys',
@@ -751,7 +756,7 @@ function restoreRedactedProviderKeys(incoming: unknown, existing: unknown): { va
 function redactSettings(all: Record<string, unknown> | null, store: DaemonSettingsStore | undefined): Record<string, unknown> | null {
   if (!all) return all
   const redacted = { ...all }
-  for (const key of Object.keys(redacted)) if (isSecretSettingsKey(key) || key === HOST_BINDING_GRANTS_KEY) delete redacted[key]
+  for (const key of Object.keys(redacted)) if (isSecretSettingsKey(key) || key === HOST_BINDING_GRANTS_KEY || key === MCP_ACCESS_KEY) delete redacted[key]
   if ('providers' in redacted) redacted.providers = redactProviders(redacted.providers, store)
   return redacted
 }
@@ -874,6 +879,10 @@ export function createDaemonHttpApi(
 
   registerOpenDocumentGuards(server, runtime, opts)
 
+  /** An owner's change of an agent's MCP servers or their stored values (mcp-access-owner.ts). */
+  const changeMcp = <T>(id: string, next: (config: AgentConfig) => OwnerChange, change: () => T | Promise<T>): Promise<T> =>
+    withOwnerChange({ runtime, settings: opts.settingsStore }, () => ({ config: runtime.getAgentConfig(id).config, filePath: runtime.getAgentWorkspace(id)?.filePath }), next, change)
+
   // Keep the API reference out of the startup bundle until someone requests it.
   server.get('/openapi.json', async () => (await import('../../../docs/daemon/openapi.json')).default)
 
@@ -974,7 +983,7 @@ export function createDaemonHttpApi(
 
   server.get<{ Params: SettingsKeyParams }>('/settings/:key', async (request, reply) => {
     if (!opts.settingsStore) return unavailable(reply, 'Settings store is not configured.')
-    if (isSecretSettingsKey(request.params.key) || request.params.key === HOST_BINDING_GRANTS_KEY) {
+    if (isSecretSettingsKey(request.params.key) || request.params.key === HOST_BINDING_GRANTS_KEY || request.params.key === MCP_ACCESS_KEY) {
       return { key: request.params.key, value: null }
     }
     const value = opts.settingsStore.get(request.params.key) ?? null
@@ -1816,7 +1825,8 @@ export function createDaemonHttpApi(
     const baseRevision = parseBaseRevision(Array.isArray(header) ? header[0] : header) ?? parseBaseRevision(request.query.baseRevision)
     if (baseRevision === null) return badRequest(reply, BASE_REVISION_INVALID)
     try {
-      return await runtime.setAgentConfig(request.params.id, request.body as AgentConfig, { baseRevision, replaceUnreadable: true })
+      const config = request.body as AgentConfig
+      return await changeMcp(request.params.id, () => ({ config }), () => runtime.setAgentConfig(request.params.id, config, { baseRevision, replaceUnreadable: true }))
     } catch (err) {
       return handleRuntimeError(reply, err)
     }
@@ -2325,7 +2335,8 @@ export function createDaemonHttpApi(
   server.delete<{ Params: AgentIdParams; Querystring: IdentityListQuery }>('/agents/:id/identity-prefix', async (request, reply) => {
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
     if (!request.query.prefix) return badRequest(reply, 'prefix is required')
-    return runtime.deleteAgentIdentityByPrefix(request.params.id, request.query.prefix)
+    const { params: { id }, query: { prefix } } = request
+    return changeMcp(id, () => ({ stored: p => (p.startsWith(prefix) ? null : undefined) }), () => runtime.deleteAgentIdentityByPrefix(id, prefix))
   })
 
   server.get<{ Params: IdentityPurposeParams }>('/agents/:id/identity/:purpose', async (request, reply) => {
@@ -2337,7 +2348,8 @@ export function createDaemonHttpApi(
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
     if (typeof request.body?.value !== 'string') return badRequest(reply, 'value is required')
     try {
-      return runtime.setAgentIdentity(request.params.id, request.params.purpose, request.body.value, { replace: request.body.replace === true })
+      const { params: { id, purpose }, body: { value, replace } } = request
+      return await changeMcp(id, () => ({ stored: p => (p === purpose ? value : undefined) }), () => runtime.setAgentIdentity(id, purpose, value!, { replace: replace === true }))
     } catch (err) {
       return handleRuntimeError(reply, err)
     }
@@ -2345,7 +2357,8 @@ export function createDaemonHttpApi(
 
   server.delete<{ Params: IdentityPurposeParams }>('/agents/:id/identity/:purpose', async (request, reply) => {
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
-    return runtime.deleteAgentIdentity(request.params.id, request.params.purpose)
+    const { id, purpose } = request.params
+    return changeMcp(id, () => ({ stored: p => (p === purpose ? null : undefined) }), () => runtime.deleteAgentIdentity(id, purpose))
   })
 
   server.patch<{ Params: IdentityPurposeParams; Body: IdentityCodeAccessBody }>('/agents/:id/identity/:purpose/code-access', async (request, reply) => {
@@ -2398,7 +2411,8 @@ export function createDaemonHttpApi(
     if (typeof envKey !== 'string') return badRequest(reply, 'envKey is required')
     if (typeof value !== 'string') return badRequest(reply, 'value is required')
     try {
-      return runtime.setAgentMcpCredential(request.params.id, serverName, envKey, value, { replace: replace === true })
+      const { id } = request.params
+      return await changeMcp(id, () => ({ stored: p => (p === `mcp:${serverName}:${envKey}` ? value : undefined) }), () => runtime.setAgentMcpCredential(id, serverName, envKey, value, { replace: replace === true }))
     } catch (err) {
       return handleRuntimeError(reply, err)
     }
@@ -2417,7 +2431,8 @@ export function createDaemonHttpApi(
       return badRequest(reply, 'server with name and transport is required')
     }
     try {
-      return await runtime.attachAgentMcpServer(request.params.id, serverConfig as unknown as McpServerConfig)
+      const entry = serverConfig as unknown as McpServerConfig
+      return await changeMcp(request.params.id, config => ({ config: withMcpServer(config, entry) }), () => runtime.attachAgentMcpServer(request.params.id, entry))
     } catch (err) {
       return handleRuntimeError(reply, err)
     }
@@ -2426,7 +2441,8 @@ export function createDaemonHttpApi(
   server.delete<{ Params: McpServerParams }>('/agents/:id/mcp/servers/:serverName', async (request, reply) => {
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
     try {
-      return await runtime.detachAgentMcpServer(request.params.id, request.params.serverName)
+      const { id, serverName } = request.params
+      return await changeMcp(id, config => ({ config: withoutMcpServer(config, serverName) }), () => runtime.detachAgentMcpServer(id, serverName))
     } catch (err) {
       return handleRuntimeError(reply, err)
     }

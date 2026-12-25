@@ -383,6 +383,8 @@ export const CHANNEL_MAP = {
   // --- Host bindings ---------------------------------------------------------
   [IPC.HOST_BINDINGS_LIST]: proxied('invoke', ['GET /host-bindings']),
   [IPC.HOST_BINDINGS_SET]: proxied('invoke', ['PUT /host-bindings']),
+  [IPC.MCP_ACCESS_LIST]: proxied('invoke', ['GET /mcp-access']),
+  [IPC.MCP_ACCESS_SET]: proxied('invoke', ['PUT /mcp-access']),
 
   // --- Compute ---------------------------------------------------------------
   [IPC.COMPUTE_STATUS]: proxied('invoke', ['GET /compute/status']),

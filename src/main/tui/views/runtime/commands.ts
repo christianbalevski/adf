@@ -4,12 +4,14 @@
 
 import type { CommandContext, CommandContribution, PaletteAction, SlashCommand } from '../../commands/types'
 import * as hostBindingsNs from '../../../cli/host-bindings'
+import * as mcpAccessNs from '../../../cli/mcp-access'
 import { cjs } from '../../interop'
 import { parseTypeFilter } from '../inspect/events'
 import { COMPUTE_COMMANDS, computeOutput } from './compute'
 import { findRuntimeTab, openRuntime, readRuntimeState, RUNTIME_TABS, type RuntimeTab } from './state'
 
 const { runHostBindings } = cjs(hostBindingsNs)
+const { runMcpAccess } = cjs(mcpAccessNs)
 
 const open = (ctx: Pick<CommandContext, 'actions' | 'state'>, tab: RuntimeTab) => openRuntime(ctx.actions, ctx.state(), { tab })
 
@@ -88,6 +90,26 @@ const commands: SlashCommand[] = [
         return ctx.client.request(method, route, { body, query: Object.fromEntries(new URLSearchParams(search)) })
       }, '/host-bindings').then(result => result.text, (err: unknown) => {
         // A refusal can hold a whole binding or a list of files: more than a one-line note shows.
+        const message = err instanceof Error ? err.message : String(err)
+        if (message.includes('\n')) return message
+        throw err
+      })
+      openRuntime(ctx.actions, ctx.state(), { tab: 'compute', computeOutput: text })
+    },
+  },
+  {
+    name: 'mcp-access',
+    args: '[agent | allow|revoke <agent> <server>]',
+    description: 'Agents that use an MCP server of your settings: list them, allow or revoke one (Runtime › Compute)',
+    complete: partial => ['allow ', 'revoke '].filter(v => v.startsWith(partial)),
+    async run(ctx) {
+      const text = await runMcpAccess(ctx.args, (method, path, body) => {
+        const [route, search] = path.split('?')
+        return ctx.client.request(method, route, { body, query: Object.fromEntries(new URLSearchParams(search)) })
+      }, '/mcp-access').then((result) => {
+        if (result.done) ctx.print(result.done, 'success')
+        return result.text
+      }, (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)
         if (message.includes('\n')) return message
         throw err

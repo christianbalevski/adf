@@ -1,7 +1,7 @@
 import { delimiter, isAbsolute, join } from 'path'
 import { existsSync } from 'fs'
 import type { McpEnvKeySchema, McpInstalledPackage, McpServerConfig } from '../../shared/types/adf-v02.types'
-import { buildEnvSchemaFromKeys, buildHeaderEnvSchemaFromEntries, mcpCredentialRef } from '../../shared/utils/mcp-config'
+import { buildEnvSchemaFromKeys, buildHeaderEnvSchemaFromEntries, isMcpRuntimeKey, mcpCredentialRef } from '../../shared/utils/mcp-config'
 import { resolveBundledMcpSpawn, type BundledMcpRuntime } from './bundled-mcp-servers'
 
 export { buildEnvSchemaFromKeys, buildHeaderEnvSchemaFromEntries, mcpCredentialRef }
@@ -242,7 +242,7 @@ export function resolveMcpSpawnConfig(
  * Collect the set of env keys this server expects to source from the agent's
  * identity keystore. Merges env_schema (scope='agent') with legacy env_keys.
  */
-function agentScopedEnvKeys(serverCfg: McpServerConfig): string[] {
+export function agentScopedEnvKeys(serverCfg: McpServerConfig): string[] {
   const keys = new Set<string>()
   if (serverCfg.env_schema?.length) {
     for (const entry of serverCfg.env_schema) {
@@ -253,7 +253,8 @@ function agentScopedEnvKeys(serverCfg: McpServerConfig): string[] {
   if (serverCfg.env_keys?.length) {
     for (const key of serverCfg.env_keys) keys.add(key)
   }
-  return [...keys]
+  // Its sign-in and its credential files are no variables.
+  return [...keys].filter(key => !isMcpRuntimeKey(serverCfg.name, key))
 }
 
 /**

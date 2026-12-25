@@ -6,14 +6,15 @@ import { useEffect, useRef } from 'react'
  * a dozen panels mounted otherwise keeps firing IPC nobody is looking at.
  *
  * The callback fires immediately on mount and again whenever the panel comes
- * back into view, so the first paint after a return is never stale.
+ * back into view, so the first paint after a return is never stale. It fires
+ * at once too when `restartOn` changes.
  */
 export function usePollWhenVisible(
   fn: () => void,
   intervalMs: number,
-  options: { enabled?: boolean; ref?: { current: Element | null } } = {}
+  options: { enabled?: boolean; ref?: { current: Element | null }; restartOn?: string } = {}
 ): void {
-  const { enabled = true, ref } = options
+  const { enabled = true, ref, restartOn } = options
   const fnRef = useRef(fn)
   fnRef.current = fn
 
@@ -57,5 +58,5 @@ export function usePollWhenVisible(
       io?.disconnect()
       document.removeEventListener('visibilitychange', sync)
     }
-  }, [enabled, intervalMs, ref])
+  }, [enabled, intervalMs, ref, restartOn])
 }

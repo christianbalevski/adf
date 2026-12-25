@@ -32,7 +32,7 @@ import { prepareMcpContainer, ComputeUnavailableError } from './mcp-container-re
 import type { ComputeSettings } from './container-routing'
 import type { PodmanAvailability } from '../../shared/types/compute.types'
 import { resolveContainerCommand } from './container-command-resolver'
-import { buildMcpServerConfigFromRegistration, deriveRegistrationTestPlan, oauthClientOpts, ownerClientResolver } from '../../shared/utils/mcp-config'
+import { buildMcpServerConfigFromRegistration, deriveRegistrationTestPlan, oauthClientOpts, ownerClientResolver, shownMcpUrl } from '../../shared/utils/mcp-config'
 import type { McpServerLogEntry } from '../../shared/types/adf-v02.types'
 import type { McpRegistrationTestResult, McpServerRegistration } from '../../shared/types/ipc.types'
 
@@ -84,7 +84,7 @@ export async function probeMcpServer(rawArgs: unknown, deps: McpProbeDeps): Prom
   const transport = args.transport ?? 'stdio'
 
   if (transport === 'http') {
-    console.log(`[MCP:probe] "${args.name}": url=${args.url}`)
+    console.log(`[MCP:probe] "${args.name}": url=${shownMcpUrl(args.url)}`)
     const tempManager = new McpClientManager()
     tempManager.on('log', (name, entry) => deps.onLog(name, entry))
     try {

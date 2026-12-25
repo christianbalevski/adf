@@ -1,3 +1,5 @@
+import { mcpUrlProblem, shownMcpUrl } from '../../shared/utils/mcp-config'
+import { McpAccessError } from './mcp-access'
 import { join } from 'path'
 import { homedir } from 'os'
 import { filterBlockedEnv, inheritableEnv } from '../utils/child-env'
@@ -247,7 +249,7 @@ export class McpClientManager extends EventEmitter {
     this.emitStatusChange(managed)
     const mode = options?.externalTransport ? ' (container)' : serverConfig.transport === 'http' ? ' (http)' : ''
     const target = serverConfig.transport === 'http'
-      ? `url: ${serverConfig.url ?? '(none)'}`
+      ? `url: ${shownMcpUrl(serverConfig.url)}`
       : `command: ${serverConfig.command ?? '(none)'}, args: ${JSON.stringify(serverConfig.args ?? [])}`
     this.addLog(managed, 'system', `Connecting to "${serverConfig.name}"${mode} — ${target}`)
 
@@ -331,7 +333,7 @@ export class McpClientManager extends EventEmitter {
 
   /** The server is not running, and why. */
   private recordFailure(managed: McpManagedServer, error: unknown): void {
-    managed.status = error instanceof ComputeUnavailableError ? 'needs_compute' : 'error'
+    managed.status = error instanceof ComputeUnavailableError ? 'needs_compute' : error instanceof McpAccessError ? 'needs_approval' : 'error'
     managed.error = error instanceof Error ? error.message : String(error)
     managed.client = null
     managed.transport = null
@@ -404,6 +406,12 @@ export class McpClientManager extends EventEmitter {
         // Use pre-built transport (e.g. PodmanStdioTransport for container execution)
         transport = managed.connectOptions.externalTransport
       } else if (managed.config.transport === 'http') {
+        const problem = mcpUrlProblem(managed.config.url)
+        if (problem) {
+          managed.autoRestart = false
+          this.recordFailure(managed, problem)
+          return null
+        }
         // OAuth (browser sign-in) and a static bearer are mutually exclusive as
         // the ACTIVE transport auth. When oauth is active the transport attaches
         // Authorization from the stored tokens (and refreshes them transparently
@@ -1016,7 +1024,8 @@ export class McpClientManager extends EventEmitter {
    * failure. A server not held yet is added in that state; a connected or
    * connecting one is left alone (its own attempt reports its outcome).
    * `needs_compute` marks a failure because the compute environment is
-   * missing (ComputeUnavailableError), which Studio offers to fix.
+   * missing (ComputeUnavailableError), which Studio offers to fix, and
+   * `needs_approval` one that waits for the owner (McpAccessError).
    */
   markFailed(config: McpServerConfig, error: unknown): void {
     let managed = this.servers.get(config.name)

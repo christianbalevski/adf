@@ -9,6 +9,7 @@ import type { PodmanService } from '../services/podman.service'
 import type { UvManager } from '../services/uv-manager'
 import type { McpClientManager, McpConnectOptions } from '../services/mcp-client-manager'
 import type { AgentCredentialStore } from '../services/mcp-server-home'
+import { McpAccessError, readOnce, serverUse, type AgentIdentity, type AgentServerUse } from '../services/mcp-access'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { RuntimeSettingsStore } from './runtime-service'
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
@@ -20,12 +21,12 @@ import { resolveMcpEnvVars, resolveMcpSpawnConfig, resolveWindowsCommandPath, st
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
 import { prepareAgentMcpContainer } from '../services/mcp-container-ready'
 import { containerLinkedFileReader, hostLinkedFileReader } from '../services/mcp-linked-files'
-import { computeRoutingSettings, shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, needsHostApproval, type ComputeSettings } from '../services/container-routing'
+import { computeRoutingSettings, runsOnHost, shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, needsHostApproval, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { isRoutableMcpServer, mcpConnectionHash } from '../services/mcp-tool-sync'
 import { approvedExactly, restartWays } from '../../shared/utils/mcp-host-approval'
 import { hostSafeEnv } from '../../shared/utils/mcp-host-env'
-import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { mcpUrlProblem, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { materializeCredentialFiles, containerCredentialTarget } from '../services/mcp-credential-files'
 import { inheritableEnv } from '../utils/child-env'
 import { assertPypiSpec } from '../utils/pypi-spec'
@@ -69,6 +70,10 @@ export interface McpServerStartInputs {
   installs: McpInstalls
   /** The agent's keystore. */
   credentials: AgentCredentialStore
+  /** The agent's stored values. */
+  identity: AgentIdentity
+  /** Why the owner's approval does not cover this use of a Settings server, or null. */
+  accessProblem: (use: AgentServerUse) => string | null
   /** The OAuth sign-in of a remote server, before it connects. */
   signIn: (cfg: McpServerConfig, url: string, registration: McpServerRegistration | undefined, opts: McpConnectOpts, signal: AbortSignal) => Promise<OAuthReadiness>
 }
@@ -78,7 +83,7 @@ export function mcpRegistrations(settings: RuntimeSettingsStore | undefined): Mc
   return (settings?.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
 }
 
-export function createMcpServerStart({ workspace, filePath, manager, scratchDir, network, settings, podman, uvManager, installs, credentials, signIn }: McpServerStartInputs) {
+export function createMcpServerStart({ workspace, filePath, manager, scratchDir, network, settings, podman, uvManager, installs, credentials, identity, accessProblem, signIn }: McpServerStartInputs) {
   // The folders of npx and uvx servers that run on the host by approval.
   const serverDirs = new Map<string, string>()
   // Server name → the mcpConnectionHash of its last start.
@@ -93,7 +98,7 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     const willContainerize = cfg.transport !== 'http' && shouldContainerize(cfg.name, cfg, agentConfig, routing)
     const isolated = shouldIsolate(agentConfig, limit) && !isServerForceShared(cfg)
     const location: McpLocation = cfg.transport === 'http' ? 'remote http'
-      : !(willContainerize && podman) ? 'host'
+      : runsOnHost(cfg, agentConfig, routing, !!podman) ? 'host'
         : isolated ? 'isolated container' : 'shared container'
     const envApproved = !registration && approvedExactly(cfg.name, cfg, routing, agentConfig.id)
     return {
@@ -103,10 +108,10 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
       hostDenied: cfg.transport === 'http' ? undefined : hostDenialReason(cfg.name, cfg, agentConfig, routing) ?? undefined,
       byApproval: !willContainerize && needsHostApproval(cfg, agentConfig, routing),
       /** Env from the agent file or its keystore, without what decides which code a host process loads (mcp-host-env.ts). */
-      agentEnv: (env: Record<string, string>, fromFile: boolean): Record<string, string> => {
+      agentEnv: (env: Record<string, string>, fromFile: boolean, quiet = false): Record<string, string> => {
         if (location !== 'host' || (fromFile && envApproved)) return env
         const safe = hostSafeEnv(env)
-        if (safe.dropped.length) {
+        if (safe.dropped.length && !quiet) {
           const message = `Not passed to "${cfg.name}" on the host: ${safe.dropped.join(', ')}. An agent may not set variables that decide which code runs there. If the server needs them, set it up with them in ADF Studio → Settings → MCP servers.`
           console.warn(`[AgentRuntimeBuilder][MCP] ${message}`)
           try { workspace.insertLog('warn', 'mcp', 'env_dropped', cfg.name, message) } catch { /* non-fatal */ }
@@ -141,6 +146,19 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
       ? network.refusal() : null
     if (refusal) throw new Error(refusal)
     return { entry, registration, setUp, cfg, placement: placeServer(structuredClone(cfg), registration, agentConfig) }
+  }
+  // What the agent supplies to a server's environment: its file's `env` and
+  // its stored values. The connect and the sign-in both take it from here, so
+  // what the owner allowed is what the server gets. `problem`: not allowed.
+  const agentEnvironment = ({ cfg, registration, placement }: Pick<ReturnType<typeof resolveServer>, 'cfg' | 'registration' | 'placement'>, quiet = false) => {
+    const now = readOnce(identity)
+    const file = placement.agentEnv(cfg.env ?? {}, true, quiet)
+    const stored = placement.agentEnv(resolveMcpEnvVars(cfg, now.read), false, quiet)
+    const problem = registration
+      ? accessProblem(serverUse(cfg, registration, placement.location === 'host', file, stored, now))
+      : null
+    // The credential files too are written out as they were compared.
+    return { file, stored, problem, credentials: { ...credentials, getDecrypted: now.read, hasRow: now.has } }
   }
   // A server that ran in this load moves only with a restart: nobody asked for its other starts there.
   const movedFrom = (place: McpLocation, serverName: string, { location, hostDenied }: ReturnType<typeof placeServer>): string | null => {
@@ -182,15 +200,19 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     const moved = place && movedFrom(place, serverName, placement)
     if (moved) throw new Error(moved)
     const checked = { cfg: structuredClone(connCfg), registration, setUp }
-    if (connCfg.env) connCfg.env = placement.agentEnv(connCfg.env, true)
+    const { file: fileEnv, stored: resolvedEnv, problem: notAllowed, credentials: checkedCredentials } = agentEnvironment(resolved)
+    if (notAllowed) {
+      try { workspace.insertLog('warn', 'mcp', 'needs_approval', serverName, notAllowed) } catch { /* non-fatal */ }
+      throw new McpAccessError(notAllowed)
+    }
+    if (connCfg.env) connCfg.env = fileEnv
     // Whose credentials it uses decides where they live (mcp-server-home.ts).
-    const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, agentConfig.id, credentials)
+    const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, agentConfig.id, checkedCredentials)
 
     const appEnv = registrationAppEnv(registration)
     const appEnvKeys = Object.keys(appEnv)
     if (appEnvKeys.length) connCfg.env = { ...connCfg.env, ...appEnv }
 
-    const resolvedEnv = placement.agentEnv(resolveMcpEnvVars(connCfg, key => credentials.getDecrypted(key)), false)
     const agentEnvKeys = Object.keys(resolvedEnv)
     if (agentEnvKeys.length) {
       connCfg.env = { ...connCfg.env, ...resolvedEnv }
@@ -207,7 +229,7 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     let transportOptions: McpConnectOptions | undefined
     let oauthReadiness: OAuthReadiness | null = null
     if (connCfg.transport === 'http') {
-      if (connCfg.oauth && connCfg.url) {
+      if (connCfg.oauth && connCfg.url && !mcpUrlProblem(connCfg.url)) {
         oauthReadiness = await signIn(connCfg, connCfg.url, registration, connectOpts, signInSignal)
       }
     } else if (podman && willContainerize) {
@@ -314,5 +336,5 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     return now && attempt(now.config, now.options)
   }
 
-  return { resolveServer, hostStartProblem, prepareServer, startAgain, serverDirs, startedWith }
+  return { resolveServer, agentEnvironment, hostStartProblem, prepareServer, startAgain, serverDirs, startedWith }
 }

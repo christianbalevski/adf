@@ -1,6 +1,7 @@
 import type { HostBindingChange, HostBindingList, HostBindingRow } from '../../shared/types/host-bindings.types'
 import { hostBindingView, wrapRows } from '../../shared/utils/approval-text'
 import { cleanText } from '../../shared/utils/review-text'
+import { exactCommand, uncheckedText } from './owner-approval'
 
 /**
  * `adf host-bindings` and the terminal app's /host-bindings: the owner's
@@ -59,23 +60,11 @@ export function formatHostBindings({ bindings: rows, unchecked }: HostBindingLis
   const off = readable.filter(r => !r.allowed).length
   return [
     ...rows.map(row => formatHostBinding(row, columns)),
-    ...(unchecked.length > 0 ? [['Could not be checked:', ...unchecked.map(u => `  ${cleanText(u.filePath)}: ${cleanText(u.reason)}`)].join('\n')] : []),
+    ...uncheckedText(unchecked),
     readable.length === 0
       ? `No ${unchecked.length + rows.length > 0 ? 'other ' : ''}agent has a stream binding that runs a program on this computer.`
       : `${readable.length} host binding${readable.length === 1 ? '' : 's'}, ${off} off. Look at one before you allow it: ${program} on AGENT BINDING`,
   ].join('\n\n')
-}
-
-/**
- * The command that allows exactly this. The file path and the binding id are
- * text from someone else: where a shell could read them as more than a name,
- * the revision alone says which binding is meant.
- */
-function allowCommand(row: HostBindingRow, program: string): string {
-  const names = [row.filePath, row.bindingId]
-  const safe = program === PROGRAM && names.every(name => /^[A-Za-z0-9_./\\:@+,=\- ]+$/.test(name) && !/^-|\\$/.test(name))
-  const words = safe ? names.map(name => (/^[A-Za-z0-9_./:-]+$/.test(name) ? name : `"${name}"`)) : []
-  return [program, 'on', ...words, row.revision, '--yes'].join(' ')
 }
 
 function options(argv: string[]): { words: string[]; yes: boolean; showEnv: boolean } {
@@ -115,7 +104,7 @@ export async function runHostBindings(argv: string[], request: Request, program 
   const shown = formatHostBinding(row, columns)
   if (row.revision === null) throw new Error(`${shown}\n\nThis binding cannot be switched on: ${cleanText(row.reason ?? 'it cannot be checked')}`)
   if (!yes) {
-    const command = allowCommand(row, program)
+    const command = exactCommand(program, 'on', [row.filePath, row.bindingId], row.revision, program === PROGRAM)
     const text = [
       shown,
       'It is not switched on by this command. This program would run on the runtime\'s computer with your permissions.',

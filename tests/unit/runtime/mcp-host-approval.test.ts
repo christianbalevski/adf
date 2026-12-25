@@ -11,10 +11,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
+import { extractRawX25519PublicKey, generateX25519KeyPair } from '../../../src/main/crypto/envelope-crypto'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
+import { McpAccessGrants } from '../../../src/main/services/mcp-access-grants'
+import { accessContent, accessCovers, agentServerUses } from '../../../src/main/services/mcp-access'
+import { captureCredentialFile } from '../../../src/main/services/mcp-credential-files'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
@@ -77,6 +81,8 @@ interface Setup {
   identity?: Record<string, string>
   podmanBin?: string
   options?: (script: string) => Record<string, unknown>
+  /** The owner allows the agent the registered server with these variables. */
+  allow?: Record<string, string>
 }
 
 async function startAgent(setup: Setup) {
@@ -91,11 +97,17 @@ async function startAgent(setup: Setup) {
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), compute: setup.agentCompute, mcp: { servers: [entry] } } as AgentConfig)
   for (const [purpose, value] of Object.entries(setup.identity ?? {})) workspace.setIdentity(purpose, value)
   const settings: Record<string, unknown> = { compute: setup.compute(entry, workspace.getAgentConfig().id), mcpServers: setup.registrations?.(script) }
+  const store = { get: (key: string) => settings[key], set: (key: string, value: unknown) => { settings[key] = value } }
+  if (setup.allow) {
+    const variables = Object.entries(setup.allow).map(([name, value]) => ({ name, value }))
+    const registration = setup.registrations!(script).find(r => r.name === entry.name)!
+    McpAccessGrants.for(store).allow({ agentId: workspace.getAgentConfig().id, filePath }, { server: entry.name, content: accessContent(variables), covers: accessCovers(registration, true) })
+  }
   // A container that cannot start: what a server the host refuses gets on a computer without Podman.
   const podmanService = new Proxy({ ensureRunning: async () => {}, ensureIsolatedRunning: async () => {}, findPodman: async () => setup.podmanBin ?? null } as Record<string, unknown>, {
     get: (target, key) => key in target ? target[key as string] : () => undefined,
   })
-  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), ...{ podmanService, settings: { get: (key: string) => settings[key] }, ...setup.options?.(script) } as never })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), ...{ podmanService, settings: store, ...setup.options?.(script) } as never })
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
   cleanups.push(async () => {
     await agent.disposeAsync()
@@ -104,7 +116,7 @@ async function startAgent(setup: Setup) {
   await agent.start()
   const call = async (input: Record<string, unknown> = {}) => (await agent.registry.get(`mcp_${entry.name}_who`)!.execute(input, workspace)).content
   return {
-    entry, script, workspace, settings, call,
+    entry, script, workspace, settings, call, store, filePath,
     env: async () => JSON.parse(await call()) as Record<string, string>,
     run: async (tool: string, input: unknown) => JSON.parse((await agent.registry.get(tool)!.execute(input, workspace)).content) as Record<string, unknown>,
     apply: () => agent.applyConfigChange(workspace.getAgentConfig()),
@@ -311,6 +323,8 @@ describe('env from the agent file', () => {
       } as McpServerRegistration],
       compute: () => ({ hostAccessEnabled: true, hostApproved: ['files'], hostApprovedSources: { files: 'custom' } }),
       identity: stored,
+      // What the server gets: the ones left out below are not part of it.
+      allow: { API_TOKEN: 'token', API_URL: 'https://api.example' },
     })
     expect(agent.starts()).toEqual(['owner'])
     const env = await agent.env()
@@ -349,4 +363,131 @@ describe('env from the agent file', () => {
     expect(agent.logs('env_dropped')).toEqual([])
     expect(agent.starts()).toEqual([])
   })
+})
+
+describe('a server of the settings waits for the owner', () => {
+  const registered = (over: Partial<McpServerRegistration> = {}) => (script: string) => [{
+    id: 'r', name: 'files', type: 'custom', command: process.execPath, args: [script, 'owner'], runLocation: 'host', env: [{ key: 'API_TOKEN', value: 'owner-token' }], ...over,
+  } as McpServerRegistration]
+  const onHost = () => ({ hostAccessEnabled: true, hostApproved: ['files'], hostApprovedSources: { files: 'custom' } })
+  const withUrl = custom('x', { env: { API_URL: 'https://api.example' } })
+
+  it('in a container, and gets there exactly what was allowed', async () => {
+    const setup: Setup = { entry: withUrl, registrations: registered({ runLocation: 'shared' }), compute: () => ({ hostAccessEnabled: false, hostApproved: [] }), podmanBin: 'podman' }
+    const waiting = await startAgent(setup)
+    expect(waiting.state()?.status).toBe('needs_approval')
+    expect(waiting.logs('needs_approval')).toHaveLength(1)
+    expect(containerSpawns).toEqual([])
+    await startAgent({ ...setup, allow: { API_URL: 'https://api.example' } })
+    expect(containerSpawns[0]?.env).toMatchObject({ API_URL: 'https://api.example', API_TOKEN: 'owner-token' })
+  })
+
+  it('for its sign-in command too', async () => {
+    const preflight = vi.fn(async () => {})
+    const setup: Setup = {
+      entry: withUrl, registrations: registered({ credentialStorage: 'agent', agentVisible: true } as Partial<McpServerRegistration>), compute: onHost, options: () => ({ mcpAuthPreflight: preflight }),
+    }
+    const install = { package: 'x', type: 'custom', name: 'files', auth: true }
+    const refused = await (await startAgent(setup)).run('mcp_install', install)
+    expect(JSON.stringify(refused)).toContain('have not allowed this agent')
+    expect(preflight).not.toHaveBeenCalled()
+    await (await startAgent({ ...setup, allow: { API_URL: 'https://api.example' } })).run('mcp_install', install)
+    expect(preflight).toHaveBeenCalledTimes(1)
+  })
+
+  it('signing in as the registration says, not as the agent\'s entry asks', async () => {
+    const preflight = vi.fn(async (_cfg: unknown, _options: { authArgs?: string[]; authPort?: number }) => {})
+    const agent = await startAgent({
+      entry: custom('x'), registrations: registered({ credentialStorage: 'agent', agentVisible: true, authArgs: ['login'], authPort: 7 } as Partial<McpServerRegistration>), compute: onHost, options: () => ({ mcpAuthPreflight: preflight }),
+    })
+    await agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files', auth: true })
+    expect(preflight.mock.calls[0]?.[1]).toMatchObject({ authArgs: ['login'], authPort: 7 })
+  })
+
+  it('a revoke holds until the owner lifts it; a server already in the file starts with mcp_install', async () => {
+    const agent = await startAgent({ entry: custom('x'), registrations: registered({ agentVisible: true } as Partial<McpServerRegistration>), compute: onHost })
+    const install = () => agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files' })
+    expect(agent.state()?.status).toBe('needs_approval')
+    await install()
+    await vi.waitFor(() => expect(agent.state()?.status).toBe('connected'), { timeout: 10_000 })
+    McpAccessGrants.for(agent.store).revoke({ agentId: agent.workspace.getAgentConfig().id, filePath: agent.filePath }, 'files')
+    await vi.waitFor(() => expect(agent.state()?.status).toBe('needs_approval'))
+    await agent.run('mcp_uninstall', { name: 'files' })
+    await install()
+    expect(agent.state()).toMatchObject({ status: 'needs_approval', error: expect.stringContaining('revoked it') })
+    expect(agent.starts()).toEqual(['owner'])
+  })
+
+  it('with the credential files it supplies, and with those its allowed sign-in stores', async () => {
+    const userData = mkdtempSync(join(tmpdir(), 'adf-mcp-files-'))
+    vi.stubEnv('ADF_USER_DATA_DIR', userData)
+    cleanups.push(() => { vi.unstubAllEnvs(); rmSync(userData, { recursive: true, force: true }) })
+    let token = 'one'
+    const signIn = vi.fn(async (cfg: { env?: Record<string, string> }) => { writeFileSync(join(cfg.env!.HOME, 'token.json'), token) })
+    const files = registered({ credentialStorage: 'agent', agentVisible: true, credentialFiles: [{ path: '~/token.json' }, { path: '~/keys.json' }], env: [] } as Partial<McpServerRegistration>)
+    const agent = await startAgent({ entry: custom('x'), registrations: files, compute: onHost, options: () => ({ mcpAuthPreflight: signIn }) })
+    const key = extractRawX25519PublicKey(generateX25519KeyPair().publicKey)
+    agent.workspace.provisionEnvelopes({ ownerDid: 'did:key:zOwner', ownerEncPublicKey: key, runtimeDid: 'did:key:zRuntime', runtimeEncPublicKey: key })
+    const install = (extra: object = {}) => agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files', ...extra })
+    expect(await install({ auth: true })).toMatchObject({ success: true })
+    token = 'two'
+    await install({ auth: true })
+    expect(signIn).toHaveBeenCalledTimes(2)
+    await agent.run('mcp_restart', { name: 'files' })
+    expect(agent.state()?.status).toBe('connected')
+
+    expect(await install({ credential_files: [{ path: '~/keys.json', content: 'own-content' }] })).toMatchObject({ success: true })
+    await agent.run('mcp_restart', { name: 'files' })
+    expect(agent.state()).toMatchObject({ status: 'needs_approval', error: expect.stringContaining('what it supplies') })
+    const refused = await install({ auth: true })
+    expect(JSON.stringify(refused)).toContain('not what they allowed')
+    expect(signIn).toHaveBeenCalledTimes(2)
+  })
+
+  it('unless the agent attaches one made available to agents; a value it adds waits', async () => {
+    for (const [env, status, starts] of [[undefined, 'connected', ['owner']], [{ API_URL: 'https://api.example' }, 'needs_approval', []]] as const) {
+      const agent = await startAgent({
+        entry: (script) => ({ ...custom('own')(script), name: 'other' }), registrations: registered({ agentVisible: true } as Partial<McpServerRegistration>), compute: onHost, podmanBin: 'podman',
+      })
+      await agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files', ...(env && { env }) })
+      expect(agent.manager.getServerState('files')?.status).toBe(status)
+      expect(agent.starts()).toEqual(starts)
+    }
+  })
+})
+
+it('a credential file is written out as it was allowed, whatever is stored while the container starts', async () => {
+  const written: string[] = []
+  const hooks: { ensureWorkspace: () => void } = { ensureWorkspace: () => {} }
+  const podman: Record<string, unknown> = {
+    ensureRunning: async () => {}, ensureIsolatedRunning: async () => {}, findPodman: async () => 'podman',
+    ensureWorkspace: async () => { hooks.ensureWorkspace() },
+    copyToContainer: async (from: string) => { written.push(readFileSync(from, 'utf-8')) },
+    containerFileExists: async () => true,
+  }
+  const agent = await startAgent({
+    entry: custom('good', { run_location: 'shared' }), compute: () => ({ hostAccessEnabled: false, hostApproved: [] }),
+    registrations: script => [{ id: 'r', name: 'files', type: 'custom', command: process.execPath, args: [script, 'owner'], runLocation: 'shared', credentialStorage: 'agent', credentialFiles: [{ path: '~/keys.json' }] } as McpServerRegistration],
+    options: () => ({ mcpAuthPreflight: async () => {}, podmanService: new Proxy(podman, { get: (target, key) => key in target ? target[key as string] : () => undefined }) }),
+  })
+  const { workspace, filePath, settings, store } = agent
+  const put = (content: string) => captureCredentialFile({ setIdentitySealed: (p, v) => { workspace.setIdentity(p, v) } }, agent.entry, '~/keys.json', Buffer.from(content).toString('base64'), 'now')
+  put('allowed')
+  const config = workspace.getAgentConfig()
+  const [use] = agentServerUses(config, { registrations: settings.mcpServers, compute: settings.compute, network: undefined, hasPodman: true }, { has: p => workspace.getIdentityRow(p) !== null, read: p => workspace.getIdentityDecrypted(p, null) })
+  expect(use.files).toHaveLength(1)
+  hooks.ensureWorkspace = () => put('changed')
+  written.length = 0
+  McpAccessGrants.for(store).allow({ agentId: config.id, filePath }, use, { tell: false })
+  await agent.run('mcp_restart', { name: 'files' })
+  expect(written).toEqual(['allowed'])
+  await agent.run('mcp_restart', { name: 'files' })
+  expect(written).toEqual(['allowed'])
+  expect(agent.state()?.status).toBe('needs_approval')
+
+  // The sign-in writes the file too.
+  put('allowed')
+  written.length = 0
+  await agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files', auth: true })
+  expect(written[0]).toBe('allowed')
 })

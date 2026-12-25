@@ -31,6 +31,8 @@ import { createUmbilicalResources } from './umbilical-lifecycle'
 import { isolatedContainerName, containerAgentHome } from '../services/podman.service'
 import { resolveHostEnv } from '../services/host-exec.service'
 import { HostBindingGrants } from '../services/host-binding-grants'
+import { McpAccessGrants } from '../services/mcp-access-grants'
+import { accessProblem, agentServerUses, hasVariables, McpAccessError, type AgentIdentity } from '../services/mcp-access'
 import type { WsConnectionManager } from '../services/ws-connection-manager'
 import type { PodmanService } from '../services/podman.service'
 import type { CodeSandboxService } from './code-sandbox'
@@ -46,7 +48,7 @@ import type { RuntimeSettingsStore } from './runtime-service'
 import { McpClientManager } from '../services/mcp-client-manager'
 import { createScratchDir, removeScratchDir } from '../utils/scratch-dir'
 import { PackageResolver } from '../services/mcp-package-resolver'
-import { captureEnvSchema, resolveMcpEnvVars } from '../services/mcp-spawn-utils'
+import { captureEnvSchema } from '../services/mcp-spawn-utils'
 import type { UvxPackageResolver } from '../services/uvx-package-resolver'
 import type { UvManager } from '../services/uv-manager'
 import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
@@ -55,7 +57,7 @@ import { resolveContainerCommand } from '../services/container-command-resolver'
 import { syncDiscoveredMcpTools, registerMcpTools, storedMcpToolsAreCurrent, resyncServerTools, planMcpReconcile, isRoutableMcpServer, restrictToolsOfServersNotSetUp, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
 import { McpTool } from '../tools/mcp-tool'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { oauthClientOpts, ownerClientFile, ownerClientResolver, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, ownerClientResolver, registrationAppEnv, shownMcpUrl, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterRegistration, ChannelAdapter, CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
@@ -68,7 +70,7 @@ import { mcpHostHomeEnv, mcpServerContainerHome, mcpServerCredentials, mcpServer
 import { AgentKeystoreOAuthStore, oauthKeystorePurpose, type McpAppOAuthStore } from '../services/mcp-oauth-store'
 import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn, MCP_OAUTH_AUTHORIZE_APPROVAL } from '../services/mcp-oauth-connect'
 import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
-import { canonicalizeServerUrl, type McpOAuthStore } from '../services/mcp-oauth.types'
+import { canonicalizeServerUrl, type McpOAuthRecord, type McpOAuthStore } from '../services/mcp-oauth.types'
 import { ensureCoreToolDeclarations } from './core-tool-declarations'
 import { applyConfigSection } from './config-apply'
 import { emitAgentConfigChanged, emitAgentDerivedKeyChanged } from './agent-runtime-signals'
@@ -190,7 +192,8 @@ interface PrepareHttpOAuthParams {
   url: string
   registration: McpServerRegistration | undefined
   workspace: AdfWorkspace
-  keyRef: DerivedKeyRef
+  /** The agent's own store (agentSignInStore). */
+  agentStore: McpOAuthStore
   executor: AgentExecutor | null
   signIns: Set<AbortController>
   signal: AbortSignal
@@ -303,7 +306,7 @@ export class AgentRuntimeBuilder {
     // runtime. On boot only, let network I/O overlap the rest of the fleet.
     const pending: Promise<unknown>[] | undefined = opts.autostart ? [] : undefined
     const [mcpStartup, adapterStartup] = await Promise.allSettled([
-      this.registerMcpTools(registry, workspace, config, label, adfCallHandler, () => assembled ?? null, keyRef, pending),
+      this.registerMcpTools(registry, workspace, config, label, !!filePath, adfCallHandler, () => assembled ?? null, keyRef, pending),
       this.registerChannelAdapters(workspace, config, keyRef, pending),
     ])
 
@@ -624,6 +627,7 @@ export class AgentRuntimeBuilder {
     workspace: AdfWorkspace,
     config: AgentConfig,
     filePathOrId: string,
+    hasFile: boolean,
     adfCallHandler: AdfCallHandler | null,
     getAssembled: () => AssembledAgent<'daemon'> | null,
     keyRef: DerivedKeyRef,
@@ -638,8 +642,11 @@ export class AgentRuntimeBuilder {
     // keystore's actionable hint (both propagate as the server's error). The
     // interactive sign-in runs BEFORE the connect, from an agent call only
     // (prepareHttpOAuth). Reads use the agent's current derived key.
-    const oauthProviderFactory = buildOAuthProviderFactory((cfg) =>
-      new AgentKeystoreOAuthStore(workspace, cfg.name, keyRef.current),
+    const agentSignIns = (serverName: string): McpOAuthStore => this.agentSignInStore(workspace, serverName, keyRef, () => {
+      const use = accessUse(serverName)
+      return !!use && !accessProblem(use, access, accessAgent)
+    })
+    const oauthProviderFactory = buildOAuthProviderFactory(cfg => agentSignIns(cfg.name),
       undefined,
       ownerClientResolver(() => this.getMcpRegistrations()),
     )
@@ -683,13 +690,27 @@ export class AgentRuntimeBuilder {
       envelopeLockedHint: this.credentialEnvelopeLockedHint,
     }
 
+    // The owner's approval per agent and Settings server (mcp-access-grants.ts).
+    // `accessAgent` keeps its identity: a move of the file updates its path.
+    const access = this.settings && hasFile ? McpAccessGrants.for(this.settings) : null
+    const accessAgent = { agentId: config.id, filePath: filePathOrId }
+    const identity: AgentIdentity = {
+      has: purpose => workspace.getIdentityRow(purpose) !== null,
+      read: purpose => workspace.getIdentityDecrypted(purpose, keyRef.current),
+    }
+    /** How the agent uses a server of the settings now. */
+    const accessUse = (serverName: string) => agentServerUses(workspace.getAgentConfig(), {
+      registrations: this.getMcpRegistrations(), compute: this.settings?.get('compute'), network: this.networks.get(config.id), hasPodman: !!this.podmanService,
+    }, identity).find(u => u.server === serverName)
+
     const installs = { npmResolver: this.mcpPackageResolver, uvxResolver: this.uvxPackageResolver ?? undefined }
-    const { resolveServer, hostStartProblem, prepareServer, startAgain, serverDirs, startedWith } = createMcpServerStart({
+    const { resolveServer, agentEnvironment, hostStartProblem, prepareServer, startAgain, serverDirs, startedWith } = createMcpServerStart({
       workspace, filePath: filePathOrId, manager, scratchDir, settings: this.settings,
       network: { rule: () => this.networks.get(config.id), refusal: () => this.networks.refusal(config.id, 'remoteMcp') },
-      podman: this.podmanService, uvManager: this.uvManager, installs, credentials,
+      podman: this.podmanService, uvManager: this.uvManager, installs, credentials, identity,
+      accessProblem: use => accessProblem(use, access, accessAgent),
       signIn: (serverCfg, url, registration, opts, signal) => this.prepareHttpOAuth({
-        serverCfg, url, registration, workspace, keyRef, signIns, signal,
+        serverCfg, url, registration, workspace, agentStore: agentSignIns(serverCfg.name), signIns, signal,
         executor: opts.interactive ? getAssembled()?.executor ?? null : null,
         inFlight: signInsByServer,
         restoreState: opts.outsideTurn === true,
@@ -771,6 +792,7 @@ export class AgentRuntimeBuilder {
       if (entry) lastAttempted.set(serverName, structuredClone(entry))
       const prepared = await prepareServer(freshConfig, serverName, connectOpts, signal, signInSignal).catch(async (err: unknown) => {
         // Its status says why it did not start.
+        if (!signal.aborted && err instanceof McpAccessError) await manager.disconnect(serverName)
         if (!signal.aborted) await (entry ? manager.markFailed(entry, err) : manager.disconnect(serverName))
         throw err
       })
@@ -895,6 +917,29 @@ export class AgentRuntimeBuilder {
 
     const connectCurrent = (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> =>
       signal.aborted ? Promise.resolve(stopped) : connectOneServer(workspace.getAgentConfig(), serverName, reason, opts)
+    // After a revoke, the copy of the owner's sign-in goes from the agent. One
+    // the agent made itself, before the server was in the settings, stays.
+    const dropSignInCopy = async (serverName: string): Promise<void> => {
+      const agentStore = new AgentKeystoreOAuthStore(workspace, serverName, keyRef.current)
+      const copy = agentStore.stored()
+      if (!copy || !await this.isOwnersSignIn(serverName, copy) || signal.aborted) return
+      // Allowed again meanwhile: the connect uses it.
+      const use = accessUse(serverName)
+      if (use && access?.state(accessAgent, use) === 'revoked') await agentStore.invalidate('')
+    }
+    // The owner allowed or revoked a server for this agent: it starts or ends now.
+    const detachAccess = access?.attach(accessAgent, {
+      changed: (serverName, allowed) => {
+        if (signal.aborted || !workspace.getAgentConfig().mcp?.servers?.some(s => s.name === serverName)) return
+        cancelConnects(serverName)
+        // Revoked: the restart finds that out, ends the server and says why.
+        restart(serverName, allowed ? 'Allowed by the owner' : 'Revoked by the owner', { interactive: false }).catch((err: unknown) => {
+          console.error(`[AgentRuntimeBuilder][MCP] "${serverName}" after the owner's change:`, err instanceof Error ? err.message : err)
+        }).then(() => (allowed ? undefined : dropSignInCopy(serverName))).catch((err: unknown) => {
+          console.error(`[AgentRuntimeBuilder][MCP] The sign-in copy for "${serverName}" was not removed:`, err instanceof Error ? err.message : err)
+        })
+      },
+    })
     const runtime: McpRuntime = {
       initialConnections,
       manager,
@@ -904,6 +949,7 @@ export class AgentRuntimeBuilder {
       noteToolsRead,
       cancelPending: () => {
         lifecycle.abort()
+        detachAccess?.()
         for (const pending of initialConnections.values()) pending.abort()
         initialConnections.clear()
         for (const controller of signIns) controller.abort()
@@ -964,13 +1010,16 @@ export class AgentRuntimeBuilder {
         const resolved = resolveServer(serverName, freshConfig, false)
         const { registration: authReg, cfg: pinned, placement } = resolved
         const { willContainerize, isolated } = placement
+        // A server of the settings signs in as it is set up there.
+        const { authArgs, authPort } = authReg ?? installOptions
         // The approval covers the server's own arguments, not ones an agent adds.
-        if (placement.byApproval && installOptions.authArgs?.length && JSON.stringify(installOptions.authArgs) !== JSON.stringify(authReg?.authArgs)) {
+        if (placement.byApproval && !authReg && authArgs?.length) {
           throw new Error(`"${serverName}" runs on the host by your principal's approval, which does not cover these sign-in arguments. Ask your principal to set them on the server in ADF Studio → Settings → MCP servers.`)
         }
-        const cfg = { ...pinned, env: { ...placement.agentEnv(pinned.env ?? {}, true), ...registrationAppEnv(authReg) } }
+        const { file: fileEnv, stored: resolvedEnv, problem: notAllowed, credentials: checkedCredentials } = agentEnvironment(resolved)
+        if (notAllowed) throw new McpAccessError(notAllowed)
+        const cfg = { ...pinned, env: { ...fileEnv, ...registrationAppEnv(authReg) } }
         const authCfg = { ...cfg }
-        const resolvedEnv = placement.agentEnv(resolveMcpEnvVars(cfg, key => workspace.getIdentityDecrypted(key, keyRef.current)), false)
         let uvBinPath: string | undefined
         if (!(willContainerize && this.podmanService) && (cfg.pypi_package || cfg.command === 'uvx')) {
           try { uvBinPath = await this.uvManager?.ensureUv() } catch { /* uv not available */ }
@@ -1002,7 +1051,7 @@ export class AgentRuntimeBuilder {
           if (signal.aborted) return stopped
         }
         const podmanSvc = this.podmanService
-        const { owner, files: credFiles, capture: credCapture } = mcpServerCredentials(cfg, authReg, freshConfig.id, credentials)
+        const { owner, files: credFiles, capture: credCapture } = mcpServerCredentials(cfg, authReg, freshConfig.id, checkedCredentials)
         if (!container && !willContainerize) {
           // With identity-resolved values, as at connect, so a stored value wins over the client-file default.
           const withResolved = { ...cfg, env: { ...cfg.env, ...resolvedEnv } }
@@ -1018,13 +1067,26 @@ export class AgentRuntimeBuilder {
         if (signal.aborted) return stopped
         const problem = placement.location === 'host' ? hostStartProblem(resolved)() : null
         if (problem) throw new Error(problem)
-        await this.mcpAuthPreflight(authCfg, { authArgs: installOptions.authArgs, resolvedEnv, uvBinPath, container, authPort: installOptions.authPort })
+        await this.mcpAuthPreflight(authCfg, { authArgs, resolvedEnv, uvBinPath, container, authPort })
         if (signal.aborted) return stopped
         // Auth succeeded: capture files the flow stored (tokens) into the store.
-        if (credTarget && credCapture) await writeBackCredentialFiles(credCapture, cfg, credTarget, new Date().toISOString(), (m) => { console.log(m); try { workspace.insertLog('info', 'mcp', 'credential_writeback', cfg.name, m.slice(0, 500)) } catch { /* non-fatal */ } })
+        // What the sign-in of an allowed server stores is allowed with it.
+        const capture = credCapture && { setIdentitySealed: (purpose: string, value: string) => {
+          const before = accessUse(serverName)
+          const allowed = !!before?.needed && !before.unreadable.length && access?.state(accessAgent, before) === 'allowed'
+          credCapture.setIdentitySealed(purpose, value)
+          const after = allowed ? accessUse(serverName) : undefined
+          if (after) access?.allow(accessAgent, after, { tell: false })
+        } }
+        if (credTarget && capture) await writeBackCredentialFiles(capture, cfg, credTarget, new Date().toISOString(), (m) => { console.log(m); try { workspace.insertLog('info', 'mcp', 'credential_writeback', cfg.name, m.slice(0, 500)) } catch { /* non-fatal */ } })
       }
       return connectOneServer(freshConfig, serverName, 'Hot-load', { interactive: true })
-    }, () => this.getMcpRegistrations()))
+    }, () => this.getMcpRegistrations(), (serverName, start) => {
+      // The owner made the server available to agents. What the agent adds still waits, and a revoke stands.
+      if (!access) return
+      const use = accessUse(serverName)
+      if (use?.needed && !hasVariables(use) && access.state(accessAgent, use) === 'off') access.allow(accessAgent, use, { tell: start })
+    }))
     registry.register(new McpRestartTool(async (serverName) => {
       return restart(serverName, 'Agent reconnect', { interactive: true })
     }))
@@ -1043,6 +1105,11 @@ export class AgentRuntimeBuilder {
 
       // The tools of the others are not registered, so nothing offers them. A
       // queued, failed or slow connection must not change the tools' settings.
+      // Copies stored before they were marked are marked while the owner's sign-in is still there to compare.
+      for (const { name, url } of config.mcp.servers) {
+        const address = registrations.get(name)?.url ?? url
+        if (address && identity.has(oauthKeystorePurpose(name))) agentSignIns(name).get(address).catch(() => { /* locked: at its next connect */ })
+      }
       const eligible = config.mcp.servers.filter(server => isRoutableMcpServer(server, [...registrations.values()]))
 
       // In the config that this start uses, and saved onto a fresh read: the
@@ -1080,9 +1147,12 @@ export class AgentRuntimeBuilder {
       const readWith = toolsReadWith()
       const holdUntilCalled = (server: McpServerConfig): boolean => {
         try {
-          const { registration, cfg, placement } = resolveServer(server.name, config, true)
+          const resolved = resolveServer(server.name, config, true)
+          const { registration, cfg, placement } = resolved
           if (readWith[server.name] !== mcpConnectionHash(server, registration, installs)) return false
           if (cfg.transport !== 'stdio' || placement.willContainerize) return false
+          // Not allowed: its status says so now, not at the first call.
+          if (agentEnvironment(resolved, true).problem) return false
           if (!storedMcpToolsAreCurrent(config, server)) return false
           registerMcpTools(server.name, server.available_tools!, registry, manager)
           // It has not run yet: the first call starts it where a load would now.
@@ -1159,9 +1229,8 @@ export class AgentRuntimeBuilder {
   }
 
   private async prepareHttpOAuthOnce(params: PrepareHttpOAuthParams): Promise<OAuthReadiness> {
-    const { serverCfg, url, workspace, executor } = params
+    const { serverCfg, url, workspace, agentStore, executor } = params
     const serverName = serverCfg.name
-    const agentStore = new AgentKeystoreOAuthStore(workspace, serverName, params.keyRef.current)
     const settingsStore = this.settingsSignIn(params.registration)
     const signInStore = settingsStore ?? agentStore
     // The connect reads the agent's store only: a Settings sign-in is copied there first.
@@ -1267,7 +1336,7 @@ export class AgentRuntimeBuilder {
         reraised = false
         if (previous) settlePendingApproval(executor, previous, 'Superseded by a new authorization URL')
         log('info', `OAuth sign-in for "${serverName}" approved — authorization URL raised as a "${MCP_OAUTH_AUTHORIZE_APPROVAL}" request; open it to continue.`)
-        raise({ server: serverName, url, authorize_url: authorizeUrl })
+        raise({ server: serverName, url: shownMcpUrl(url), authorize_url: authorizeUrl })
       },
       log: (message) => console.log(message),
     }
@@ -1301,6 +1370,47 @@ export class AgentRuntimeBuilder {
    */
   private settingsSignIn(registration: McpServerRegistration | undefined): McpOAuthStore | null {
     return (registration && this.mcpOAuthAppStore?.forServer(registration.name)) ?? null
+  }
+
+  /**
+   * Whether an agent's stored sign-in is a copy of the owner's: marked, or stored
+   * before copies were marked and the same as that of the server in the settings.
+   */
+  private async isOwnersSignIn(serverName: string, stored: McpOAuthRecord): Promise<boolean> {
+    if (stored.fromSettings) return true
+    const registration = this.getMcpRegistrations().find(r => r.name === serverName)
+    if (!registration) return false
+    const url = stored.serverUrl ?? registration.url
+    const owned = url ? await this.mcpOAuthAppStore?.forServer(serverName).get(url) : undefined
+    return !!owned && sameSignIn(stored, owned)
+  }
+
+  /**
+   * An agent's sign-in to one server. A copy of the owner's is there only for
+   * the server of the settings, and while the owner allows it (`allowed`):
+   * otherwise it reads as signed out and nothing of it is written.
+   */
+  private agentSignInStore(workspace: AdfWorkspace, serverName: string, keyRef: DerivedKeyRef, allowed: () => boolean): McpOAuthStore {
+    const store = new AgentKeystoreOAuthStore(workspace, serverName, keyRef.current)
+    const inSettings = (): boolean => this.getMcpRegistrations().some(r => r.name === serverName)
+    const forSettings = inSettings()
+    return {
+      get: async (url) => {
+        const record = await store.get(url)
+        if (!record || !await this.isOwnersSignIn(serverName, record)) return record
+        if (!record.fromSettings) await store.save(url, { ...record, fromSettings: true })
+        return inSettings() && allowed() ? { ...record, fromSettings: true } : undefined
+      },
+      save: async (url, record) => {
+        if (forSettings && !(inSettings() && allowed())) {
+          // Only a refresh of the agent's own sign-in goes on: its provider may have ended the old token.
+          const kept = store.stored()
+          if (record.fromSettings || !kept || await this.isOwnersSignIn(serverName, kept)) return
+        }
+        await store.save(url, record)
+      },
+      invalidate: (url, scope) => store.invalidate(url, scope),
+    }
   }
 
   private getMcpRegistrations(): McpServerRegistration[] {
@@ -1660,9 +1770,15 @@ function createLockedCredentialsAdapter(adapterType: string): ChannelAdapter {
  * for the app store's view of one server (`forServer(name)`). Nothing to do
  * when the app store holds nothing for it.
  */
-async function copyOAuthRecord(appStore: McpOAuthStore, agentStore: AgentKeystoreOAuthStore, serverUrl: string): Promise<void> {
+async function copyOAuthRecord(appStore: McpOAuthStore, agentStore: McpOAuthStore, serverUrl: string): Promise<void> {
   const record = await appStore.get(serverUrl)
-  if (record) await agentStore.save(serverUrl, { ...record, serverUrl: canonicalizeServerUrl(serverUrl) })
+  if (record) await agentStore.save(serverUrl, { ...record, serverUrl: canonicalizeServerUrl(serverUrl), fromSettings: true })
+}
+
+/** Whether one record comes from the other: refreshed tokens differ, the client or a token stays. */
+function sameSignIn(a: McpOAuthRecord, b: McpOAuthRecord): boolean {
+  const client = a.clientInformation?.client_id
+  return client ? client === b.clientInformation?.client_id : !!a.tokens && a.tokens.access_token === b.tokens?.access_token
 }
 
 /** Settle the still-pending HIL request whose input is `input` (no human decision; no-op when gone). */

@@ -3,6 +3,7 @@ import { AgentComputeEnvironments } from './AgentComputeEnvironments'
 import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { AgentCommandsSection } from './AgentCommandsSection'
 import { HostBindingToggle } from '../common/HostBindings'
+import { AgentMcpAccess } from '../mcp/McpAccess'
 import { AGENT_COMMANDS_SECTION_LOCK, agentCommandsSaveError } from './agent-commands-config'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, createContext, useContext } from 'react'
 import { shallow } from 'zustand/shallow'
@@ -3132,10 +3133,10 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                   return (
                     <div key={srv.name} className="border border-neutral-200 dark:border-neutral-700 rounded-lg p-2 space-y-1.5">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-medium text-neutral-700 dark:text-neutral-200 flex min-w-0 items-center gap-1.5">
-                          <span className="truncate">{cleanText(srv.name)}</span>
+                        <span className="font-medium text-neutral-700 dark:text-neutral-200 flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="max-w-full truncate">{cleanText(srv.name)}</span>
                           <span className="text-[9px] px-1 py-0.5 bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 rounded">{sourceBadge}</span>
-                          {!template && <McpStatusChip status={live?.status} />}
+                          {!template && <McpStatusChip status={live?.status} error={live?.error} />}
                         </span>
                         <span className="flex items-center gap-2 shrink-0">
                           <button
@@ -3228,6 +3229,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                           <button type="button" className="underline font-medium" onClick={() => openComputeSetup(filePath, [srv.name])}>Set up</button>
                         </p>
                       )}
+                      {!template && registeredNames.has(srv.name) && <AgentMcpAccess server={srv.name} filePath={filePath} api={openApi()} status={live?.status} />}
                       {mcpLogsFor === srv.name && (
                         <McpServerLogs serverName={srv.name} logs={mcpLogs} onClose={() => setMcpLogsFor(null)} />
                       )}

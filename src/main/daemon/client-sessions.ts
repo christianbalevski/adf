@@ -1445,6 +1445,7 @@ interface Emitter {
 
 interface ManagerLike extends Emitter {
   getServerState?(name: string): { toolCount?: number; hostDenied?: string } | null
+  getServerStates?(): Array<{ name: string; status: McpServerStatus; error?: string }>
 }
 
 /**
@@ -1556,6 +1557,8 @@ function attachLoadedAgent(sessions: ClientSessionRegistry, event: RuntimeAgentL
     }
     mcp.on('status-changed', onStatus)
     undo.push(() => mcp.off('status-changed', onStatus))
+    // The servers got their first status during the start, before anyone listened.
+    for (const { name, status, error } of mcp.getServerStates?.() ?? []) onStatus(name, status, error)
   }
 
   const adapters = agent.adapterManager
