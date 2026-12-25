@@ -1262,9 +1262,10 @@ export class MeshManager extends EventEmitter {
       egressCtx.transport.method = 'http'
     }
 
-    // HTTP delivery for remote agents — POST full ALF message
+    // HTTP delivery for remote agents — POST full ALF message. The sender's
+    // network limit applies here, where the message leaves this runtime.
     try {
-      const response = await fetch(address, {
+      const response = await this.networks.fetchFor(senderConfig.id)(address, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(message),

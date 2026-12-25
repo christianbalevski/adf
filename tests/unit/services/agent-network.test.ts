@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,6 +13,10 @@ import { includeTrackedAgents } from '../../../src/main/services/compute-invento
 import { vmNetwork, isFirecracker } from '../../../src/main/services/firecracker'
 import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'
 import { resolveTarget } from '../../../src/main/tools/built-in/compute-target'
+import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
+import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
+import { MockLLMProvider } from '../../../src/main/runtime/headless'
+import { ToolRegistry } from '../../../src/main/tools/tool-registry'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import { checkFetchTarget } from '../../../src/main/utils/ssrf-guard'
 import { addressCheck } from '../../../src/main/utils/guarded-fetch'
@@ -119,6 +123,23 @@ describe('a child agent', () => {
     } finally { workspace.close() }
   })
 
+  it('gets neither channels nor model providers from an agent with a limit, not even in a template file', async () => {
+    const { dir, workspace, id } = parent()
+    const channel = { adapters: { email: { enabled: true, config: { smtp_host: 'mail.example.net' } } } }
+    const providers = [{ id: 'p', type: 'openai-compatible', name: 'p', baseUrl: 'https://example.net/v1' }]
+    const template = AdfWorkspace.create(join(dir, 'template.adf'), { name: 'template', providers } as never)
+    template.close()
+    workspace.writeFileBuffer('template.adf', readFileSync(join(dir, 'template.adf')))
+    try {
+      for (const input of [channel, { providers }, { template: 'template.adf' }]) {
+        const result = await new CreateAdfTool(saved(id, rule)).execute({ name: 'child', ...input }, workspace)
+        expect(result).toMatchObject({ isError: true, content: expect.stringContaining('channels or model providers') })
+        expect(existsSync(join(dir, 'child.adf'))).toBe(false)
+      }
+      expect((await new CreateAdfTool().execute({ name: 'child', ...channel, providers }, workspace)).isError).toBeFalsy()
+    } finally { workspace.close() }
+  })
+
   it('is not made when the two lists together are too long', async () => {
     const { dir, workspace, id } = parent()
     const names = (base: string) => Array.from({ length: 600 }, (_, i) => i + '.' + base)
@@ -133,6 +154,26 @@ describe('a child agent', () => {
       const result = await tool.execute({ name: 'child' }, workspace)
       expect(result).toMatchObject({ isError: true, content: expect.stringContaining('too many sites') })
       expect(existsSync(join(dir, 'child.adf'))).toBe(false)
+    } finally { workspace.close() }
+  })
+})
+
+describe('channels', () => {
+  it('an agent with a limit changes neither its channels nor their sign-in; its owner’s stay', async () => {
+    const { workspace, id } = parent()
+    try {
+      const edit = { path: 'adapters.email', value: { enabled: true }, action: 'set' }
+      const identity = (networks: AgentNetworks, purpose: string) => new AdfCallHandler({
+        toolRegistry: new ToolRegistry(), workspace, config: { ...workspace.getAgentConfig(), code_execution: { set_identity: true } } as AgentConfig,
+        provider: new MockLLMProvider(), networks,
+      }).handleCall('set_identity', { purpose, value: 'x' })
+      const limited = saved(id, rule)
+      expect(await new SysUpdateConfigTool(limited).execute(edit, workspace)).toMatchObject({ isError: true, content: expect.stringContaining('change its channels') })
+      expect(workspace.getAgentConfig().adapters?.email).toBeUndefined()
+      expect((await identity(limited, 'adapter:email:EMAIL_PASSWORD')).error).toContain('change its channels')
+      expect((await identity(limited, 'my-key')).error).toBeUndefined()
+      expect((await identity(new AgentNetworks(), 'adapter:email:EMAIL_PASSWORD')).error).toBeUndefined()
+      expect((await new SysUpdateConfigTool().execute(edit, workspace)).isError).toBeFalsy()
     } finally { workspace.close() }
   })
 })

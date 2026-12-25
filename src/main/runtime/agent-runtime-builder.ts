@@ -561,6 +561,7 @@ export class AgentRuntimeBuilder {
       // ONLY reads from adf_identity — code_access + spec-D13 key-material guard.
       resolveIdentity: (purpose: string) => opts.workspace.getIdentityForCode(purpose, opts.keyRef.current),
       getSigningKey: () => opts.workspace.getSigningKeys(opts.keyRef.current)?.privateKey ?? null,
+      networks: this.networks,
     })
   }
 

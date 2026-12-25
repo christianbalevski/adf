@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid'
 import { runTask, type TaskCompletedFn } from './task-run'
 import { currentToolSignal, type ToolRegistry } from '../tools/tool-registry'
 import type { AdfWorkspace } from '../adf/adf-workspace'
+import { AgentNetworks } from '../services/agent-network'
 import { isReservedMcpRuntimePurpose, mcpRuntimeIdentityAccess, isCodeForbiddenIdentityWrite } from '../adf/adf-workspace'
 import type { AgentConfig, ModelConfig, CodeExecutionConfig, MetaProtectionLevel, FileProtectionLevel, AlfAttestation, TaskEntry } from '../../shared/types/adf-v02.types'
 import { CODE_EXECUTION_DEFAULTS, META_PROTECTION_LEVELS, FILE_PROTECTION_LEVELS } from '../../shared/types/adf-v02.types'
@@ -61,6 +62,7 @@ export interface AdfCallHandlerOptions {
   resolveIdentity?: (purpose: string) => string | null
   /** This agent's Ed25519 signing key (PKCS8 DER) for attestation_issue. Handles envelope/password decryption. */
   getSigningKey?: () => Buffer | null
+  networks?: AgentNetworks
 }
 
 /** Code-execution-only methods (not regular tools — gated by code_execution config). */
@@ -139,7 +141,10 @@ export class AdfCallHandler {
    *  Not sent on the umbilical, because it carries the content. */
   onContextInjected?: (event: AgentExecutionEvent) => void
 
+  private readonly networks: AgentNetworks
+
   constructor(options: AdfCallHandlerOptions) {
+    this.networks = options.networks ?? new AgentNetworks()
     this.toolRegistry = options.toolRegistry
     this.workspace = options.workspace
     this.config = options.config
@@ -179,6 +184,7 @@ export class AdfCallHandler {
       createProvider: this.createProvider,
       resolveIdentity: this.resolveIdentity,
       getSigningKey: this.getSigningKey,
+      networks: this.networks,
     })
   }
 
@@ -1108,6 +1114,9 @@ export class AdfCallHandler {
         errorCode: 'IDENTITY_LOCKED',
       }
     }
+
+    const limited = input.purpose.startsWith('adapter:') && this.networks.refusal(this.config.id, 'channels')
+    if (limited) return { error: limited, errorCode: 'IDENTITY_LOCKED' }
 
     // Runtime-owned key material (crypto:signing/envelope/kdf) is never
     // code-writable — overwriting it would let an agent swap its own identity

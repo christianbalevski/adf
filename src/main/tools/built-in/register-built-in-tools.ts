@@ -63,7 +63,7 @@ export function registerBuiltInTools(registry: ToolRegistry, networks = new Agen
   registry.register(new FsDeleteTool())
 
   registry.register(new SysGetConfigTool())
-  registry.register(new SysUpdateConfigTool())
+  registry.register(new SysUpdateConfigTool(networks))
 
   registry.register(new SysGetMetaTool())
   registry.register(new SysSetMetaTool())

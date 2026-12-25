@@ -5,6 +5,7 @@ import type { ExecutionTarget } from '../../../shared/types/compute.types'
 import { privateWorkspace } from '../../../shared/utils/compute-policy'
 import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
 import { activePolicy } from '../../services/compute-policy'
+import { AgentNetworks } from '../../services/agent-network'
 import { parseLambdaRef } from '../../../shared/utils/agent-commands'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
@@ -260,6 +261,8 @@ type Segment = string | number
 type LockViolation = { message: string; target: string; level: 'locked' | 'locked_fields' }
 
 export class SysUpdateConfigTool implements Tool {
+  constructor(private readonly networks = new AgentNetworks()) {}
+
   readonly name = 'sys_update_config'
   readonly description =
     'Update your operational configuration using a dot-path. ' +
@@ -356,6 +359,10 @@ export class SysUpdateConfigTool implements Tool {
       }
 
       const config = workspace.getAgentConfig()
+
+      // A channel's address and account are a way out that no site list covers.
+      const limited = segments[0] === 'adapters' && this.networks.refusal(config.id, 'channels')
+      if (limited) return this.err(limited)
 
       // Typo guard: a set/append may not invent a brand-new top-level branch.
       // Known schema keys and keys already present in the config are allowed.

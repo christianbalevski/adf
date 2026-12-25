@@ -1,4 +1,5 @@
 import type { FetchGuardOptions } from '../utils/ssrf-guard'
+import { pinnedFetch } from '../utils/guarded-fetch'
 import { intersectNetwork, networkLabel, parseNetwork, readNetworkFile, type NetworkRule } from '../../shared/utils/agent-network'
 
 /** What a network limit takes away, whichever sites it allows. Completes "This agent has a network limit, so it cannot …". */
@@ -7,6 +8,8 @@ const REFUSED = {
   remoteMcp: 'use MCP servers at a URL, on this computer or in the shared container. Local programs run in its own workspace',
   mcpSignIn: 'sign in to an MCP server on this computer',
   streamBindings: 'open stream bindings',
+  channels: 'change its channels or their sign-in',
+  childRoutes: 'choose the channels or model providers of a new agent',
 } as const
 
 /** A saved rule. A broken one never means no limit. */
@@ -71,5 +74,11 @@ export class AgentNetworks {
     if (!id) return { allowedDomains: [] }
     const rule = this.get(id)
     return rule ? { allowedDomains: rule.mode === 'offline' ? [] : rule.domains } : open
+  }
+
+  /** fetch for an address that nothing else checks: plain without a limit. */
+  fetchFor(id: string | undefined): typeof fetch {
+    const guard = this.egressGuard(id, {})
+    return guard.allowedDomains ? pinnedFetch(guard) : fetch
   }
 }

@@ -453,7 +453,12 @@ export class CreateAdfTool implements Tool {
       // Resolve limits before creating a file. A failed copy must never leave
       // a child on disk without its parent's restriction.
       if (files?.some(file => file.child_path === NETWORK_FILE)) return { content: OWNER_FILE_ERROR, isError: true }
-      const network = childNetwork(this.networks.get(workspace.getAgentConfig().id), templateData)
+      const { id } = workspace.getAgentConfig()
+      const network = childNetwork(this.networks.get(id), templateData)
+      // What the owner's template connects stays; the agent adds no way out.
+      const chosen = [configOverrides, template ? templateData?.config : undefined]
+      const refusal = chosen.some(c => Object.keys({ ...c?.adapters, ...c?.providers }).length) && this.networks.refusal(id, 'childRoutes')
+      if (refusal) return { content: refusal, isError: true }
 
       // Create the new ADF
       const newWorkspace = AdfWorkspace.create(newPath, options)
