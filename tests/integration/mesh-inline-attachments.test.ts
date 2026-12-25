@@ -21,11 +21,12 @@ import { createHeadlessAgent, MockLLMProvider } from '../../src/main/runtime/hea
 import { MeshManager } from '../../src/main/runtime/mesh-manager'
 import { MeshServer } from '../../src/main/services/mesh-server'
 import { CodeSandboxService } from '../../src/main/runtime/code-sandbox'
+import { MAX_INLINE_ATTACHMENT_BYTES } from '../../src/main/services/mesh-limits'
 import type { AlfMessage, Visibility } from '../../src/shared/types/adf-v02.types'
 
 // Each agent runs in its own MeshManager + MeshServer, so sends between them
 // take the remote (HTTP) transport, not the same-runtime fast path.
-async function standUp(handle: string, port: number) {
+async function standUp(handle: string, port: number, security?: { level: number }) {
   const dir = mkdtempSync(join(tmpdir(), `adf-inline-att-${handle}-`))
   const filePath = join(dir, `${handle}.adf`)
   const agent = createHeadlessAgent({ networks: new AgentNetworks(),
@@ -34,7 +35,8 @@ async function standUp(handle: string, port: number) {
     provider: new MockLLMProvider(),
     createOptions: {
       handle,
-      messaging: { mode: 'proactive', visibility: 'localhost' as Visibility, receive: true } as never
+      messaging: { mode: 'proactive', visibility: 'localhost' as Visibility, receive: true } as never,
+      ...(security && { security: security as never })
     }
   })
   const did = agent.workspace.getDid()!
@@ -183,5 +185,99 @@ describe('mesh inline attachments between runtimes', () => {
     } finally {
       await recipient.dispose()
     }
+  })
+})
+
+describe('a message goes out with all its attachments or not at all', () => {
+  const MIB = 1024 * 1024
+  const send = (from: Awaited<ReturnType<typeof standUp>>, to: { did: string; inboxUrl: string }, paths: string[]) =>
+    from.mesh.sendMessage(from.filePath, to.did, to.inboxUrl, 'see attached', undefined, undefined, undefined, paths)
+
+  it('delivers every size up to the limit, whatever the limit for writing files is', async () => {
+    const recipient = await standUp('recv-sizes', 38951)
+    const sender = await standUp('send-sizes', 38952)
+    try {
+      expect(sender.agent.workspace.getAgentConfig().limits?.max_file_write_bytes ?? 5_000_000).toBeLessThan(20 * MIB)
+      for (const size of [0, 20 * MIB, MAX_INLINE_ATTACHMENT_BYTES]) {
+        sender.agent.workspace.writeFileBuffer(`f${size}.bin`, Buffer.alloc(size, 7))
+        expect(await send(sender, recipient, [`f${size}.bin`])).toMatchObject({ success: true, statusCode: 202 })
+        expect(recipient.agent.workspace.readFileBuffer(`imported/send-sizes/f${size}.bin`)?.length).toBe(size)
+      }
+      expect(recipient.agent.workspace.getInbox().flatMap(m => m.attachments!).some(a => a.skipped)).toBe(false)
+    } finally {
+      await sender.dispose()
+      await recipient.dispose()
+    }
+  }, 60_000)
+
+  it('fails before sending and names each file that is missing or too large, to another runtime and to a local agent', async () => {
+    const recipient = await standUp('recv-whole', 38953)
+    const sender = await standUp('send-whole', 38954)
+    try {
+      const files = sender.agent.workspace
+      files.writeFileBuffer('ok.txt', Buffer.from('ok'))
+      files.writeFileBuffer('big.bin', Buffer.alloc(MAX_INLINE_ATTACHMENT_BYTES + 1))
+      const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      for (const to of [recipient, sender]) {
+        const { success, error } = await send(sender, to, ['ok.txt', 'big.bin', 'gone.txt'])
+        expect(success).toBe(false)
+        expect(error).toMatch(/not sent.*"big\.bin" is 26214401 bytes, over the limit of 26214400 bytes \(25 MiB\).*no setting raises it.*"gone\.txt" is not in this agent's files/)
+        expect(error).not.toContain('ok.txt')
+      }
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(files.getOutbox()).toEqual([])
+      expect([...recipient.agent.workspace.getInbox(), ...files.getInbox()]).toEqual([])
+      expect(files.fileExists('imported/send-whole/ok.txt')).toBe(false)
+    } finally {
+      await sender.dispose()
+      await recipient.dispose()
+    }
+  }, 30_000)
+
+  it('copies the files of a message to a local agent', async () => {
+    const agent = await standUp('local-att', 38955)
+    try {
+      agent.agent.workspace.writeFileBuffer('f.bin', Buffer.alloc(6 * MIB, 1))
+      agent.agent.workspace.writeFileBuffer('empty.txt', Buffer.alloc(0))
+      expect((await send(agent, agent, ['f.bin', 'empty.txt'])).success).toBe(true)
+      expect(agent.agent.workspace.getInbox()[0].attachments!.map(a => [a.transfer, a.size_bytes])).toEqual([['imported', 6 * MIB], ['imported', 0]])
+    } finally { await agent.dispose() }
+  })
+
+  it('encrypted: arrives, or fails with the size of the message and the limit of the inbox', async () => {
+    const recipient = await standUp('recv-enc', 38956)
+    const sender = await standUp('send-enc', 38957, { level: 2 })
+    try {
+      sender.agent.workspace.writeFileBuffer('a.bin', Buffer.alloc(10 * MIB, 3))
+      sender.agent.workspace.writeFileBuffer('b.bin', Buffer.alloc(24 * MIB, 3))
+      expect(await send(sender, recipient, ['a.bin'])).toMatchObject({ success: true, statusCode: 202 })
+      const [row] = recipient.agent.workspace.getInbox()
+      expect(row.meta).toMatchObject({ payload_encrypted: true })
+      expect(row.attachments![0]).toMatchObject({ transfer: 'imported', size_bytes: 10 * MIB })
+      const failed = await send(sender, recipient, ['b.bin'])
+      expect(failed).toMatchObject({ success: false, error: expect.stringMatching(/The message is 42\.\d MiB; an ADF inbox accepts up to 34 MiB/) })
+      expect(sender.agent.workspace.getOutbox().map(m => m.status).sort()).toEqual(['delivered', 'failed'])
+    } finally {
+      await sender.dispose()
+      await recipient.dispose()
+    }
+  }, 60_000)
+
+  it('hands a channel all files of any size, and nothing when one is missing', async () => {
+    const agent = await standUp('chan-att', 38958)
+    const sent: Array<{ attachments?: Array<{ filename: string; data: Buffer }> }> = []
+    try {
+      agent.mesh.setAdapterManager(agent.filePath, {
+        isConnected: () => true, registerDelivery: () => {},
+        send: async (_type: string, message: never) => { sent.push(message); return { success: true } }
+      } as never)
+      agent.agent.workspace.writeFileBuffer('f.bin', Buffer.alloc(30 * MIB))
+      const toChannel = (paths: string[]) =>
+        agent.mesh.sendMessage(agent.filePath, 'telegram:1', undefined, 'hi', undefined, undefined, undefined, paths)
+      expect(await toChannel(['f.bin', 'gone.txt'])).toMatchObject({ success: false, error: expect.stringContaining('"gone.txt" is not in') })
+      expect(agent.agent.workspace.getOutbox()).toEqual([])
+      expect((await toChannel(['f.bin'])).success).toBe(true)
+      expect(sent.map(m => m.attachments!.map(a => a.data.length))).toEqual([[30 * MIB]])
+    } finally { await agent.dispose() }
   })
 })

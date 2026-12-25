@@ -25,7 +25,7 @@ import { AgentNetworks } from '../../src/main/services/agent-network'
 import { CodeSandboxService } from '../../src/main/runtime/code-sandbox'
 import { MeshServer } from '../../src/main/services/mesh-server'
 import { WsConnectionManager } from '../../src/main/services/ws-connection-manager'
-import { MAX_WS_PAYLOAD_BYTES, MESH_INBOX_BODY_LIMIT } from '../../src/main/services/mesh-limits'
+import { MAX_INLINE_ATTACHMENT_BYTES, MAX_WS_PAYLOAD_BYTES, MESH_INBOX_BODY_LIMIT } from '../../src/main/services/mesh-limits'
 import { extractRawPublicKey, generateEd25519KeyPair, publicKeyToDid } from '../../src/main/crypto/identity-crypto'
 import WebSocket, { WebSocketServer } from 'ws'
 
@@ -87,7 +87,7 @@ async function connectedPeer(opts: { requireSignature?: boolean } = {}) {
   expect((await peer.connectOutbound('peer.adf', { id: 'a', url, enabled: true, auto_reconnect: false })).error).toBeUndefined()
   const send = (address: string, content: string) => local.mesh.sendMessage(local.filePath, did, address, content)
   const outbox = () => local.agent.workspace.getOutbox().map(m => m.status).sort()
-  return { received, send, outbox, url, local, connections }
+  return { received, send, outbox, url, local, connections, did }
 }
 
 describe('msg_send delivery to another runtime', () => {
@@ -159,6 +159,19 @@ describe('msg_send to a peer connected over a WebSocket', () => {
     expect((await peer.send(`${inbox.url}/inbox`, 'small')).success).toBe(true)
     await vi.waitFor(() => expect(peer.received).toEqual(['small']))
     expect(sizes).toHaveLength(1)
+  }, 60_000)
+
+  it('sends an attachment up to the attachment limit, and nothing with a larger one', async () => {
+    const { local, send, outbox, received, did } = await connectedPeer()
+    const attach = (size: number) => {
+      local.agent.workspace.writeFileBuffer('f.bin', Buffer.alloc(size))
+      return local.mesh.sendMessage(local.filePath, did, 'http://127.0.0.1:1/inbox', `file of ${size}`, undefined, undefined, undefined, ['f.bin'])
+    }
+    expect(await attach(40 * 1024 * 1024)).toMatchObject({ success: false, error: expect.stringMatching(/"f\.bin" is 41943040 bytes, over the limit of 26214400 bytes/) })
+    expect(outbox()).toEqual([])
+    expect((await attach(MAX_INLINE_ATTACHMENT_BYTES)).success).toBe(true)
+    expect((await send('http://127.0.0.1:1/inbox', 'last')).success).toBe(true)
+    await vi.waitFor(() => expect(received).toEqual([`file of ${MAX_INLINE_ATTACHMENT_BYTES}`, 'last']), 10_000)
   }, 60_000)
 
   it('fails with the limit when the ADF inbox does not take it either', async () => {

@@ -346,7 +346,14 @@ Attachments are transferred **by value** — the actual file data is copied, not
 2. Include the file path in `msg_send` attachments
 3. Runtime reads the file from the sender's file store
 
-A file larger than the sender's `limits.max_file_write_bytes` (default 5,000,000 bytes) is not sent; the outbox row lists it with `skipped: true` and a `reason`.
+A message is sent with all its attachments or not at all. When a file is missing or too large, `msg_send` fails before anything is sent, names the file, and adds nothing to the outbox.
+
+| Recipient | Limit |
+|---|---|
+| An agent, on this runtime or another | 25 MiB per file. No setting raises it: split the file, or send a link |
+| A channel (`telegram:…`, `email:…`) | The limit of that platform. When it refuses a file, the error says what was delivered and what was not |
+
+`limits.max_file_write_bytes` limits what the agent writes with `fs_write`. It does not apply to attachments.
 
 ### Receiving Attachments
 
@@ -359,7 +366,9 @@ An inline attachment from another runtime is not written when its data is not va
 
 ### Cross-Machine Transport
 
-For HTTP and WebSocket transport (another runtime), the file bytes are base64-encoded in the attachment's `data` field before the message is signed, so the signature covers them. The HTTP inbox (`POST /agents/{handle}/inbox`) accepts request bodies up to 34 MiB, which fits 25 MiB of attachments after base64 encoding. A larger message is refused, and `msg_send` returns its size and the limit. Same-runtime delivery copies the file directly and does not put the bytes in the message.
+For HTTP and WebSocket transport (another runtime), the file bytes are base64-encoded in the attachment's `data` field before the message is signed, so the signature covers them. The HTTP inbox (`POST /agents/{handle}/inbox`) accepts request bodies up to 34 MiB, which fits 25 MiB of attachments after base64 encoding. A larger message, for example one with several large files, is refused, and `msg_send` returns its size and the limit. Encryption (`security.level` 2) adds another third to the size, so over HTTP an encrypted message holds about 19 MiB of attachments.
+
+Over a WebSocket connection (messages up to 64 MiB) the protocol has no answer to a message, so "delivered" means that it was handed to the connection. The size is checked before sending; when the recipient refuses the message for another reason, only its own log says so. Same-runtime delivery copies the file directly and does not put the bytes in the message.
 
 ### Per-Message Audit
 
