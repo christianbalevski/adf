@@ -145,9 +145,9 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     const byAgent = tools.some(t => t.name === 'mcp_restart' && t.enabled)
     return `"${serverName}" is now set to run elsewhere (${location}, not ${place}). Restart it in ADF Studio, with /mcp in the terminal app${byAgent ? ', ' : ' or '}with "${restartCommand(id, serverName)}"${byAgent ? " or with the agent's tool mcp_restart" : ''} to start it there.`
   }
-  /** What the owner and the agent can edit of a server, comparable. */
+  /** What the owner and the agent can edit of a server, comparable, without what only Settings shows. */
   const setupOf = ({ entry, registration }: Pick<ReturnType<typeof resolveServer>, 'entry' | 'registration'>): string =>
-    JSON.stringify([mcpConnectionHash(entry, registration, installs), registration])
+    JSON.stringify([mcpConnectionHash(entry, registration, installs), registration && { ...registration, lastVerifiedAt: undefined, description: undefined, repo: undefined }])
   // Right before a host process starts: may the server, and the command checked for it, still run there?
   const hostStartProblem = (checked: McpServerConfig, registration: McpServerRegistration | undefined) => (): string | null => {
     const agentNow = workspace.getAgentConfig()

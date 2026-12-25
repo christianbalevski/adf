@@ -519,6 +519,24 @@ describe('every start uses what is set at that moment', () => {
     if (!label) expect(env.state()).toMatchObject({ status: 'error', error: expect.stringMatching(reason!) })
   })
 
+  it('starts at once when only the time of its last test in Settings changed meanwhile', async () => {
+    const file = await agentFile(['one'], { source: undefined })
+    const settings: Settings = { compute: { hostAccessEnabled: true, hostApproved: ['one'] }, mcpServers: [registration(file, 'old')] }
+    const connect = McpClientManager.prototype.connect
+    const errors: string[] = []
+    const spy = vi.spyOn(McpClientManager.prototype, 'connect').mockImplementationOnce(function (this: McpClientManager, ...args) {
+      settings.mcpServers = [{ ...settings.mcpServers![0], lastVerifiedAt: Date.now() }]
+      this.on('status-changed', (_name, _status, error) => { if (error) errors.push(error) })
+      return connect.apply(this, args)
+    })
+    cleanups.push(() => spy.mockRestore())
+    const env = await file.load(settings, { podmanService: noPodman })
+    await env.manager.settled('one')
+    expect(file.starts()).toEqual(['old'])
+    expect(env.state()).toMatchObject({ status: 'connected' })
+    expect(errors).toEqual([])
+  })
+
   it.each(Object.keys(CAUSES).flatMap(cause => Object.keys(CHANGES).map(change => [cause, change] as const)))('%s, with %s', async (cause, change) => {
     const file = await agentFile(['one'], { source: undefined })
     const settings: Settings = { compute: { hostAccessEnabled: true, hostApproved: ['one'] }, mcpServers: [registration(file, 'old')] }
