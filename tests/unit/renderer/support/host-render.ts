@@ -19,7 +19,7 @@ const before = (parent: HostNode, child: HostNode, anchor: HostNode) => {
   parent.children.splice(Math.max(0, parent.children.indexOf(anchor)), 0, child)
 }
 let priority = NoEventPriority
-export const ELEMENT_METHODS = { focus() {}, querySelector(): unknown { return null }, setAttribute() {}, blur() {}, close() {}, showModal() {}, scrollIntoView() {}, addEventListener() {}, removeEventListener() {} }
+export const ELEMENT_METHODS = { focus() {}, querySelector(): unknown { return null }, setAttribute() {}, contains(_node: unknown) { return false }, blur() {}, close() {}, showModal() {}, scrollIntoView() {}, addEventListener() {}, removeEventListener() {} }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const reconciler = (createReconciler as any)({

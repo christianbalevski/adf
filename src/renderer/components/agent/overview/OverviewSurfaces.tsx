@@ -82,11 +82,8 @@ export function useAgentSurfaces(): AgentSurfaces {
       if (info) {
         useEditorTabsStore.getState().openBrowserTab({
           agentFilePath: filePath,
-          containerName: info.containerName,
           ...agent,
-          hostPort: info.hostPort,
-          phase: info.phase,
-          detail: info.detail,
+          ...info,
         })
       }
     } catch { /* viewer is best-effort */ } finally {

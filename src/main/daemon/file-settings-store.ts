@@ -60,12 +60,15 @@ export class FileSettingsStore implements ProviderSettingsStore {
   private providerKeys: ProviderKeyVault | null = null
   /** Client keys present in the file (read or written here); others are defaults only and never written. */
   private readonly clientKeysOnDisk = new Set<string>()
+  /** The keys the file held when this store opened it: none when it was missing or damaged. The others are defaults. */
+  readonly keysAtOpen: ReadonlySet<string> = new Set()
 
   constructor(readonly filePath?: string) {
     if (filePath) {
       const { data, quarantinedTo, corruptUnpreserved } = readJsonOrQuarantine<Record<string, unknown>>(filePath)
       if (quarantinedTo) recordQuarantine(filePath, quarantinedTo)
       this.noteClientKeys(data)
+      this.keysAtOpen = new Set(Object.keys(data ?? {}))
       this.writeBlocked = corruptUnpreserved
       // Merge the defaults (file values win) so the
       // daemon never runs agents with an empty system prompt or bare compute

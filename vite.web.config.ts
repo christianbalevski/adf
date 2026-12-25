@@ -5,7 +5,8 @@ import react from '@vitejs/plugin-react'
 
 // noVNC (MPL-2.0, with vendored pako) ships minified in the Computer tab's
 // chunk, its license headers stripped: say what it is and where its source is.
-function noVncNotice(): Plugin {
+// The desktop app's display page uses it too (electron.vite.config.ts).
+export function noVncNotice(): Plugin {
   const dir = resolve(__dirname, 'node_modules/@novnc/novnc')
   return {
     name: 'adf-novnc-notice',

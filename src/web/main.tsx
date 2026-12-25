@@ -6,7 +6,7 @@ import { takeLaunchTicket, readBrowserSession, redeemLaunchTicket, startBrowserP
 import { browserMediaUrl } from './media-url'
 import { claimBrowserClient, readStored } from './browser-storage'
 import { setMediaUrlResolver } from '../renderer/utils/media-url'
-import { setDesktopStreamResolver } from '../renderer/utils/desktop-stream'
+import { setDesktopOpener } from '../renderer/utils/desktop-frame'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createAdfApi } from '../shared/adf-api'
@@ -92,8 +92,13 @@ async function mountStudio(storageScope: string, recoveryScope: string, onState:
     clientId, storageScope, runtime: params.get('runtime') || 'local',
     view: useDocumentStore.getState().viewGeneration, filePath: useDocumentStore.getState().filePath,
   }))
-  setDesktopStreamResolver((containerName) =>
-    `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/web/desktop/${encodeURIComponent(containerName)}/websockify?${new URLSearchParams({ storageScope })}`)
+  // The daemon relays the stream; noVNC draws it in this page. The port, on the daemon host, only says the display is up.
+  setDesktopOpener(async () => {
+    const { connectDesktop } = await import('../desktop-frame/client')
+    return (target, { containerName }, matchTab, onState) => connectDesktop(target,
+      `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/web/desktop/${encodeURIComponent(containerName)}/websockify?${new URLSearchParams({ storageScope })}`,
+      { matchTab }, onState)
+  })
   transport.connect()
   // Renderer modules read adfApi during initialization: load only after the
   // shared facade exists, exactly as Electron's preload runs before the page.

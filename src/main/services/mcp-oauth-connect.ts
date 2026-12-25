@@ -32,7 +32,7 @@ export const SILENT_OAUTH_IO: McpHttpOAuthIO = {
   // opens NOTHING (openUrl is a no-op). Since the SDK's transport re-invokes
   // auth() on every operational 401, logging there would spam that misleading
   // line once per rejected request. The actionable signal is surfaced instead
-  // by McpClientManager ("Authorization required — sign in from Settings") on
+  // by McpClientManager ("Authorization required — …") on
   // the connect path. Interactive sign-in uses its own IO (studioOAuthIO), which
   // logs and actually opens the browser.
   log: () => { /* silent connect: suppress the misleading "opening URL" line */ },
@@ -48,7 +48,7 @@ export const SILENT_OAUTH_IO: McpHttpOAuthIO = {
  * required" and skipping BOTH silent refresh and the clean unauthorized path. A
  * non-empty value keeps auth() on the interactive-capable branch: it refreshes
  * silently when a refresh_token exists, and otherwise dead-ends at REDIRECT →
- * UnauthorizedError (surfaced as "sign in from Settings") without opening a
+ * UnauthorizedError (surfaced as "Authorization required") without opening a
  * browser. The real interactive flow (runMcpHttpOAuthFlow) binds its own
  * ephemeral loopback URL and never uses this.
  */

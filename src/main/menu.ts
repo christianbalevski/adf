@@ -120,7 +120,7 @@ function watch(wc: Electron.WebContents): void {
   // A new page (a reload) listens once it takes its pending actions. Only a
   // committed main-frame navigation is one: did-navigate. did-start-navigation
   // also fires for a navigation will-navigate then blocks (main/index.ts blocks
-  // every page navigation), and a subframe, a <webview> or an in-page
+  // every page navigation), and a subframe or an in-page
   // navigation keeps its page (tests/electron/blocked-navigation-events.cjs).
   wc.on('did-navigate', () => { listening.delete(id) })
   wc.once('destroyed', () => { listening.delete(id); queued.delete(id) })
