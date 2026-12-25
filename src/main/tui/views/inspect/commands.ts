@@ -1,7 +1,7 @@
 import { MAIN_LOOP } from '../../api/types'
 import type { CommandContribution, PaletteAction, SlashCommand } from '../../commands/types'
 import { findTab, patchInspectState, TABS, INSPECT_VIEW } from './state'
-import { MODEL_OVERLAY, applyModel, parseModelArg, providerChoices } from './model-picker'
+import { MODEL_OVERLAY, applyModel, parseModelArg, providerChoices, retryModel } from './model-picker'
 import { TASK_FILTERS, type TaskFilter } from './tasks'
 import { COMPACTION_OVERLAY, INSTRUCTIONS_OVERLAY, TOOLS_OVERLAY } from './SettingsTab'
 import { applyThreshold } from './SettingDialogs'
@@ -24,14 +24,15 @@ const inspect: SlashCommand = {
 
 const model: SlashCommand = {
   name: 'model',
-  args: '[[provider/]model | inherit]',
-  description: 'Change the selected agent › loop’s model (main: the agent config; an inner loop: its override, inherit clears it). No argument: picker',
+  args: '[[provider/]model | inherit | retry]',
+  description: 'Change the selected agent › loop’s model (main: the agent config; an inner loop: its override, inherit clears it). retry: apply the saved model again after its provider was fixed. No argument: picker',
   available: scope => !!scope.agentId,
-  complete: (partial, scope) => (scope.loop !== MAIN_LOOP ? ['inherit'].filter(v => v.startsWith(partial.trim())) : []),
+  complete: (partial, scope) => [...(scope.loop !== MAIN_LOOP ? ['inherit'] : []), 'retry'].filter(v => v.startsWith(partial.trim())),
   run: async ctx => {
     if (!ctx.agentId) { ctx.print('No agent selected', 'warn'); return }
     const arg = ctx.rest.trim()
     if (!arg) { ctx.actions.pushOverlay({ kind: MODEL_OVERLAY, props: { agentId: ctx.agentId, loop: ctx.loop } }); return }
+    if (arg === 'retry') { await retryModel(ctx.store, ctx.agentId, ctx.loop); return }
     if (arg === 'inherit') {
       if (ctx.loop === MAIN_LOOP) { ctx.print('main is the agent: it always has its own model', 'warn'); return }
       await applyModel(ctx.store, ctx.agentId, ctx.loop, null)

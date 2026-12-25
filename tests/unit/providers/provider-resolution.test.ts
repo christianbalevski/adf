@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { agentProviderKeySource, mayBorrowAppKey, resolveAgentProviderConfig, resolveEffectiveProviderConfig } from '../../../src/main/providers/provider-factory'
-import { providerSelectionChanged } from '../../../src/main/providers/provider-selection'
+import { providerSelectionChanged, selectsProvider } from '../../../src/main/providers/provider-selection'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ProviderConfig } from '../../../src/shared/types/ipc.types'
 
@@ -89,5 +89,12 @@ describe('providerSelectionChanged', () => {
     const b = config({ id: 'custom:lm', type: 'openai-compatible', name: 'LM', baseUrl: 'http://b/v1' })
     expect(providerSelectionChanged(a, b)).toBe(true)
     expect(providerSelectionChanged(a, structuredClone(a))).toBe(false)
+  })
+})
+
+describe('selectsProvider', () => {
+  it('is true for a path to what providerSelectionChanged compares in `model`, or to `model` itself', () => {
+    for (const path of [['model'], ['model', 'provider'], ['model', 'model_id'], ['model', 'params'], ['model', 'params', 0, 'value']]) expect(selectsProvider(path)).toBe(true)
+    for (const path of [['model', 'temperature'], ['name'], ['loops', 0, 'model'], ['providers']]) expect(selectsProvider(path)).toBe(false)
   })
 })

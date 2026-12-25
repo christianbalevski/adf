@@ -55,6 +55,7 @@ import type { AgentExecutionEvent, MeshEvent, NotificationsSnapshot } from '../.
 import type { UmbilicalEvent } from '../runtime/umbilical-bus'
 import type { RemoteAccessEvent } from '../../shared/types/remote-access.types'
 import type { SubscriptionUsageState } from '../../shared/types/subscription-usage.types'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import type { WorkspaceDataScope } from '../adf/adf-workspace'
 import type { MeshInboxUpdate } from '../runtime/mesh-manager'
 import { subscribeAgentRuntimeSignals } from '../runtime/agent-runtime-signals'
@@ -228,9 +229,10 @@ export interface ClientInstallProgress {
 export interface ClientPushPayloads {
   /**
    * DOC_AGENT_CONFIG_CHANGED. Runtime-originated changes; a session's own PUT /agents/:id/config is not echoed to it (header X-ADF-Client-Session).
-   * W3-F: `revision` is the config's revision after the change and `writer` who made it (absent on the mesh's persisted defaults).
+   * W3-F: `revision` is the config's revision after the change and `writer` who made it (absent on the mesh's persisted defaults,
+   * which do not say either whether the saved models are in effect: `modelNotInEffect` counts only with a revision).
    */
-  config_changed: { filePath: string | null; config: AgentConfig; revision?: number; writer?: ResourceWriter | null }
+  config_changed: { filePath: string | null; config: AgentConfig; revision?: number; writer?: ResourceWriter | null; modelNotInEffect?: ModelNotInEffect[] }
   /**
    * Mesh delivery, adapter inbound, DELETE /agents/:id/inbox (empty). Every
    * session gets the counts (frame `stripped: 'stub'`) and reads messages
@@ -1536,6 +1538,7 @@ interface LoadedAgentParts {
   }
   mcpManager?: ManagerLike | null
   adapterManager?: Emitter | null
+  modelNotInEffect?(): ModelNotInEffect[] | undefined
 }
 
 function attachLoadedAgent(sessions: ClientSessionRegistry, event: RuntimeAgentLoadedEvent): () => void {
@@ -1584,16 +1587,17 @@ function attachLoadedAgent(sessions: ClientSessionRegistry, event: RuntimeAgentL
   }
 
   undo.push(watchWorkspaceData(sessions, agent.workspace, target))
-  undo.push(subscribeAgentRuntimeSignals(agent.workspace, {
-    onConfigChanged: (config) => {
-      // W3-F: the revision this change took (an API write took it with its
-      // writer; otherwise it was the agent's). A workspace that cannot say
-      // still gets its frame, without them.
-      let revision: { revision: number; writer: ResourceWriter | null } | null = null
-      try { revision = configRevision(agent.workspace as unknown as RevisionedWorkspace) } catch { revision = null }
-      sessions.publishPush('config_changed', { filePath: filePath(), config, ...(revision ? { revision: revision.revision, writer: revision.writer } : {}) }, target())
-    },
-  }))
+  const onConfigChanged = (config: AgentConfig) => {
+    // W3-F: the revision this change took (an API write took it with its
+    // writer; otherwise it was the agent's). A workspace that cannot say
+    // still gets its frame, without them.
+    let revision: { revision: number; writer: ResourceWriter | null } | null = null
+    try { revision = configRevision(agent.workspace as unknown as RevisionedWorkspace) } catch { revision = null }
+    sessions.publishPush('config_changed', { filePath: filePath(), config, ...(revision ? { revision: revision.revision, writer: revision.writer, modelNotInEffect: agent.modelNotInEffect?.() } : {}) }, target())
+  }
+  undo.push(subscribeAgentRuntimeSignals(agent.workspace, { onConfigChanged }))
+  // A model saved during the start, or a loop's: known only now.
+  if (agent.modelNotInEffect?.()) onConfigChanged(event.ref.config)
 
   return () => { for (const fn of undo) fn() }
 }

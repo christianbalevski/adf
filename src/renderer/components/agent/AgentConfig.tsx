@@ -47,7 +47,7 @@ import {
   approvalRemoved, restoreApproval, approvalRemovedMessage, saveFailureReason, type ConfigSaveStatus,
 } from './config-panel-model'
 import {
-  ApprovalIcon, ShieldIcon, LockIcon, EyeIcon, PERMISSION_ON_CLASS, PermissionLegend, LockBadge, RowWarning, McpStatusChip, SaveStatusLine, UndoToast,
+  ApprovalIcon, ShieldIcon, LockIcon, EyeIcon, PERMISSION_ON_CLASS, PermissionLegend, LockBadge, RowWarning, McpStatusChip, ModelNotInEffectLine, SaveStatusLine, UndoToast,
   GroupDivider, SectionAddButton, SectionEmpty,
 } from './config-panel-parts'
 
@@ -230,7 +230,7 @@ import { cleanText, shownText } from '../../../shared/utils/review-text'
 import { EndpointField, HiddenTextNote, ServerCommand, shownEndpoint } from './config-file-text'
 import { readStreamBindings } from '../../../shared/utils/host-stream-bindings'
 import { commaList, CommaSepInput, NumberInput, SavedTextField } from './saved-text-field'
-import { reportFailure } from '../../stores/failure-notices.store'
+import { failureReason, reportFailure } from '../../stores/failure-notices.store'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
 import { AgentProvidersList, AppKeyNotice, ModelIdField, ProviderOptions, runtimeDefaultLabel } from './AgentProviders'
@@ -1024,9 +1024,9 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
 
   /** Show the backend's config again, with its revision, so the next save is based on it. */
   const reloadConfig = useCallback(() => {
-    void openApi()?.getAgentConfigWithRevision().then(({ config: authoritative, revision }) => {
+    void openApi()?.getAgentConfigWithRevision().then(({ config: authoritative, ...answer }) => {
       if (!authoritative || !isOpen(openDocument)) return
-      useAgentStore.getState().setConfigRevision(revision)
+      useAgentStore.getState().applyConfigAnswer(answer)
       setConfig(authoritative as AgentConfigType)
     })
   }, [openDocument, setConfig])
@@ -1097,7 +1097,9 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           // on a stale base, so Retry was refused the same way forever.
           const refused = !res?.conflict && res?.success === false
           if (!refused && isOpen(openDocument)) {
-            if (outcome.revision !== undefined) useAgentStore.getState().setConfigRevision(outcome.revision)
+            // A conflict answer has only the revision: the other save's own frame said the rest.
+            if (res?.conflict) useAgentStore.getState().setConfigRevision(outcome.revision)
+            else useAgentStore.getState().applyConfigAnswer(res)
             // A later edit saved over the current config: an older notice no longer applies.
             setConfigConflict(null)
             lastSavedSeqRef.current = Math.max(lastSavedSeqRef.current, seq)
@@ -1107,7 +1109,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           }
           if (refused) failSave(res)
         })
-        .catch((err) => failSave(err))
+        .catch((err) => failSave(failureReason(err) || 'The save failed'))
 
       // Refused or failed: the panel keeps the draft and says so, with Retry.
       // A re-sync from the backend here would silently drop the edit.
@@ -1467,7 +1469,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
         enabled={!template}
         scrollRef={scrollRef}
         status={<SaveStatusLine status={saveStatus} onRetry={retrySave} onDiscard={discardFailedSave} />}
-        notice={configConflict && configConflict.owner === filePath ? (
+        notice={<><ModelNotInEffectLine onRetry={configConflict || saveStatus.kind === 'saving' || saveStatus.kind === 'error' ? undefined : () => save(local)} />{configConflict && configConflict.owner === filePath ? (
           <ChangedElsewhereNotice
             what="The config"
             writer={configConflict.writer}
@@ -1491,7 +1493,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               persistConfig(mine, revision)
             }}
           />
-        ) : null}
+        ) : null}</>}
       >
       <div className={template ? 'space-y-4' : 'p-3 space-y-4'}>
         {/* Identity */}

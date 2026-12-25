@@ -5,6 +5,7 @@
 
 import { PERMISSION_LABELS, PERMISSION_TIPS, mcpStatusView, saveStatusText, type ConfigSaveStatus, type PermissionKind } from './config-panel-model'
 import type { McpServerStatus } from '../../../shared/types/adf-v02.types'
+import { MAIN_LOOP, useAgentStore } from '../../stores/agent.store'
 
 type IconProps = { size?: number; filled?: boolean; className?: string }
 
@@ -150,6 +151,22 @@ export function McpStatusChip({ status }: { status: McpServerStatus | undefined 
       <span className={`inline-block h-1.5 w-1.5 rounded-full ${MCP_TONE_CLASS[view.tone]}`} />
       {view.label}
     </span>
+  )
+}
+
+/** Under the panel header: one line per loop that does not run its saved model. `onRetry` saves the config again, which applies it again. */
+export function ModelNotInEffectLine({ onRetry }: { onRetry?: () => void }) {
+  const states = useAgentStore((s) => (s.state === 'off' ? undefined : s.modelNotInEffect))
+  if (!states) return null
+  return (
+    <div role="alert" className="flex items-center gap-1.5 px-3 pb-2 text-[10px] text-[var(--adf-ui-danger)]">
+      <div className="min-w-0 flex-1 space-y-1 break-words">
+        {states.map(({ loop, text, fix }) => <p key={loop}>{text}{fix === 'provider' && ` Choose a provider again under ${loop === MAIN_LOOP ? 'Model' : 'Loops'}.`}</p>)}
+      </div>
+      {onRetry && states.some((s) => s.fix === 'retry') && (
+        <button type="button" onClick={onRetry} className="shrink-0 font-medium text-blue-500 hover:underline dark:text-blue-400">Try again</button>
+      )}
+    </div>
   )
 }
 

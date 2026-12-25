@@ -27,6 +27,7 @@ import {
   type ClientFrame,
   MAIN_LOOP,
   type AgentConfig,
+  type AgentConfigSaved,
   type AgentCreateInput,
   type AgentCreateResult,
   type DaemonEventFrame,
@@ -45,6 +46,8 @@ import {
 } from '../api/types'
 import { initialState, tuiReducer, eventLoop, type TuiAction } from './reducer'
 import { localId, unresolvedTasks } from './transcript'
+import { notInEffectText } from './model'
+import { writeOver, type StaleRevision } from '../util/revisions'
 import { clientFrameEffects, TUI_CLIENT_NAME } from './client-stream'
 import {
   parseTranscriptKey,
@@ -77,6 +80,8 @@ export interface TuiActions {
   refreshLoops(agentId: string): Promise<void>
   refreshHil(agentId: string): Promise<void>
   loadConfig(agentId: string): Promise<AgentConfig | undefined>
+  /** Every config save: PUT, reload, and say which models it put out of effect. `stale`: someone saved after `baseRevision`; undefined: failed, already said. */
+  saveConfig(label: string, agentId: string, config: AgentConfig, baseRevision?: number): Promise<{ ok: AgentConfigSaved } | { stale: StaleRevision } | undefined>
   startAgent(agentId: string): Promise<void>
   stopAgent(agentId: string): Promise<void>
   /** End a loop's running turn and leave it idle (default: the selected agent + its selected loop). Esc in chat. */
@@ -432,7 +437,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
         actions.refreshLoops(agentId),
         actions.refreshHil(agentId),
         c.config(agentId)
-          .then(result => { if (!stale(c)) dispatch({ type: 'agent/config', agentId, config: result.config }) })
+          .then(result => { if (!stale(c)) dispatch({ type: 'agent/config', ...result, agentId }) })
           .catch(() => { /* status carries the agent's error state */ }),
       ])
     },
@@ -465,8 +470,17 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       const c = client
       const result = await run('Config', cl => cl.config(agentId))
       if (stale(c)) return undefined
-      if (result) dispatch({ type: 'agent/config', agentId, config: result.config })
+      if (result) dispatch({ type: 'agent/config', ...result, agentId })
       return result?.config
+    },
+
+    async saveConfig(label, agentId, config, baseRevision) {
+      const known = state.agents[agentId]?.modelNotInEffect?.map(model => model.text) ?? []
+      const saved = await run(label, c => writeOver(() => c.putConfig(agentId, config, baseRevision)))
+      if (!saved || 'stale' in saved) return saved
+      await actions.loadConfig(agentId)
+      for (const model of saved.ok.modelNotInEffect ?? []) if (!known.includes(model.text)) toast(notInEffectText(model), 'warn', 12_000)
+      return saved
     },
 
     async startAgent(agentId) {
@@ -1252,6 +1266,8 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
   function onClientFrame(frame: ClientFrame) {
     const effects = clientFrameEffects(frame)
     if (effects.refreshTracked) invalidateTracked()
+    const changed = effects.configChanged
+    if (changed && state.agents[changed]?.config) debounce(`config:${changed}`, () => { void actions.loadConfig(changed) })
     for (const envelope of effects.frames) onFrame(envelope)
     if (effects.ownerCommand) {
       flushFrames()

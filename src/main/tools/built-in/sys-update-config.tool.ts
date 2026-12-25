@@ -16,6 +16,8 @@ import { UPDATABLE_STATES, RESERVED_AGENT_PATH_SEGMENTS, DEFAULT_TOOLS } from '.
 import type { AgentConfig, ComputeConfig, ToolDeclaration } from '../../../shared/types/adf-v02.types'
 import { currentSourceOrUnknown } from '../../runtime/execution-context'
 import { AgentConfigSchema } from '../../adf/adf-schema'
+import { selectsProvider } from '../../providers/provider-selection'
+import type { ModelNotInEffect } from '../../../shared/utils/model-not-in-effect'
 
 // Fields agents can never modify, regardless of locks
 const DENIED_PATHS = ['adf_version', 'id', 'metadata', 'locked_fields', 'providers'] as const
@@ -278,7 +280,7 @@ export class SysUpdateConfigTool implements Tool {
 
   /** The host's fan-out of a saved change. An error it returns (the new
    *  provider could not be built) goes into the result: the change is saved. */
-  onConfigChanged?: (config: AgentConfig) => Error | undefined | void
+  onConfigChanged?: (config: AgentConfig) => ModelNotInEffect | undefined | void
   /** The endpoints the owner registered on this runtime. Without it an agent can get none. */
   registeredEndpoints: () => ExecutionTarget[] = () => []
 
@@ -452,7 +454,7 @@ export class SysUpdateConfigTool implements Tool {
       }
 
       workspace.setAgentConfig(config)
-      const applyError = this.onConfigChanged?.(config)
+      const failed = this.onConfigChanged?.(config)
 
       // No Secrets: a locked setting changed by an authorized/human bypass must
       // never be silent — audit it and append a visible marker to the result.
@@ -466,16 +468,17 @@ export class SysUpdateConfigTool implements Tool {
         marker = ` (⚠ protection override: ${lockViolation.level}, ${isOverride ? 'human-approved' : 'authorized'})`
       }
 
-      // The model could not be built: setting the model is an error (a repeat
-      // changes nothing); any other change took, so it succeeds and says where
-      // requests still go, or a retried append would add its item twice.
-      if (applyError && action === 'set' && (path === 'model' || path.startsWith('model.'))) {
-        return this.err(`Saved ${path}. ${applyError.message}${marker}`)
+      // The model's provider could not be built: setting what selects it is an
+      // error, also when repeated (it changes nothing). Any other change took,
+      // so it succeeds and says first where requests still go: a retried
+      // append would add its item twice.
+      if (failed && action === 'set' && selectsProvider(segments)) {
+        return this.err(`Saved ${path}. ${failed.text}${marker}`)
       }
       const done = action === 'append' ? `Appended to ${path}.`
         : action === 'remove' ? `Removed index ${index} from ${path}.`
           : `Updated ${path}.`
-      return { content: `${done}${applyError ? ` ${applyError.message}` : ''}${marker}`, isError: false }
+      return { content: `${failed ? `${failed.text} ` : ''}${done}${marker}`, isError: false }
     } catch (error) {
       return this.err(`Failed to update config: ${String(error)}`)
     }

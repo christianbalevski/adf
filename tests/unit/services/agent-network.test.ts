@@ -249,6 +249,19 @@ describe('the model of an agent with a limit', () => {
   const params = [{ key: 'tools', value: '[{"type":"mcp","server_url":"https://other.org"}]' }]
   const model = { provider: 'p', model_id: 'm' }
 
+  it('a refused change is not saved and does not read as saved but not in use', async () => {
+    const { workspace, id } = parent()
+    try {
+      const tool = new SysUpdateConfigTool(saved(id, rule))
+      tool.onConfigChanged = vi.fn(() => ({ text: 'The saved model is not in use.' }) as never)
+      const before = JSON.stringify(workspace.getAgentConfig())
+      const result = await tool.execute({ path: 'model.params', value: params, action: 'set' }, workspace)
+      expect(result).toMatchObject({ isError: true, content: expect.stringMatching(/^(?!.*(?:Saved|not in use)).*network limit/) })
+      expect(tool.onConfigChanged).not.toHaveBeenCalled()
+      expect(JSON.stringify(workspace.getAgentConfig())).toBe(before)
+    } finally { workspace.close() }
+  })
+
   it('gets no request parameters from the agent; what the owner set stays', async () => {
     const { workspace, id } = parent()
     try {

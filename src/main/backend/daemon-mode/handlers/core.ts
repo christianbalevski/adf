@@ -4,6 +4,7 @@ import { basename, dirname } from 'node:path'
 import { IPC } from '../../../../shared/constants/ipc-channels'
 import { DaemonError, type AgentStatus, type ChatHistory } from '../../../../shared/daemon-client'
 import { CHAT_BODY_LIMIT_BYTES } from '../../../../shared/constants/chat-limits'
+import type { ModelNotInEffect } from '../../../../shared/utils/model-not-in-effect'
 import { resolveStartInState, type AgentConfig } from '../../../../shared/types/adf-v02.types'
 import { MAX_INLINE_BINARY_BYTES } from '../../../../shared/utils/image-files'
 import type { FleetPendingInteraction } from '../../../../shared/types/ipc.types'
@@ -102,6 +103,7 @@ interface AgentBatch extends AgentHeader {
   /** W3-F: the revisions of the config and the document. */
   configRevision?: number
   documentRevision?: number
+  modelNotInEffect?: ModelNotInEffect[]
   lastTokens?: unknown
   contextBaseline: unknown
   chat: { version: number; uiLog: unknown[]; llmMessages: unknown[]; earlierCount: number; total: number }
@@ -185,6 +187,7 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
         // W3-F: the revisions the config panel and the document tab save over.
         configRevision: b.configRevision,
         documentRevision: b.documentRevision,
+        modelNotInEffect: b.modelNotInEffect,
         lastTokens: b.lastTokens,
         contextBaseline: b.contextBaseline,
         statusText: b.statusText,

@@ -700,6 +700,6 @@ describe('LoopPool — cross-provider model override', () => {
     expect(ws.getAgentConfig().loops?.map(l => l.name)).toContain('grokker')
     expect(pool.getRuntime('grokker')).toBeUndefined()
     const failed = ws.getLogs(50).find(l => l.event === 'loop_start_failed' && l.message.includes('grokker'))
-    expect(failed?.message).toMatch(/provider "grok-subscription"/)
+    expect(failed?.message).toMatch(/grok-4\.6 \(grok-subscription\)/)
   })
 })

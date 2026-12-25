@@ -325,10 +325,9 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
     const fresh = await store.actions.run('Tools', c => c.config(agentId))
     if (!fresh || !alive.current) return
     const tools = (fresh.config.tools ?? []).map(t => (t.name === decl ? { ...t, enabled: t.enabled === false } : t))
-    const saved = await store.actions.run('Tools', c => c.putConfig(agentId, { ...fresh.config, tools }))
+    const saved = await store.actions.saveConfig('Tools', agentId, { ...fresh.config, tools })
     if (!saved || !alive.current) return
     setConfig({ ...fresh.config, tools })
-    void store.actions.loadConfig(agentId)
     const now = tools.find(t => t.name === decl)
     store.actions.toast(`${decl} ${now?.enabled === false ? 'off' : 'on'}`, 'success', 2000)
   }
