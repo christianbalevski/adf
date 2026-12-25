@@ -460,6 +460,11 @@ export class AgentKeystoreOAuthStore implements McpOAuthStore {
   }
 
   async get(serverUrl: string): Promise<McpOAuthRecord | undefined> {
+    return recordForUrl(this.stored(), serverUrl)
+  }
+
+  /** The record, for whatever URL it is. */
+  stored(): McpOAuthRecord | undefined {
     const raw = this.keystore.getIdentityDecrypted(this.purpose, this.derivedKey)
     if (raw == null) {
       // getIdentityDecrypted() is null for an ABSENT row AND a locked
@@ -475,7 +480,7 @@ export class AgentKeystoreOAuthStore implements McpOAuthStore {
       return undefined
     }
     try {
-      return recordForUrl(JSON.parse(raw) as McpOAuthRecord, serverUrl)
+      return JSON.parse(raw) as McpOAuthRecord
     } catch {
       throw new Error(`Identity row "${this.purpose}" is not an MCP OAuth record (expected JSON).`)
     }

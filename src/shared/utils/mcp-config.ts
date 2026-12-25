@@ -462,6 +462,32 @@ export function isReservedMcpRuntimePurpose(purpose: string): boolean {
   return MCP_OAUTH_PURPOSE_RE.test(purpose) || MCP_CREDENTIAL_FILE_PURPOSE_RE.test(purpose)
 }
 
+/** Whether `key` of a server names what the runtime keeps for it, not a variable: whatever the server's name is. */
+export function isMcpRuntimeKey(serverName: string, key: string): boolean {
+  return isReservedMcpRuntimePurpose(`mcp:${serverName}:${key}`) || /(?:^|:)(?:oauth$|file:)/.test(key)
+}
+
+/** The parts of a remote server's address that can hold a key: names only. */
+export function mcpUrlKeyParts(url: string | undefined): string[] {
+  try {
+    const u = new URL(url ?? '')
+    return [...(u.username || u.password ? ['user'] : []), ...new Set(u.search ? [...u.searchParams.keys()].map(name => `query ${name}`) : [])]
+  } catch {
+    return []
+  }
+}
+
+/** A server's address for people and logs: without what can hold a key. */
+export function shownMcpUrl(url: string | undefined): string {
+  if (!url) return '(none)'
+  try {
+    const u = new URL(url)
+    return `${u.origin}${u.pathname}${u.search || u.username || u.password ? ' (the rest is hidden)' : ''}`
+  } catch {
+    return '(not a valid address)'
+  }
+}
+
 /**
  * A server's env credentials among its `mcp:<name>:*` rows (`byKey` keyed by
  * what follows `prefix`): its sealed OAuth token and credential files share

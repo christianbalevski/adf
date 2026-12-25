@@ -9,7 +9,7 @@ import type { PodmanService } from '../services/podman.service'
 import type { UvManager } from '../services/uv-manager'
 import type { McpClientManager, McpConnectOptions } from '../services/mcp-client-manager'
 import type { AgentCredentialStore } from '../services/mcp-server-home'
-import { McpAccessError, serverUse, type AgentIdentity, type AgentServerUse } from '../services/mcp-access'
+import { McpAccessError, readOnce, serverUse, type AgentIdentity, type AgentServerUse } from '../services/mcp-access'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { RuntimeSettingsStore } from './runtime-service'
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
@@ -151,12 +151,14 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
   // its stored values. The connect and the sign-in both take it from here, so
   // what the owner allowed is what the server gets. `problem`: not allowed.
   const agentEnvironment = ({ cfg, registration, placement }: Pick<ReturnType<typeof resolveServer>, 'cfg' | 'registration' | 'placement'>, quiet = false) => {
+    const now = readOnce(identity)
     const file = placement.agentEnv(cfg.env ?? {}, true, quiet)
-    const stored = placement.agentEnv(resolveMcpEnvVars(cfg, identity.read), false, quiet)
+    const stored = placement.agentEnv(resolveMcpEnvVars(cfg, now.read), false, quiet)
     const problem = registration
-      ? accessProblem(serverUse(cfg, registration, placement.location === 'host', file, stored, identity))
+      ? accessProblem(serverUse(cfg, registration, placement.location === 'host', file, stored, now))
       : null
-    return { file, stored, problem }
+    // The credential files too are written out as they were compared.
+    return { file, stored, problem, credentials: { ...credentials, getDecrypted: now.read, hasRow: now.has } }
   }
   // A server that ran in this load moves only with a restart: nobody asked for its other starts there.
   const movedFrom = (place: McpLocation, serverName: string, { location, hostDenied }: ReturnType<typeof placeServer>): string | null => {
@@ -198,14 +200,14 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     const moved = place && movedFrom(place, serverName, placement)
     if (moved) throw new Error(moved)
     const checked = { cfg: structuredClone(connCfg), registration, setUp }
-    const { file: fileEnv, stored: resolvedEnv, problem: notAllowed } = agentEnvironment(resolved)
+    const { file: fileEnv, stored: resolvedEnv, problem: notAllowed, credentials: checkedCredentials } = agentEnvironment(resolved)
     if (notAllowed) {
       try { workspace.insertLog('warn', 'mcp', 'needs_approval', serverName, notAllowed) } catch { /* non-fatal */ }
       throw new McpAccessError(notAllowed)
     }
     if (connCfg.env) connCfg.env = fileEnv
     // Whose credentials it uses decides where they live (mcp-server-home.ts).
-    const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, agentConfig.id, credentials)
+    const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, agentConfig.id, checkedCredentials)
 
     const appEnv = registrationAppEnv(registration)
     const appEnvKeys = Object.keys(appEnv)

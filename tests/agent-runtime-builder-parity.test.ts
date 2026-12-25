@@ -993,7 +993,7 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings, mcpOAuthAppStore, mcpHttpOAuthFlow: flow }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(),
     })
-    return { agent, workspace, atConnect, used, provider: () => provider() }
+    return { agent, workspace, atConnect, used, provider: () => provider(), filePath, settings }
   }
 
   it('is sealed into the agent before its first connect, bound to the canonical server URL', async () => {
@@ -1004,7 +1004,7 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     const { agent, workspace, atConnect } = await buildWith(store)
     try {
       expect(atConnect).toHaveLength(1)
-      expect(JSON.parse(atConnect[0]!)).toEqual({ ...record, serverUrl: CANONICAL_URL })
+      expect(JSON.parse(atConnect[0]!)).toEqual({ ...record, serverUrl: CANONICAL_URL, fromSettings: true })
       // Sealed, and not readable by the agent's code.
       const row = workspace.getIdentityRow(PURPOSE)
       expect(row?.encryption_algo).toBe('env:credentials')
@@ -1064,6 +1064,27 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     expect(seen).toEqual(['agent-1', 'agent-2'].map((name, i) => ({ asked: [asked[i], 0], tokens: tokens[i], afterRefresh: `refreshed-${name}` })))
     expect((await store.forServer('remote').get(SERVER_URL))?.tokens?.access_token).toBe(shared)
   }, 20_000)
+
+  it('a sign-in that ends after a revoke is not copied into the agent', async () => {
+    const store = appStore()
+    let revoke!: () => void
+    const flow = vi.fn<typeof runMcpHttpOAuthFlow>(async (url, target) => {
+      await target.save(url, appRecord('late'))
+      revoke()
+      await new Promise(resolve => setTimeout(resolve, 100))
+      return { authorized: true }
+    })
+    const { agent, workspace, filePath, settings } = await buildWith(store, { flow })
+    revoke = () => McpAccessGrants.for(settings).revoke({ agentId: workspace.getAgentConfig().id, filePath }, 'remote')
+    try {
+      await restart(agent, workspace)
+      expect(flow).toHaveBeenCalledTimes(1)
+      expect((await store.forServer('remote').get(SERVER_URL))?.tokens?.access_token).toBe('late')
+      expect(workspace.getIdentityRow(PURPOSE)).toBeNull()
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
 
   it('mcp_uninstall removes the agent\'s sign-in but not the owner\'s keys, so the server added again asks to sign in', async () => {
     const flow = signsIn()

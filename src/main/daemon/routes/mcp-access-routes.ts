@@ -56,7 +56,8 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
 
   /**
    * The agents accepted before approvals existed keep the servers they use
-   * without variables of their own. Gone through once, all together.
+   * without variables of their own. Gone through once, all together; the ones
+   * whose identity is not readable then, again after an unlock or at the next start.
    */
   let settling: Promise<void> | null = null
   const settled = (grants: McpAccessGrants): Promise<void> => settling ??= (async () => {
@@ -64,7 +65,8 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
     if (!pending.length) return
     const { agents, unchecked } = await allAgents()
     for (const { filePath, reason } of unchecked) console.warn(`[McpAccess] Not gone through, so its servers wait: ${filePath}: ${reason}`)
-    for (const agent of existingAgents(agents, pending, new AgentReviews(settings))) {
+    const { existing, undecided } = existingAgents(agents, pending, new AgentReviews(settings), unchecked.length > 0)
+    for (const agent of existing) {
       try {
         for (const use of usesOf(agent)) {
           if (use.needed && !hasVariables(use) && grants.state(whoIs(agent), use) === 'off') grants.allow(whoIs(agent), use)
@@ -73,7 +75,8 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
         console.error(`[McpAccess] ${agent.filePath}: ${reasonOf(err)}`)
       }
     }
-    grants.settle()
+    if (undecided.length) console.warn(`[McpAccess] ${undecided.length} accepted agents cannot be told apart now; their servers wait until the owner identity is unlocked or the daemon starts again.`)
+    grants.settle(undecided)
   })().catch((err: unknown) => {
     settling = null
     console.error('[McpAccess] The agent files could not be gone through:', reasonOf(err))
@@ -89,6 +92,10 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
       runtime.off('agent-file-renamed', onMoved)
     })
     server.addHook('onListen', () => { void settled(grants) })
+    ctx.options.identity?.onReady(() => {
+      const before = settling
+      if (before) void before.then(() => { settling = null; return settled(grants) })
+    })
   }
 
   server.get<{ Querystring: { agent?: string } }>('/mcp-access', async (request, reply) => {

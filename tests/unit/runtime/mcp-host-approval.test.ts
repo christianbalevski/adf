@@ -17,7 +17,8 @@ import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/
 import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 import { McpAccessGrants } from '../../../src/main/services/mcp-access-grants'
-import { accessContent, accessCovers } from '../../../src/main/services/mcp-access'
+import { accessContent, accessCovers, agentServerUses } from '../../../src/main/services/mcp-access'
+import { captureCredentialFile } from '../../../src/main/services/mcp-credential-files'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
@@ -453,4 +454,40 @@ describe('a server of the settings waits for the owner', () => {
       expect(agent.starts()).toEqual(starts)
     }
   })
+})
+
+it('a credential file is written out as it was allowed, whatever is stored while the container starts', async () => {
+  const written: string[] = []
+  const hooks: { ensureWorkspace: () => void } = { ensureWorkspace: () => {} }
+  const podman: Record<string, unknown> = {
+    ensureRunning: async () => {}, ensureIsolatedRunning: async () => {}, findPodman: async () => 'podman',
+    ensureWorkspace: async () => { hooks.ensureWorkspace() },
+    copyToContainer: async (from: string) => { written.push(readFileSync(from, 'utf-8')) },
+    containerFileExists: async () => true,
+  }
+  const agent = await startAgent({
+    entry: custom('good', { run_location: 'shared' }), compute: () => ({ hostAccessEnabled: false, hostApproved: [] }),
+    registrations: script => [{ id: 'r', name: 'files', type: 'custom', command: process.execPath, args: [script, 'owner'], runLocation: 'shared', credentialStorage: 'agent', credentialFiles: [{ path: '~/keys.json' }] } as McpServerRegistration],
+    options: () => ({ mcpAuthPreflight: async () => {}, podmanService: new Proxy(podman, { get: (target, key) => key in target ? target[key as string] : () => undefined }) }),
+  })
+  const { workspace, filePath, settings, store } = agent
+  const put = (content: string) => captureCredentialFile({ setIdentitySealed: (p, v) => { workspace.setIdentity(p, v) } }, agent.entry, '~/keys.json', Buffer.from(content).toString('base64'), 'now')
+  put('allowed')
+  const config = workspace.getAgentConfig()
+  const [use] = agentServerUses(config, { registrations: settings.mcpServers, compute: settings.compute, network: undefined, hasPodman: true }, { has: p => workspace.getIdentityRow(p) !== null, read: p => workspace.getIdentityDecrypted(p, null) })
+  expect(use.files).toHaveLength(1)
+  hooks.ensureWorkspace = () => put('changed')
+  written.length = 0
+  McpAccessGrants.for(store).allow({ agentId: config.id, filePath }, use, { tell: false })
+  await agent.run('mcp_restart', { name: 'files' })
+  expect(written).toEqual(['allowed'])
+  await agent.run('mcp_restart', { name: 'files' })
+  expect(written).toEqual(['allowed'])
+  expect(agent.state()?.status).toBe('needs_approval')
+
+  // The sign-in writes the file too.
+  put('allowed')
+  written.length = 0
+  await agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files', auth: true })
+  expect(written[0]).toBe('allowed')
 })

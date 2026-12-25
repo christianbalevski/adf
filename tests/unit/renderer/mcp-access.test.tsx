@@ -106,6 +106,10 @@ it('the question comes once for a server that waits, also after a switch, and al
   expect(runtime.listMcpAccess).toHaveBeenCalledWith({ agent: '/a/agent.adf' })
   expect(mounted!.text()).toContain('TRACKER_API_URL=https://a.example')
   await press('Cancel')
+  // Not an answer yet.
+  expect(mounted!.text()).toContain('Allow this agent')
+  await pause()
+  await press('Cancel')
   expect(mounted!.text()).not.toContain('Allow this agent')
   expect(runtime.setMcpAccess).not.toHaveBeenCalled()
   await ask(runtimeId)
@@ -172,4 +176,35 @@ it('Settings lists those that wait first, and the home page counts only them', a
   mounted = mount(<McpAccessWaiting onOpen={() => {}} />)
   await settle()
   expect(mounted.text()).toBe('1 MCP server waiting for approval')
+})
+
+it('a server that runs although it needs approval now says so, and can be revoked', async () => {
+  const runtime = api(row)
+  mounted = mount(<AgentMcpAccess server="tracker" filePath="/a/agent.adf" api={runtime as never} status="connected" />)
+  await settle()
+  expect(mounted.text()).toContain('It still runs')
+  await press('Revoke')
+  expect(runtime.setMcpAccess).toHaveBeenCalledWith({ agentId: 'id-1', filePath: '/a/agent.adf', serverName: 'tracker', allowed: false })
+})
+
+it('the card is read again when the status of the server changes', async () => {
+  const runtime = api(row)
+  const card = (status: string) => <AgentMcpAccess server="tracker" filePath="/a/agent.adf" api={runtime as never} status={status} />
+  mounted = mount(card('needs_approval'))
+  await settle()
+  runtime.listMcpAccess.mockClear()
+  mounted.rerender(card('connected'))
+  await settle()
+  expect(runtime.listMcpAccess).toHaveBeenCalledTimes(1)
+})
+
+it('an Allow that failed is not asked again for the same revision', async () => {
+  const runtime = api(row, 'This changed since it was shown.')
+  openRuntimeApi.api = runtime
+  mounted = mount(<McpAccessPrompt runtime={runtimeId} filePath="/a/agent.adf" waiting={['tracker']} />)
+  await settle()
+  await pause()
+  await press('Allow')
+  expect(runtime.setMcpAccess).toHaveBeenCalledTimes(1)
+  expect(mounted.text()).not.toContain('Allow this agent')
 })

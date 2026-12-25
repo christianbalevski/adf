@@ -3229,7 +3229,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                           <button type="button" className="underline font-medium" onClick={() => openComputeSetup(filePath, [srv.name])}>Set up</button>
                         </p>
                       )}
-                      {!template && registeredNames.has(srv.name) && <AgentMcpAccess server={srv.name} filePath={filePath} api={openApi()} />}
+                      {!template && registeredNames.has(srv.name) && <AgentMcpAccess server={srv.name} filePath={filePath} api={openApi()} status={live?.status} />}
                       {mcpLogsFor === srv.name && (
                         <McpServerLogs serverName={srv.name} logs={mcpLogs} onClose={() => setMcpLogsFor(null)} />
                       )}

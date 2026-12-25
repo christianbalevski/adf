@@ -5,7 +5,7 @@ import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import type { McpAccessState } from '../../shared/types/mcp-access.types'
 import type { NetworkRule } from '../../shared/utils/agent-network'
 import { WARNING, type HostBindingDetail } from '../../shared/utils/host-stream-bindings'
-import { getMcpRegistrationEnvKeys, mcpCredentialRef, pinServerConfigToRegistration, registrationAppEnv, registrationSourceIdentity } from '../../shared/utils/mcp-config'
+import { getMcpRegistrationEnvKeys, isSensitiveMcpHeader, mcpCredentialRef, mcpUrlKeyParts, pinServerConfigToRegistration, registrationAppEnv, registrationSourceIdentity, shownMcpUrl } from '../../shared/utils/mcp-config'
 import { REVOKED_BY_OWNER } from '../../shared/utils/approval-text'
 import { hostSafeEnv, isSecretEnv } from '../../shared/utils/mcp-host-env'
 import { shownText, writeOut } from '../../shared/utils/review-text'
@@ -39,15 +39,16 @@ export interface AgentVariable {
  * The variables a server gets from the agent, as the connect merges them: the
  * file's `env`, then the registration's, then the stored ones. Left out: a file
  * value the registration's replaces, and the keys the owner declared on a
- * registration whose credentials are stored per agent, unless it holds values
- * of the owner too.
+ * registration whose credentials are stored per agent. For a local server they
+ * count when it holds values of the owner too: they can say where it sends
+ * those. A remote server's address comes from the registration alone.
  */
 export function agentVariables(registration: McpServerRegistration, file: Record<string, string>, stored: Record<string, string>): AgentVariable[] {
   const settings = registrationAppEnv(registration)
   const names = Object.keys(settings)
   // Windows does not tell GITHUB_TOKEN from github_token.
   const sets = (name: string): boolean => names.some(key => key.toLowerCase() === name.toLowerCase())
-  const perAgent = new Set(registration.credentialStorage === 'agent' && names.length === 0 ? getMcpRegistrationEnvKeys(registration) : [])
+  const perAgent = new Set(registration.credentialStorage === 'agent' && (names.length === 0 || isRemote(registration)) ? getMcpRegistrationEnvKeys(registration) : [])
   const all = new Map<string, AgentVariable>()
   for (const [name, value] of Object.entries(file)) {
     if (!Object.hasOwn(settings, name)) all.set(name, { name, value: String(value), ...(sets(name) ? { replaces: true as const } : {}) })
@@ -94,9 +95,9 @@ export function accessContent(variables: readonly AgentVariable[], files: readon
 
 const isRemote = (registration: McpServerRegistration): boolean => registration.type === 'http' || !!registration.url
 
-/** The headers set in the registration itself. */
+/** The headers set in the registration itself, as they are sent (buildMcpServerConfigFromRegistration). */
 const ownHeaders = (registration: McpServerRegistration): string[] =>
-  (registration.headers ?? []).filter(({ key, value }) => key && value).map(({ key }) => key)
+  (registration.headers ?? []).filter(({ key, value }) => key && value && !isSensitiveMcpHeader(key)).map(({ key }) => key)
 
 /** What the owner has in this server besides the host, in words. */
 function ownerValues(registration: McpServerRegistration): string[] {
@@ -106,8 +107,9 @@ function ownerValues(registration: McpServerRegistration): string[] {
   if (isRemote(registration)) {
     const headers = ownHeaders(registration)
     return [
+      ...(mcpUrlKeyParts(registration.url).length ? ['your address, which can contain a key'] : []),
       ...(token && all.includes(token) ? ['your token'] : []),
-      ...(registration.oauth ? ['your sign-in'] : []),
+      ...(registration.oauth ? ['your sign-in, if you have signed in'] : []),
       ...(values.length ? [`your values for ${values.join(', ')}`] : []),
       ...(headers.length ? [`your headers ${headers.join(', ')}`] : []),
     ]
@@ -128,10 +130,10 @@ export function needsAccess(registration: McpServerRegistration, onHost: boolean
 /** Which server this is, and each thing of the owner in it, without values: a new value for the same key is no new thing. */
 export function accessCovers(registration: McpServerRegistration, onHost: boolean): string[] {
   return [
-    `server ${JSON.stringify([registration.id || [registration.command, registration.args], registrationSourceIdentity(registration)])}`,
+    `server ${JSON.stringify([registration.id || [registration.command, registration.args], isRemote(registration) ? shownMcpUrl(registration.url) : registrationSourceIdentity(registration)])}`,
     ...(onHost ? ['host'] : []),
     ...Object.keys(registrationAppEnv(registration)).map(key => `value ${key}`),
-    ...(isRemote(registration) ? [...ownHeaders(registration).map(key => `header ${key}`), ...(registration.oauth ? ['sign-in'] : [])] : localCovers(registration)),
+    ...(isRemote(registration) ? [...mcpUrlKeyParts(registration.url).map(part => `address ${part}`), ...ownHeaders(registration).map(key => `header ${key}`), ...(registration.oauth ? ['sign-in'] : [])] : localCovers(registration)),
   ]
 }
 
@@ -148,7 +150,7 @@ export function describeAccess(used: McpServerConfig, registration: McpServerReg
   const STORED = 'The agent sets (stored in its identity)'
   return [
     { label: 'Server', value: `${writeOut(used.name)}, from your settings` },
-    ...(isRemote(registration) ? [{ label: 'Connects to', value: `${writeOut(registration.url ?? '')}, from your settings` }] : []),
+    ...(isRemote(registration) ? [{ label: 'Connects to', value: `${writeOut(shownMcpUrl(registration.url))}, from your settings` }] : []),
     ...(onHost ? [{ label: 'Runs', value: 'on this computer, with your permissions' }] : []),
     ...ownerValues(registration).map(value => ({ label: 'Uses', value: writeOut(value) })),
     // A stored value leaves the daemon only through the reveal routes.
@@ -178,6 +180,23 @@ export interface AgentServerUse extends AccessUse {
   /** Stored variables and files that are there and cannot be read now. */
   unreadable: string[]
   details: HostBindingDetail[]
+}
+
+/** `identity` as it is read first: what was compared is what is used, whatever is stored meanwhile. */
+export function readOnce(identity: AgentIdentity): AgentIdentity {
+  const present = new Map<string, boolean>()
+  const values = new Map<string, string | null>()
+  const has = (purpose: string): boolean => {
+    if (!present.has(purpose)) present.set(purpose, identity.has(purpose))
+    return present.get(purpose)!
+  }
+  return {
+    has,
+    read: (purpose) => {
+      if (!values.has(purpose)) values.set(purpose, has(purpose) ? identity.read(purpose) : null)
+      return values.get(purpose)!
+    },
+  }
 }
 
 export const NO_VARIABLES = accessContent([])
@@ -255,17 +274,31 @@ export function accessState(use: AgentServerUse, grants: McpAccessGrants | null,
  * that are those agents. A record that names an identity fits the files with
  * exactly that one. A record that names only an id fits any file with that id:
  * with several, none counts.
+ *
+ * `undecided`: the ids whose record names an identity that cannot be compared
+ * now, because the one of a file with that id is not readable, or the file is
+ * not (`unchecked`: some could not be read). An identity proves the file
+ * whenever it is read; an id does not.
  */
-export function existingAgents<T extends { config: AgentConfig; filePath: string }>(agents: readonly T[], ids: readonly string[], reviews: AgentReviews): T[] {
+export function existingAgents<T extends { config: AgentConfig; filePath: string }>(agents: readonly T[], ids: readonly string[], reviews: AgentReviews, unchecked = false): { existing: T[]; undecided: string[] } {
   const covers = ({ config, filePath }: T): boolean => {
     try { return reviews.covers(config, filePath) } catch { return false }
   }
   // The first look can settle a record on one identity; the second one counts.
   const accepted = agents.filter(a => ids.includes(a.config.id) && covers(a)).filter(covers)
-  return accepted.filter((a) => {
+  const didOf = ({ filePath }: T): string | null => {
+    try { return readFileIdentity(filePath)?.did ?? null } catch { return null }
+  }
+  const existing = accepted.filter((a) => {
     const record = reviews.recordOf(a.config.id)
-    return record?.startsWith('did:') ? readFileIdentity(a.filePath)?.did === record : accepted.filter(b => b.config.id === a.config.id).length === 1
+    return record?.startsWith('did:') ? didOf(a) === record : accepted.filter(b => b.config.id === a.config.id).length === 1
   })
+  const undecided = ids.filter((id) => {
+    if (!reviews.recordOf(id)?.startsWith('did:')) return false
+    const files = agents.filter(a => a.config.id === id)
+    return files.length ? files.some(a => didOf(a) === null) : unchecked
+  })
+  return { existing, undecided }
 }
 
 /** Why what the agent has stored cannot be compared now, or null. `open`: the agent runs or its document is open. */

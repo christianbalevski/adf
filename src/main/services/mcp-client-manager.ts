@@ -1,3 +1,4 @@
+import { shownMcpUrl } from '../../shared/utils/mcp-config'
 import { McpAccessError } from './mcp-access'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -248,7 +249,7 @@ export class McpClientManager extends EventEmitter {
     this.emitStatusChange(managed)
     const mode = options?.externalTransport ? ' (container)' : serverConfig.transport === 'http' ? ' (http)' : ''
     const target = serverConfig.transport === 'http'
-      ? `url: ${serverConfig.url ?? '(none)'}`
+      ? `url: ${shownMcpUrl(serverConfig.url)}`
       : `command: ${serverConfig.command ?? '(none)'}, args: ${JSON.stringify(serverConfig.args ?? [])}`
     this.addLog(managed, 'system', `Connecting to "${serverConfig.name}"${mode} — ${target}`)
 

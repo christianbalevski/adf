@@ -28,6 +28,7 @@ async function main(): Promise<void> {
   const unread: string[] = []
   const agents: Array<{ config: AgentConfig; filePath: string }> = []
   let keep = 0
+  let open = 0
   for (const root of storedDirs(settings)) {
     for (const filePath of await listAdfFilesCached(root, maxDepthOf(settings))) {
       try {
@@ -39,13 +40,15 @@ async function main(): Promise<void> {
       }
     }
   }
-  const existing = existingAgents(agents, acceptedIds(data.reviewedAgents), new AgentReviews(settings))
+  // No identity key is read here, so an agent accepted by its identity is undecided.
+  const { existing, undecided } = existingAgents(agents, acceptedIds(data.reviewedAgents), new AgentReviews(settings))
   for (const agent of agents) {
     const { config, filePath } = agent
     try {
       for (const use of agentServerUses(config, { registrations: data.mcpServers, compute: data.compute, network: networks.get(config.id) }, identityOf({}, filePath))) {
         if (!use.needed) continue
         if (existing.includes(agent) && !hasVariables(use)) { keep++; continue }
+        if (undecided.includes(config.id) && !hasVariables(use)) { open++; continue }
         const names = [...use.variables.map(v => v.name), ...use.files.map(f => `the file ${f.path}`), ...use.unreadable]
         waiting.push(`  ${cleanText(config.name)} (${cleanText(basename(filePath))}): ${cleanText(use.server)}, ${names.length ? `supplies ${names.map(cleanText).join(', ')}` : 'not accepted in a review, or one of several files with its id'}`)
       }
@@ -55,6 +58,7 @@ async function main(): Promise<void> {
   }
   console.log(`${agents.length + unread.length} agent files in tracked folders.`)
   console.log(`${keep} uses of a Settings server keep working.`)
+  if (open) console.log(`${open} more keep working if the file is the agent you accepted. ADF checks that with your identity key, which is not read here.`)
   console.log(`${waiting.length} would wait for your approval${waiting.length ? ':' : '.'}`)
   for (const line of waiting) console.log(line)
   if (unread.length) console.log(['Could not be read:', ...unread].join('\n'))

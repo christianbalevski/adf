@@ -224,9 +224,9 @@ export class McpAccessGrants {
     return this.read().pending
   }
 
-  /** They were gone through, once: a file that turns up later is a new one. */
-  settle(): void {
-    this.save({ ...this.read(), pending: [] })
+  /** They were gone through, once: a file that turns up later is a new one. `undecided` are gone through again. */
+  settle(undecided: string[]): void {
+    this.save({ ...this.read(), pending: undecided })
   }
 
   /** An agent's file was renamed or moved by the runtime: its grants follow. */
