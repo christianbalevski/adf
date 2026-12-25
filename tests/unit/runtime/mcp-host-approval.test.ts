@@ -403,7 +403,7 @@ describe('a server of the settings waits for the owner', () => {
     expect(preflight.mock.calls[0]?.[1]).toMatchObject({ authArgs: ['login'], authPort: 7 })
   })
 
-  it('also when the agent removes and attaches one again after a revoke; one that is in its file already starts with mcp_install', async () => {
+  it('a revoke holds until the owner lifts it; a server already in the file starts with mcp_install', async () => {
     const agent = await startAgent({ entry: custom('x'), registrations: registered({ agentVisible: true } as Partial<McpServerRegistration>), compute: onHost })
     const install = () => agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files' })
     expect(agent.state()?.status).toBe('needs_approval')

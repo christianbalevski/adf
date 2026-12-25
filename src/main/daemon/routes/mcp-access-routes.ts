@@ -1,7 +1,7 @@
 // Which agent may use which MCP server of the runtime's settings, and with
 // which variables of its own (services/mcp-access-grants.ts).
 //
-//   GET /mcp-access?agent=      every local server of the settings that an
+//   GET /mcp-access?agent=      every server of the settings that an
 //                               agent lists: running agents, open documents
 //                               and .adf files in tracked folders; the files
 //                               that could not be read are named (unchecked)

@@ -7104,7 +7104,7 @@ MCP servers attached to an agent, their live state, and the daemon-wide registra
 | GET | [`/admin/mcp/oauth/status`](#op-getmcpoauthstatus) | App-level MCP OAuth sign-in state |
 | POST | [`/admin/mcp/oauth/signout`](#op-signoutmcpoauth) | Sign out of an MCP OAuth remote |
 | POST | [`/admin/mcp/python-runtime`](#op-ensuremcppythonruntime) | Ensure uv and Python on the daemon host |
-| GET | [`/mcp-access`](#op-listmcpaccess) | List agents that use a local MCP server of the settings |
+| GET | [`/mcp-access`](#op-listmcpaccess) | List agents that use an MCP server of the settings |
 | PUT | [`/mcp-access`](#op-setmcpaccess) | Allow or revoke an agent's use of an MCP server of the settings |
 
 <a id="op-getagentmcp"></a>
@@ -7961,9 +7961,9 @@ Example 202 (`application/json`):
 
 ### GET `/mcp-access`
 
-**List agents that use a local MCP server of the settings**
+**List agents that use an MCP server of the settings**
 
-Every agent (running agents, open documents and .adf files in tracked folders) that lists a local server of the runtime's `mcpServers`, with whether the owner allowed it. Remote HTTP servers are not listed. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables and credential files it supplies, with invisible characters written out; stored values and file contents are hidden, and other values whose name looks like a secret.
+Every agent (running agents, open documents and .adf files in tracked folders) that lists a server of the runtime's `mcpServers`, with whether the owner allowed it. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables and credential files it supplies, with invisible characters written out; stored values and file contents are hidden, and other values whose name looks like a secret.
 
 Operation `listMcpAccess` · bearer token
 
@@ -23994,7 +23994,7 @@ Only the id and the public DID; the private key stays in the daemon
 
 ### McpAccess
 
-One agent that uses a local MCP server of the settings
+One agent that uses an MCP server of the settings
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -24002,7 +24002,7 @@ One agent that uses a local MCP server of the settings
 | `agentName` | string | yes |  |
 | `filePath` | string | yes |  |
 | `serverName` | string | yes | The server's name |
-| `state` | `"not_needed"` \| `"allowed"` \| `"off"` \| `"changed"` \| `"revoked"` | yes | `not_needed`: the server holds nothing of the owner and runs in a container, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: by the owner |
+| `state` | `"not_needed"` \| `"allowed"` \| `"off"` \| `"changed"` \| `"revoked"` | yes | `not_needed`: the server holds nothing of the owner and does not run on their computer, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: by the owner |
 | `hasVariables` | boolean | yes | The agent supplies variables or credential files of its own for this server |
 | `reason` | string |  | Why it cannot be allowed now |
 | `details` | object[] | yes |  |

@@ -34,7 +34,7 @@ export interface McpAccessResult {
 
 const ALLOWED: Record<McpAccessRow['state'], string> = {
   allowed: 'yes',
-  not_needed: 'not needed, the server holds nothing of yours',
+  not_needed: 'not needed: it holds nothing of yours and does not run on your computer',
   off: 'no',
   changed: 'not any more: what the agent supplies, or what the server holds of yours, is not what you allowed. If it still runs, it stops at its next start',
   revoked: 'no, you revoked it',
@@ -59,7 +59,7 @@ export function formatMcpAccessList({ servers, unchecked }: McpAccessList, progr
     ...[...waiting, ...servers.filter(row => !accessWaits(row))].map(row => formatMcpAccess(row, columns)),
     ...uncheckedText(unchecked),
     servers.length === 0
-      ? 'No agent uses a local MCP server of your settings.'
+      ? 'No agent uses an MCP server of your settings.'
       : `${servers.length} in use, ${waiting.length} waiting for you.${waiting.length ? ` Look at one before you allow it: ${program} allow AGENT SERVER` : ''}`,
   ].join('\n\n')
 }
@@ -114,6 +114,6 @@ async function find(args: string[], revision: string | undefined, list: (agent?:
   const { servers, unchecked } = await list(agent)
   if (unchecked.length > 0) throw new Error(`${cleanText(unchecked[0].filePath)} could not be checked: ${cleanText(unchecked[0].reason)}`)
   const row = servers.find(r => r.serverName === server)
-  if (!row) throw new Error(`Agent "${cleanText(agent)}" uses no local MCP server "${cleanText(server)}" of your settings. List them with: ${program}`)
+  if (!row) throw new Error(`Agent "${cleanText(agent)}" uses no MCP server "${cleanText(server)}" of your settings. List them with: ${program}`)
   return row
 }

@@ -153,7 +153,7 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
   const agentEnvironment = ({ cfg, registration, placement }: Pick<ReturnType<typeof resolveServer>, 'cfg' | 'registration' | 'placement'>, quiet = false) => {
     const file = placement.agentEnv(cfg.env ?? {}, true, quiet)
     const stored = placement.agentEnv(resolveMcpEnvVars(cfg, identity.read), false, quiet)
-    const problem = registration && cfg.transport !== 'http'
+    const problem = registration
       ? accessProblem(serverUse(cfg, registration, placement.location === 'host', file, stored, identity))
       : null
     return { file, stored, problem }

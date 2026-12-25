@@ -124,7 +124,6 @@ export class McpInstallTool implements Tool {
   }
 
   private attached(registration: McpServerRegistration, start: boolean): void {
-    if (registration.type === 'http' || registration.url) return
     try {
       this.onAttached?.(registration.name, start)
     } catch (err) {

@@ -70,7 +70,7 @@ import { mcpHostHomeEnv, mcpServerContainerHome, mcpServerCredentials, mcpServer
 import { AgentKeystoreOAuthStore, oauthKeystorePurpose, type McpAppOAuthStore } from '../services/mcp-oauth-store'
 import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn, MCP_OAUTH_AUTHORIZE_APPROVAL } from '../services/mcp-oauth-connect'
 import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
-import { canonicalizeServerUrl, type McpOAuthStore } from '../services/mcp-oauth.types'
+import { canonicalizeServerUrl, type McpOAuthRecord, type McpOAuthStore } from '../services/mcp-oauth.types'
 import { ensureCoreToolDeclarations } from './core-tool-declarations'
 import { applyConfigSection } from './config-apply'
 import { emitAgentConfigChanged, emitAgentDerivedKeyChanged } from './agent-runtime-signals'
@@ -913,6 +913,20 @@ export class AgentRuntimeBuilder {
 
     const connectCurrent = (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> =>
       signal.aborted ? Promise.resolve(stopped) : connectOneServer(workspace.getAgentConfig(), serverName, reason, opts)
+    // After a revoke, the copy of the owner's sign-in goes from the agent. One
+    // the agent made itself, before the server was in the settings, has another client.
+    const dropSignInCopy = async (serverName: string): Promise<void> => {
+      const registration = this.getMcpRegistrations().find(r => r.name === serverName)
+      const url = registration?.oauth ? registration.url : undefined
+      const owned = url ? await this.settingsSignIn(registration)?.get(url) : undefined
+      if (!url || !owned || signal.aborted) return
+      const agentStore = new AgentKeystoreOAuthStore(workspace, serverName, keyRef.current)
+      const copy = await agentStore.get(url)
+      if (!copy || !sameSignIn(copy, owned)) return
+      // Allowed again meanwhile: the connect uses it.
+      const use = accessUse(serverName)
+      if (use && access?.state(accessAgent, use) === 'revoked') await agentStore.invalidate(url)
+    }
     // The owner allowed or revoked a server for this agent: it starts or ends now.
     const detachAccess = access?.attach(accessAgent, {
       changed: (serverName, allowed) => {
@@ -921,6 +935,8 @@ export class AgentRuntimeBuilder {
         // Revoked: the restart finds that out, ends the server and says why.
         restart(serverName, allowed ? 'Allowed by the owner' : 'Revoked by the owner', { interactive: false }).catch((err: unknown) => {
           console.error(`[AgentRuntimeBuilder][MCP] "${serverName}" after the owner's change:`, err instanceof Error ? err.message : err)
+        }).then(() => (allowed ? undefined : dropSignInCopy(serverName))).catch((err: unknown) => {
+          console.error(`[AgentRuntimeBuilder][MCP] The sign-in copy for "${serverName}" was not removed:`, err instanceof Error ? err.message : err)
         })
       },
     })
@@ -1248,7 +1264,8 @@ export class AgentRuntimeBuilder {
             restoreState: params.restoreState,
             log,
           })
-          if (authorized) await copyToAgent()
+          // Ended meanwhile, by a revoke for example: the next allowed connect copies it.
+          if (authorized && !params.signal.aborted) await copyToAgent()
           return authorized
         },
         log,
@@ -1712,6 +1729,12 @@ function createLockedCredentialsAdapter(adapterType: string): ChannelAdapter {
 async function copyOAuthRecord(appStore: McpOAuthStore, agentStore: AgentKeystoreOAuthStore, serverUrl: string): Promise<void> {
   const record = await appStore.get(serverUrl)
   if (record) await agentStore.save(serverUrl, { ...record, serverUrl: canonicalizeServerUrl(serverUrl) })
+}
+
+/** Whether one record comes from the other: refreshed tokens differ, the client or a token stays. */
+function sameSignIn(a: McpOAuthRecord, b: McpOAuthRecord): boolean {
+  const client = a.clientInformation?.client_id
+  return client ? client === b.clientInformation?.client_id : !!a.tokens && a.tokens.access_token === b.tokens?.access_token
 }
 
 /** Settle the still-pending HIL request whose input is `input` (no human decision; no-op when gone). */

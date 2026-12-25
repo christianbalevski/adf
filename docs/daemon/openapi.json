@@ -16489,8 +16489,8 @@
         "tags": [
           "MCP"
         ],
-        "summary": "List agents that use a local MCP server of the settings",
-        "description": "Every agent (running agents, open documents and .adf files in tracked folders) that lists a local server of the runtime's `mcpServers`, with whether the owner allowed it. Remote HTTP servers are not listed. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables and credential files it supplies, with invisible characters written out; stored values and file contents are hidden, and other values whose name looks like a secret.",
+        "summary": "List agents that use an MCP server of the settings",
+        "description": "Every agent (running agents, open documents and .adf files in tracked folders) that lists a server of the runtime's `mcpServers`, with whether the owner allowed it. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables and credential files it supplies, with invisible characters written out; stored values and file contents are hidden, and other values whose name looks like a secret.",
         "operationId": "listMcpAccess",
         "parameters": [
           {
@@ -31741,7 +31741,7 @@
       },
       "McpAccess": {
         "type": "object",
-        "description": "One agent that uses a local MCP server of the settings",
+        "description": "One agent that uses an MCP server of the settings",
         "required": [
           "agentId",
           "agentName",
@@ -31775,7 +31775,7 @@
               "changed",
               "revoked"
             ],
-            "description": "`not_needed`: the server holds nothing of the owner and runs in a container, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: by the owner"
+            "description": "`not_needed`: the server holds nothing of the owner and does not run on their computer, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: by the owner"
           },
           "hasVariables": {
             "type": "boolean",

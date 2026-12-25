@@ -38,7 +38,10 @@ describe('a server needs the owner', () => {
     ['with a credential file', reg({ credentialFiles: [{ path: '~/.x' }] }), false, true],
     ['with a sign-in', reg({ auth: true }), false, true],
     ['not in a container with nothing of the owner', reg({ env: [{ key: 'X', value: '' }] }), false, false],
-    ['not when it is remote', reg({ type: 'http', url: 'https://x.example', env: TOKEN }), false, false],
+    ['with a remote token', reg({ type: 'http', url: 'https://x.example', bearerTokenEnvVar: 'TRACKER_TOKEN', env: TOKEN }), false, true],
+    ['with a remote header', reg({ type: 'http', url: 'https://x.example', headers: [{ key: 'X-Team', value: 'a' }] }), false, true],
+    ['with a remote sign-in', reg({ type: 'http', url: 'https://x.example', oauth: true }), false, true],
+    ['not when it is remote with nothing of the owner', reg({ type: 'http', url: 'https://x.example', bearerTokenEnvVar: 'TRACKER_TOKEN' }), false, false],
   ])('%s', (_name, registration, onHost, needed) => { expect(needsAccess(registration, onHost)).toBe(needed) })
 })
 
@@ -55,4 +58,17 @@ it('what the owner reads has every variable, warns, hides secrets and writes out
     "Warning: The agent's READ_ONLY is used instead of yours",
   ]))
   expect(text.join()).not.toMatch(/s3cret|owner-token/)
+})
+
+it('says where a remote server is and what it uses, not where it runs', () => {
+  const remote = reg({ type: 'http', url: 'https://x.example/mcp', bearerTokenEnvVar: 'TRACKER_TOKEN', env: TOKEN })
+  const lines = (r: McpServerRegistration) => describeAccess({ name: 'tracker', transport: 'http' }, r, false, []).map(d => `${d.label}: ${d.value}`)
+  expect(lines(remote)).toEqual(['Server: tracker, from your settings', 'Connects to: https://x.example/mcp, from your settings', 'Uses: your token'])
+  expect(lines({ ...remote, env: [], oauth: true })).toContain('Uses: your sign-in')
+})
+
+it('hides a value from the agent file whose name looks like a secret', () => {
+  const lines = describeAccess({ name: 'tracker', transport: 'stdio' }, reg(), false, agentVariables(reg(), { API_SECRET: 'abc', MODE: 'x' }, {})).map(d => d.value)
+  expect(lines).toEqual(expect.arrayContaining(['API_SECRET (value hidden)', 'MODE=x']))
+  expect(lines.join()).not.toContain('abc')
 })

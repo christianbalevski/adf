@@ -134,7 +134,7 @@ This makes installation useful in the same turn without silently trusting a new 
 
 ### Allowing an agent to use a Settings server
 
-A local server registered in Settings that runs on the host, or that holds a value, argument, credential file or sign-in of yours, starts for an agent only after you allow it for that agent. What you allow is exactly what is shown: the agent, its file, the server, and each variable and credential file the agent supplies from its file or its stored credentials. Stored values are always hidden, and so are the content of credential files and values in the file whose name looks like a secret.
+A server registered in Settings that runs on the host, or that holds a value, argument, credential file or sign-in of yours, starts for an agent only after you allow it for that agent. What you allow is exactly what is shown: the agent, its file, the server, and each variable and credential file the agent supplies from its file or its stored credentials. Stored values are always hidden, and so are the content of credential files and values in the file whose name looks like a secret.
 
 You are not asked when:
 
@@ -142,11 +142,13 @@ You are not asked when:
 - the agent attaches it with `mcp_install` while it is **Available to agents**, unless you revoked it before
 - the variable is a key of a server that you set to **Per-agent** in Settings, and the server holds no value of yours
 - the server stores its own sign-in in the agent after you allowed it
-- the server is a remote HTTP server, or runs in a container and holds nothing of yours
+- the server holds nothing of yours, and runs in a container or is a remote HTTP server
 
-Until you allow it, that server is off for the agent with the status **Waiting for approval** (`needs_approval`), and the rest of the agent runs. When a variable or credential file is added, removed or changed later, the server is off at its next connect until you allow it again. The same happens when the server in Settings is replaced by another one, moves to the host, or holds something new of yours: a value for another key, arguments, a credential file or a sign-in. A new value for the same key does not ask. A copy of an agent file, or an agent created from a template, asks on its own. When ADF deletes or replaces an agent file, what you allowed it ends. A file you replace yourself, outside ADF, with one that has the same agent id keeps it.
+Until you allow it, that server is off for the agent with the status **Waiting for approval** (`needs_approval`), and the rest of the agent runs. When a variable or credential file is added, removed or changed later, the server is off at its next connect until you allow it again. The same happens when the server in Settings is replaced by another one, moves to the host, or holds something new of yours: a value for another key, arguments, a credential file or a sign-in. A new value for the same key does not ask. A copy of an agent file, or an agent created from a template, asks on its own. When ADF deletes or replaces an agent file, what you allowed it ends. An approval belongs to the agent id and the file path.
 
-What you revoke stays revoked until you allow it, or attach the server to the agent yourself.
+A remote HTTP server holds something of yours when it has a token, another value, a header or **Browser sign-in (OAuth)** in Settings. Until you allow it, nothing is sent to it for this agent, and your sign-in is not copied into the agent. A server the agent added itself, with a sign-in of its own, never asks.
+
+What you revoke stays revoked until you allow it, or attach the server to the agent yourself. A revoke ends the connection and removes the copy of your sign-in from a running agent. In an agent that does not run, the copy stays in its file and is not used; to make it worthless, sign out of the server at its provider.
 
 For a server of your settings, an agent cannot choose the sign-in arguments or port: `mcp_install` uses those of the registration.
 

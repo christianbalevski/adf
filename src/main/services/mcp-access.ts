@@ -92,9 +92,26 @@ export function accessContent(variables: readonly AgentVariable[], files: readon
   return JSON.stringify([...variables.map(({ name, value, replaces }) => [name, value, replaces === true]), ...files.map(({ path, hash }) => ['file', path, hash])])
 }
 
+const isRemote = (registration: McpServerRegistration): boolean => registration.type === 'http' || !!registration.url
+
+/** The headers set in the registration itself. */
+const ownHeaders = (registration: McpServerRegistration): string[] =>
+  (registration.headers ?? []).filter(({ key, value }) => key && value).map(({ key }) => key)
+
 /** What the owner has in this server besides the host, in words. */
 function ownerValues(registration: McpServerRegistration): string[] {
-  const values = Object.keys(registrationAppEnv(registration))
+  const token = isRemote(registration) && !registration.oauth ? registration.bearerTokenEnvVar : undefined
+  const all = Object.keys(registrationAppEnv(registration))
+  const values = all.filter(key => key !== token)
+  if (isRemote(registration)) {
+    const headers = ownHeaders(registration)
+    return [
+      ...(token && all.includes(token) ? ['your token'] : []),
+      ...(registration.oauth ? ['your sign-in'] : []),
+      ...(values.length ? [`your values for ${values.join(', ')}`] : []),
+      ...(headers.length ? [`your headers ${headers.join(', ')}`] : []),
+    ]
+  }
   return [
     ...(values.length ? [`your values for ${values.join(', ')}`] : []),
     ...(registration.args?.some(Boolean) ? ['your arguments'] : []),
@@ -105,7 +122,7 @@ function ownerValues(registration: McpServerRegistration): string[] {
 
 /** Whether an agent may use this server only after the owner allowed it. */
 export function needsAccess(registration: McpServerRegistration, onHost: boolean): boolean {
-  return registration.type !== 'http' && !registration.url && (onHost || ownerValues(registration).length > 0)
+  return onHost || ownerValues(registration).length > 0
 }
 
 /** Which server this is, and each thing of the owner in it, without values: a new value for the same key is no new thing. */
@@ -114,6 +131,12 @@ export function accessCovers(registration: McpServerRegistration, onHost: boolea
     `server ${JSON.stringify([registration.id || [registration.command, registration.args], registrationSourceIdentity(registration)])}`,
     ...(onHost ? ['host'] : []),
     ...Object.keys(registrationAppEnv(registration)).map(key => `value ${key}`),
+    ...(isRemote(registration) ? [...ownHeaders(registration).map(key => `header ${key}`), ...(registration.oauth ? ['sign-in'] : [])] : localCovers(registration)),
+  ]
+}
+
+function localCovers(registration: McpServerRegistration): string[] {
+  return [
     ...(registration.args?.some(Boolean) ? ['arguments'] : []),
     ...(registration.credentialFiles ?? []).map(file => `file ${file.path}`),
     ...(registration.auth ? ['sign-in'] : []),
@@ -125,6 +148,7 @@ export function describeAccess(used: McpServerConfig, registration: McpServerReg
   const STORED = 'The agent sets (stored in its identity)'
   return [
     { label: 'Server', value: `${writeOut(used.name)}, from your settings` },
+    ...(isRemote(registration) ? [{ label: 'Connects to', value: `${writeOut(registration.url ?? '')}, from your settings` }] : []),
     ...(onHost ? [{ label: 'Runs', value: 'on this computer, with your permissions' }] : []),
     ...ownerValues(registration).map(value => ({ label: 'Uses', value: writeOut(value) })),
     // A stored value leaves the daemon only through the reveal routes.
@@ -146,7 +170,7 @@ export interface AgentIdentity {
   read(purpose: string): string | null
 }
 
-/** One local server of the settings that an agent lists. */
+/** One server of the settings that an agent lists. */
 export interface AgentServerUse extends AccessUse {
   needed: boolean
   variables: AgentVariable[]
@@ -200,7 +224,7 @@ export interface AccessSettings {
   hasPodman?: boolean
 }
 
-/** Every local server of the settings that `config` lists. */
+/** Every server of the settings that `config` lists. */
 export function agentServerUses(config: AgentConfig, { registrations, compute, network, hasPodman }: AccessSettings, identity: AgentIdentity): AgentServerUse[] {
   const registered = Array.isArray(registrations) ? registrations as McpServerRegistration[] : []
   const routing = computeRoutingSettings(compute, network)
@@ -211,9 +235,9 @@ export function agentServerUses(config: AgentConfig, { registrations, compute, n
     if (!entry || seen.has(entry.name)) continue
     seen.add(entry.name)
     const registration = registered.find(r => r?.name === entry.name)
-    if (!registration || registration.type === 'http' || registration.url) continue
+    if (!registration) continue
     const used = pinServerConfigToRegistration(entry, registration, shouldIsolate(config, network))
-    const onHost = runsOnHost(used, config, { ...routing, registeredServers: [used.name] }, hasPodman)
+    const onHost = !isRemote(registration) && runsOnHost(used, config, { ...routing, registeredServers: [used.name] }, hasPodman)
     const passed = (env: Record<string, string>): Record<string, string> => (onHost ? hostSafeEnv(env).env : env)
     uses.push(serverUse(used, registration, onHost, passed(used.env ?? {}), passed(resolveMcpEnvVars(used, identity.read)), identity))
   }
