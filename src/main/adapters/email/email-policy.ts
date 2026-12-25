@@ -39,12 +39,14 @@ export function smtpNeedsTls(host: string | undefined): boolean {
 
 /**
  * Lowercase the domain, which is case-insensitive (the local part may not be),
- * and decode punycode, as the mail parser does.
+ * and decode punycode, as the mail parser does. Only what encodes to the same
+ * domain again: some Node versions decode a label that no valid name has.
  */
 function normalizeAddress(address: string): string {
   const at = address.lastIndexOf('@') + 1
   const domain = address.slice(at).replace(/[A-Z]/g, c => c.toLowerCase())
-  return address.slice(0, at) + ((/(?:^|\.)xn--/.test(domain) && domainToUnicode(domain)) || domain)
+  const decoded = /(?:^|\.)xn--/.test(domain) ? domainToUnicode(domain) : domain
+  return address.slice(0, at) + (domainToASCII(decoded) === domain ? decoded : domain)
 }
 
 function isAllowed(address: string, policy: EmailPolicy): boolean {
