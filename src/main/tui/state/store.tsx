@@ -46,6 +46,7 @@ import {
 import { initialState, tuiReducer, eventLoop, type TuiAction } from './reducer'
 import { localId, unresolvedTasks } from './transcript'
 import { clientFrameEffects, TUI_CLIENT_NAME } from './client-stream'
+import { createRefreshQueue } from './refresh-queue'
 import {
   parseTranscriptKey,
   transcriptKey,
@@ -72,7 +73,11 @@ export interface ConfirmOptions {
 
 export interface TuiActions {
   // fleet
-  refreshAgents(): Promise<void>
+  /**
+   * Re-read the roster, then every agent (through the capped background
+   * queue). With `changed`: only those agents and any not read yet.
+   */
+  refreshAgents(changed?: string[]): Promise<void>
   refreshAgent(agentId: string): Promise<void>
   refreshLoops(agentId: string): Promise<void>
   refreshHil(agentId: string): Promise<void>
@@ -182,6 +187,9 @@ export type Outcome<T> =
   | { ok: true; value: T }
   | { ok: false; error: string; code?: string; status: number | null; body?: unknown }
 
+/** What a background read changes: an action, one made from the state it applies to, or nothing. */
+export type Refreshed = TuiAction | ((state: TuiState) => TuiAction) | null
+
 export interface TuiStore {
   /** The current daemon client (replaced by `actions.setDaemonUrl`). */
   readonly client: DaemonClient
@@ -191,6 +199,12 @@ export interface TuiStore {
   getState(): TuiState
   dispatch(action: TuiAction): void
   subscribe(listener: () => void): () => void
+  /**
+   * A read nobody is waiting on: it shares the store's request cap, and its
+   * result applies with the next frame. Resolves once applied (or dropped,
+   * when the daemon changed meanwhile). Handle the read's own errors in `read`.
+   */
+  background(agentId: string, what: string, read: (client: DaemonClient) => Promise<Refreshed>): Promise<void>
   /** Initial snapshot + live events. Resolves once the first agent list attempt settles. */
   start(): Promise<void>
   stop(): void
@@ -263,6 +277,17 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
   const debounced = new Map<string, ReturnType<typeof setTimeout>>()
   /** Destructive loop events invalidate reads started before their boundary. */
   const historyGenerations = new Map<TranscriptKey, number>()
+  let refreshQueue = createRefreshQueue()
+  /** Orders reads and events per agent, so an older answer never replaces something newer. */
+  let clock = 0
+  /** When an event last changed an agent's status / loops / config. */
+  const changedAt = new Map<string, number>()
+  /** Approvals and asks that events opened or closed, per agent, until a read that started later has applied. */
+  const hilChanges = new Map<string, Array<{ at: number; item: string; open: boolean }>>()
+  /** When the read last applied to them had started. */
+  const readAt = new Map<string, number>()
+  /** Agents loaded / unloaded since the last roster read. */
+  const rosterChanges = new Set<string>()
   /** Transcripts whose history changed while off screen: reread when next viewed. */
   const staleTranscripts = new Set<TranscriptKey>()
   let stream: EventStream<DaemonEventFrame> | EventStream<ClientFrame> | null = null
@@ -294,6 +319,10 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     const next = tuiReducer(state, action)
     if (next === state) return
     if (action.type === 'select/agent') selectionRevision++
+    commit(next)
+  }
+  const commit = (next: TuiState) => {
+    if (next === state) return
     state = next
     for (const listener of listeners) listener()
     // The session follows the agent whose chat view is open.
@@ -324,15 +353,102 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     try {
       return await fn(client)
     } catch (err) {
-      if (err instanceof DaemonError && err.unreachable) dispatch({ type: 'daemon/reachable', reachable: false })
-      toast(`${label}: ${describe(err)}`, 'error')
+      failedCall(label, err)
       return undefined
     }
+  }
+  const failedCall = (label: string, err: unknown) => {
+    if (err instanceof DaemonError && err.unreachable) dispatch({ type: 'daemon/reachable', reachable: false })
+    toast(`${label}: ${describe(err)}`, 'error')
   }
 
   const selectedLoopOf = (agentId: string) => state.selectedLoop[agentId] ?? MAIN_LOOP
   /** Reads started against a daemon we have since switched away from are dropped. */
   const stale = (c: DaemonClient) => !current.has(c)
+  /** How a read runs: at once (someone asked for it), or through the capped queue. */
+  type Via = (agentId: string, what: string, read: () => Promise<void>, urgent?: boolean) => Promise<void>
+  const direct: Via = (_agentId, _what, read) => read()
+  const queued: Via = (agentId, what, read, urgent) => refreshQueue.add(agentId, what, read, urgent)
+  const noteChange = (what: string, agentId: string) => { changedAt.set(`${what} ${agentId}`, ++clock) }
+  /**
+   * One snapshot read of an agent. Its result joins the next frame, unless
+   * the daemon was switched or a read started later has already answered.
+   * `make` learns when the read started, and whether an event changed the
+   * same data since: the answer may predate it.
+   */
+  const readAgent = async <T,>(via: Via, agentId: string, what: string, read: (c: DaemonClient) => Promise<T>, make: (result: T, outdated: boolean, startedAt: number) => Refreshed, failed: (err: unknown) => Refreshed, urgent = false): Promise<void> => {
+    const c = client
+    const key = `${what} ${agentId}`
+    await via(agentId, what, async () => {
+      if (stale(c)) return
+      const startedAt = ++clock
+      const superseded = () => stale(c) || (readAt.get(key) ?? 0) > startedAt
+      try {
+        const result = await read(c)
+        if (superseded()) return
+        readAt.set(key, startedAt)
+        applySoon(c, make(result, (changedAt.get(key) ?? 0) > startedAt, startedAt))
+      } catch (err) {
+        if (!superseded()) applySoon(c, failed(err))
+      }
+    }, urgent)
+    await applied()
+  }
+  const readStatus = (via: Via, agentId: string, quiet = false) => readAgent(via, agentId, 'status', c => c.status(agentId),
+    (status, outdated) => ({ type: 'agent/status', agentId, status, ...(outdated ? { keepState: true } : {}) }),
+    err => (quiet ? null : { type: 'agent/error', agentId, error: describe(err) }))
+  const readLoops = (via: Via, agentId: string) => readAgent(via, agentId, 'loops', c => c.loops(agentId),
+    (result, outdated) => {
+      if (outdated) {
+        debounce(`loops:${agentId}`, () => { void actions.refreshLoops(agentId) })
+        if (state.agents[agentId]?.loops) return null
+      }
+      return { type: 'loops/loaded', agentId, loops: result.loops }
+    },
+    err => ({ type: 'loops/error', agentId, error: describe(err) }))
+  const taskItem = (id: unknown) => `task ${id}`
+  const askItem = (loop: string | undefined, id: unknown) => `ask ${loop ?? MAIN_LOOP} ${id}`
+  // What events opened or closed since the read started stands over its answer.
+  // A failure shows nothing: the counts are advisory, and the agent entry has its own error state.
+  const readHil = (via: Via, agentId: string) => readAgent(via, agentId, 'hil', async c => {
+    const tasks = c.tasks(agentId, { status: 'pending_approval' })
+    // One request at a time in a queue slot.
+    if (via === queued) await tasks
+    return Promise.all([tasks, c.asks(agentId)])
+  },
+    ([tasks, asks], _outdated, startedAt) => {
+      const later = (hilChanges.get(agentId) ?? []).filter(change => change.at > startedAt)
+      hilChanges.set(agentId, later)
+      const open = new Map(later.map(change => [change.item, change.open]))
+      const merge = <I,>(answer: I[], shown: I[], key: (item: I) => string) => {
+        const answered = new Set(answer.map(key))
+        return [...answer.filter(item => open.get(key(item)) !== false), ...shown.filter(item => open.get(key(item)) && !answered.has(key(item)))]
+      }
+      return current => ({
+        type: 'hil/loaded',
+        agentId,
+        tasks: merge(tasks.tasks, current.agents[agentId]?.pendingTasks ?? [], task => taskItem(task.id)),
+        asks: merge(asks.asks, current.agents[agentId]?.pendingAsks ?? [], ask => askItem(ask.loop, ask.requestId)),
+      })
+    },
+    () => null, true)
+  // A failure shows nothing: status carries the agent's error state.
+  const readConfig = (via: Via, agentId: string, read = (c: DaemonClient) => c.config(agentId), failed: (err: unknown) => Refreshed = () => null) => readAgent(via, agentId, 'config', read,
+    (result, outdated) => {
+      if (outdated) debounce(`config:${agentId}`, () => { void actions.loadConfig(agentId) })
+      return { type: 'agent/config', agentId, config: result.config }
+    },
+    failed)
+  /** Everything about these agents, through the queue: the selected agent first, then approvals and asks of all, then the rest. */
+  const refreshMany = async (ids: string[]) => {
+    const reads = [readHil, readStatus, readLoops, readConfig]
+    const selected = ids.filter(id => id === state.selectedAgentId)
+    const others = ids.filter(id => id !== state.selectedAgentId)
+    const pending = selected.flatMap(id => reads.map(read => read(queued, id)))
+    if (selected[0]) refreshQueue.promote(selected[0])
+    pending.push(...reads.flatMap(read => others.map(id => read(queued, id))))
+    await Promise.all(pending)
+  }
   /**
    * After a history load: a backgrounded call shown running is settled from
    * its task row once that task is done (its tool.completed may have come
@@ -386,6 +502,12 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       for (const timer of debounced.values()) clearTimeout(timer)
       debounced.clear()
       dropFrames()
+      refreshQueue.clear()
+      refreshQueue = createRefreshQueue()
+      changedAt.clear()
+      hilChanges.clear()
+      readAt.clear()
+      rosterChanges.clear()
       staleTranscripts.clear()
       client = next
       plain = next
@@ -399,7 +521,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       return true
     },
 
-    async refreshAgents() {
+    async refreshAgents(changed) {
       const c = client
       try {
         const agents = await c.agents()
@@ -407,15 +529,24 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
         dispatch({ type: 'daemon/reachable', reachable: true })
         const requested = selectionRevision === 0 ? initialAgent : undefined
         initialAgent = undefined
+        const known = new Set(state.agentOrder)
         const match = requested && agents.find(({ id, handle, name }) =>
           requested.identifier === id || requested.identifier === handle || requested.identifier === name)
         dispatch({ type: 'agents/loaded', agents, initialSelection: match ? { agentId: match.id, loop: requested?.loop } : undefined })
         if (requested && !match) toast(`No loaded agent "${requested.identifier}"`, 'warn')
-        const initialHistory = match && actions.ensureTranscript(match.id, selectedLoopOf(match.id))
-        await Promise.all([initialHistory, ...agents.map(agent => actions.refreshAgent(agent.id))])
+        const showSelected = async () => {
+          const selected = state.selectedAgentId
+          if (selected && !isTrackedKey(selected)) await actions.ensureTranscript(selected, selectedLoopOf(selected))
+        }
+        const ids = agents.map(agent => agent.id)
+        // One changed agent is the one the owner just acted on: never behind the queue.
+        const acted = changed?.length === 1 ? ids.find(id => id === changed[0]) : undefined
+        // Agents not read yet, or whose last read failed, are read with it.
+        const unread = (id: string) => !known.has(id) || !state.agents[id]?.status || !!state.agents[id]?.error
+        const others = changed ? ids.filter(id => id !== acted && (changed.includes(id) || unread(id))) : ids
+        await Promise.all([showSelected(), acted && actions.refreshAgent(acted), refreshMany(others)])
         if (stale(c)) return
-        const selected = state.selectedAgentId
-        if (selected && !isTrackedKey(selected)) await actions.ensureTranscript(selected, selectedLoopOf(selected))
+        await showSelected()
       } catch (err) {
         if (stale(c)) return
         dispatch({ type: 'daemon/reachable', reachable: !(err instanceof DaemonError && err.unreachable) })
@@ -424,49 +555,26 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     },
 
     async refreshAgent(agentId) {
-      const c = client
-      await Promise.all([
-        c.status(agentId)
-          .then(status => { if (!stale(c)) dispatch({ type: 'agent/status', agentId, status }) })
-          .catch(err => { if (!stale(c)) dispatch({ type: 'agent/error', agentId, error: describe(err) }) }),
-        actions.refreshLoops(agentId),
-        actions.refreshHil(agentId),
-        c.config(agentId)
-          .then(result => { if (!stale(c)) dispatch({ type: 'agent/config', agentId, config: result.config }) })
-          .catch(() => { /* status carries the agent's error state */ }),
-      ])
+      await Promise.all([readStatus(direct, agentId), actions.refreshLoops(agentId), actions.refreshHil(agentId), readConfig(direct, agentId)])
     },
 
-    async refreshLoops(agentId) {
-      const c = client
-      try {
-        const result = await c.loops(agentId)
-        if (!stale(c)) dispatch({ type: 'loops/loaded', agentId, loops: result.loops })
-      } catch (err) {
-        if (!stale(c)) dispatch({ type: 'loops/error', agentId, error: describe(err) })
-      }
+    refreshLoops(agentId) {
+      return readLoops(direct, agentId)
     },
 
-    async refreshHil(agentId) {
-      const c = client
-      try {
-        const [tasks, asks] = await Promise.all([
-          c.tasks(agentId, { status: 'pending_approval' }),
-          c.asks(agentId),
-        ])
-        if (stale(c)) return
-        dispatch({ type: 'hil/loaded', agentId, tasks: tasks.tasks, asks: asks.asks })
-      } catch {
-        // HIL counts are advisory; the agent entry shows its own error state.
-      }
+    refreshHil(agentId) {
+      return readHil(direct, agentId)
     },
 
     async loadConfig(agentId) {
       const c = client
-      const result = await run('Config', cl => cl.config(agentId))
-      if (stale(c)) return undefined
-      if (result) dispatch({ type: 'agent/config', agentId, config: result.config })
-      return result?.config
+      let config: AgentConfig | undefined
+      await readConfig(direct, agentId, async cl => {
+        const result = await cl.config(agentId)
+        config = result.config
+        return result
+      }, err => { failedCall('Config', err); return null })
+      return stale(c) ? undefined : config
     },
 
     async startAgent(agentId) {
@@ -478,7 +586,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async stopAgent(agentId) {
       const result = await run('Stop', c => c.stop(agentId))
       if (result) toast(`Stopped ${agentLabel(agentId)}`, 'success')
-      await actions.refreshAgents()
+      await actions.refreshAgents([agentId])
     },
 
     async interrupt(agentId, loop) {
@@ -516,7 +624,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       const ref = await run('Load', c => c.load(filePath))
       if (ref) {
         toast(`Loaded ${ref.config?.name ?? filePath}`, 'success')
-        await actions.refreshAgents()
+        await actions.refreshAgents([ref.id])
         actions.selectAgent(ref.id)
       }
     },
@@ -586,7 +694,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       toast(text, level, 5000)
       const selectedBefore = state.selectedAgentId
       const wasSelected = selectedBefore === key || selectedBefore === entry.key
-      await actions.refreshAgents()
+      await actions.refreshAgents([ref.id])
       void actions.refreshTracked()
       // The refresh already maps this file's tracked row to its loaded id. A
       // selection that moved anywhere else while it ran is the owner's: never
@@ -602,6 +710,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       dispatch({ type: 'select/agent', agentId })
       if (isTrackedKey(agentId)) return
       if (agentId) {
+        refreshQueue.promote(agentId)
         void actions.ensureTranscript(agentId, selectedLoopOf(agentId))
         if (!state.agents[agentId]?.config) void actions.loadConfig(agentId)
       }
@@ -992,7 +1101,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       if (!result.ok) return result
       const created = result.value
       toast(`Created ${created.name}${created.started ? ' and started it' : ''}`, 'success')
-      await actions.refreshAgents()
+      await actions.refreshAgents([created.agentId])
       if (state.agents[created.agentId]) actions.selectAgent(created.agentId)
       return result
     },
@@ -1024,35 +1133,61 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
   // Frames are applied in batches, at most every EVENT_FLUSH_MS: a busy
   // stream renders once per batch, not once per socket read, so keys stay
   // responsive while events pour in. A frame after a quiet spell applies at once.
+  // Snapshot reads share the batch and apply before its frames, so an event
+  // that arrived beside an answer is never undone by it.
   let pendingFrames: DaemonEventFrame[] = []
+  let pendingReads: Array<{ c: DaemonClient; change: Exclude<Refreshed, null> }> = []
   let flushTimer: ReturnType<typeof setTimeout> | null = null
   let lastFlushAt = 0
+  /** Callers waiting until the pending batch applies (or is dropped). */
+  let waiters: Array<() => void> = []
   const dropFrames = () => {
     if (flushTimer) clearTimeout(flushTimer)
     flushTimer = null
-    const frames = pendingFrames
+    const pending = { frames: pendingFrames, reads: pendingReads }
     pendingFrames = []
-    return frames
+    pendingReads = []
+    for (const resolve of waiters) resolve()
+    waiters = []
+    return pending
   }
   const flushFrames = () => {
     lastFlushAt = Date.now()
-    const frames = dropFrames()
-    if (frames.length) dispatch({ type: 'events', frames })
+    const { frames, reads } = dropFrames()
+    let next = state
+    for (const { c, change } of reads) {
+      if (stale(c)) continue
+      try { next = tuiReducer(next, typeof change === 'function' ? change(next) : change) } catch { /* a malformed answer changes nothing */ }
+    }
+    if (frames.length) next = tuiReducer(next, { type: 'events', frames })
+    commit(next)
   }
+  const scheduleFlush = () => {
+    flushTimer ??= setTimeout(flushFrames, Math.max(0, lastFlushAt + EVENT_FLUSH_MS - Date.now()))
+  }
+  const applySoon = (c: DaemonClient, change: Refreshed) => {
+    if (!change || stopped) return
+    pendingReads.push({ c, change })
+    scheduleFlush()
+  }
+  const applied = (): Promise<void> => pendingReads.length === 0 ? Promise.resolve() : new Promise(resolve => { waiters.push(resolve) })
 
   function onFrame(frame: DaemonEventFrame) {
     pendingFrames.push(frame)
-    flushTimer ??= setTimeout(flushFrames, Math.max(0, lastFlushAt + EVENT_FLUSH_MS - Date.now()))
+    scheduleFlush()
     const { event } = frame
     const agentId = event.agent_id
     switch (event.event_type) {
       case 'agent.loaded':
       case 'agent.unloaded':
+        if (agentId) rosterChanges.add(agentId)
         debounce('agents', () => {
           const c = client
+          const changed = [...rosterChanges]
+          rosterChanges.clear()
           // Read the roster before listing ghosts so the old live row
           // cannot hide a just-unloaded file.
-          void actions.refreshAgents().then(() => { if (!stale(c) && !stopped) invalidateTracked() })
+          void actions.refreshAgents(changed).then(() => { if (!stale(c) && !stopped) invalidateTracked() })
         }, 250)
         // The daemon (re)starts / rebinds its web server as agents register.
         debounce('web', () => { void actions.refreshWeb() }, WEB_EVENT_DEBOUNCE_MS)
@@ -1063,6 +1198,9 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     const loop = eventLoop(event)
     const key = transcriptKey(agentId, loop)
     switch (event.event_type) {
+      case 'agent.state.changed':
+        noteChange(loop === MAIN_LOOP ? 'status' : 'loops', agentId)
+        break
       case 'context.injected':
         // Legacy /events and unfocused sessions carry provenance only. Read
         // the durable record; no model turn is needed for this notification.
@@ -1078,12 +1216,10 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       case 'turn.completed':
         if (event.event_type === 'turn.completed' && state.transcripts[key]?.loaded) debounce(`t:${key}`, () => refreshTranscript(agentId, loop))
         debounce(`loops:${agentId}`, () => { void actions.refreshLoops(agentId) })
-        debounce(`status:${agentId}`, () => {
-          const c = client
-          void c.status(agentId).then(status => { if (!stale(c)) dispatch({ type: 'agent/status', agentId, status }) }).catch(() => {})
-        })
+        debounce(`status:${agentId}`, () => { void readStatus(direct, agentId, true) })
         break
       case 'config.changed': {
+        noteChange('config', agentId)
         const keys = Array.isArray(event.payload?.changed_keys) ? event.payload.changed_keys as string[] : []
         if (keys.length === 0 || keys.includes('loops')) debounce(`loops:${agentId}`, () => { void actions.refreshLoops(agentId) })
         if (state.agents[agentId]?.config) debounce(`config:${agentId}`, () => { void actions.loadConfig(agentId) })
@@ -1103,6 +1239,11 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       case 'hil.resolved':
       case 'ask.requested':
       case 'ask.resolved':
+        {
+          const p = event.payload ?? {}
+          const item = event.event_type.startsWith('hil.') ? taskItem(p.task_id ?? p.request_id) : askItem(loop, p.request_id)
+          hilChanges.set(agentId, [...(hilChanges.get(agentId) ?? []), { at: ++clock, item, open: event.event_type.endsWith('.requested') }])
+        }
         debounce(`hil:${agentId}`, () => { void actions.refreshHil(agentId) }, 300)
         break
     }
@@ -1234,6 +1375,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       // Every missed event was replayed into the transcripts: refresh the
       // snapshots that are not evented, skip reloading every transcript.
       toast('Reconnected to daemon — no events missed', 'info', 2500)
+      refreshQueue.releaseSlots()
       void Promise.all([actions.refreshIdentity(), actions.refreshAuth(), actions.refreshAgents(), actions.refreshWeb()])
       if (!sessionId) invalidateTracked()
       return
@@ -1396,6 +1538,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
   async function resync() {
     const c = client
     lastResyncAt = Date.now()
+    refreshQueue.releaseSlots()
     await Promise.all([actions.refreshIdentity(), actions.refreshAuth(), actions.refreshAgents(), actions.refreshWeb()])
     if (stale(c) || stopped) return
     void actions.refreshTracked()
@@ -1414,6 +1557,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     if (webTick) { clearInterval(webTick); webTick = null }
     resetTracked()
     dropFrames()
+    refreshQueue.clear()
     for (const timer of toastTimers.values()) clearTimeout(timer)
     for (const timer of debounced.values()) clearTimeout(timer)
     toastTimers.clear()
@@ -1444,6 +1588,11 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     getState,
     dispatch,
     subscribe,
+    async background(agentId, what, read) {
+      const c = client
+      await refreshQueue.add(agentId, what, async () => { if (!stale(c)) applySoon(c, await read(c)) })
+      await applied()
+    },
     start,
     stop: () => { void stop() },
     close,
