@@ -7,7 +7,7 @@
  */
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -53,6 +53,13 @@ vi.mock('../../../src/renderer/components/common/Tooltip', () => ({
     return children
   },
 }))
+
+// The first load takes seconds on a busy machine; it is not part of a test's time.
+beforeAll(async () => {
+  vi.stubGlobal('window', { adfApi: {} })
+  await import('../../../src/renderer/components/mcp/McpStatusDashboard')
+  vi.unstubAllGlobals()
+}, 60_000)
 
 afterEach(() => { vi.unstubAllGlobals(); applied.length = 0; actions.clear() })
 

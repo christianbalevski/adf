@@ -1,7 +1,7 @@
 /**
  * Daemon-mode handlers of W3-B (tracker W3-B): providers, models,
  * subscription sign-in and identity, against a scripted daemon. What the
- * parity scenarios (tests/parity/settings, tests/parity/identity) cannot
+ * scenarios of the studio-daemon suite (tests/studio-daemon/settings, tests/studio-daemon/identity) cannot
  * reach on a fixture: the locked-envelope choices, "Copy app key", the
  * owner-status shapes of every daemon identity status, the ChatGPT relay,
  * and the secrets that must not cross into the renderer.
@@ -21,15 +21,15 @@ import { REVEAL_REFUSED_REASON } from '../../src/shared/constants/identity-revea
 import { registerDaemonModeHandlers, type DaemonModeHandle } from '../../src/main/backend/daemon-mode'
 import { readStudioOwnerPhrase } from '../../src/main/backend/studio-owner-phrase'
 import { LOCAL_PROOF_HEADER, mintLocalProof } from '../../src/main/daemon/local-access'
-import identityFixture from '../parity/harness/identity.fixture.json'
+import identityFixture from '../studio-daemon/harness/identity.fixture.json'
 
 const BASE = 'http://127.0.0.1:47391'
 const TOKEN = 'b'.repeat(43)
 const AGENT = '5f1d7a3e-2c4b-4e8a-9b6d-0a1b2c3d4e01'
 const FILE = join(tmpdir(), 'agents', 'agent-1.adf')
 const fixture = identityFixture as Record<string, unknown>
-/** The fixture's `safe:` values use the parity electron fake's encoding. */
-const PHRASE = Buffer.from(String(fixture.ownerMnemonic).replace(/^safe:/, ''), 'base64').toString('utf-8').slice('parity-safe:'.length)
+/** The fixture's `safe:` values use the encoding of tests/studio-daemon's electron fake. */
+const PHRASE = Buffer.from(String(fixture.ownerMnemonic).replace(/^safe:/, ''), 'base64').toString('utf-8').slice('fake-safe:'.length)
 
 let dir: string
 let handle: DaemonModeHandle
@@ -73,10 +73,10 @@ beforeEach(() => {
 
 describe('provider keys never cross as values they are not', () => {
   it('"Copy app key" sends no key: the daemon copies the app key it holds', async () => {
-    daemon.routes.set('POST /files/agent/providers/parity-llm/credential/copy-app-key', () => ({ success: true, filePath: FILE, loaded: false }))
-    const result = await invoke(IPC.PROVIDER_CREDENTIAL_SET, { filePath: FILE, providerId: 'parity-llm', value: '__redacted__' })
+    daemon.routes.set('POST /files/agent/providers/mock-llm/credential/copy-app-key', () => ({ success: true, filePath: FILE, loaded: false }))
+    const result = await invoke(IPC.PROVIDER_CREDENTIAL_SET, { filePath: FILE, providerId: 'mock-llm', value: '__redacted__' })
     expect(result).toEqual({ success: true })
-    expect(requests('POST', '/files/agent/providers/parity-llm/credential/copy-app-key')).toHaveLength(1)
+    expect(requests('POST', '/files/agent/providers/mock-llm/credential/copy-app-key')).toHaveLength(1)
     expect(daemon.requests.some((r) => JSON.stringify(r.body ?? {}).includes('__redacted__'))).toBe(false)
   })
 

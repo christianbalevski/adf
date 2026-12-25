@@ -13,7 +13,7 @@ historical desktop migration record.
 The workstreams, file ownership and triage below were written while both
 backends existed; "embedded" in them means the removed backend, and paths
 under `src/main/ipc/`, `background-agent-manager.ts`, `settings.service.ts`,
-`mode-switch.ts` and `tests/parity/harness/gaps.ts` no longer exist.
+`mode-switch.ts` and `tests/parity/harness/gaps.ts` no longer exist; `tests/parity` is now `tests/studio-daemon`.
 
 Section references (§n) point into the design. Each workstream is sized for one subagent in one focused session. Workstreams in the same wave run in parallel; a wave starts when the workstreams it depends on are merged.
 

@@ -136,7 +136,7 @@ export interface DaemonModeDeps {
   /**
    * The primary runtime's kind. Studio's boot always passes `local` (This
    * computer; multi-runtime.md §7.1). `remote` is a test seam only: the
-   * harness of the remote handler variants (tests/parity/remote,
+   * harness of the remote handler variants (tests/studio-daemon/remote,
    * tests/backend/daemon-mode-remote*.test.ts) runs one remote daemon as
    * the primary; no Studio launch reaches it.
    */
@@ -185,7 +185,7 @@ export interface DaemonModeDeps {
    * /client/reload-credentials), for a daemon that was already running.
    */
   reloadCredentials?: boolean
-  /** Tests (parity harness): where the OAuth relay listens, and pages exempt from the public-address rule. */
+  /** Tests (studio-daemon suite): where the OAuth relay listens, and pages exempt from the public-address rule. */
   remoteOAuth?: { bindHost?: string; allowPage?: (url: URL) => boolean }
   /** The shared owner-phrase keychain entry (tests: a stand-in). Default: the OS keychain's. */
   sharedMnemonic?: () => SharedMnemonicStore | null
@@ -198,7 +198,7 @@ export interface DaemonModeDeps {
   /**
    * Electron's powerMonitor (main/index.ts passes it): on `resume` the
    * daemon is checked and the client stream re-dialed at once. Absent: no
-   * resume handling (tests, the parity harness).
+   * resume handling (tests, the studio-daemon suite).
    */
   powerMonitor?: Pick<Electron.PowerMonitor, 'on' | 'removeListener'> | null
   /** Local mode: rewrite Studio's runtime identity entry after an owner import (DaemonModeContext.afterOwnerImport). */

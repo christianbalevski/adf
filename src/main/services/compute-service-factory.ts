@@ -5,7 +5,7 @@
  * The fake is an in-memory PodmanService that never runs podman, wsl or any
  * other process: it reports Podman as not installed, so agents fall back to
  * host MCP servers exactly as on a machine without Podman, and shutdown has
- * no container to stop. The parity harness runs real daemon processes with
+ * no container to stop. The studio-daemon suite runs real daemon processes with
  * it, so a test run can never stop or start the owner's
  * containers (incident 2026-10-14).
  *

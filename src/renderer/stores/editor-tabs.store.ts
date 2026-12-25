@@ -9,9 +9,11 @@ export interface BrowserTabMeta {
   /** Needed to re-query the viewer port once the container becomes ready. */
   agentId: string
   agentName: string
-  /** Host loopback port serving the container's noVNC viewer; null until the
+  /** Loopback port of the container's VNC stream; null until the
    *  container is ready and its display stack is up. */
   hostPort: number | null
+  /** BrowserSessionInfo.streamPath. */
+  streamPath?: string
   /** Container lifecycle at open time; the viewer follows live phase events after that. */
   phase?: ContainerPhase
   detail?: string
