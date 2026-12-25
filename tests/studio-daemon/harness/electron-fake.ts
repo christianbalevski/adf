@@ -130,6 +130,8 @@ export function createFakeElectron(env: TestEnv): FakeElectron {
     show(): void { local('window.show', []) }
     focus(): void { local('window.focus', []) }
     flashFrame(flag: boolean): void { local('window.flashFrame', [flag]) }
+    // Shown while a slow daemon answers: only a busy machine gets here, so it is not recorded.
+    setProgressBar(_value: number): void {}
   }
 
   const BrowserWindow = Object.assign(function BrowserWindow() {

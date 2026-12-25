@@ -1,10 +1,13 @@
-import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createServer as createHttpServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { createServer, connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Backend } from './harness/backend'
+import { waitForLog, waitHealthy } from './harness/daemon-backend'
 import { createFakeElectron } from './harness/electron-fake'
 import { createTestEnv, removeTreeWithoutLinks } from './harness/env'
 import { createComputeLog, createFakePodmanServiceClass } from './harness/fake-compute'
@@ -56,6 +59,29 @@ describe('studio-daemon harness: isolation', () => {
     await new Promise((done) => server.close(done))
     expect(offered).toEqual([])
     expect(second).not.toBe(first)
+  })
+
+  it('takes only this worker\'s share of the ports', async () => {
+    const ports = await Promise.all(Array.from({ length: 5 }, () => freePort()))
+    expect(new Set(ports.map((port) => port % 16))).toEqual(new Set([Number(process.env.VITEST_POOL_ID) % 16]))
+  })
+
+  it('a daemon that finds its port taken by another one fails at once, with its log', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-harness-'))
+    const other = createHttpServer((_req, res) => res.end(JSON.stringify({ ok: true, pid: process.pid })))
+    const port = await listenOnNewPort(other)
+    const logFile = join(dir, 'daemon.log')
+    writeFileSync(logFile, 'port is already in use')
+    let code: number | null = null
+    const child = spawn(process.execPath, ['-e', 'process.exit(1)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true })
+    child.once('exit', (c) => { code = c })
+    try {
+      await expect(waitHealthy(`http://127.0.0.1:${port}`, child, () => code, logFile)).rejects.toThrow(/exited 1[^]*port is already in use/)
+      await expect(waitForLog(logFile, 'Listening on', 30_000, 0, () => code)).rejects.toThrow(/did not log "Listening on" \(exited 1\)[^]*port is already in use/)
+    } finally {
+      other.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('points every per-user location at the run root, drops inherited ADF_* and restores the env', async () => {

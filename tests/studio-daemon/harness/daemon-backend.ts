@@ -90,13 +90,21 @@ export function writeStdlibManifest(env: TestEnv): string {
   return dir
 }
 
-export async function waitForLog(logFile: string, text: string, timeoutMs: number, from = 0): Promise<boolean> {
+/** Waits for a line in the daemon's log; fails with the end of the log when the daemon exits or takes too long. */
+export async function waitForLog(logFile: string, text: string, timeoutMs: number, from: number, exited: () => number | null): Promise<void> {
   const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    try { if (readFileSync(logFile, 'utf-8').slice(from).includes(text)) return true } catch { /* not yet */ }
+  for (;;) {
+    const stop = exited() !== null || Date.now() >= deadline
+    try { if (readFileSync(logFile, 'utf-8').slice(from).includes(text)) return } catch { /* not yet */ }
+    if (stop) throw new Error(`studio-daemon harness: the daemon did not log "${text}"${exitNote(exited)} (${logFile})\n${logTail(logFile)}`)
     await new Promise((r) => setTimeout(r, 50))
   }
-  return false
+}
+
+const exitNote = (exited: () => number | null) => exited() !== null ? ` (exited ${exited()})` : ''
+
+function logTail(logFile: string): string {
+  try { return readFileSync(logFile, 'utf-8').split(/\r?\n/).slice(-30).join('\n') } catch { return '' }
 }
 
 /**
@@ -130,13 +138,12 @@ export async function waitHealthy(url: string, child: ChildProcess, exited: () =
     if (exited() !== null) break
     try {
       const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(1000) })
-      if (res.ok) return
+      // Another daemon can have the port: then this child exits.
+      if (res.ok && (await res.json() as { pid: number }).pid === child.pid) return
     } catch { /* not up yet */ }
     await new Promise((r) => setTimeout(r, 200))
   }
-  let tail = ''
-  try { tail = readFileSync(logFile, 'utf-8').split(/\r?\n/).slice(-30).join('\n') } catch { /* no log */ }
-  throw new Error(`studio-daemon harness: the daemon child (pid ${child.pid}) did not answer ${url}/health${exited() !== null ? ` (exited ${exited()})` : ''}\n${tail}`)
+  throw new Error(`studio-daemon harness: the daemon child (pid ${child.pid}) did not answer ${url}/health${exitNote(exited)}\n${logTail(logFile)}`)
 }
 
 /** Hard kill of the daemon and everything it started. Never graceful (see the file comment). */
@@ -329,12 +336,8 @@ export function daemonBackend(options: DaemonBackendOptions = {}): DaemonBackend
         try {
           await waitHealthy(url, child, exited, logFile)
           // The fake compute seam MUST be on: a real PodmanService stops every adf-* container on shutdown.
-          if (!(await waitForLog(logFile, '[Compute] ADF_COMPUTE=fake', 5_000, logStart))) {
-            throw new Error(`studio-daemon harness: the daemon child did not log the fake compute seam ([Compute] ADF_COMPUTE=fake); killed (log ${logFile})`)
-          }
-          if (!(await waitForLog(logFile, '[SandboxStdlib] Standard library up to date', 30_000, logStart))) {
-            throw new Error(`studio-daemon harness: the daemon child did not report the sandbox standard library as installed (log ${logFile})`)
-          }
+          await waitForLog(logFile, '[Compute] ADF_COMPUTE=fake', 5_000, logStart, exited)
+          await waitForLog(logFile, '[SandboxStdlib] Standard library up to date', 30_000, logStart, exited)
         } catch (err) {
           await killTree(child, exited)
           throw err

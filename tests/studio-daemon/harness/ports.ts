@@ -7,6 +7,13 @@ import { createServer, type Server } from 'node:net'
  */
 const issued = new Set<number>()
 
+/**
+ * Test workers run at the same time and cannot see each other's ports, so
+ * each takes only its own share of them.
+ */
+const SHARES = 16
+const share = Number(process.env.VITEST_POOL_ID ?? 0) % SHARES
+
 /** Listens on a loopback port that was not handed out before. */
 export async function listenOnNewPort(server: Server): Promise<number> {
   for (;;) {
@@ -16,7 +23,7 @@ export async function listenOnNewPort(server: Server): Promise<number> {
     })
     const address = server.address()
     if (typeof address !== 'object' || !address) throw new Error('studio-daemon harness: a server has no port')
-    if (!issued.has(address.port)) {
+    if (address.port % SHARES === share && !issued.has(address.port)) {
       issued.add(address.port)
       return address.port
     }

@@ -138,8 +138,8 @@ async function startDaemon(env: TestEnv, spec: DaemonSpec): Promise<Child> {
   const exited = () => exitCode
   try {
     await waitHealthy(`http://127.0.0.1:${spec.port}`, child, exited, logFile)
-    if (!(await waitForLog(logFile, '[Compute] ADF_COMPUTE=fake', 5_000, logStart))) throw new Error(`studio-daemon harness: the ${spec.label} daemon did not log the fake compute seam; killed (log ${logFile})`)
-    if (!(await waitForLog(logFile, '[SandboxStdlib] Standard library up to date', 30_000, logStart))) throw new Error(`studio-daemon harness: the ${spec.label} daemon did not report the sandbox standard library (log ${logFile})`)
+    await waitForLog(logFile, '[Compute] ADF_COMPUTE=fake', 5_000, logStart, exited)
+    await waitForLog(logFile, '[SandboxStdlib] Standard library up to date', 30_000, logStart, exited)
   } catch (err) {
     await killTree(child, exited)
     throw err
