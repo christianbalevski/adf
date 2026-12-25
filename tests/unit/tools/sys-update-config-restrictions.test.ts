@@ -67,7 +67,17 @@ describe('restricted tools', () => {
     const h = setup({ tools: DEFAULT_TOOLS.filter(t => t.name !== 'sys_create_adf') })
     expect((await h.run({ path: 'tools', action: 'append', value: { name: 'sys_create_adf', enabled: true, visible: true } })).isError).toBe(false)
     expect(h.decl('sys_create_adf')?.restricted).toBe(true)
-    expect((await h.run({ path: 'tools', action: 'append', value: { name: 'mcp_box_new', enabled: true, visible: true, restricted: false } })).isError).toBe(true)
+    expect((await h.run({ path: 'tools', action: 'append', value: { name: 'mcp_box_new', enabled: true, visible: true, restricted: false } })).isError).toBe(false)
+    expect(toolIsRestricted('mcp_box_new', h.config), 'its server decides').toBe(true)
+  })
+
+  it('authorized code may remove one, and changes no restriction of what stays', async () => {
+    const h = setup()
+    expect((await h.run({ path: `tools.${SELF}`, value: { name: SELF, enabled: true, visible: true, restricted: false }, _authorized: true })).isError).toBe(true)
+    h.unchanged()
+    expect((await h.run({ path: 'tools', action: 'remove', index: h.index(SELF), _authorized: true })).isError).toBe(false)
+    expect((await h.run({ path: 'mcp', value: { servers: [{ name: 'box', transport: 'stdio', command: 'z' }] }, _authorized: true })).isError).toBe(false)
+    expect(h.config.mcp!.servers[0].restricted).toBe(true)
   })
 
   it('leaves unrestricted tools, and one whose flag the owner cleared, alone', async () => {

@@ -102,6 +102,16 @@ describe('guarded fetch (Content-Encoding: br)', () => {
     expect(hits).toBe(0)
   })
 
+  it('guardedFetch decodes too, counts the decoded bytes, and names why a connection failed', async () => {
+    const url = await brServer()
+    const read = (maxBytes: number) => guardedFetch(url, { maxBytes, timeoutMs: 5_000, allowHttp: true, allowLocal: true })
+    expect(await read(1024)).toMatchObject({ bytes: Buffer.from('decoded from br') })
+    expect(await read(14)).toEqual({ error: 'exceeds 14 bytes' })
+    await new Promise<void>((done) => { server!.close(() => done()); server!.closeAllConnections() })
+    server = null
+    expect(await read(1024)).toEqual({ error: expect.stringContaining('ECONNREFUSED') })
+  })
+
   it('guardedFetch returns the refusal as its error, sending nothing', async () => {
     const url = await brServer()
     guard.safe = false

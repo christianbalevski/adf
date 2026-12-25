@@ -497,6 +497,8 @@ Reconnect an MCP server already configured on this agent and refresh its discove
 
 Remove an MCP server from this agent — deletes the server configuration, all associated `mcp_<name>_*` tool declarations and this agent's browser sign-in to it (`mcp:<name>:oauth`), so a server added again asks to sign in. Other stored credentials (`mcp:<name>:<key>`) stay.
 
+Declarations with `restricted: true` stay, disabled and marked as removed, so those tools are restricted again if a server lists them again. Only the owner can remove a server that is itself `restricted` or `locked`; the tool then returns an error that says so.
+
 ## HTTP Fetch Tool
 
 ### sys_fetch
@@ -782,7 +784,7 @@ A string segment on an array is resolved by matching the element whose `name` eq
 
 **Locking:** A write against fields in `locked_fields` or items with `locked: true` (triggers, targets, routes, tools) is denied, but surfaces as a protection request your principal can approve as a one-time override — never blanket-approvable. Approved overrides are audited and the result is marked ⚠.
 
-**Restriction protection:** Agents cannot modify `restricted` or `restricted_methods` fields — these are owner-only security boundaries. A write of a whole object or array element that omits one of them keeps the current value; one that would clear it, or drop the restricted entry, is refused.
+**Restriction protection:** Agents cannot modify `restricted` or `restricted_methods` fields — these are owner-only security boundaries. A write of a whole object or array element that omits one of them keeps the current value; one that would clear it, or drop the restricted entry, is refused. `mcp_install` and `mcp_uninstall` follow the same rule. It also holds for authorized code, which may only remove a restricted entry as a whole.
 
 **Guard-system config is not agent-writable (hard error).** The switches that decide what needs approval in the first place are off-limits to the agent entirely — not HIL-gated, not overridable. Writing any of these **hard-errors** with no approval path and no one-time override:
 
@@ -792,7 +794,7 @@ A string segment on an array is resolved by matching the element whose `name` eq
 
 Dangerous capability toggles that are *not* approval-deciding — `security.allow_local_fetch` (the `sys_fetch` egress-guard escape hatch) and the `stream_bind` gates — are instead **locked by default**: the runtime locks them by default for every agent, so a write is denied but surfaces as a protection request your principal can approve as a one-time override. Ordinary capability toggles (`code_execution.*`, `tools.*.enabled`, `limits.*`) remain HIL-gated as usual — only genuine guard switches are hard-denied. Ask your principal to change those in the app.
 
-**Declaration integrity (tools and other named-object arrays).** A `set`/`append` that writes a declaration cannot: (1) reuse the `name`/`id` of an existing element in that array (duplicates always shadow — update the existing entry instead), or (2) carry `restricted: false` / `locked: false` when the tool's effective declaration (current config, else the built-in default) has that flag `true`. This closes the "fresh duplicate declaration" route to self-de-restricting or self-unlocking a tool. See [Duplicate Tool Declarations](#duplicate-tool-declarations).
+**Declaration integrity (tools and other named-object arrays).** A `set`/`append` that writes a declaration cannot: (1) reuse the `name`/`id` of an existing element in that array (duplicates always shadow — update the existing entry instead), or (2) carry `restricted: false` / `locked: false` when the tool's effective declaration (current config, else the built-in default) has that flag `true` (a tool that its restricted server restricts anyway may say `restricted: false`; it stays restricted). This closes the "fresh duplicate declaration" route to self-de-restricting or self-unlocking a tool. See [Duplicate Tool Declarations](#duplicate-tool-declarations).
 
 **Disallowed (immutable):** `adf_version`, `id`, `metadata`, `locked_fields`, `providers`
 
@@ -828,6 +830,8 @@ Use `template` to specify a path to a `.adf` file stored in the calling agent's 
 The merge covers the settings this tool takes as parameters. Template settings outside them are not carried into the child, locked or not; for example `compute`, `loops`, `recovery`, `sandbox`, `bare_prompt`, `include_base_prompt`, `umbilical_taps` and `stream_bindings`. The child gets the defaults for those.
 
 The creating agent cannot strip `locked_fields`; the locks carry forward to the child.
+
+**Restrictions:** Every tool and MCP server that is `restricted` in the parent or in the template is `restricted` in the child, whatever the call says. The same holds for `code_execution.restricted_methods` and for `mcp.new_tools_restricted`. The result lists what was restricted for this reason. For what it declares, the template that the owner picked under Settings > Agent templates > Child agents decides instead of the parent. [Authorized code](authorized-code.md) sets these fields freely.
 
 Config merge order: `AGENT_DEFAULTS → template config → explicit tool params`.
 
@@ -991,7 +995,13 @@ Code execution methods can be individually restricted via `code_execution.restri
 
 #### MCP Servers
 
-MCP server tools use the same `restricted` flag. When an MCP tool has `restricted: true`, LLM loop calls require approval while authorized code can call freely. `restricted: true` on an entry of `mcp.servers` restricts every tool of that server, whatever the tool's own declaration says.
+MCP server tools use the same `restricted` flag. When an MCP tool has `restricted: true`, LLM loop calls require approval while authorized code can call freely. `restricted: true` on an entry of `mcp.servers` restricts every tool of that server, whatever the tool's own declaration says, and **Always approve** is not offered for them. The approval request names the server. Only the owner can turn it off:
+
+- Studio: **Agent → Config → MCP Servers** shows it on the server, with **Turn off**; the server's menu turns it on.
+- Terminal app: `s` on a row of the server in `/tools`.
+- CLI: `adf mcp <agent> approval <server> on|off`.
+
+Turning it off leaves each tool with its own setting. The **Needs approval** toggle in the server's header turns it off for the server and its tools.
 
 ## Tool Locking
 

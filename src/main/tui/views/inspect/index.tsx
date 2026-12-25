@@ -136,6 +136,7 @@ const inspect: ViewDefinition = {
         { keys: 'space enter', label: 'Enable / disable (on a group header: the whole group, locked tools skipped)' },
         { keys: 'v', label: 'Show / hide in the agent’s tool list (hidden tools stay callable from code)' },
         { keys: 'r', label: 'Require approval (restricted): an LLM call waits for you' },
+        { keys: 's', label: 'Require approval for the whole MCP server of the row, whatever its tools’ own setting is' },
         { keys: 'l', label: 'Lock / unlock a built-in tool for the agent (locked: enable and show are fixed until unlocked)' },
         { keys: '/', label: 'Filter by name or description (Enter keeps it, Esc clears)' },
       ],

@@ -8,6 +8,9 @@ import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import { computeJson, formatCompute, runCompute } from './compute'
 import { runHostBindings } from './host-bindings'
+import { mcpToolServer } from '../../shared/utils/mcp-config'
+import { withMcpServerRestricted } from '../../shared/utils/tool-declarations'
+import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
 import { writeOut } from '../../shared/utils/review-text'
@@ -339,6 +342,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime`, formatJsonPretty))
       case 'mcp':
         if (!args[0]) return await printGet(io, options, '/runtime/mcp', formatGlobalMcp)
+        if (args.length > 1) return await mcpApproval(io, options, args)
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime/mcp`, formatMcp))
       case 'adapters':
         if (!args[0]) return await printGet(io, options, '/runtime/adapters', formatGlobalAdapters)
@@ -447,15 +451,39 @@ async function showConfig(io: CliIo, options: CliOptions, agent: string, action?
   }
   const path = `/agents/${enc(agent)}/config`
   let data = await requestJson(io, options, path)
-  if (action && isRecord(data)) {
-    data = await requestJson(io, options, `${path}?baseRevision=${data.revision}`, { method: 'PUT', body: JSON.stringify(data.config), headers: { 'Content-Type': 'application/json' } })
-      .catch(err => { throw err instanceof DaemonRequestError && err.apiCode === 'stale_revision' ? new Error('Not saved: someone else changed the config just now. Try again.') : err })
-  }
+  if (action && isRecord(data)) data = await putConfig(io, options, path, data.revision, data.config)
   const failed = action ? notInEffectLines(data, agent) : []
   if (!action || options.json) io.stdout(formatJsonPretty(data))
   else if (failed.length === 0) io.stdout('The saved models are in use.\n')
   for (const line of failed) io.stderr(`${line}\n`)
   return failed.length > 0 ? 1 : 0
+}
+
+/** Saves a config read at `revision`. */
+async function putConfig(io: CliIo, options: CliOptions, path: string, revision: JsonValue, config: JsonValue): Promise<JsonValue> {
+  return await requestJson(io, options, `${path}?baseRevision=${revision}`, { method: 'PUT', body: JSON.stringify(config), headers: { 'Content-Type': 'application/json' } })
+    .catch(err => { throw err instanceof DaemonRequestError && err.apiCode === 'stale_revision' ? new Error('Not saved: someone else changed the config just now. Try again.') : err })
+}
+
+/** adf mcp <agent> approval <server> on|off: whether an MCP server needs approval as a whole. */
+async function mcpApproval(io: CliIo, options: CliOptions, [agent, verb, name, value]: string[]): Promise<number> {
+  if (verb !== 'approval' || !name || (value !== 'on' && value !== 'off')) {
+    io.stderr('Usage: adf mcp <agent> approval <server> on|off\n')
+    return 2
+  }
+  const path = `/agents/${enc(agent)}/config`
+  const data = await requestJson(io, options, path)
+  const config = (isRecord(data) ? data.config : null) as unknown as AgentConfig | null
+  const servers = config?.mcp?.servers ?? []
+  if (!config || !servers.some(server => server.name === name)) {
+    throw new Error(`${agent} has no MCP server "${name}". ${servers.length ? `It has: ${servers.map(server => server.name).join(', ')}.` : 'It has none.'}`)
+  }
+  const saved = await putConfig(io, options, path, (data as { revision: JsonValue }).revision, withMcpServerRestricted(config, name, value === 'on') as unknown as JsonValue)
+  const own = config.tools.filter(tool => tool.restricted && mcpToolServer(tool.name, servers)?.name === name).length
+  io.stdout(options.json ? formatJsonPretty(saved) : value === 'on'
+    ? `MCP server ${name} needs approval as a whole: each call of its tools waits for you.\n`
+    : `MCP server ${name} no longer needs approval as a whole.${own ? ` ${own} of its tools still ${own === 1 ? 'does' : 'do'}, by ${own === 1 ? 'its' : 'their'} own setting (adf tui, /tools).` : ''}\n`)
+  return 0
 }
 
 function notInEffectLines(value: JsonValue, agent: string): string[] {
@@ -1599,10 +1627,11 @@ function formatMcp(value: JsonValue): string {
   const states = Array.isArray(value.states) ? value.states.filter(isRecord) : []
   const configuredTable = configured.length === 0
     ? 'Configured MCP: none\n'
-    : `Configured MCP:\n${table(['name', 'transport', 'tools'], configured.map(server => [
+    : `Configured MCP:\n${table(['name', 'transport', 'tools', 'approval'], configured.map(server => [
       String(server.name ?? ''),
       String(server.transport ?? ''),
       String(server.toolCount ?? ''),
+      server.restricted === true ? 'each call' : 'per tool',
     ]))}`
   const stateTable = states.length === 0
     ? 'Runtime MCP: none\n'
@@ -1815,6 +1844,10 @@ Commands:
                                   multi-pick question, or null to skip
   identities <agent>             List identity metadata without secret values
   mcp [agent]                    Show daemon MCP registrations or agent MCP state
+  mcp <agent> approval <server> on|off
+                                  Whether an MCP server needs approval as a
+                                  whole: each call of its tools then waits
+                                  for you, whatever the tool's own setting is
   adapters [agent]               Show daemon adapter registrations or agent adapter state
   events [agent]                 Follow daemon SSE events
   chat <agent> [--loop <name>] [--attach <file>]... <message>

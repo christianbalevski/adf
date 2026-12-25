@@ -700,7 +700,7 @@ export interface RuntimeAgentAdaptersDiagnostics {
 
 export interface RuntimeAgentMcpDiagnostics {
   agentId: string
-  configured: Array<{ name: string; transport?: string; command?: string; args?: string[]; toolCount: number }>
+  configured: Array<{ name: string; transport?: string; command?: string; args?: string[]; toolCount: number; restricted?: boolean }>
   states: McpServerState[]
 }
 
@@ -3876,6 +3876,7 @@ export class RuntimeService extends EventEmitter {
         command: server.command,
         args: server.args,
         toolCount: server.available_tools?.length ?? 0,
+        restricted: server.restricted === true,
       })),
       states: target.managed?.agent.mcpManager?.getServerStates() ?? [],
     }

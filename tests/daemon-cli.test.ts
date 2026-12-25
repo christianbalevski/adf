@@ -58,6 +58,29 @@ describe('daemon access token', () => {
     expect(io.output()).not.toContain('other is not')
   })
 
+  it('adf mcp shows and switches the approval of an MCP server as a whole', async () => {
+    const puts: Array<{ url: string; body: { tools: unknown; mcp: { servers: Array<{ name: string; restricted?: boolean }> } } }> = []
+    const config = { name: 'a', tools: [{ name: 'mcp_box_run', restricted: true }, { name: 'mcp_box_a_run', restricted: true }],
+      mcp: { servers: [{ name: 'box', restricted: true }, { name: 'box_a' }] } }
+    const run = async (...args: string[]) => {
+      const io = fakeIo(async (url, init) => {
+        if (init?.method === 'PUT') { puts.push({ url, body: JSON.parse(String(init.body)) }); return jsonResponse({ config }) }
+        return jsonResponse(url.endsWith('/runtime/mcp') ? { configured: [{ name: 'box', restricted: true, toolCount: 1 }, { name: 'box_a', toolCount: 1 }], states: [] } : { config, revision: 7 })
+      })
+      return { code: await runCli(['mcp', 'a', ...args], io), out: io.output(), err: io.errorOutput() }
+    }
+    expect((await run()).out).toMatch(/box .*each call\s*\n.*box_a .*per tool/)
+    expect(await run('approval', 'box', 'off')).toMatchObject({ code: 0, out: 'MCP server box no longer needs approval as a whole. 1 of its tools still does, by its own setting (adf tui, /tools).\n' })
+    expect(puts[0].url).toContain('/agents/a/config?baseRevision=7')
+    expect(puts[0].body).toEqual({ ...config, mcp: { servers: [{ name: 'box' }, { name: 'box_a' }] } })
+    expect((await run('approval', 'box_a', 'on')).out).toContain('each call of its tools waits for you')
+    expect(puts[1].body.mcp.servers.map(s => s.restricted)).toEqual([true, true])
+    expect(await run('approval', 'nope', 'on')).toMatchObject({ code: 1, err: expect.stringContaining('It has: box, box_a.') })
+    expect((await run('approval', 'box')).code).toBe(2)
+    expect((await run('restart', 'box')).code).toBe(2)
+    expect(puts).toHaveLength(2)
+  })
+
   it('--token is a one-shot option, not a TUI flag', async () => {
     const launched: string[][] = []
     const io = { ...fakeIo(async () => jsonResponse([])), launchTui: async (argv: string[]) => { launched.push(argv); return 0 } }

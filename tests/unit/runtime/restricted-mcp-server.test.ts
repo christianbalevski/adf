@@ -9,6 +9,7 @@ import { createDaemonHttpApi } from '../../../src/main/daemon/http-api'
 import { evaluateToolNames } from '../../../src/main/tools/shell/executor/preflight'
 import { buildToolDiscovery } from '../../../src/main/tools/built-in/sys-get-config.tool'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
+import { approvalText } from '../../../src/shared/utils/approval-text'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { CreateMessageOptions } from '../../../src/main/providers/provider.interface'
 import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
@@ -62,7 +63,8 @@ describe('a tool of a restricted server', () => {
       createEvent({ type: 'chat', source: 'test', data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: 'go' }], created_at: 0 } } }),
       { scope: 'agent' },
     ))
-    expect(asked).toEqual([expect.objectContaining({ name: TOOL, canAlwaysApprove: false, alwaysApproveBlockedReason: 'Its MCP server is restricted' })])
+    expect(asked).toEqual([expect.objectContaining({ name: TOOL, canAlwaysApprove: false, alwaysApproveBlockedReason: 'The MCP server "git_hub" needs approval as a whole' })])
+    expect(approvalText(asked[0])).toMatch(/^The MCP server "git_hub" needs your approval as a whole, .*Change it on the server: .*MCP Servers.*\/tools.*adf mcp <agent> approval git_hub off\.$/)
     expect(ran).toEqual([TOOL])
     expect(offered[0]).toContain('_async')
   })

@@ -17,7 +17,7 @@ import { hostLinkedFileReader, loadLinkedImages, type McpLinkedFileReader } from
 import { execFile } from 'child_process'
 import { killTree } from '../utils/child-registry'
 import { withDeadline } from '../utils/concurrency'
-import { egressFetch, MCP_HTTP_EGRESS, RedirectRefusedError } from '../utils/guarded-fetch'
+import { mcpHttpFetch, RedirectRefusedError } from '../utils/guarded-fetch'
 import { windowsTool } from '../utils/windows-tool'
 import { mcpAuth, mcpClient, mcpHttp, mcpStdio } from './mcp-sdk'
 import type { StreamableHTTPClientTransport, StreamableHTTPClientTransportOptions } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -31,9 +31,6 @@ import { OAuthClientMissingError, refusedRedirectAdvice, type AdfOAuthClientProv
  * Returns undefined when the server isn't oauth or no token store applies.
  */
 export type McpOAuthProviderFactory = (cfg: McpServerConfig) => AdfOAuthClientProvider | undefined
-
-/** The egress policy of an MCP HTTP server's requests (utils/guarded-fetch.ts). */
-export { MCP_HTTP_EGRESS }
 
 const MAX_LOG_ENTRIES = 500
 const MAX_RETRIES = 3
@@ -328,7 +325,7 @@ export class McpClientManager extends EventEmitter {
           // address the egress guard checked: LAN and link-local servers
           // stay reachable, cloud metadata and the daemon control API do not,
           // and a DNS answer that changes to one of them is refused (W4-B).
-          fetch: egressFetch(MCP_HTTP_EGRESS),
+          fetch: mcpHttpFetch(),
           // The fetch above decides about redirects, not the SDK (pinnedFetch).
           redirectPolicy: 'follow',
         })

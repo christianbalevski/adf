@@ -182,12 +182,13 @@ describe('syncDiscoveredMcpTools with mcp.new_tools_restricted: false', () => {
     expect(config.tools[0]).toMatchObject({ name: 'mcp_docs_search', enabled: true, visible: true, restricted: false, mcp_tool_status: 'new' })
   })
 
-  it('re-adds a removed tool without the HIL gate', () => {
+  // The setting is for tools the owner has not decided on; this one has a flag.
+  it.each([true, false])('a tool that is listed again keeps its flag (%s)', (restricted) => {
     const tool = { name: 'search', input_schema: { type: 'object' } }
-    const config = unrestrictedConfig([{ name: 'mcp_docs_search', enabled: false, visible: false, restricted: true, mcp_tool_hash: hashMcpToolInfo(tool), mcp_tool_status: 'removed' }])
+    const config = unrestrictedConfig([{ name: 'mcp_docs_search', enabled: false, visible: false, restricted, mcp_tool_hash: hashMcpToolInfo(tool), mcp_tool_status: 'removed' }])
     const server: McpServerConfig = { name: 'docs', transport: 'stdio' }
     syncDiscoveredMcpTools(config, server, [tool], new ToolRegistry(), {} as McpClientManager)
-    expect(config.tools[0]).toMatchObject({ enabled: true, visible: true, restricted: false, mcp_tool_status: 'new' })
+    expect(config.tools[0]).toMatchObject({ enabled: true, visible: true, restricted, mcp_tool_status: 'new' })
   })
 
   it('still disables and HIL-gates a tool whose schema changed', () => {

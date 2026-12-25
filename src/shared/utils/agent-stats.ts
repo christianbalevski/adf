@@ -59,6 +59,7 @@ import type {
   StatFactor
 } from '../types/agent-vitals.types'
 import { commandTargets, POLICY_DEFAULTS } from './compute-policy'
+import { toolIsRestricted } from './tool-declarations'
 
 // =============================================================================
 // Level curve
@@ -791,7 +792,7 @@ export function powerInputsFromConfig(config: Partial<AgentConfig>, tables: Powe
   const allowedTargets = commandTargets(config.compute, POLICY_DEFAULTS)
 
   return {
-    tools: (config.tools ?? []).map((t) => ({ name: t.name, enabled: !!t.enabled, restricted: !!t.restricted })),
+    tools: (config.tools ?? []).map((t) => ({ name: t.name, enabled: !!t.enabled, restricted: toolIsRestricted(t.name, config) })),
     autonomous: !!config.autonomous,
     autostart: !!config.autostart,
     messaging: {

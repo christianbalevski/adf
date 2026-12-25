@@ -20,8 +20,8 @@ vi.mock('../../../src/main/services/mcp-sdk', async (original) => ({
   mcpClient: () => ({ Client: h.MockClient }),
 }))
 
-import { MCP_HTTP_EGRESS, McpClientManager } from '../../../src/main/services/mcp-client-manager'
-import { daemonGuardPort } from '../../../src/main/utils/guarded-fetch'
+import { McpClientManager } from '../../../src/main/services/mcp-client-manager'
+import { daemonGuardPort, MCP_HTTP_EGRESS } from '../../../src/main/utils/guarded-fetch'
 
 class TestManager extends McpClientManager {
   public httpOpts: Array<Record<string, unknown>> = []
