@@ -1,8 +1,9 @@
 import type { DaemonAppOAuthStore } from '../services/mcp-oauth-store'
+import type { FileSettingsStore } from './file-settings-store'
 
 export interface McpSignInSweepDeps {
   store: Pick<DaemonAppOAuthStore, 'available' | 'listServers' | 'readRecord' | 'writeRecord'>
-  settings: { get(key: string): unknown }
+  settings: Pick<FileSettingsStore, 'get' | 'keysAtOpen'>
   /** Called with a listener for when the owner identity, and with it the secret store, becomes ready. */
   onReady(listener: () => void): void
 }
@@ -23,12 +24,11 @@ export function sweepMcpSignIns({ store, settings, onReady }: McpSignInSweepDeps
     done = true
     try {
       const servers = settings.get('mcpServers')
-      // An empty list proves nothing: it is also the default used, and written, when
-      // the settings file is missing, damaged or has no list.
-      if (!Array.isArray(servers) || !servers.length) return
-      const inSettings = new Set(servers.map((s: { name: string }) => sameName(s.name)))
+      // A list that is only the default (file missing, damaged or without one) proves nothing.
+      if (!settings.keysAtOpen.has('mcpServers') || !Array.isArray(servers)) return
+      const inSettings = new Set(servers.map((s: { name: string }) => s.name))
       for (const name of store.listServers()) {
-        const record = inSettings.has(sameName(name)) ? undefined : store.readRecord(name)
+        const record = inSettings.has(name) ? undefined : store.readRecord(name)
         if (!record || (record.updatedAt ?? 0) >= startedAt) continue
         store.writeRecord(name, undefined)
         console.log(`[MCP][oauth] Removed the stored sign-in of "${name}": no server in Settings has this name`)
@@ -40,6 +40,3 @@ export function sweepMcpSignIns({ store, settings, onReady }: McpSignInSweepDeps
   run()
   if (!done) onReady(run)
 }
-
-/** Older names can have capitals, and their folders are the same on Windows and macOS. */
-const sameName = (name: string): string => name.trim().toLowerCase()

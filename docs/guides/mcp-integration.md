@@ -153,7 +153,7 @@ address, and you are asked to sign in again.
 Versions up to 0.8.13 also stored the sign-ins of agents' own servers with those of
 Settings. The daemon removes, when it starts, the stored sign-ins of servers that
 are not in Settings and logs their names. It removes nothing while the owner's
-secret storage is locked, or while Settings has no MCP server.
+secret storage is locked, or when it could not read the server list from the settings file.
 
 This uses the existing HTTP OAuth client, including provider metadata discovery.
 It cannot make an arbitrary HTTP endpoint support OAuth; connection errors should

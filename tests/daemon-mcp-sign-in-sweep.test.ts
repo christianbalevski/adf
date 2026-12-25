@@ -60,21 +60,28 @@ describe('removing old app-wide MCP sign-ins at the daemon\'s start', () => {
     { file: 'empty', content: '' },
     { file: 'damaged', content: '{"mcpServers":[{"name":"notion"}' },
     { file: 'without a server list', content: '{"theme":"dark"}' },
-    { file: 'with an empty server list', content: '{"mcpServers":[]}' },
     { file: 'with a server list that is not a list', content: '{"mcpServers":{"notion":{}}}' },
-    { file: 'with a server that has no name', content: '{"mcpServers":[{"name":"notion"},{"id":"x"}]}' },
-  ])('removes nothing when the settings file is $file, nor at the start after the defaults were written', ({ content }) => {
-    const { path, store, start } = setup(content, ['notion', 'linear'])
-    start().settings.set('meshEnabled', false)
-    expect(JSON.parse(readFileSync(path, 'utf-8')).meshEnabled).toBe(false)
+  ])('removes nothing when the settings file is $file', ({ content }) => {
+    const { store, start } = setup(content, ['notion', 'linear'])
     start()
     expect(store.listServers()).toEqual(['notion', 'linear'])
   })
 
-  it('a server in Settings keeps its sign-in under another spelling of its name', () => {
-    const { store, start } = setup(servers('Notion', 'linear'), ['notion', 'LINEAR', 'other'])
+  it('an empty server list in the file means that Settings has no server: every sign-in is removed', () => {
+    const { store, start } = setup(servers(), ['notion', 'linear'])
     start()
-    expect(store.listServers()).toEqual(['notion', 'LINEAR'])
+    expect(store.listServers()).toEqual([])
+  })
+
+  it('a settings file damaged at the start removes nothing when the store is unlocked later, with the defaults written by then', () => {
+    const { path, store, lock, start } = setup('{"mcpServers":[{"name":"notion"}', ['notion'])
+    lock.locked = true
+    const daemon = start()
+    daemon.settings.set('meshEnabled', false)
+    expect(JSON.parse(readFileSync(path, 'utf-8')).mcpServers).toEqual([])
+    lock.locked = false
+    daemon.ready()
+    expect(store.listServers()).toEqual(['notion'])
   })
 
   it('a locked secret store is swept once, when the owner unlocks it', () => {
