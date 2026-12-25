@@ -84,7 +84,8 @@ it('blocks the window while the review loads, then reviews the file it was opene
   const { app, doc, arrive } = await page()
   app.getState().setAgentReviewDialog(true, summary)
   await vi.waitFor(() => expect(ui.text()).toContain('Loading…'))
-  expect(shown).toBe(1)
+  // An effect makes the dialog modal, after its text is there.
+  await vi.waitFor(() => expect(shown).toBe(1))
   expect(dialogs()).toHaveLength(1)
   expect(button('Accept')).toBeUndefined()
   // Another file takes its place while the code is on its way.
@@ -92,7 +93,7 @@ it('blocks the window while the review loads, then reviews the file it was opene
   arrive()
   await vi.waitFor(() => expect(ui.text()).toContain('Reject & Close'), 10_000)
   expect(dialogs()).toHaveLength(1)
-  expect(shown).toBe(2)
+  await vi.waitFor(() => expect(shown).toBe(2))
   expect(calls).toEqual([])
   ;(button('Accept').props.onClick as () => void)()
   await vi.waitFor(() => expect(accepted).toHaveLength(1))
