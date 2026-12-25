@@ -80,7 +80,7 @@ export async function reviewCompute(patch: PlaceSettings, api: ComputeReviewSour
     const restoreHost = !!network?.lifted && changes.some(movesToHost) && !patch.executionTargets && !patch.policy
     const refused = !restoreHost && patch.hostAccessEnabled !== true && hostRefusal(changes, undefined, quoted)
     if (refused) return `${refused} Choose another default environment for ${changes.filter(movesToHost).length === 1 ? 'this agent' : 'these agents'} first.\n${describeDefaultChanges(changes, quoted)}`
-    const text = [network?.gain || (network && changes.length > 0 && 'The new network limit applies after the runtime restarts.'), changes.length > 0 && describeDefaultChanges(changes, quoted), failed ?? unchecked].filter(Boolean).join('\n')
+    const text = [network?.gain || (network && changes.length > 0 && 'The new network limit applies after the runtime restarts.'), changes.length > 0 && describeDefaultChanges(changes, quoted), network?.note, failed ?? unchecked].filter(Boolean).join('\n')
     if (!text || text === answered) return null
     const removed = removedTargets(stored, patch, quoted)
     const title = network?.lifted ? 'Lift the network limit?' : network ? 'Change the network limit?' : 'Change where commands run'

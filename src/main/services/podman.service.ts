@@ -683,6 +683,10 @@ function isHostPortFree(port: number, host: string): Promise<boolean> {
 }
 
 /** Build a container name for an isolated agent: adf-{sanitized-name} */
+/** What a workspace was prepared with. Another network limit or other packages need another start. */
+const preparedAs = (agentId: string, packages: string[], rule: NetworkRule | undefined): string =>
+  JSON.stringify([packages, networkRuleKey(agentId, rule)])
+
 export function isolatedContainerName(agentName: string, agentId: string): string {
   const vm = firecrackerName(agentId)
   if (vm) return vm
@@ -1244,15 +1248,15 @@ export class PodmanService extends EventEmitter {
   /** First use must also claim and prepare a container found already running.
    *  A desktop that failed to start is not retried by every command: opening
    *  the Computer tab or a browser server does that. */
-  isPrepared(name: string, packages: string[], display: boolean): boolean {
+  isPrepared(name: string, agentId: string, packages: string[], display: boolean): boolean {
     const { run } = this.record(name)
-    return !run.relay?.signal.aborted && run.prepared === JSON.stringify(packages) && (!display || run.desktopRequested)
+    return !run.relay?.signal.aborted && run.prepared === preparedAs(agentId, packages, this.networks.get(agentId)) && (!display || run.desktopRequested)
   }
 
   /** Whether a container this runtime prepared is still up. Asks Podman, since
    *  a container can die without this runtime seeing it. */
-  private async isPreparedRunning(name: string, packages: string[]): Promise<boolean> {
-    if (this.record(name).phase?.phase !== 'ready' || !this.isPrepared(name, packages, false)) return false
+  private async isPreparedRunning(name: string, agentId: string, packages: string[]): Promise<boolean> {
+    if (this.record(name).phase?.phase !== 'ready' || !this.isPrepared(name, agentId, packages, false)) return false
     const bin = await this.requirePodman()
     const running = await this.execStatus(bin, ['container', 'inspect', name, '--format', '{{.State.Running}}'])
     if (running.code !== 0 || running.stdout.trim() !== 'true') return false
@@ -1323,11 +1327,13 @@ export class PodmanService extends EventEmitter {
       vmNetwork(network)
     }
     const record = this.record(name)
+    // A start for another limit finishes first. Then this one replaces its container.
+    if (record.starting && networkRuleKey(agentId, record.network) !== networkRuleKey(agentId, network)) await record.starting.catch(() => {})
     record.network = network
     await this.isolated.use(name, async () => {
       // Only a real start takes a place in the queue: an MCP reconnect must
       // not wait for other agents' first-time setups.
-      const ready = !record.starting && await this.isPreparedRunning(name, pipPackages)
+      const ready = !record.starting && await this.isPreparedRunning(name, agentId, pipPackages)
       if (!record.starting && !ready) {
         record.starting = this.isolated.start(name, async takeSpare => {
           const bin = await this.requirePodman()
@@ -1348,7 +1354,7 @@ export class PodmanService extends EventEmitter {
           const run = record.run
           await ensureNetworkRelay(run, network, bin, name, () => !this._shuttingDown && run === record.run)
           await this.ensurePipPackages(bin, name, pipPackages)
-          record.run.prepared = JSON.stringify(pipPackages)
+          record.run.prepared = preparedAs(agentId, pipPackages, network)
           if (!network && this.isolated.pool.limit) this.trackStart(this.prewarm(bin, vm))
         }).catch(err => {
           // A transient image pull or machine failure leaves no setup in
@@ -1371,7 +1377,7 @@ export class PodmanService extends EventEmitter {
   requestDesktop(agentName: string, agentId: string, packages: string[], filePath?: string): void {
     const name = isolatedContainerName(agentName, agentId)
     const record = this.record(name)
-    if (record.phase?.phase === 'failed' || this.isPrepared(name, packages, true)) return
+    if (record.phase?.phase === 'failed' || this.isPrepared(name, agentId, packages, true)) return
     if (!record.starting) this.setPhase(name, 'starting', 'Starting the computer', agentId)
     void this.ensureIsolatedRunning(agentName, agentId, packages, filePath).catch(err => {
       if (record.phase?.phase !== 'failed') {
@@ -1714,22 +1720,23 @@ export class PodmanService extends EventEmitter {
   /**
    * At the start of a runtime: stop what a crashed one left running for an
    * agent that has another network limit now, also under the agent's old name.
-   * `limits` reads the limits of all agents, loaded or not.
    */
-  async stopOutdatedLimits(limits: () => Promise<(agentId: string) => NetworkRule | undefined>): Promise<void> {
+  async stopOutdatedLimits(): Promise<void> {
+    const bin = await this.findPodman()
     const running = (await this.listContainers()).filter(c => c.running && c.managed && c.agentId)
-    if (!running.length) return
-    const limitOf = await limits()
+    if (!bin || !running.length) return
+    const limitOf = await this.networks.all()
     const outdated = running.filter(({ agentId = '', networkRule }) => {
       const rule = limitOf(agentId)
       return rule && readNetworkRuleKey(networkRule) !== networkRuleKey(agentId, rule)
     })
-    // What this runtime uses by now was checked when it started.
-    const own = this.computeUsers.own()
-    const { stop } = planContainerShutdown(outdated.map(c => c.name).filter(name => !own.has(name)), own, await this.computeUsers.others())
-    for (const name of stop) {
+    for (const { name } of outdated) {
+      const others = await this.computeUsers.others()
+      // Read last: an agent can start in the meantime, and its start checks the limit itself.
+      const own = this.computeUsers.own()
+      if (own.has(name) || !planContainerShutdown([name], own, others).stop.length) continue
       console.log(`[Compute] Stopping ${name}: made for another network limit`)
-      await this.stopContainer(name)
+      if ((await this.podmanStop(bin, name)).code === 0 && !this.computeUsers.own().has(name)) this.setPhase(name, 'stopped')
     }
   }
 
@@ -1739,6 +1746,7 @@ export class PodmanService extends EventEmitter {
     const labels = await this.assertManagedContainer(bin, name)
     if (name !== SHARED_CONTAINER) {
       const identity = await this.managedIdentity(bin, name, labels)
+      if (identity?.kind === 'agent') await this.networks.learn(identity.agentId, readNetworkRuleKey(labels[NETWORK_RULE_LABEL]) !== 'none')
       if (identity?.kind === 'agent' && isolatedContainerName(identity.agentName, identity.agentId) === name) {
         await this.ensureIsolatedRunning(identity.agentName, identity.agentId, [], undefined, false)
         return true
@@ -1807,6 +1815,10 @@ export class PodmanService extends EventEmitter {
   async rebuildContainer(name: string): Promise<{ recreated: boolean }> {
     const bin = await this.requirePodman()
     const identity = await this.managedIdentity(bin, name)
+    if (identity?.kind === 'agent') {
+      const limited = (await this.listContainers()).some(c => c.name === name && c.restrictedNetwork)
+      await this.networks.learn(identity.agentId, limited)
+    }
     this.record(name).rebuilding = true
     if (identity?.kind === 'shared') {
       await this.destroy()

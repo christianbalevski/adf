@@ -36,7 +36,7 @@ export interface ComputeSettings extends HostApprovals {
   /** The owner accepted running MCP servers on this computer instead of in a container. */
   mcpOnHost?: boolean
   /** The agent's network limit: everything it starts then stays in its own workspace. */
-  network?: NetworkRule
+  network: NetworkRule | undefined
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -44,12 +44,13 @@ const strings = (value: unknown): Record<string, string> => Object.fromEntries(
   Object.entries(isRecord(value) ? value : {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
 
 /** settings.compute as the routing takes it, for the runtime and for the review of a file. */
-export function computeRoutingSettings(value: unknown): ComputeSettings {
+export function computeRoutingSettings(value: unknown, network: NetworkRule | undefined): ComputeSettings {
   const raw = isRecord(value) ? value : {}
   // What each host-approved NAME was approved for (see hostApprovalMatches):
   // its package, and the digest of its command in each agent.
   const { hostApprovedSources: sources, hostApprovedCommands: commands } = raw
   return {
+    network,
     hostAccessEnabled: raw.hostAccessEnabled === true,
     hostApproved: Array.isArray(raw.hostApproved) ? raw.hostApproved.filter((name): name is string => typeof name === 'string') : [],
     ...(isRecord(sources) ? { hostApprovedSources: strings(sources) } : {}),

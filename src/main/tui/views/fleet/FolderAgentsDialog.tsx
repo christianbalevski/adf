@@ -23,7 +23,7 @@ import * as reviewTextNs from '../../../../shared/utils/review-text'
 import * as agentNetworkNs from '../../../../shared/utils/agent-network'
 
 const { mcpServerNote } = cjs(reviewMcpNs)
-const { describeNetwork } = cjs(agentNetworkNs)
+const { summarizeNetwork } = cjs(agentNetworkNs)
 const { cleanText, shownNames, shownSummary, shownText } = cjs(reviewTextNs)
 
 type Mode =
@@ -57,7 +57,7 @@ export function reviewLines(info: ReviewInfo): string[] {
   if (s.codeExecution) lines.push('Runs code (sys_code / lambdas)')
   if (s.mcpServers.length) lines.push(`MCP servers: ${s.mcpServers.map(m => `${m.npmPackage || m.pypiPackage || m.name} (${mcpServerNote(m)})`).join(', ')}`)
   lines.push(...hostCommandTexts(s).map(text => `Program for this computer: ${text}`))
-  if (s.network.limit) lines.push(`Network limit: ${describeNetwork(s.network.limit)}`)
+  if (s.network.limit) lines.push(`Network limit: ${summarizeNetwork(s.network.limit)}`)
   if (s.network.adapters.length) lines.push(`Channels: ${s.network.adapters.join(', ')}`)
   if (s.network.serving) lines.push(`Serves ${s.network.serving.routeCount} API route${s.network.serving.routeCount === 1 ? '' : 's'}`)
   if (s.network.wsConnections.length) lines.push(`WebSocket connections: ${s.network.wsConnections.map(w => w.url).join(', ')}`)

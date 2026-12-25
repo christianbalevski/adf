@@ -119,6 +119,8 @@ export type AdfBootStatusResult =
       config: AgentConfig
       /** The text of the file's network limit. */
       networkFile: string | null
+      /** The file holds a sign-in of its own for a model provider. */
+      providerKey: boolean
       error?: undefined
     }
   | { status: null; config?: undefined; error: string }
@@ -2977,6 +2979,7 @@ export class AdfDatabase {
             hasEncryptedIdentity: hasEncrypted
           },
           networkFile: file ? file.content.toString() : null,
+          providerKey: !!db.prepare("SELECT 1 FROM adf_identity WHERE purpose LIKE 'provider:%' LIMIT 1").get(),
           // Full parsed config from the same readonly open, so boot-path callers
           // (autostart scan, review gate) don't need a second AdfWorkspace.open.
           config

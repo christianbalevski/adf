@@ -33,7 +33,7 @@ beforeEach(async () => {
     '/settings/compute': { value: { executionTargets: [{ id: 't1', name: 'Build box', alias: 'docker-build', engine: 'docker', kind: 'local-container', containerRef: 'build', workdir: '/w' }] } },
     '/compute/containers': {
       containers: [{ id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }],
-      agents: [{ id: AGENT_1_ID, get name() { return names.agent }, get templateNetwork() { return limit }, workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
+      agents: [{ id: AGENT_1_ID, get name() { return names.agent }, get templateNetwork() { return limit }, ownModelSetup: true, workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
     },
   }
   const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -77,6 +77,7 @@ describe('/compute', () => {
     expect(writes).toEqual([])
     await slash(command + ' --yes')
     await tui.waitFor('restartRequired')
+    expect(output()).toContain('This agent has its own provider key or parameters; they keep working.')
     expect(writes).toEqual([{ path: '/settings/compute', body: { value: { networkEdit: {
       agentId: AGENT_1_ID, rule: { mode: 'allowlist', domains: ['example.org'] },
     } } } }])

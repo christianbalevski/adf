@@ -144,10 +144,9 @@ export class LoopManageTool implements Tool {
     const pool = resolveLoopPool(this.getPool)
     if (!pool) return errorResult(LOOP_POOL_UNAVAILABLE)
 
-    if (parsed.config?.model) {
+    if (parsed.config) {
       const config = workspace.getAgentConfig()
-      const added = { name: 'new', enabled: false, model: parsed.config.model }
-      const limited = this.networks.configRefusal(config.id, config, { ...config, loops: [...(config.loops ?? []), added] })
+      const limited = this.networks.paramsRefusal(config.id, config, parsed.config)
       if (limited) return errorResult(limited)
     }
 

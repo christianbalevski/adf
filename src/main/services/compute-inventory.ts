@@ -1,7 +1,6 @@
-import type { AgentNetworks } from './agent-network'
+import { hasOwnModelSetup, type AgentNetworks, type UnloadedLimits } from './agent-network'
 import { listAdfFilesCached } from '../utils/adf-file-scan'
 import { maxDepthOf, peekBootStatusCachedAsync, storedDirs, type TrackedDirsSettings } from '../daemon/tracked-dirs'
-import type { NetworkRule } from '../../shared/utils/agent-network'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { ComputeAgent, ComputeInventory } from '../../shared/types/compute.types'
 import { commandTargets, privateWorkspace } from '../../shared/utils/compute-policy'
@@ -9,7 +8,7 @@ import { activePolicy } from './compute-policy'
 import { isolatedContainerName } from './podman.service'
 
 /** Project only compute information. Never send credentials or the full config. */
-export function computeAgent(config: AgentConfig, filePath: string | null | undefined, network: ReturnType<AgentNetworks['peek']>): ComputeAgent {
+export function computeAgent(config: AgentConfig, filePath: string | null | undefined, network: ReturnType<AgentNetworks['peek']>, providerKey: boolean): ComputeAgent {
   const policy = activePolicy()
   const c = config.compute
   const { active: activeNetwork, inherited: templateNetwork } = network
@@ -20,6 +19,7 @@ export function computeAgent(config: AgentConfig, filePath: string | null | unde
     workspace: isolated ? isolatedContainerName(config.name, config.id) : 'adf-mcp',
     ...(activeNetwork && { activeNetwork }),
     ...(templateNetwork && { templateNetwork }),
+    ...((providerKey || hasOwnModelSetup(config)) && { ownModelSetup: true }),
     defaultTarget: activeNetwork ? 'isolated' : c?.default_target ?? c?.target ?? targets[0],
     locked: !!config.locked_fields?.includes('compute'), host: !activeNetwork && c?.host_access === true,
     compute: { enabled: c?.enabled === true, host_access: c?.host_access, target: c?.target, allowed_targets: c?.allowed_targets, default_target: c?.default_target },
@@ -27,11 +27,18 @@ export function computeAgent(config: AgentConfig, filePath: string | null | unde
   }
 }
 
-/** The network limit of every agent, loaded or not, by ID. */
-export async function agentLimits(settings: TrackedDirsSettings, networks: AgentNetworks): Promise<(id: string) => NetworkRule | undefined> {
-  const { agents } = await includeTrackedAgents([], [], settings, networks)
-  const tracked = new Map(agents.map(a => [a.id, a.activeNetwork]))
-  return id => networks.get(id) ?? tracked.get(id)
+/** The limits in all agent files of the tracked folders. A password protects an
+ * agent's credentials, not its limit, so those files count too. */
+export async function trackedLimits(settings: TrackedDirsSettings): Promise<UnloadedLimits> {
+  const limits: UnloadedLimits = { files: [], unreadable: 0 }
+  for (const root of storedDirs(settings)) {
+    for (const path of await listAdfFilesCached(root, maxDepthOf(settings))) {
+      const peek = await peekBootStatusCachedAsync(path)
+      if (peek.status) limits.files.push({ id: peek.status.agentId, text: peek.networkFile })
+      else limits.unreadable++
+    }
+  }
+  return limits
 }
 
 /** Include stopped agents without opening a document, starting an agent or
@@ -60,7 +67,7 @@ export async function includeTrackedAgents(
         unchecked.add(path)
         continue
       }
-      agents.set(config.id, { ...computeAgent(config, path, networks.peek(config.id, peek.networkFile)), closed: true })
+      agents.set(config.id, { ...computeAgent(config, path, networks.peek(config.id, peek.networkFile), peek.providerKey), closed: true })
     }
   }
   return { agents: [...agents.values()], uncheckedAgents: unchecked.size }

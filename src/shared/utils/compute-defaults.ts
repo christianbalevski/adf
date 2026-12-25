@@ -127,12 +127,14 @@ export function settingsChanges(stored: PlaceSettings, patch: PlaceSettings, fou
   return { changes, ...(affects && uncheckedAgents(found) && { unchecked: uncheckedAgents(found) }) }
 }
 
-/** An agent's network limit before and after an edit, as it will be after a restart. `gain` is what the owner has to confirm, or ''. */
+/** An agent's network limit before and after an edit, as it will be after a restart. `gain` is what the owner has to confirm, or ''.
+ * `note` is what a new limit leaves as it is, or ''. */
 export function networkChange(agent: ComputeAgent, edit: NetworkEdit, stored: PlaceSettings, shown: (name: string) => string) {
   const before = effectiveNetwork(agent.savedNetwork, agent.templateNetwork)
   const after = effectiveNetwork(edit, agent.templateNetwork)
   const gain = networkGain(shown(agent.name), before, after, !!stored.hostAccessEnabled && !!agentCompute(agent).host_access)
-  return { after, gain: gain && 'After the runtime restarts, ' + gain, lifted: !!before && !after }
+  const note = after && agent.ownModelSetup ? 'This agent has its own provider key or parameters; they keep working. Check them under Providers.' : ''
+  return { after, note, gain: gain && 'After the runtime restarts, ' + gain, lifted: !!before && !after }
 }
 
 /** The agents that are missing from an inventory. A daemon that does not count them leaves their number open. */

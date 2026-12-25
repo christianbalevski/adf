@@ -27,6 +27,7 @@ describe('compute targets in the review dialog', () => {
 
   it('names the network limit and its sites', () => {
     expect(html({ network: { ...summary.network, limit: { mode: 'allowlist', domains: ['a.org', '*.b.org'] } } })).toContain('Allowed sites: a.org, *.b.org')
+    expect(html({ network: { ...summary.network, limit: { mode: 'allowlist', domains: Array.from({ length: 1024 }, (_, i) => i + '.org') } } })).toContain('8.org, 9.org and 1014 more')
     expect(html({})).not.toContain('Limit')
   })
 

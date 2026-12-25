@@ -975,9 +975,10 @@ export function createDaemonHttpApi(
     const containers = await opts.computeService.listContainers()
     if (request.query.inventory !== '1') return { containers }
     const loaded = runtime.listLiveAgents()
-    const agents = new Map(loaded.map(a => [a.agentId, computeAgent(a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath, runtime.networks.peek(a.agentId, null))]))
+    const hasProviderKey = (id: string) => runtime.getAgentIdentityPurposes(id, 'provider:').purposes.length > 0
+    const agents = new Map(loaded.map(a => [a.agentId, computeAgent(a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath, runtime.networks.peek(a.agentId, null), hasProviderKey(a.agentId))]))
     for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
-      if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath, runtime.networks.peek(a.id, null)))
+      if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath, runtime.networks.peek(a.id, null), hasProviderKey(a.id)))
     }
     const locked = runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath)
     const tracked = await includeTrackedAgents([...agents.values()], locked, opts.settingsStore, runtime.networks)

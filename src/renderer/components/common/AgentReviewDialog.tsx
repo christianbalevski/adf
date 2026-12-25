@@ -10,7 +10,7 @@ import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
 import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import type { AgentConfigSummary, ProviderKeyStatus, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
 import { hostCommands, mcpServerNote, mcpServerPlace } from '../../../shared/utils/review-mcp'
-import { describeNetwork } from '../../../shared/utils/agent-network'
+import { summarizeNetwork } from '../../../shared/utils/agent-network'
 import { shownSummary, shownText } from '../../../shared/utils/review-text'
 import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
@@ -198,7 +198,7 @@ export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary })
       : 'Yes'
     : ''
 
-  const limitSummary = summary.network.limit ? describeNetwork(summary.network.limit) : ''
+  const limitSummary = summary.network.limit ? summarizeNetwork(summary.network.limit) : ''
 
   const hasNetwork = limitSummary || wsSummary || adaptersSummary || servingSummary || autostartSummary
   const tableProtectionsSummary = summary.security.tableProtections.length > 0

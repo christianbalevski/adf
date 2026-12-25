@@ -560,10 +560,8 @@ export class AdfCallHandler {
       }
     }
 
-    if (input.provider_params) {
-      const refusal = this.networks.configRefusal(this.config.id, this.config, { ...this.config, model: { ...this.config.model, provider_params: input.provider_params } })
-      if (refusal) return { error: refusal, errorCode: 'INVALID_INPUT' }
-    }
+    const refusal = this.networks.paramsRefusal(this.config.id, this.config, { provider_params: input.provider_params })
+    if (refusal) return { error: refusal, errorCode: 'INVALID_INPUT' }
 
     // Extract system messages (must be at the start, before any user/assistant messages)
     let systemText = ''

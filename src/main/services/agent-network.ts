@@ -16,15 +16,26 @@ const REFUSED = {
   childRoutes: 'choose the channels, model providers, their sign-in or model request parameters of a new agent',
 } as const
 
-type Model = { params?: unknown; provider_params?: unknown }
 /** The parts of an agent's config that decide where its data can go. */
-type Routes = { adapters?: object; providers?: object; model?: Model; loops?: { model?: Model }[] }
+type Routes = { adapters?: object; providers?: object }
+type Messaging = { messaging?: { visibility?: string } }
 
-/** Raw parameters for model requests, as text. They reach the provider as they are, and can make it open an address. */
-function rawParams({ model, loops }: Routes): string[] {
-  return [model, ...(loops ?? []).map(loop => loop.model)].flatMap(m => [m?.params, m?.provider_params])
-    .filter(params => params && Object.keys(params).length).map(params => JSON.stringify(params))
+/** Raw parameters for model requests, as text. They reach the provider as they
+ * are, and can make it open an address. Every model in a config can have them
+ * (main, loops, compaction), so this looks everywhere in it. */
+function rawParams(value: unknown): string[] {
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value).flatMap(([key, part]) => key !== 'params' && key !== 'provider_params' ? rawParams(part)
+    : part && Object.keys(part).length ? [JSON.stringify(part)] : [])
 }
+
+/** The agent has its own provider or request parameters. A limit does not take them away. */
+export function hasOwnModelSetup(config: Routes): boolean {
+  return Object.keys(config.providers ?? {}).length > 0 || rawParams(config).length > 0
+}
+
+/** The limits in the files of agents that are not loaded (NETWORK_FILE's text), and how many files could not be read. */
+export interface UnloadedLimits { files: { id: string; text: string | null }[]; unreadable: number }
 
 /** What the owner saved for an agent. A broken entry never means no limit. */
 function savedNetwork(value: unknown): NetworkSetting {
@@ -49,10 +60,14 @@ function ownerLimits(compute: unknown): (id: string) => NetworkSetting | undefin
  */
 export class AgentNetworks {
   private readonly atStart: ReturnType<typeof ownerLimits>
-  private readonly files = new Map<string, NetworkRule>()
+  /** By agent ID. An entry without a rule: the file was read and has none. */
+  private readonly files = new Map<string, NetworkRule | undefined>()
 
-  /** `compute` reads the runtime's compute settings as they are now. */
-  constructor(private readonly compute: () => unknown = () => undefined) {
+  /** `compute` reads the runtime's compute settings as they are now, `unloaded` the files in its folders. */
+  constructor(
+    private readonly compute: () => unknown = () => undefined,
+    private readonly unloaded: () => Promise<UnloadedLimits> = async () => ({ files: [], unreadable: 0 }),
+  ) {
     this.atStart = ownerLimits(compute())
   }
 
@@ -64,8 +79,27 @@ export class AgentNetworks {
   /** Take over the rule in a file (NETWORK_FILE's text) that is being loaded.
    * Another file with the same ID never relaxes it. */
   bind(id: string, file: string | null): void {
-    const rule = intersectNetwork(this.files.get(id), readNetworkFile(file))
-    if (rule) this.files.set(id, rule)
+    this.files.set(id, intersectNetwork(this.files.get(id), readNetworkFile(file)))
+  }
+
+  /** Before the owner starts the workspace of an agent that may not be loaded:
+   * take over the limit in its file. `limited`: the workspace was made under one. */
+  async learn(id: string, limited: boolean): Promise<void> {
+    if (this.files.has(id) || this.atStart(id)) return
+    const { files, unreadable } = await this.unloaded()
+    const found = files.filter(file => file.id === id)
+    for (const { text } of found) this.bind(id, text)
+    if (!found.length && (unreadable || limited)) {
+      throw new Error('The agent’s network limit is unknown, because its file was not found or could not be read. Open the agent, then try again.')
+    }
+  }
+
+  /** The limit in force of every agent, loaded or not. */
+  async all(): Promise<(id: string) => NetworkRule | undefined> {
+    const { files } = await this.unloaded()
+    const rules = new Map<string, NetworkRule | undefined>()
+    for (const { id, text } of files) rules.set(id, intersectNetwork(rules.get(id), this.peek(id, text).active))
+    return id => this.get(id) ?? rules.get(id)
   }
 
   /** The rules of an agent that need not be loaded. Changes nothing. */
@@ -96,8 +130,21 @@ export class AgentNetworks {
   configRefusal(id: string, before: Routes, after: Routes): string | null {
     if (!this.get(id)) return null
     if (JSON.stringify(before.adapters) !== JSON.stringify(after.adapters)) return this.refusal(id, 'channels')
-    const known = rawParams(before)
-    return rawParams(after).every(params => known.includes(params)) ? null : this.refusal(id, 'modelParams')
+    return this.paramsRefusal(id, before, after)
+  }
+
+  /** Why the agent may not send these parameters with a model request, or null.
+   * `asked` is anything that can hold them. Those in its config stay allowed. */
+  paramsRefusal(id: string, config: object, asked: object): string | null {
+    if (!this.get(id)) return null
+    const known = rawParams(config)
+    return rawParams(asked).every(params => known.includes(params)) ? null : this.refusal(id, 'modelParams')
+  }
+
+  /** Why the owner is asked before this change to the agent's own config, or null. */
+  publicQuestion(id: string, before: Messaging, after: Messaging): string | null {
+    return this.get(id) && after.messaging?.visibility === 'public' && before.messaging?.visibility !== 'public'
+      ? 'This agent has a network limit, so its owner must allow it to be public.' : null
   }
 
   /** Why the agent may not store a value for this purpose in its identity, or null. */

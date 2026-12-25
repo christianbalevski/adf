@@ -10,7 +10,7 @@ function runtime(...others: string[][]) {
   const state = { config: config('a1', 'researcher', ['shared', 'id-box', 'id-box#logs:/var/log']), copies: [] as unknown[] }
   const rest = others.map((ids, i) => config('b' + i, 'other-' + i, ids))
   const run = (...args: string[]) => runCompute(args, async (method, path, body) => {
-    if (path.startsWith('/compute/containers')) return { containers: [], agents: [state.config, ...rest].map(c => computeAgent(c, null, {})) }
+    if (path.startsWith('/compute/containers')) return { containers: [], agents: [state.config, ...rest].map(c => computeAgent(c, null, {}, false)) }
     if (path === '/settings/compute') return { value: { executionTargets: [target('box'), target('web')] } }
     if (path.startsWith('/compute/exec-log')) return { path }
     if (path.endsWith('/transfer')) { state.copies.push(body); return { transfer: {} } }

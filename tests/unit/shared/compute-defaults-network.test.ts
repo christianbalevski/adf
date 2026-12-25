@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
 import type { ComputeAgent, ExecutionTarget } from '../../../src/shared/types/compute.types'
+import { describeNetwork, networkGain, summarizeNetwork, type NetworkEdit } from '../../../src/shared/utils/agent-network'
 import { networkChange, settingsChanges } from '../../../src/shared/utils/compute-defaults'
 
 const offline = { mode: 'offline' } as const
@@ -45,11 +46,27 @@ it('reviews the host again when the owner lifts the limit in the agent’s file'
   const found = inventory({ templateNetwork: offline, activeNetwork: offline })
   expect(settingsChanges(settings, lift, found).changes.map(c => c.to)).toEqual([host])
   expect(networkChange(found.agents[0], lift.networkEdit.rule, settings, name => name)).toEqual({
-    after: undefined, lifted: true, gain: expect.stringMatching(/After the runtime restarts, Alice will have no network limit.*including the host/) })
+    after: undefined, lifted: true, note: '', gain: expect.stringMatching(/After the runtime restarts, Alice will have no network limit.*including the host/) })
 })
 
 it('reviews host access after a pending removal, but ignores a pending restriction', () => {
   const pendingRemoval = inventory({ activeNetwork: offline })
   expect(settingsChanges({}, settings, pendingRemoval).changes.map(c => c.to)).toEqual([host, host])
   expect(settingsChanges({}, settings, inventory({ savedNetwork: offline })).changes).toEqual([])
+})
+
+it('says that a new limit leaves the agent’s own provider as it is, and only then', () => {
+  const note = (agent: Partial<ComputeAgent>, rule: NetworkEdit) => networkChange(inventory(agent).agents[0], rule, settings, name => name).note
+  expect(note({ ownModelSetup: true }, offline)).toBe('This agent has its own provider key or parameters; they keep working. Check them under Providers.')
+  expect(note({ ownModelSetup: true, templateNetwork: offline }, { mode: 'inherit' })).not.toBe('')
+  expect(note({ ownModelSetup: true, savedNetwork: offline }, { mode: 'unlimited' })).toBe('')
+  expect(note({}, offline)).toBe('')
+})
+
+it('names ten sites in a review or a question, and every site where the owner looks one agent up', () => {
+  const rule = { mode: 'allowlist' as const, domains: Array.from({ length: 1024 }, (_, i) => i + '.example.org') }
+  expect(summarizeNetwork(rule)).toMatch(/^Allowed sites: 0\.example\.org, .*9\.example\.org and 1014 more$/)
+  expect(summarizeNetwork({ ...rule, domains: rule.domains.slice(0, 10) })).not.toContain('more')
+  expect(networkGain('Alice', offline, rule)).toMatch(/9\.example\.org and 1014 more\.$/)
+  expect(describeNetwork(rule)).toContain('1023.example.org')
 })

@@ -20,7 +20,7 @@ export interface ProvisionFailure {
  * work still in flight for the old run settles on the old object.
  */
 export class ContainerRun {
-  /** The pip packages (as JSON) this runtime finished preparing it with. */
+  /** The pip packages and the network limit this runtime finished preparing it with. */
   prepared?: string
   /** Workspace path → its mkdir, in flight or done. */
   readonly workspaces = new Map<string, Promise<void>>()

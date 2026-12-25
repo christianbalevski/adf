@@ -23,9 +23,17 @@ export function describeNetwork(rule?: NetworkEdit): string {
   return networkLabel(rule) + (rule?.mode === 'allowlist' ? ': ' + rule.domains.join(', ') : '')
 }
 
+/** The first ten and how many more. */
+const someSites = (sites: string[]): string => sites.slice(0, 10).join(', ') + (sites.length > 10 ? ` and ${sites.length - 10} more` : '')
+
+/** describeNetwork for a review, a question or a list. A list can have a thousand sites; adf compute network ID shows them all. */
+export function summarizeNetwork(rule?: NetworkEdit): string {
+  return networkLabel(rule) + (rule?.mode === 'allowlist' ? ': ' + someSites(rule.domains) : '')
+}
+
 /** What a limit leaves open. Clients show it where the owner sets one. */
-export const NETWORK_LIMIT_NOTE = 'A limit does not stop messages through the channels that you connected (email can go to any address), requests to your model providers, '
-  + 'visitors of pages that the agent serves, or messages to other agents in this runtime. If many customers share an allowed site, data can reach any of them.'
+export const NETWORK_LIMIT_NOTE = 'A limit does not cover your channels (email can go to any address), your model providers (they may open web addresses they are sent), '
+  + 'visitors of the agent’s pages, or other agents in this runtime. If many customers share an allowed site, data can reach any of them.'
 
 /** The limit that applies: the owner's setting, else the one in the agent's file. */
 export function effectiveNetwork(setting?: NetworkEdit, file?: NetworkRule): NetworkRule | undefined {
@@ -47,5 +55,5 @@ export function networkGain(who: string, before?: NetworkRule, after?: NetworkRu
   }
   const known = before.mode === 'allowlist' ? before.domains : []
   const sites = after.domains.filter(site => !known.includes(site))
-  return sites.length ? `${who} will be able to open ${sites.join(', ')}.` : ''
+  return sites.length ? `${who} will be able to open ${someSites(sites)}.` : ''
 }

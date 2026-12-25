@@ -193,7 +193,7 @@ function serverRunsOn({ server, registered }: ReviewedServer, config: AgentConfi
  */
 function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[], network: NetworkRule | undefined): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
   const checked = computeSettings !== undefined
-  const routing = { ...computeRoutingSettings(computeSettings), network }
+  const routing = computeRoutingSettings(computeSettings, network)
   const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
     podmanService: {} as PodmanService, computeSettings, runtimeHostAllowed, network,
   })
@@ -290,13 +290,13 @@ export function buildConfigSummary(
   // MCP servers
   const computeSettings = settings && (settings.compute ?? {})
   const network = settings?.network
-  const routing = settings && { ...computeRoutingSettings(computeSettings), network }
+  const routing = settings && computeRoutingSettings(computeSettings, network)
   const servers = effectiveServers(config, settings?.mcpServers)
   const mcpServers = servers.map((server) => {
     const { server: s, registered } = server
     const runLocation = s.run_location ?? (s.host_requested ? 'host' as const : undefined)
     const runsOn = routing && serverRunsOn(server, config, routing)
-    const unapproved = !registered && s.transport !== 'http' && runLocation === 'host' && runsOn !== 'host' && needsHostApproval(s, config, routing ?? computeRoutingSettings(undefined))
+    const unapproved = !registered && s.transport !== 'http' && runLocation === 'host' && runsOn !== 'host' && needsHostApproval(s, config, routing ?? computeRoutingSettings(undefined, network))
     const command = !registered && !unapproved && s.transport !== 'http' && (runsOn ?? runLocation) === 'host' ? serverCommand(s) : undefined
     return {
       name: s.name,

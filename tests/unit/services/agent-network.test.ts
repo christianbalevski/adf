@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,7 +10,7 @@ import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type { PodmanService } from '../../../src/main/services/podman.service'
 import type { ContentBlock } from '../../../src/shared/types/provider.types'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
-import { computeAgent, includeTrackedAgents } from '../../../src/main/services/compute-inventory'
+import { computeAgent, includeTrackedAgents, trackedLimits } from '../../../src/main/services/compute-inventory'
 import { vmNetwork, isFirecracker } from '../../../src/main/services/firecracker'
 import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'
 import { resolveTarget } from '../../../src/main/tools/built-in/compute-target'
@@ -24,6 +24,7 @@ import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import { checkFetchTarget } from '../../../src/main/utils/ssrf-guard'
 import { addressCheck } from '../../../src/main/utils/guarded-fetch'
 import { runCompute } from '../../../src/main/cli/compute'
+import { invalidateAdfFileScans } from '../../../src/main/utils/adf-file-scan'
 import { NETWORK_FILE, networkGain } from '../../../src/shared/utils/agent-network'
 import { applyNetworkEdit, enteredNetwork, readNetworkFile } from '../../../src/main/services/network-rules'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
@@ -59,10 +60,10 @@ describe('AgentNetworks', () => {
   it('the owner’s list names the limit in the file also while another setting lifts it', () => {
     const networks = saved('a', { mode: 'unlimited' })
     networks.bind('a', JSON.stringify(rule))
-    const agent = computeAgent({ ...config, id: 'a' }, null, networks.peek('a', null))
+    const agent = computeAgent({ ...config, id: 'a' }, null, networks.peek('a', null), false)
     expect(agent).toMatchObject({ templateNetwork: rule })
     expect(agent.activeNetwork).toBeUndefined()
-    expect(computeAgent(config, null, {})).not.toHaveProperty('templateNetwork')
+    expect(computeAgent(config, null, {}, false)).not.toHaveProperty('templateNetwork')
   })
 
   it('a second file with the same ID never relaxes the rule', () => {
@@ -116,6 +117,43 @@ describe('AgentNetworks', () => {
     const { agents } = await includeTrackedAgents([], [], { get: key => key === 'trackedDirectories' ? [dir] : undefined }, networks)
     expect(agents).toEqual([expect.objectContaining({ id, activeNetwork: { mode: 'allowlist', domains }, targets: ['isolated'] })])
     expect(networks.get(id)).toBeUndefined()
+  })
+
+  it('finds the limit of an agent that is not loaded, password or not, and says when it cannot', async () => {
+    const { dir, workspace, id } = parent()
+    writeNetworkFile(workspace.getDatabase(), { mode: 'offline' })
+    workspace.setIdentity('mcp:x:KEY', 'value')
+    workspace.setPassword('secret')
+    workspace.close()
+    expect(AdfDatabase.peekBootStatusDetailed(join(dir, 'parent.adf')).status?.hasEncryptedIdentity).toBe(true)
+    const settings = { get: (key: string) => key === 'trackedDirectories' ? [dir] : undefined }
+    const networks = new AgentNetworks(undefined, () => trackedLimits(settings))
+    expect((await networks.all())(id)).toEqual({ mode: 'offline' })
+    expect(networks.get(id)).toBeUndefined()
+    await networks.learn(id, false)
+    expect(networks.get(id)).toEqual({ mode: 'offline' })
+
+    await networks.learn('gone', false)
+    await expect(networks.learn('gone', true)).rejects.toThrow('network limit is unknown')
+    writeFileSync(join(dir, 'broken.adf'), 'not an agent file')
+    invalidateAdfFileScans()
+    await expect(networks.learn('gone', false)).rejects.toThrow('network limit is unknown')
+    // The owner's setting replaces the file's limit, so no file is needed.
+    await new AgentNetworks(() => ({ networks: { gone: rule } }), () => trackedLimits(settings)).learn('gone', false)
+  })
+
+  it('the owner’s list says when an agent has its own provider, key or request parameters', async () => {
+    const own = (more: object) => computeAgent({ ...config, ...more } as AgentConfig, null, {}, false).ownModelSetup
+    expect(own({ providers: [], model: { provider: 'p', model_id: 'm', params: [] } })).toBeUndefined()
+    expect(own({ providers: [{ id: 'p' }] })).toBe(true)
+    expect(own({ context: { compaction_model: { provider: 'p', model_id: 'm', provider_params: { a: 1 } } } })).toBe(true)
+
+    const { dir, workspace, id } = parent()
+    const list = async () => (await includeTrackedAgents([], [], { get: key => key === 'trackedDirectories' ? [dir] : undefined }, new AgentNetworks())).agents
+    expect(await list()).toEqual([expect.not.objectContaining({ ownModelSetup: true })])
+    workspace.setIdentity('provider:p:apiKey', 'key')
+    workspace.close()
+    expect(await list()).toEqual([expect.objectContaining({ id, ownModelSetup: true })])
   })
 })
 
@@ -219,6 +257,7 @@ describe('the model of an agent with a limit', () => {
         .execute({ action: 'create', config: { name: 'side', model: { ...model, params } } }, workspace)
       const limited = saved(id, rule)
       for (const [path, value] of [['model.params', params], ['model', { ...model, params }], ['model.provider_params', { a: 1 }],
+        ['context.compaction_model', { ...model, params }],
         ['loops', [{ name: 'side', enabled: true, model: { ...model, params } }]]] as const) {
         expect(await update(limited, path, value), path).toMatchObject({ isError: true, content: expect.stringContaining('own parameters to model requests') })
       }

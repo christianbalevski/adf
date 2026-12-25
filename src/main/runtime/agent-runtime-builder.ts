@@ -1,5 +1,5 @@
 import { AgentNetworks } from '../services/agent-network'
-import { NETWORK_FILE } from '../../shared/utils/agent-network'
+import { NETWORK_FILE, type NetworkRule } from '../../shared/utils/agent-network'
 import { AdfCallHandler } from './adf-call-handler'
 import { SystemScopeHandler } from './system-scope-handler'
 import { assembleAgent, type AssembledAgent } from './assemble-agent'
@@ -603,7 +603,7 @@ export class AgentRuntimeBuilder {
     const inputs = (): ComputeCapabilityInputs => ({
       podmanService: this.podmanService,
       computeSettings: this.settings?.get('compute'),
-      runtimeHostAllowed: this.getComputeRoutingSettings().hostAccessEnabled,
+      runtimeHostAllowed: this.getComputeRoutingSettings(this.networks.get(config.id)).hostAccessEnabled,
       describeHost: describeHostEnv,
       network: this.networks.get(config.id),
     })
@@ -705,7 +705,7 @@ export class AgentRuntimeBuilder {
     // registration's, or a copy of the agent file's before its env is
     // resolved: the approval is for that entry).
     const placeServer = (cfg: McpServerConfig, registration: McpServerRegistration | undefined, agentConfig: AgentConfig) => {
-      const routing = (): ComputeSettings => ({ ...this.getComputeRoutingSettings(), ...(registration ? { registeredServers: [cfg.name] } : {}), network })
+      const routing = (): ComputeSettings => ({ ...this.getComputeRoutingSettings(network), ...(registration ? { registeredServers: [cfg.name] } : {}) })
       const settings = routing()
       const willContainerize = cfg.transport !== 'http' && shouldContainerize(cfg.name, cfg, agentConfig, settings)
       const onHost = cfg.transport !== 'http' && !(willContainerize && this.podmanService)
@@ -1120,7 +1120,7 @@ export class AgentRuntimeBuilder {
     // gating happens per-call in the shell/executor, not at registration time.
     // Gating registration on the start-time config leaves the registry stale
     // when a tool is enabled later (the bug this fixes for headless agents).
-    registry.register(new McpInstallTool(async (serverName, installOptions) => {
+    registry.register(new McpInstallTool(this.networks, async (serverName, installOptions) => {
       if (signal.aborted) return stopped
       const freshConfig = workspace.getAgentConfig()
       const serverCfg = freshConfig.mcp?.servers?.find(s => s.name === serverName)
@@ -1198,7 +1198,7 @@ export class AgentRuntimeBuilder {
         if (credTarget && credCapture) await writeBackCredentialFiles(credCapture, cfg, credTarget, new Date().toISOString(), (m) => { console.log(m); try { workspace.insertLog('info', 'mcp', 'credential_writeback', cfg.name, m.slice(0, 500)) } catch { /* non-fatal */ } })
       }
       return connectOneServer(freshConfig, serverName, 'Hot-load', { interactive: true })
-    }, () => this.getMcpRegistrations(), network))
+    }, () => this.getMcpRegistrations()))
     registry.register(new McpRestartTool(async (serverName) => {
       return connectCurrent(serverName, 'Agent reconnect', { interactive: true })
     }))
@@ -1462,8 +1462,8 @@ export class AgentRuntimeBuilder {
     return (this.settings?.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
   }
 
-  private getComputeRoutingSettings(): ComputeSettings {
-    return computeRoutingSettings(this.settings?.get('compute'))
+  private getComputeRoutingSettings(network: NetworkRule | undefined): ComputeSettings {
+    return computeRoutingSettings(this.settings?.get('compute'), network)
   }
 
   private async registerChannelAdapters(

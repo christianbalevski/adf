@@ -4664,8 +4664,7 @@ export class AgentExecutor extends EventEmitter {
       return Promise.reject(new PreLlmHookError('runtime has no code-execution bridge for this configured hook'))
     }
     return this.preLlmHookRunner.transform(this.config, request, signal).then(transformed => {
-      const model = { ...this.config.model, provider_params: transformed.options.providerParams }
-      const limited = this.networks.configRefusal(this.config.id, this.config, { ...this.config, model })
+      const limited = this.networks.paramsRefusal(this.config.id, this.config, { provider_params: transformed.options.providerParams })
       if (limited) throw new PreLlmHookError(limited)
       return transformed
     })

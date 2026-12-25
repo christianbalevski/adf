@@ -80,6 +80,17 @@ describe('network changes to command defaults', () => {
     await expect(r.run('approve', 'x', 'files')).rejects.toThrow(/network limit \(Offline\).*never run on the host/)
   })
 
+  it('answers that the agent’s own provider keeps working, and names every site only for one agent', async () => {
+    const domains = Array.from({ length: 30 }, (_, i) => i + '.org')
+    const own = runtime({}, undefined, [{ ...agent, ownModelSetup: true }])
+    expect(await own.run('network', agent.id, 'offline', '--yes')).toMatchObject({ note: expect.stringContaining('they keep working') })
+    expect(await own.run('network', agent.id)).not.toHaveProperty('note')
+    expect(await runtime().run('network', agent.id, 'offline', '--yes')).not.toHaveProperty('note')
+    await expect(runtime().run('network', agent.id, 'allowlist', domains.join())).rejects.toThrow(/9\.org and 20 more\./)
+    const limited = runtime({}, undefined, [{ ...agent, activeNetwork: { mode: 'allowlist', domains } }])
+    expect(await limited.run('network', agent.id)).toMatchObject({ network: 'Allowed sites: ' + domains.join(', ') })
+  })
+
   it('requires both flags to restore a host default', async () => {
     const rule = { mode: 'offline' } as const
     const r = runtime({ networks: { [agent.id]: rule }, hostAccessEnabled: true }, undefined, [

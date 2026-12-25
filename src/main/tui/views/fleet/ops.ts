@@ -13,7 +13,7 @@ import { agentName, describeAgent, lockedNote } from './model'
 import { refreshFleetData } from './data'
 
 const { cleanText, shownProse } = cjs(reviewTextNs)
-const { describeNetwork } = cjs(agentNetworkNs)
+const { summarizeNetwork } = cjs(agentNetworkNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
   const agent = store.getState().agents[agentId]
@@ -182,7 +182,7 @@ async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boole
     const s = info.summary as unknown as Record<string, unknown>
     const bits = [s?.name, s?.description].filter((v): v is string => typeof v === 'string' && v !== '').map(shownProse).join(' — ')
     const limit = info.summary?.network?.limit
-    summary = (bits ? `\n${bits}` : '') + (limit ? `\nNetwork limit: ${describeNetwork(limit)}` : '')
+    summary = (bits ? `\n${bits}` : '') + (limit ? `\nNetwork limit: ${summarizeNetwork(limit)}` : '')
   } catch {
     // The confirm still names the file.
   }

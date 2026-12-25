@@ -104,7 +104,7 @@ export function withIsolatedCompute<T>(
     if (phase === 'failed' || phase === 'starting' || phase === 'provisioning') {
       throw new Error(describe(phase, detail) ?? detail)
     }
-    if (phase !== 'ready' || !podman.isPrepared(name, pipPackages, display)) {
+    if (phase !== 'ready' || !podman.isPrepared(name, agentId, pipPackages, display)) {
       try {
         await podman.ensureIsolatedRunning(agentName, agentId, pipPackages, agentFilePath, display)
       } catch (err) {

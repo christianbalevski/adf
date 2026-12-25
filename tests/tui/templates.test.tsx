@@ -103,6 +103,9 @@ describe('templates model', () => {
     const limited = { ...summary, network: { ...summary.network, limit: { mode: 'allowlist' as const, domains: ['a.org', 'b.org'] } } }
     expect(render(limited).join('\n')).toMatch(/Limit +Allowed sites: a.org, b.org/)
     expect(folderReviewLines({ summary: limited } as unknown as Parameters<typeof folderReviewLines>[0])).toContain('Network limit: Allowed sites: a.org, b.org')
+    limited.network.limit.domains = Array.from({ length: 1024 }, (_, i) => i + '.org')
+    expect(render(limited).join('\n').replace(/\s+/g, ' ')).toContain('9.org and 1014 more')
+    expect(folderReviewLines({ summary: limited } as unknown as Parameters<typeof folderReviewLines>[0]).join('\n')).toContain('9.org and 1014 more')
     expect(render({ ...summary, computeTargets: [] })).toContain('  No compute target')
     const hidden = { ...summary, name: 'agent\u202e1', description: 'a\u001b[2Jb', tools: [{ name: 'sys_code\u200b', enabled: true, notable: true }], mcpServers: [{ name: 'git\u200bhub' }, { name: 'git\u2060hub' }] }
     const folder = folderReviewLines({ summary: hidden } as unknown as Parameters<typeof folderReviewLines>[0])

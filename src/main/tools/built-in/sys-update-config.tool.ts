@@ -378,20 +378,20 @@ export class SysUpdateConfigTool implements Tool {
       if (typeof resolved === 'string') return this.err(resolved)
 
       // Ways out that no site list covers. Before the owner is asked: approving a lock does not lift a limit.
-      let publicPages = false
+      let publicQuestion: string | null = null
       if (this.networks.get(config.id)) {
         const after = cloneConfig(config)
         if (!this.applyChange(after, resolved, value, action, index, true)) {
           const limited = this.networks.configRefusal(config.id, config, after)
           if (limited) return this.err(limited)
-          publicPages = after.messaging?.visibility === 'public' && config.messaging?.visibility !== 'public'
+          publicQuestion = this.networks.publicQuestion(config.id, config, after)
         }
       }
 
       // Lock check. We compute it even for authorized/override callers so a
       // bypass of a REAL lock can be audited + marked below (No Secrets).
-      let lockViolation = this.checkLocks(config, resolved) ?? (publicPages
-        ? { message: 'This agent has a network limit, so its owner must allow it to be public.', target: 'messaging.visibility', level: 'locked_fields' } : null)
+      let lockViolation = this.checkLocks(config, resolved) ?? (publicQuestion
+        ? { message: publicQuestion, target: 'messaging.visibility', level: 'locked_fields' } : null)
       if (lockViolation && !isAuthorized && !isOverride) {
         const after = cloneConfig(config)
         // One approval covers the lock and the grant, so it names both.

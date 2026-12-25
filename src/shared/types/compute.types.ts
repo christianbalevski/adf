@@ -217,6 +217,8 @@ export interface ComputeAgent {
   templateNetwork?: NetworkRule
   /** What the owner set for it. Replaces templateNetwork after a restart. */
   savedNetwork?: NetworkSetting
+  /** It has its own provider, provider key or request parameters. */
+  ownModelSetup?: boolean
   closed?: boolean
   id: string
   name: string

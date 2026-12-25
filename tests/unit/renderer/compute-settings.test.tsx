@@ -301,6 +301,19 @@ describe('A setting that moves where agents run commands', () => {
     expect(await saved).toEqual({ ok: true })
   })
 
+  it('says once, before a new limit is saved, that the agent’s own provider keeps working', async () => {
+    const offline = { networkEdit: { agentId: 'ada', rule: { mode: 'offline' } } }
+    const ada = uses('ada', { ...noDefault('isolated'), enabled: true })
+    agents = [{ ...ada, ownModelSetup: true }]
+    const saved = write(offline)
+    await settle()
+    expect(mounted!.text().split('has its own provider key or parameters; they keep working')).toHaveLength(2)
+    await click('Save')
+    expect(await saved).toEqual({ ok: true })
+    agents = [ada]
+    expect(await write(offline)).toEqual({ ok: true })
+  })
+
   it('keeps template limits and only asks about newly allowed sites', async () => {
     agents = [{ ...limited('host'), templateNetwork: { mode: 'allowlist', domains: ['example.org'] } }]
     const saved = write(inherit)

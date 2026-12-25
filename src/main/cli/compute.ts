@@ -1,4 +1,4 @@
-import { NETWORK_FILE, NETWORK_LIMIT_NOTE, describeNetwork, effectiveNetwork, networkGain, networkLabel, networkSites, type NetworkEdit, type NetworkRule } from '../../shared/utils/agent-network'
+import { NETWORK_FILE, NETWORK_LIMIT_NOTE, describeNetwork, effectiveNetwork, networkGain, networkLabel, networkSites, summarizeNetwork, type NetworkEdit, type NetworkRule } from '../../shared/utils/agent-network'
 import { randomUUID } from 'node:crypto'
 import type { AgentConfig, ToolDeclaration } from '../../shared/types/adf-v02.types'
 import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type BrowserSessionInfo, type ComputeAgent, type ComputeAppSettings, type ComputeInventory, type ComputePolicy, type ComputeSetupResult, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
@@ -375,7 +375,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       if (edit?.mode === 'inherit') throw new Error('A template has its own limit. Use unlimited, allowlist or offline.')
       if (edit) {
         const [before, after] = [await read(), effectiveNetwork(edit)]
-        confirm(networkGain('New agents of ' + shown(id), before, after) || 'New agents of ' + shown(id) + ' will start with: ' + describeNetwork(after) + '.')
+        confirm(networkGain('New agents of ' + shown(id), before, after) || 'New agents of ' + shown(id) + ' will start with: ' + summarizeNetwork(after) + '.')
         if (after) await call('PUT', path + '/files', { path: NETWORK_FILE, content: JSON.stringify(after) })
         else if (before) await call('DELETE', path + '/files?path=' + encodeURIComponent(NETWORK_FILE))
       }
@@ -388,17 +388,19 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       return { found, agent }
     }
     let { found, agent } = await find()
+    let note = ''
     if (edit) {
       const base = await settings()
-      const { after, gain } = networkChange(agent, edit, base, shown)
-      ask(gain || 'After the runtime restarts, the network limit of ' + shown(agent.name) + ' will be: ' + describeNetwork(after) + '.')
+      const { after, gain, note: kept } = networkChange(agent, edit, base, shown)
+      note = kept
+      ask(gain || 'After the runtime restarts, the network limit of ' + shown(agent.name) + ' will be: ' + summarizeNetwork(after) + '.')
       await save({ networkEdit: { agentId: id, rule: edit } }, { base, found, host: restoreHost, hint: 'The new default takes effect after the runtime restarts.' })
       ;({ found, agent } = await find())
     }
     const next = effectiveNetwork(agent.savedNetwork, agent.templateNetwork)
     return { id, network: describeNetwork(agent.activeNetwork), afterRestart: describeNetwork(next),
       ...(agent.templateNetwork && { fromTemplate: describeNetwork(agent.templateNetwork) }),
-      restartRequired: describeNetwork(next) !== describeNetwork(agent.activeNetwork) }
+      restartRequired: describeNetwork(next) !== describeNetwork(agent.activeNetwork), ...(note && { note }) }
   }
 
   async function setup(step: string) {

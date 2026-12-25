@@ -1,7 +1,11 @@
 // Compute gap routes (W1-D) against a fake compute service: no PodmanService
 // is constructed and no container is touched.
 import { AgentNetworks } from '../src/main/services/agent-network'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MockLLMProvider } from '../src/main/runtime/headless'
 import { createDaemonHttpApi, type DaemonHttpApiOptions } from '../src/main/daemon/http-api'
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
@@ -167,6 +171,20 @@ describe('Studio and terminal inventory', () => {
     })
     await server.inject('/compute/containers/adf-mcp?tab=processes')
     expect(getContainerDetail).toHaveBeenCalledWith('adf-mcp', 'processes')
+  })
+
+  it('says when a loaded agent has a provider key of its own', async () => {
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
+    const dir = mkdtempSync(join(tmpdir(), 'adf-own-key-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const ref = await runtime.createAgent({ filePath: join(dir, 'a.adf'), name: 'a', provider: new MockLLMProvider() })
+    const server = createDaemonHttpApi(runtime, { computeService: fakeCompute() } as never)
+    const own = async () => (await server.inject('/compute/containers?inventory=1')).json().agents[0].ownModelSetup
+    expect(await own()).toBeUndefined()
+    runtime.listLiveAgents()[0].workspace.setIdentity('provider:p:apiKey', 'key')
+    expect(await own()).toBe(true)
+    await server.close()
+    await runtime.unloadAgent(ref.id, { mode: 'immediate' })
   })
 
   it('registers a remote container, requires confirmation for host grants and preserves sibling settings', async () => {

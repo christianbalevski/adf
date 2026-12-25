@@ -94,7 +94,7 @@ export function buildToolDescriptions(
     definitions['fs_transfer'] = new FsTransferTool(null, stubCaps).toProviderFormat()
   }
   if (!definitions['mcp_install']) {
-    definitions['mcp_install'] = new McpInstallTool().toProviderFormat()
+    definitions['mcp_install'] = new McpInstallTool(new AgentNetworks()).toProviderFormat()
   }
   if (!definitions['mcp_uninstall']) {
     definitions['mcp_uninstall'] = new McpUninstallTool().toProviderFormat()

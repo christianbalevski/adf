@@ -24,7 +24,7 @@ export interface BrowserInfoPodman {
 export async function getComputeBrowserInfo(
   podman: BrowserInfoPodman,
   args: { agentName: string; agentId: string },
-  live?: { config: AgentConfig; filePath: string | null; network?: NetworkRule },
+  live?: { config: AgentConfig; filePath: string | null; network: NetworkRule | undefined },
 ) {
   const containerName = isolatedContainerName(args.agentName, args.agentId)
   // Never provision from caller-supplied identity or an unloaded file.
