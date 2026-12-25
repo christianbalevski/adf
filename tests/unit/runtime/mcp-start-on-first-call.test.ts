@@ -17,7 +17,7 @@ import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/
 import { mcpConnectorFor } from '../../../src/main/runtime/mcp-connectors'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { PodmanStdioTransport } from '../../../src/main/services/podman-stdio-transport'
-import type { McpConnectOptions } from '../../../src/main/services/mcp-client-manager'
+import { McpClientManager, type McpConnectOptions } from '../../../src/main/services/mcp-client-manager'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
 // Each case starts and stops real processes.
@@ -502,6 +502,22 @@ describe('every start uses what is set at that moment', () => {
       return { env, said }
     } },
   }
+
+  it.each(['the server deleted in Settings', 'its command edited', 'the server moved to the container'])('with %s between preparing and starting it', async (change) => {
+    const file = await agentFile(['one'], { source: undefined })
+    const settings: Settings = { compute: { hostAccessEnabled: true, hostApproved: ['one'] }, mcpServers: [registration(file, 'old')] }
+    const { apply, label, reason } = CHANGES[change]
+    const connect = McpClientManager.prototype.connect
+    const spy = vi.spyOn(McpClientManager.prototype, 'connect').mockImplementationOnce(function (this: McpClientManager, ...args) {
+      apply({ settings, networks: new AgentNetworks(), file, id: '' })
+      return connect.apply(this, args)
+    })
+    cleanups.push(() => spy.mockRestore())
+    const env = await file.load(settings, { podmanService: noPodman })
+    await env.manager.settled('one')
+    expect(file.starts()).toEqual(label ? [label] : [])
+    if (!label) expect(env.state()).toMatchObject({ status: 'error', error: expect.stringMatching(reason!) })
+  })
 
   it.each(Object.keys(CAUSES).flatMap(cause => Object.keys(CHANGES).map(change => [cause, change] as const)))('%s, with %s', async (cause, change) => {
     const file = await agentFile(['one'], { source: undefined })

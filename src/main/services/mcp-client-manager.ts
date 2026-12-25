@@ -88,6 +88,8 @@ export interface McpConnectOptions {
    * nothing starts, and the reason is the server's error.
    */
   hostStartProblem?: () => string | null
+  /** Throws when the setup changed since config and options were made of it: that attempt fails, and the next one uses the new. */
+  checkCurrent?: () => void
   /** The server runs on the host by its own approval: a revoke stops it (stopRevokedServers). */
   byApproval?: boolean
   /** Host servers: makes the working folder of each start. Default: the agent's scratch folder. */
@@ -398,6 +400,7 @@ export class McpClientManager extends EventEmitter {
       managed.status = 'connecting'
       this.emitStatusChange(managed)
       if (isStale()) return null
+      managed.connectOptions?.checkCurrent?.()
 
       if (managed.connectOptions?.externalTransport) {
         // Use pre-built transport (e.g. PodmanStdioTransport for container execution)

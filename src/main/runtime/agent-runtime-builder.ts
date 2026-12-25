@@ -773,6 +773,10 @@ export class AgentRuntimeBuilder {
       const byAgent = workspace.getAgentConfig().tools.some(t => t.name === 'mcp_restart' && t.enabled)
       return `"${serverName}" is now set to run elsewhere (${location}, not ${place}). Restart it in ADF Studio, with /mcp in the terminal app${byAgent ? ', ' : ' or '}with "${restartCommand(config.id, serverName)}"${byAgent ? " or with the agent's tool mcp_restart" : ''} to start it there.`
     }
+    const installs = { npmResolver: this.mcpPackageResolver, uvxResolver: this.uvxPackageResolver ?? undefined }
+    /** What the owner and the agent can edit of a server, comparable. */
+    const setupOf = ({ entry, registration }: Pick<ReturnType<typeof resolveServer>, 'entry' | 'registration'>): string =>
+      JSON.stringify([mcpConnectionHash(entry, registration, installs), registration])
     // Right before a host process starts: may the server, and the command checked for it, still run there?
     const hostStartProblem = (checked: McpServerConfig, registration: McpServerRegistration | undefined) => (): string | null => {
       const agentNow = workspace.getAgentConfig()
@@ -796,7 +800,6 @@ export class AgentRuntimeBuilder {
     // every attempt (also a failed one, so a broken entry is not retried at
     // each save). A copy: syncDiscoveredMcpTools changes the entry in place.
     const lastAttempted = new Map<string, McpServerConfig>()
-    const installs = { npmResolver: this.mcpPackageResolver, uvxResolver: this.uvxPackageResolver ?? undefined }
     // For the next load: which entry the tools just stored were read with.
     const connectedWith = new Map<string, string>()
     const toolsReadWith = (): Record<string, string> => {
@@ -847,7 +850,9 @@ export class AgentRuntimeBuilder {
       signInSignal: AbortSignal,
       place?: McpLocation,
     ) => {
-      const { entry, registration, cfg: connCfg, placement } = resolveServer(serverName, agentConfig)
+      const resolved = resolveServer(serverName, agentConfig)
+      const setup = setupOf(resolved)
+      const { entry, registration, cfg: connCfg, placement } = resolved
       const { willContainerize, isolated, location, hostDenied } = placement
       if (entry.transport !== 'http') connectedWith.set(serverName, mcpConnectionHash(entry, registration, installs))
       manager.setHostDenied(serverName, hostDenied ?? null)
@@ -982,6 +987,9 @@ export class AgentRuntimeBuilder {
         ...transportOptions,
         signal,
         backgroundRetry: connectOpts.backgroundRetry,
+        checkCurrent: () => {
+          if (setupOf(resolveServer(serverName, workspace.getAgentConfig())) !== setup) throw new Error(`"${serverName}" was edited while it was starting`)
+        },
         again: startAgain(serverName, location, signal),
         ...(registration ? {} : { signInMessage: `Authorization required — turn on the tool mcp_restart in this agent's settings (Tools), then ask the agent to restart "${serverName}". You are then asked to sign in.` }),
       }
