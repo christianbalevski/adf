@@ -22,7 +22,7 @@ import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
 import { vecExtensionPath } from './vec-extension'
-import { recordWrites, writeShareCopy, type RecordedWrites } from './share-copy-writer'
+import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeShareCopy, type RecordedWrites } from './share-copy-writer'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, type DbReadOptions, type DbReadOutcome } from './db-reader'
@@ -128,6 +128,8 @@ export interface AdfOpenOptions {
    * command; normal opens should leave this unset.
    */
   forceIntegrityCheck?: boolean
+  /** The file is a work copy the caller removes if this open fails: migrate it without a backup. */
+  disposable?: boolean
 }
 
 /** Latest ADF schema version. Files at this version skip the migration ladder on open. */
@@ -168,7 +170,7 @@ export class AdfSchemaTooOldError extends Error {
  * open ⇒ previous session shut down cleanly ⇒ the full integrity_check can be
  * skipped. See AdfDatabase.open() for the full invariant.
  */
-const CLEAN_CLOSE_META_KEY = 'adf_clean_close'
+export const CLEAN_CLOSE_META_KEY = 'adf_clean_close'
 
 /**
  * Wall-clock ceiling for one online backup (AdfDatabase.snapshotTo). SQLite
@@ -740,6 +742,7 @@ export class AdfDatabase {
   static backupBeforeDestructiveSync(db: Database.Database, filePath: string): { backupPath: string; complete: boolean; reused: boolean } {
     const backupPath = filePath + '.bak'
     let complete = false
+    interruptCopies(AdfDatabase.canonicalKey(filePath))
     try {
       const [ck] = db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>
       complete = ck?.busy === 0
@@ -1279,7 +1282,7 @@ export class AdfDatabase {
         return new AdfDatabase(db, filePath)
       }
 
-      if (needsMigration) {
+      if (needsMigration && !options?.disposable) {
         try {
           const made = AdfDatabase.backupBeforeDestructiveSync(db, filePath)
           backup = made
@@ -2358,7 +2361,7 @@ export class AdfDatabase {
     try {
       opened = new AdfDatabase(db, filePath)
     } catch (error) {
-      const note = AdfDatabase.abandonOpen(db, filePath, { backup, restore: migrated, walExistedBeforeOpen })
+      const note = AdfDatabase.abandonOpen(db, filePath, { backup, restore: migrated && !options?.disposable, walExistedBeforeOpen })
       if (note) throw new Error(`${error instanceof Error ? error.message : String(error)}. ${note}`, { cause: error })
       throw error
     }
@@ -2716,6 +2719,21 @@ export class AdfDatabase {
       }
     }
     AdfDatabase.makeSelfContained(destPath)
+  }
+
+  /**
+   * Copy the .adf at `filePath`, which may be open and written meanwhile, to
+   * `destPath` (which must not exist) off this thread: see copyAgentFile. The
+   * copy keeps the source's journal mode. `cleanUp` removes it on failure.
+   */
+  static async copyTo(filePath: string, destPath: string, cleanUp: () => void): Promise<void> {
+    try {
+      await copyAgentFile(filePath, AdfDatabase.canonicalKey(filePath), destPath, CLEAN_CLOSE_META_KEY, cleanUp)
+    } finally {
+      // The copy's read-only connection leaves the sidecars it made, and those
+      // of a source closed meanwhile. A no-op while anything has the file open.
+      try { AdfDatabase.reapSidecars(filePath) } catch { /* best-effort */ }
+    }
   }
 
   /**
@@ -5344,6 +5362,9 @@ export class AdfDatabase {
     // starts over once its process is gone.
     const file = AdfDatabase.canonicalKey(this.filePath)
     if (dbReadInFlight(file)) stopDbReaders(file)
+    // Nor wait for a clone being copied: what is left in the WAL is folded in
+    // by the next checkpoint, or by close(), which interrupts the copy.
+    if (copyInFlight(file)) return this.checkpointPassive()
     this.db.pragma('wal_checkpoint(TRUNCATE)')
   }
 
@@ -5359,6 +5380,7 @@ export class AdfDatabase {
     const remaining = AdfDatabase.decrementOpen(this.filePath)
     // Loaded media of a file no connection holds any more is dead weight.
     if (remaining === 0) this.getFileRefRegistry().media.clear()
+    if (remaining === 0) interruptCopies(AdfDatabase.canonicalKey(this.filePath))
     // Query readers must be gone first: this must be the last connection for
     // SQLite to remove the sidecars, and on Windows an open handle keeps the
     // file from being moved or deleted.

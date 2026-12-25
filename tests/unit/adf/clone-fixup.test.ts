@@ -1,9 +1,10 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
+import BetterSqlite3 from 'better-sqlite3'
 import { AdfWorkspace, type EnvelopeRecipients } from '../../../src/main/adf/adf-workspace'
-import { ADF_LATEST_SCHEMA_VERSION } from '../../../src/main/adf/adf-database'
+import { ADF_LATEST_SCHEMA_VERSION, AdfDatabase } from '../../../src/main/adf/adf-database'
 import {
   applyCloneFixup,
   clearUnselectedTables,
@@ -20,6 +21,20 @@ import {
 } from '../../../src/main/services/attestation.service'
 import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../../../src/main/crypto/identity-crypto'
 import { generateX25519KeyPair, extractRawX25519PublicKey } from '../../../src/main/crypto/envelope-crypto'
+
+type ThreadWorker = import('node:worker_threads').Worker
+/** Called with each worker the code under test starts. */
+const onWorker = vi.hoisted(() => ({ fn: null as ((worker: ThreadWorker, data: Record<string, unknown>) => void) | null }))
+vi.mock('node:worker_threads', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:worker_threads')>()
+  class Worker extends actual.Worker {
+    constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+      super(...args)
+      onWorker.fn?.(this, args[1]?.workerData as Record<string, unknown>)
+    }
+  }
+  return { ...actual, Worker }
+})
 
 function makeIdentity() {
   const kp = generateEd25519KeyPair()
@@ -116,12 +131,12 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
   }
 
   /** The real FILE_CLONE body (temp copy → … → rename into place). */
-  function cloneVia(sourcePath: string, deselected: string[], overrides: Partial<Parameters<typeof cloneAdfFile>[2]> = {}) {
+  async function cloneVia(sourcePath: string, deselected: string[], overrides: Partial<Parameters<typeof cloneAdfFile>[2]> = {}) {
     const probe = AdfWorkspace.open(sourcePath)
     const selectedTables = allTablesExcept(probe, deselected)
     probe.close()
     const created: string[] = []
-    const result = cloneAdfFile(sourcePath, selectedTables, {
+    const result = await cloneAdfFile(sourcePath, selectedTables, {
       keys,
       provisionFreshIdentity,
       onCreated: (p) => created.push(p),
@@ -407,9 +422,9 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       return readdirSync(join(sourcePath, '..')).sort()
     }
 
-    it('snapshots the source before clearing: adf_meta deselected still parents to the source DID', () => {
+    it('snapshots the source before clearing: adf_meta deselected still parents to the source DID', async () => {
       const src = makeSource()
-      const { ws, result, created, listing } = cloneVia(src.path, ['adf_meta', 'adf_attestations'])
+      const { ws, result, created, listing } = await cloneVia(src.path, ['adf_meta', 'adf_attestations'])
       expect(result.filePath).toBe(join(src.path, '..', 'source_clone.adf'))
       expect(result.name).toBe('source_clone')
       expect(created).toEqual([result.filePath])
@@ -420,9 +435,9 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       expect(listing).toEqual(['source.adf', 'source_clone.adf'])
     })
 
-    it('restamps the schema version when adf_meta was deselected, so later opens do not migrate (W5-H)', () => {
+    it('restamps the schema version when adf_meta was deselected, so later opens do not migrate (W5-H)', async () => {
       const src = makeSource()
-      const { ws, result } = cloneVia(src.path, ['adf_meta'])
+      const { ws, result } = await cloneVia(src.path, ['adf_meta'])
       expect(ws.getMeta('adf_schema_version')).toBe(String(ADF_LATEST_SCHEMA_VERSION))
       ws.close()
       const log = vi.spyOn(console, 'log')
@@ -434,12 +449,12 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       }
     })
 
-    it('gives every clone a new config.id — kept identity included (review gate keys on id)', () => {
+    it('gives every clone a new config.id — kept identity included (review gate keys on id)', async () => {
       const src = makeSource()
       const probe = AdfWorkspace.open(src.path)
       const srcId = probe.getAgentConfig().id
       probe.close()
-      const fresh = cloneVia(src.path, ['adf_identity'])
+      const fresh = await cloneVia(src.path, ['adf_identity'])
       expect(fresh.result.fixup.identity).toBe('fresh')
       expect(fresh.ws.getAgentConfig().id).not.toBe(srcId)
       expect(fresh.ws.getAgentConfig().id).toHaveLength(srcId.length)
@@ -447,7 +462,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       expect(fresh.ws.getMeta('adf_parent_did')).toBe(src.did)
       expect(readAdfAttestations(fresh.ws).find((a) => a.role === 'clone')?.scope).toBe(src.did)
 
-      const kept = cloneVia(src.path, [])
+      const kept = await cloneVia(src.path, [])
       expect(kept.result.filePath).toMatch(/source_clone_2\.adf$/)
       expect(kept.result.fixup.identity).toBe('kept')
       expect(kept.ws.getAgentConfig().id).not.toBe(srcId)
@@ -457,44 +472,44 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       expect(kept.ws.getDid()).toBe(src.did)
     })
 
-    it('leaves nothing behind when a step throws', () => {
+    it('leaves nothing behind when a step throws', async () => {
       const src = makeSource()
-      expect(() => cloneVia(src.path, ['adf_identity'], {
+      await expect(cloneVia(src.path, ['adf_identity'], {
         provisionFreshIdentity: () => { throw new Error('boom') }
-      })).toThrow('boom')
+      })).rejects.toThrow('boom')
       expect(dirListing(src.path)).toEqual(['source.adf'])
       expect(existsSync(join(src.path, '..', 'source_clone.adf'))).toBe(false)
 
       // A provisioner that mints nothing is a failure too (self-scoped clone)
-      expect(() => cloneVia(src.path, ['adf_identity'], { provisionFreshIdentity: () => {} }))
-        .toThrow(/did not mint a new DID/)
+      await expect(cloneVia(src.path, ['adf_identity'], { provisionFreshIdentity: () => {} }))
+        .rejects.toThrow(/did not mint a new DID/)
       expect(dirListing(src.path)).toEqual(['source.adf'])
 
       // A migration backup written beside the partial goes with it
       const partial = join(src.path, '..', 'source_clone.adf.partial')
-      expect(() => cloneVia(src.path, ['adf_identity'], {
+      await expect(cloneVia(src.path, ['adf_identity'], {
         provisionFreshIdentity: () => {
           writeFileSync(`${partial}.bak`, 'backup')
           throw new Error('boom')
         }
-      })).toThrow('boom')
+      })).rejects.toThrow('boom')
       expect(dirListing(src.path)).toEqual(['source.adf'])
     })
 
-    it('replaces a stale partial from a crashed run instead of copying over it', () => {
+    it('replaces a stale partial from a crashed run instead of copying over it', async () => {
       const src = makeSource()
       const partial = join(src.path, '..', 'source_clone.adf.partial')
       writeFileSync(partial, 'garbage')
       writeFileSync(`${partial}-wal`, 'garbage')
       writeFileSync(`${partial}.bak`, 'garbage')
-      const { ws, listing } = cloneVia(src.path, [])
+      const { ws, listing } = await cloneVia(src.path, [])
       expect(listing).toEqual(['source.adf', 'source_clone.adf'])
       expect(ws.getDid()).toBe(src.did)
     })
 
-    it('keeps a completed clone when the created-notifier throws', () => {
+    it('keeps a completed clone when the created-notifier throws', async () => {
       const src = makeSource()
-      const { ws, result, listing } = cloneVia(src.path, [], {
+      const { ws, result, listing } = await cloneVia(src.path, [], {
         onCreated: () => { throw new Error('watcher down') }
       })
       expect(listing).toEqual(['source.adf', 'source_clone.adf'])
@@ -502,12 +517,221 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       expect(result.fixup.warnings).toEqual([expect.stringContaining('watcher down')])
     })
 
-    it('recomputes the DID of a sealed-key kept-identity clone through the real path', () => {
+    it('recomputes the DID of a sealed-key kept-identity clone through the real path', async () => {
       const src = makeSource({ sealed: true })
-      const { ws, result } = cloneVia(src.path, ['adf_meta', 'adf_attestations'])
+      const { ws, result } = await cloneVia(src.path, ['adf_meta', 'adf_attestations'])
       expect(ws.getDid()).toBe(src.did)
       expect(result.fixup.warnings).toEqual([])
       expect(readAdfAttestations(ws).map((a) => a.role).sort()).toEqual(['operator', 'owner'])
+    })
+
+    it('empties or drops exactly the deselected tables, vector tables included, and keeps rowids', async () => {
+      const src = makeSource()
+      const seed = AdfWorkspace.open(src.path)
+      seed.executeSQL('CREATE TABLE local_facts (fact TEXT)')
+      seed.executeSQL('CREATE VIRTUAL TABLE local_vec USING vec0(embedding float[2])')
+      seed.executeSQL('CREATE VIRTUAL TABLE local_kept USING vec0(embedding float[2])')
+      for (const i of [1, 2, 3]) {
+        seed.executeSQL('INSERT INTO local_facts (rowid, fact) VALUES (?, ?)', [i, `fact ${i}`])
+        for (const table of ['local_vec', 'local_kept']) seed.executeSQL(`INSERT INTO ${table} (rowid, embedding) VALUES (?, ?)`, [BigInt(i), `[${i}, 0]`])
+      }
+      // A gap in the rowids: a copy that renumbers them points the index at the wrong rows.
+      seed.executeSQL('DELETE FROM local_facts WHERE rowid = 1')
+      seed.close()
+
+      let files: unknown
+      const { ws, listing } = await cloneVia(src.path, ['local_vec', 'adf_files', 'adf_logs'], {
+        onCreated: (path) => {
+          // As it lands: the first open of an agent writes its skill catalog.
+          const db = new BetterSqlite3(path)
+          try { files = db.prepare('SELECT COUNT(*) FROM adf_files').pluck().get() } finally { db.close() }
+        }
+      })
+      expect(files).toBe(0)
+      expect(listing).toEqual(['source.adf', 'source_clone.adf'])
+      const tables = (ws.querySQL("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'local_%'") as Array<{ name: string }>).map((t) => t.name)
+      expect(tables.filter((t) => t.startsWith('local_vec'))).toEqual([])
+      expect(ws.querySQL('SELECT rowid, fact FROM local_facts ORDER BY rowid')).toEqual([{ rowid: 2, fact: 'fact 2' }, { rowid: 3, fact: 'fact 3' }])
+      expect(ws.querySQL("SELECT rowid FROM local_kept WHERE embedding MATCH '[3, 0]' ORDER BY distance LIMIT 1")).toEqual([{ rowid: 3 }])
+      expect(ws.querySQL('PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }])
+    })
+  })
+
+  describe('cloneAdfFile: off the calling thread', () => {
+    const ROWS = 400
+    afterEach(() => { onWorker.fn = null })
+
+    /** A source of a few thousand pages, so the copy takes many steps; `pair` and `other` always change together. */
+    function makeLargeSource(): string {
+      const { path } = makeSource()
+      const ws = AdfWorkspace.open(path)
+      ws.executeSQL('CREATE TABLE local_pair (n INTEGER)')
+      ws.executeSQL('CREATE TABLE local_blob (data BLOB)')
+      ws.executeSQL('CREATE TABLE local_other (n INTEGER)')
+      ws.transaction(() => { for (let i = 0; i < ROWS; i++) ws.executeSQL('INSERT INTO local_blob VALUES (?)', [Buffer.alloc(100_000, i % 251)]) })
+      ws.close()
+      return path
+    }
+    const writePair = (ws: AdfWorkspace, n: number): void => ws.transaction(() => {
+      ws.executeSQL('INSERT INTO local_pair VALUES (?)', [n])
+      ws.executeSQL('INSERT INTO local_other VALUES (?)', [n])
+    })
+    const count = (ws: AdfWorkspace, table: string): number => (ws.querySQL(`SELECT COUNT(*) AS n FROM ${table}`) as Array<{ n: number }>)[0].n
+    const folder = (path: string): string[] => readdirSync(join(path, '..')).sort()
+    const tablesOf = (path: string, deselected: string[] = []): string[] => {
+      const ws = AdfWorkspace.open(path)
+      try { return allTablesExcept(ws, deselected) } finally { ws.close() }
+    }
+    const deps = { keys, provisionFreshIdentity }
+
+    it('copies one consistent moment of a source that is written all the while, its WAL included', async () => {
+      const path = makeLargeSource()
+      const tables = tablesOf(path)
+      const live = AdfWorkspace.open(path)
+      open.push(live)
+      writePair(live, 0)
+      let n = 0
+      const writer = setInterval(() => writePair(live, ++n), 1)
+      const result = await cloneAdfFile(path, tables, deps).finally(() => clearInterval(writer))
+      expect(n).toBeGreaterThan(5)
+      expect(count(live, 'local_pair')).toBe(n + 1)
+
+      const clone = AdfWorkspace.open(result.filePath)
+      open.push(clone)
+      const copied = count(clone, 'local_pair')
+      expect(copied).toBeGreaterThanOrEqual(1)
+      expect(copied).toBeLessThan(n + 1)
+      expect(count(clone, 'local_other')).toBe(copied)
+      expect(count(clone, 'local_blob')).toBe(ROWS)
+      expect(clone.querySQL('PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }])
+    }, 30_000)
+
+    it('a source saved or closed during the copy does not wait for it, and keeps no sidecars', async () => {
+      const path = makeLargeSource()
+      const tables = tablesOf(path)
+      for (const act of ['checkpoint', 'close'] as const) {
+        const live = AdfWorkspace.open(path)
+        writePair(live, 1)
+        let took = Infinity
+        onWorker.fn = (_worker, { source, state }) => {
+          if (!source) return
+          onWorker.fn = null
+          const during = setInterval(() => {
+            if (Atomics.load(state as Int32Array, 3) !== 1) return
+            clearInterval(during)
+            const started = performance.now()
+            live[act]()
+            took = performance.now() - started
+            if (act === 'close') expect(folder(path)).not.toContain('source.adf-wal')
+          }, 1)
+        }
+        const result = await cloneAdfFile(path, tables, deps)
+        // A checkpoint that waits for readers waits up to busy_timeout, 5 s.
+        expect(took, act).toBeLessThan(2000)
+        live.close()
+        expect(folder(path).filter((name) => /-(wal|shm|journal)$|partial/.test(name)), act).toEqual([])
+        const clone = AdfWorkspace.open(result.filePath)
+        expect(count(clone, 'local_blob')).toBe(ROWS)
+        clone.close()
+      }
+    }, 30_000)
+
+    it('clones of one source at once take different names and share nothing', async () => {
+      const { path } = makeSource()
+      const tables = tablesOf(path)
+      const results = await Promise.all([1, 2, 3].map(() => cloneAdfFile(path, tables, deps)))
+      expect(results.map((r) => r.name)).toEqual(['source_clone', 'source_clone_2', 'source_clone_3'])
+      expect(new Set(results.map((r) => r.config.id)).size).toBe(3)
+      expect(folder(path)).toEqual(['source.adf', 'source_clone.adf', 'source_clone_2.adf', 'source_clone_3.adf'])
+      for (const { filePath, name } of results) {
+        const ws = AdfWorkspace.open(filePath)
+        open.push(ws)
+        expect(ws.getAgentConfig().name).toBe(name)
+      }
+    })
+
+    it('hands the workers SQL and paths, never a key', async () => {
+      const { path } = makeSource()
+      const handed: unknown[] = []
+      onWorker.fn = (_worker, data) => { handed.push(data) }
+      const { ws } = await cloneVia(path, ['adf_identity', 'adf_loop'])
+      expect(handed).toHaveLength(2)
+      const source = AdfWorkspace.open(path)
+      open.push(source)
+      const secrets = [keys.ownerPrivateKey, keys.runtimePrivateKey, ...[source, ws].map((w) => w.getDatabase().getIdentityRaw('crypto:signing:private_key')!.value)]
+      const text = JSON.stringify(handed, (_key, value) => value?.type === 'Buffer' ? Buffer.from(value.data).toString('base64') : value)
+      for (const secret of secrets) for (const form of [secret.toString('utf-8'), secret.toString('base64'), secret.toString('hex')]) expect(text).not.toContain(form)
+    })
+
+    it.each([1, 2])('a worker that dies (number %i) fails the clone, leaves nothing and gives the name back', async (nth) => {
+      const { path } = makeSource()
+      let started = 0
+      onWorker.fn = (worker) => { if (++started === nth) void worker.terminate() }
+      await expect(cloneVia(path, ['adf_loop'])).rejects.toThrow('its worker stopped')
+      expect(folder(path)).toEqual(['source.adf'])
+      onWorker.fn = null
+      expect((await cloneVia(path, ['adf_loop'])).result.name).toBe('source_clone')
+    })
+
+    it('reports what SQLite says when a table cannot be cleared, and leaves nothing', async () => {
+      const { path } = makeSource()
+      const db = AdfDatabase.open(path)
+      db.insertLog('info', 'test', 'event', null, 'kept')
+      db.executeSQL("CREATE TRIGGER keep_logs BEFORE DELETE ON adf_logs BEGIN SELECT RAISE(ABORT, 'logs are kept'); END")
+      db.close()
+      await expect(cloneVia(path, ['adf_logs'])).rejects.toMatchObject({ message: 'logs are kept', code: 'SQLITE_CONSTRAINT_TRIGGER' })
+      expect(folder(path)).toEqual(['source.adf'])
+    })
+
+    it('never replaces a file that takes the name meanwhile', async () => {
+      const { path } = makeSource()
+      const mine = join(path, '..', 'source_clone.adf')
+      onWorker.fn = () => writeFileSync(mine, 'mine')
+      await expect(cloneVia(path, [])).rejects.toThrow('A file named "source_clone.adf" already exists.')
+      expect(readFileSync(mine, 'utf-8')).toBe('mine')
+      expect(folder(path)).toEqual(['source.adf', 'source_clone.adf'])
+    })
+
+    it('a damaged source is reported as an open reports it, and leaves nothing', async () => {
+      const { path } = makeSource()
+      writeFileSync(path, 'not a database '.repeat(1000))
+      await expect(cloneAdfFile(path, [], deps)).rejects.toThrow('ADF file is corrupt and could not be repaired')
+      expect(folder(path)).toEqual(['source.adf'])
+    })
+
+    it('a process that exits meanwhile stops the copy and removes it', async () => {
+      const path = makeLargeSource()
+      const tables = tablesOf(path)
+      const listening = process.listeners('exit')
+      onWorker.fn = () => {
+        setTimeout(() => {
+          const added = process.listeners('exit').filter((fn) => !listening.includes(fn))
+          expect(added).toHaveLength(1)
+          added[0].call(process, 0)
+          expect(folder(path).filter((name) => name.includes('clone'))).toEqual([])
+        }, 60)
+      }
+      await expect(cloneAdfFile(path, tables, deps)).rejects.toThrow('The copy was stopped')
+      expect(process.listeners('exit')).toEqual(listening)
+    }, 30_000)
+
+    it('migrates an older source without a backup beside the clone, and leaves the source as it is', async () => {
+      const { path } = makeSource()
+      const tables = tablesOf(path)
+      const old = new BetterSqlite3(path)
+      old.prepare("UPDATE adf_meta SET value = '31' WHERE key = 'adf_schema_version'").run()
+      old.close()
+      const log = vi.spyOn(console, 'log')
+      try {
+        const result = await cloneAdfFile(path, tables, deps)
+        expect(log.mock.calls.some(([line]) => String(line).includes('Backup'))).toBe(false)
+        const read = (file: string) => {
+          const db = new BetterSqlite3(file)
+          try { return db.prepare("SELECT value FROM adf_meta WHERE key = 'adf_schema_version'").pluck().get() } finally { db.close() }
+        }
+        expect([read(path), read(result.filePath)]).toEqual(['31', String(ADF_LATEST_SCHEMA_VERSION)])
+        expect(folder(path)).toEqual(['source.adf', 'source_clone.adf'])
+      } finally { log.mockRestore() }
     })
   })
 })

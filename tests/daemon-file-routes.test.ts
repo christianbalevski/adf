@@ -299,6 +299,24 @@ describe('daemon file routes: path → id, delete, rename, clone', () => {
     expect(changes.at(-1)).toEqual([root, elsewhere])
     expect(pushes).toContainEqual({ dirPath: elsewhere })
   })
+
+  it('a rename or delete of the source during a clone waits for the copy; both succeed', async () => {
+    const root = tempDir('adf-files-')
+    const a = seedAgent(root, 'agent-1')
+    const { server } = setup({ trackedDirectories: [root] })
+    await server.ready()
+    setWorkspaceIdentityHooks({ ensureIdentity: ws => { ws.generateIdentityKeys(null) }, unlockEnvelopes: () => {} })
+    const during = async (path: string, act: () => Promise<{ statusCode: number }>) => {
+      const cloning = server.inject({ method: 'POST', url: '/files/clone', payload: { path, selectedTables: ['adf_config', 'adf_meta', 'adf_files'] } })
+      for (let i = 0; i < 200 && !readdirSync(root).some(n => n.includes('.partial')); i++) await tick(1)
+      const [cloned, acted] = await Promise.all([cloning, act()])
+      expect([cloned.statusCode, acted.statusCode]).toEqual([201, 200])
+    }
+    const renamed = join(root, 'agent-2.adf')
+    await during(a.filePath, () => server.inject({ method: 'POST', url: '/files/rename', payload: { path: a.filePath, newName: 'agent-2' } }))
+    await during(renamed, () => server.inject({ method: 'DELETE', url: `/files?path=${q(renamed)}` }))
+    expect(readdirSync(root).sort()).toEqual(['agent-1_clone.adf', 'agent-2_clone.adf'])
+  })
 })
 
 describe('daemon file routes: snapshots, export, save-as, import', () => {

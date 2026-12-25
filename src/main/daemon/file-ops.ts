@@ -36,6 +36,7 @@ import { nanoid } from 'nanoid'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { cloneAdfFile } from '../adf/clone-fixup'
+import { copiesDone } from '../adf/share-copy-writer'
 import { isConfigReviewed, markConfigReviewed } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
@@ -220,6 +221,11 @@ export async function removeAdfFiles(filePath: string): Promise<void> {
       throw err
     }
   }
+}
+
+/** Wait for a clone copying `filePath`: Windows neither moves nor deletes a file that is being read. */
+function fileCopied(filePath: string): Promise<void> {
+  return copiesDone(AdfDatabase.canonicalPathKey(filePath))
 }
 
 function hasSidecars(filePath: string): boolean {
@@ -915,6 +921,7 @@ export class AgentFileOps {
    */
   async delete(input: unknown): Promise<DeleteResult> {
     const filePath = await this.adfPath(input, { mustExist: false, destructive: true })
+    await fileCopied(filePath)
     const loaded = this.loadedAt(filePath)
     if (!loaded) await this.assertNotLeasedElsewhere(filePath)
     // Before the unload: a pending rename would move the file away from the delete.
@@ -965,6 +972,8 @@ export class AgentFileOps {
     if (newPath !== filePath && await pathExists(newPath) && !(await sameFile(newPath, filePath))) {
       throw new FileOpError(`A file named "${newName}.adf" already exists.`, 409, 'name_taken')
     }
+    // A running agent's file moves later, when it stops.
+    if (!this.loadedAt(filePath)) await fileCopied(filePath)
     const loaded = this.loadedAt(filePath)
     if (loaded) {
       const { config } = this.runtime.getAgentConfig(loaded.id)
@@ -1068,12 +1077,7 @@ export class AgentFileOps {
     if (identityMissing) console.warn(`[FileOps] ${identityMissing}`)
     const svc = identity?.service
     const ownerDid = svc?.getOwnerDid() ?? (this.deps.settings?.get('ownerDid') as string | undefined) ?? ''
-    // A running source: fold its WAL into the file the clone copies.
-    const live = this.liveAgent(filePath)
-    if (live) {
-      try { live.workspace.checkpoint() } catch (err) { console.warn(`[FileOps] Checkpoint before clone of ${basename(filePath)} failed:`, err) }
-    }
-    const result = cloneAdfFile(filePath, selectedTables as string[], {
+    const result = await cloneAdfFile(filePath, selectedTables as string[], {
       keys: {
         ownerDid,
         ownerPrivateKey: svc?.getOwnerSigningKey() ?? null,
@@ -1276,6 +1280,7 @@ export class AgentFileOps {
   async relocate(input: unknown): Promise<RelocateResult> {
     const filePath = await this.adfPath(input, { destructive: true })
     if (this.isTracked(filePath)) return {}
+    await fileCopied(filePath)
     const inTemp = isTempLocation(dirname(filePath))
     const fallback = (err: unknown): RelocateResult => {
       console.warn(`[FileOps] Could not move ${basename(filePath)} to the agents folder:`, err)

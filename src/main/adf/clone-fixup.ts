@@ -1,8 +1,8 @@
 /**
- * Clone fixup — the post-copy work that turns a byte-for-byte .adf copy into
+ * Clone fixup — the post-copy work that turns an exact .adf copy into
  * a proper child of its source (ADF_IDENTITY_SPEC D4/D11/D15).
  *
- * The FILE_CLONE flow copies the SQLite file, then clears whatever tables
+ * The FILE_CLONE flow copies the SQLite database, then clears whatever tables
  * the user deselected. That leaves lineage and provenance wrong in ways a
  * plain table wipe cannot fix:
  *
@@ -23,11 +23,13 @@
  * or mid-rotation) and passes the owner keys it would use for any re-key.
  */
 
-import { constants, copyFileSync, existsSync, renameSync, unlinkSync } from 'fs'
+import { constants, existsSync, promises as fsp, renameSync, unlinkSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { nanoid } from 'nanoid'
 import { AdfWorkspace } from './adf-workspace'
-import { ADF_LATEST_SCHEMA_VERSION } from './adf-database'
+import { ADF_LATEST_SCHEMA_VERSION, AdfDatabase, CLEAN_CLOSE_META_KEY } from './adf-database'
+import { applyWrites, type RecordedWrites } from './share-copy-writer'
+import { vecExtensionPath } from './vec-extension'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { KeySlotRecord } from '../crypto/envelope-crypto'
 import {
@@ -135,7 +137,7 @@ export function snapshotCloneSource(copy: AdfWorkspace): CloneSourceRef {
  *   - anything else (local_, …): DROP
  * Shadow tables of virtual tables are skipped — managed by their parent.
  */
-export function clearUnselectedTables(workspace: AdfWorkspace, selectedTables: Iterable<string>): void {
+export function clearUnselectedTables(workspace: Pick<AdfWorkspace, 'querySQL' | 'executeSQL'>, selectedTables: Iterable<string>): void {
   const selected = new Set(selectedTables)
   const virtualRows = workspace.querySQL(
     "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%'"
@@ -286,14 +288,15 @@ export interface CloneAdfResult {
 }
 
 /**
- * Remove a SQLite file's -wal/-shm siblings, plus the file itself and its
+ * Remove what SQLite and AdfDatabase.open leave beside a file (-wal, -shm, the
+ * `.corrupt` original of a repair), plus the file itself, its journal and its
  * migration `.bak` unless `keepMain`. Missing files are fine; other errors
  * are swallowed unless `strict`.
  */
 function removeSqliteFiles(path: string, opts: { keepMain?: boolean; strict?: boolean } = {}): void {
   const targets = opts.keepMain
-    ? [`${path}-wal`, `${path}-shm`]
-    : [path, `${path}-wal`, `${path}-shm`, `${path}.bak`]
+    ? [`${path}-wal`, `${path}-shm`, `${path}.corrupt`]
+    : [path, `${path}-wal`, `${path}-shm`, `${path}-journal`, `${path}.corrupt`, `${path}.bak`]
   for (const p of targets) {
     try {
       if (existsSync(p)) unlinkSync(p)
@@ -303,47 +306,105 @@ function removeSqliteFiles(path: string, opts: { keepMain?: boolean; strict?: bo
   }
 }
 
+/** Final paths of the clones being made, by canonicalPathKey: two at once take different names. */
+const claimed = new Set<string>()
+
 /**
  * The whole FILE_CLONE operation: copy → snapshot → clear → rename+id →
  * fixup → checkpoint → close → move into place.
+ *
+ * The parts that take as long as the file is large (the copy, its integrity
+ * check, the clearing) run in a worker, so the other agents keep running, the
+ * source included: the clone is the source as it was when the copy began.
+ * This thread opens the copy between them for what needs keys or the
+ * workspace.
  *
  * Work happens on `<name>.adf.partial` in the same directory: the tracked-dir
  * watcher and autostart filter on the `.adf` suffix, so a half-built clone is
  * never picked up as an agent, and the final rename is atomic on the same
  * volume. Any failure removes the partial (plus -wal/-shm) and rethrows.
  */
-export function cloneAdfFile(sourcePath: string, selectedTables: string[], deps: CloneAdfDeps): CloneAdfResult {
+export async function cloneAdfFile(sourcePath: string, selectedTables: string[], deps: CloneAdfDeps): Promise<CloneAdfResult> {
   const dir = dirname(sourcePath)
   const originalName = basename(sourcePath, '.adf')
   let newName = `${originalName}_clone`
   let finalPath = join(dir, `${newName}.adf`)
   let counter = 2
-  while (existsSync(finalPath)) {
+  while (existsSync(finalPath) || claimed.has(AdfDatabase.canonicalPathKey(finalPath))) {
     newName = `${originalName}_clone_${counter}`
     finalPath = join(dir, `${newName}.adf`)
     counter++
   }
+  const claim = AdfDatabase.canonicalPathKey(finalPath)
+  claimed.add(claim)
+  try {
+    return await buildClone(sourcePath, newName, finalPath, selectedTables, deps)
+  } finally {
+    claimed.delete(claim)
+  }
+}
+
+/**
+ * What clearUnselectedTables does to `workspace`, as SQL for a worker, and the
+ * adf_meta rows a cleared copy still needs.
+ */
+function recordClearing(workspace: AdfWorkspace, selected: Set<string>): RecordedWrites {
+  const statements: RecordedWrites['statements'] = []
+  clearUnselectedTables({
+    querySQL: (sql, params) => workspace.querySQL(sql, params),
+    executeSQL: (sql, params = []) => {
+      statements.push({ sql, params })
+      return { changes: 0 }
+    },
+  }, selected)
+  if (!selected.has('adf_meta')) {
+    // Without the first row every later open took the copy for an unversioned
+    // file (it is at this build's latest schema: it was opened, so migrated,
+    // before the clear): a backup and the whole migration on each open.
+    // Without the second the next open checks the whole file again.
+    const insert = "INSERT INTO adf_meta (key, value, protection) VALUES (?, ?, 'readonly')"
+    statements.push(
+      { sql: insert, params: ['adf_schema_version', String(ADF_LATEST_SCHEMA_VERSION)] },
+      { sql: insert, params: [CLEAN_CLOSE_META_KEY, new Date().toISOString()] },
+    )
+  }
+  return { statements, extensions: [vecExtensionPath()] }
+}
+
+async function buildClone(sourcePath: string, newName: string, finalPath: string, selectedTables: string[], deps: CloneAdfDeps): Promise<CloneAdfResult> {
   const tempPath = `${finalPath}.partial`
+  const discard = (): void => removeSqliteFiles(tempPath)
 
   // A stale partial from a crashed run must not leak into this copy: fail
   // rather than copy over anything we could not remove.
   removeSqliteFiles(tempPath, { strict: true })
-  copyFileSync(sourcePath, tempPath, constants.COPYFILE_EXCL)
 
   let fixup: CloneFixupResult
   let config: AgentConfig
   let workspace: AdfWorkspace | null = null
   try {
-    workspace = AdfWorkspace.open(tempPath)
-    // The copy is still byte-identical: read the SOURCE's lineage reference
+    try {
+      await AdfDatabase.copyTo(sourcePath, tempPath, discard)
+    } catch (error) {
+      const code = (error as { code?: unknown }).code
+      if (code !== 'SQLITE_NOTADB' && !String(code).startsWith('SQLITE_CORRUPT')) throw error
+      // Too damaged for SQLite to copy: the open below says so, or repairs it.
+      await fsp.copyFile(sourcePath, tempPath, constants.COPYFILE_EXCL)
+    }
+    workspace = AdfWorkspace.open(tempPath, { disposable: true })
+    // The copy is still complete: read the SOURCE's lineage reference
     // (DID, else config.id) before any table is cleared.
     const source = snapshotCloneSource(workspace)
     const selectedSet = new Set(selectedTables)
-    clearUnselectedTables(workspace, selectedSet)
-    // adf_meta deselected: the copy was opened (so migrated to this build's
-    // latest schema) before the clear, so it is at that version. Without the
-    // row every later open took it for an unversioned file: a backup and the
-    // whole migration on each open.
+    const clearing = recordClearing(workspace, selectedSet)
+    if (clearing.statements.length > 0) {
+      workspace.close()
+      workspace = null
+      await applyWrites(tempPath, clearing, discard)
+      // Not AdfWorkspace.open: it would write the skill catalog into the
+      // adf_files table just cleared.
+      workspace = new AdfWorkspace(AdfDatabase.open(tempPath, { disposable: true }), tempPath)
+    }
     if (workspace.getMeta('adf_schema_version') === null) {
       workspace.setMeta('adf_schema_version', String(ADF_LATEST_SCHEMA_VERSION), 'readonly')
     }
@@ -376,7 +437,7 @@ export function cloneAdfFile(sourcePath: string, selectedTables: string[], deps:
     renameSync(tempPath, finalPath)
   } catch (error) {
     try { workspace?.close() } catch { /* already closed */ }
-    removeSqliteFiles(tempPath)
+    discard()
     throw error
   }
 
