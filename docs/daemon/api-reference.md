@@ -21569,7 +21569,7 @@ At least one field. `null` clears model / compact_threshold. Loops cannot be ren
 |---|---|---|---|
 | `agentId` | string | yes | Agent id |
 | `serverName` | string | yes |  |
-| `success` | boolean | yes | Connected with at least one tool |
+| `success` | boolean | yes | Connected, with or without tools |
 | `toolsDiscovered` | integer | yes |  |
 | `location` | string |  |  |
 | `error` | string |  |  |

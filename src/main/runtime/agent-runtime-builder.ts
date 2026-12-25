@@ -1024,7 +1024,7 @@ export class AgentRuntimeBuilder {
         }
         const state = manager.getServerState(serverName)
         const stderrTail = state?.logs.filter(l => l.stream === 'stderr').slice(-5).map(l => l.message)
-        return { toolsDiscovered: 0, location, hostDenied, error: state?.error, stderrTail: stderrTail?.length ? stderrTail : undefined }
+        return { toolsDiscovered: 0, location, hostDenied, error: state?.error || 'It did not connect.', stderrTail: stderrTail?.length ? stderrTail : undefined }
       }
       deferredSignIns.delete(serverName)
 

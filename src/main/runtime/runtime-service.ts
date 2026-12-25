@@ -3815,7 +3815,7 @@ export class RuntimeService extends EventEmitter {
     const connect = mcpConnectorFor(managed.agent.mcpManager)
     if (!connect) throw new RuntimeLoopError('The agent is not running here: start it, and its MCP servers connect.', 409)
     const outcome = await connect(serverName, 'Owner restart')
-    return { agentId: managed.id, serverName, success: outcome.toolsDiscovered > 0 && !outcome.error, ...outcome }
+    return { agentId: managed.id, serverName, success: !outcome.error, ...outcome }
   }
 
   /** The owner's host approvals changed: stop, in every agent, the servers that ran on the host by one that is gone. */
