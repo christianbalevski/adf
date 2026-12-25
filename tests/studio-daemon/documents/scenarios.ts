@@ -229,6 +229,8 @@ export const docResourcesScenario: Scenario = {
     const timer = await ctx.invoke<{ id: number }>(IPC.DOC_ADD_TIMER, { mode: 'once_at', at, scope: ['agent'], payload: 'check in' })
     expect(await ctx.invoke(IPC.DOC_GET_TIMERS))
       .toMatchObject({ timers: [{ id: timer.id, schedule: { mode: 'once', at }, next_wake_at: at, payload: 'check in', scope: ['agent'], run_count: 0, loop: 'main' }] })
+    await ctx.invoke(IPC.DOC_UPDATE_TIMER, { id: timer.id, mode: 'once_at', at: at + 1000, scope: ['agent'], payload: 'check in later' })
+    expect(await ctx.invoke(IPC.DOC_GET_TIMERS)).toMatchObject({ timers: [{ id: timer.id, next_wake_at: at + 1000, payload: 'check in later' }] })
     await ctx.invoke(IPC.DOC_DELETE_TIMER, { id: timer.id })
 
     await ctx.invoke(IPC.DOC_WRITE_INTERNAL_FILE, { path: 'notes/a.md', content: 'first note' })
