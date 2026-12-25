@@ -1,6 +1,6 @@
-import { describe, expect, it, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync } from 'fs'
-import { join } from 'path'
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
+import { basename, join } from 'path'
 import { tmpdir } from 'os'
 import { AdfWorkspace, type EnvelopeRecipients } from '../../src/main/adf/adf-workspace'
 import { generateX25519KeyPair, extractRawX25519PublicKey } from '../../src/main/crypto/envelope-crypto'
@@ -223,11 +223,207 @@ describe('password slots on the credentials envelope (D12)', () => {
       expect(recipient.unlockEnvelopeWithPassword('credentials', 'family-passphrase')).toBe(true)
       expect(recipient.getIdentity('openai_key')).toBe('sk-shared')
 
-      // Post-claim: drop the transit password slot
-      recipient.removeEnvelopePasswordSlots('credentials')
+      // Drop the transit password slot
+      recipient.replaceSharePassword(null)
       expect(recipient.readEnvelopeSlots('credentials')!.every((s) => s.type !== 'password')).toBe(true)
     } finally {
       recipient.close()
+    }
+  })
+})
+
+describe('replaceSharePassword', () => {
+  /** Owner and runtime slots, a trusted daemon's slot, a share password and one credential. */
+  function shared(name: string) {
+    const id = makeIdentity(name)
+    const daemon = generateX25519KeyPair()
+    const r = id.recipients
+    const slotKeys = new Map([
+      [r.ownerDid, r.ownerEncPublicKey],
+      [r.runtimeDid, r.runtimeEncPublicKey],
+      ['daemon:0123456789abcdef', extractRawX25519PublicKey(daemon.publicKey)]
+    ])
+    const path = join(rootDir, `${name}.adf`)
+    const ws = AdfWorkspace.create(path, { name })
+    ws.provisionEnvelopes(r)
+    ws.addEnvelopeKeySlot('credentials', 'runtime', 'daemon:0123456789abcdef', slotKeys.get('daemon:0123456789abcdef')!)
+    ws.setIdentity('openai_key', 'sk-secret', true)
+    ws.replaceSharePassword('first-password')
+    return { id, daemon, slotKeys, path, ws }
+  }
+  const read = (path: string, unlock: (ws: AdfWorkspace) => void, purpose = 'openai_key') => {
+    const ws = AdfWorkspace.open(path)
+    try {
+      unlock(ws)
+      return ws.getIdentity(purpose)
+    } finally {
+      ws.close()
+    }
+  }
+
+  it('re-keys on a change and on removal; owner, runtime and daemon each still open the file, from their public keys alone', () => {
+    const { id, daemon, slotKeys, path, ws } = shared('rekey')
+    const view = ws.forLoop('side')
+    const sealed = () => ws.getDatabase().getIdentityRaw('openai_key')!.value
+    const opensForAll = () => {
+      expect(read(path, (w) => w.unlockEnvelopes({ ownerEncPrivateKey: id.ownerPriv }))).toBe('sk-secret')
+      expect(read(path, (w) => w.unlockEnvelopes({ runtimeEncPrivateKey: id.runtimePriv }))).toBe('sk-secret')
+      expect(read(path, (w) => w.unlockEnvelopes({ runtimeEncPrivateKey: daemon.privateKey }))).toBe('sk-secret')
+    }
+    try {
+      const before = sealed()
+      expect(ws.replaceSharePassword('second-password', slotKeys)).toEqual({ replaced: true, rekeyed: true })
+      expect(sealed().equals(before)).toBe(false)
+      expect(ws.getIdentityRow('openai_key')!.code_access).toBe(true)
+      expect(view.getIdentity('openai_key')).toBe('sk-secret')
+      expect(read(path, (w) => { w.unlockEnvelopeWithPassword('credentials', 'first-password') })).toBeNull()
+      expect(read(path, (w) => { w.unlockEnvelopeWithPassword('credentials', 'second-password') })).toBe('sk-secret')
+      opensForAll()
+
+      expect(view.replaceSharePassword(null, slotKeys)).toEqual({ replaced: true, rekeyed: true })
+      expect(ws.getIdentity('openai_key')).toBe('sk-secret')
+      expect(read(path, (w) => { w.unlockEnvelopeWithPassword('credentials', 'second-password') })).toBeNull()
+      opensForAll()
+      // Nothing to replace: nothing written.
+      expect(ws.replaceSharePassword(null, slotKeys)).toEqual({ replaced: false, rekeyed: false })
+    } finally {
+      ws.close()
+    }
+  }, 30_000)
+
+  it('keeps the key when a slot\'s public key is not known, or the password was the only way in', () => {
+    const { id, daemon, slotKeys, path, ws } = shared('kept')
+    try {
+      slotKeys.delete('daemon:0123456789abcdef')
+      expect(ws.replaceSharePassword('second-password', slotKeys)).toEqual({ replaced: true, rekeyed: false })
+      expect(read(path, (w) => w.unlockEnvelopes({ runtimeEncPrivateKey: daemon.privateKey }))).toBe('sk-secret')
+      expect(read(path, (w) => { w.unlockEnvelopeWithPassword('credentials', 'first-password') })).toBeNull()
+
+      for (const did of [id.recipients.ownerDid, id.recipients.runtimeDid, 'daemon:0123456789abcdef']) ws.removeEnvelopeKeySlot('credentials', did)
+      expect(ws.replaceSharePassword(null, slotKeys)).toEqual({ replaced: true, rekeyed: false })
+      expect(ws.getIdentity('openai_key')).toBe('sk-secret')
+    } finally {
+      ws.close()
+    }
+  }, 30_000)
+
+  it('a failure part-way leaves the file and the key held here as they were', () => {
+    const { slotKeys, path, ws } = shared('atomic')
+    try {
+      const slots = ws.readEnvelopeSlots('credentials')
+      const db = ws.getDatabase()
+      const write = vi.spyOn(db, 'setIdentity').mockImplementation(() => { throw new Error('disk full') })
+      expect(() => ws.replaceSharePassword('second-password', slotKeys)).toThrow('disk full')
+      write.mockRestore()
+      expect(ws.readEnvelopeSlots('credentials')).toEqual(slots)
+      expect(ws.getIdentity('openai_key')).toBe('sk-secret')
+      ws.setIdentity('later', 'sk-later')
+      expect(read(path, (w) => { w.unlockEnvelopeWithPassword('credentials', 'first-password') }, 'later')).toBe('sk-later')
+    } finally {
+      ws.close()
+    }
+  }, 30_000)
+
+  it('a locked envelope keeps its password slot when a new password cannot be set', () => {
+    const { path, ws } = shared('locked')
+    ws.close()
+    const locked = AdfWorkspace.open(path)
+    try {
+      expect(() => locked.replaceSharePassword('second-password')).toThrow(/not unlocked/)
+      expect(locked.unlockEnvelopeWithPassword('credentials', 'first-password')).toBe(true)
+    } finally {
+      locked.close()
+    }
+  }, 30_000)
+
+  it('another connection that cached the old key seals nothing under it, and unlocks again', () => {
+    const { id, slotKeys, path, ws } = shared('stale')
+    const other = AdfWorkspace.open(path)
+    try {
+      const unlock = () => other.unlockEnvelopes({ runtimeEncPrivateKey: id.runtimePriv }).credentials
+      expect(unlock()).toBe('unlocked')
+      // A slot change that keeps the key: still unlocked.
+      ws.addEnvelopeKeySlot('credentials', 'runtime', 'daemon:0123456789abcdef', slotKeys.get('daemon:0123456789abcdef')!)
+      expect(other.getEnvelopeState('credentials')).toBe('unlocked')
+
+      ws.replaceSharePassword('second-password', slotKeys)
+      expect(() => other.setIdentity('openai_key', 'sk-lost')).toThrow(/sealed/)
+      expect(() => other.setIdentitySealed('later', 'sk-lost')).toThrow(/locked/)
+      expect(unlock()).toBe('unlocked')
+      other.setIdentity('later', 'sk-later')
+      expect(ws.getIdentity('later')).toBe('sk-later')
+    } finally {
+      other.close()
+      ws.close()
+    }
+  }, 30_000)
+})
+
+describe('replaced and deleted secrets leave the file', () => {
+  const SECRET = 'PLAIN-SECRET-VALUE'
+  const inFile = (path: string) => [path, `${path}-wal`].filter((p) => existsSync(p) && readFileSync(p).includes(SECRET)).map((p) => basename(p))
+
+  function plainSecrets(name: string): { path: string; ws: AdfWorkspace } {
+    const path = join(rootDir, `${name}.adf`)
+    const created = AdfWorkspace.create(path, { name })
+    // One value inside a page, one over many overflow pages.
+    created.setIdentity('small', SECRET)
+    created.setIdentity('large', `${SECRET} `.repeat(2000))
+    created.close()
+    expect(inFile(path)).toEqual([basename(path)])
+    return { path, ws: AdfWorkspace.open(path) }
+  }
+
+  it('sealing plain rows, also inside the provisioning transaction', () => {
+    for (const nested of [false, true]) {
+      const { path, ws } = plainSecrets(`seal-${nested}`)
+      try {
+        const seal = () => {
+          ws.provisionEnvelopes(makeIdentity('S').recipients)
+          expect(ws.sealPlainRowsIntoEnvelopes()).toBe(2)
+        }
+        if (nested) ws.immediateTransaction(seal)
+        else seal()
+        expect(inFile(path)).toEqual([])
+        expect(ws.getIdentity('small')).toBe(SECRET)
+        expect(ws.querySQL('PRAGMA secure_delete')).toEqual([{ secure_delete: 0 }])
+      } finally {
+        ws.close()
+      }
+    }
+  })
+
+  it('overwriting a plain row with a sealed one, and deleting rows', () => {
+    const { path, ws } = plainSecrets('delete')
+    try {
+      ws.provisionEnvelopes(makeIdentity('T').recipients)
+      ws.setIdentity('small', 'sealed now')
+      expect(ws.deleteIdentity('large')).toBe(true)
+      expect(ws.deleteIdentity('large')).toBe(false)
+      expect(inFile(path)).toEqual([])
+    } finally {
+      ws.close()
+    }
+  })
+
+  it('a changed or removed file password leaves no old ciphertext, and a later seal no plaintext', () => {
+    const { path, ws } = plainSecrets('password')
+    try {
+      const key = ws.setPassword('local-password')
+      expect(inFile(path)).toEqual([])
+      const first = ws.getDatabase().getIdentityRaw('small')!.value
+      const changed = ws.changePassword(key, 'other-password')
+      expect(readFileSync(path).includes(first)).toBe(false)
+      const old = ws.getDatabase().getIdentityRaw('small')!.value
+      ws.removePassword(changed)
+      expect(ws.getIdentity('small')).toBe(SECRET)
+      expect(ws.isPasswordProtected()).toBe(false)
+      expect(readFileSync(path).includes(old)).toBe(false)
+      ws.provisionEnvelopes(makeIdentity('U').recipients)
+      ws.sealPlainRowsIntoEnvelopes()
+      expect(inFile(path)).toEqual([])
+    } finally {
+      ws.close()
     }
   })
 })

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { Dialog } from './Dialog'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -90,14 +90,22 @@ function CapabilityRow({ label, value, amber }: { label: string; value: string; 
   )
 }
 
-type PickerProvider = { id: string; name: string; label: string; defaultModel?: string; keyProblem: ProviderKeyStatus | null }
+type PickerProvider = { id: string; name: string; label: string; defaultModel?: string; keyProblem: ProviderKeyStatus | null; fromFile?: true }
+
+/** The configured providers, then those the reviewed file brings that settings do not list yet. */
+export function withFileProviders(configured: PickerProvider[], fromFile: NonNullable<AgentConfigSummary['provider']>['fromFile'] = []): PickerProvider[] {
+  return [...configured, ...fromFile.filter((f) => !configured.some((p) => p.id === f.id)).map((p) => ({
+    id: p.id, name: p.name || p.id, label: p.name || p.baseUrl || p.id, defaultModel: p.defaultModel, keyProblem: null, fromFile: true as const,
+  }))]
+}
 
 /**
- * Providers configured in app settings; null until settings answer. Two
+ * Providers configured in app settings, then those the reviewed file brings
+ * (`fromFile`, which settings list once the review is accepted); null until settings answer. Two
  * places need the count, not just the picker: with no provider at all there
  * is nothing to pick between, and the review has to say what happens instead.
  */
-function useConfiguredProviders(): PickerProvider[] | null {
+function useConfiguredProviders(provider: AgentConfigSummary['provider']): PickerProvider[] | null {
   const [providers, setProviders] = useState<PickerProvider[] | null>(null)
   useEffect(() => {
     let cancelled = false
@@ -109,7 +117,8 @@ function useConfiguredProviders(): PickerProvider[] | null {
       .catch(() => { if (!cancelled) setProviders([]) })
     return () => { cancelled = true }
   }, [])
-  return providers
+  const fromFile = provider?.fromFile
+  return useMemo(() => providers && withFileProviders(providers, fromFile), [providers, fromFile])
 }
 
 /** Text from the reviewed file, set apart from ADF's own wording. */
@@ -124,7 +133,7 @@ function FileText({ text, shortenedFrom }: { text: string; shortenedFrom?: numbe
 
 export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary }) {
   const summary = shownSummary(raw)
-  const providers = useConfiguredProviders()
+  const providers = useConfiguredProviders(raw.provider)
   const tier = TIER_STYLES[summary.computeTier]
   const computeTargets = summary.computeTargets
   const identity = summary.identity
@@ -384,7 +393,7 @@ function ModelPicker({ configuredLabel, providers, selected, onSelect }: {
     setModelsError(null)
     setCustom(false)
     try {
-      const { models: list, error } = await openApi().listModels(id)
+      const { models: list, error } = await (prov?.fromFile ? openApi().listModels(id, useDocumentStore.getState().filePath ?? undefined) : openApi().listModels(id))
       setModels(list ?? [])
       if (error) setModelsError(error)
       if (!list?.length) setCustom(true)
@@ -496,7 +505,7 @@ export function ClaimContent({
   const identity = summary.identity
   const showPassword = identity.sharePasswordSet && identity.credentialsLocked
   const provider = summary.provider
-  const providers = useConfiguredProviders()
+  const providers = useConfiguredProviders(provider)
   // What the file says it runs on, as the picker's first option: the
   // provider's name when this computer knows it, its id otherwise. A file
   // may name a model with no provider at all (registry agents do).

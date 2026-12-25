@@ -628,8 +628,9 @@ export class DaemonClient {
     return this.get('/agents/review', { filePath })
   }
 
-  acceptReview(filePath: string): Promise<ReviewInfo> {
-    return this.post('/agents/review/accept', { filePath })
+  /** `claim` when the summary says `identity.needsClaim`: refused without it (409 claim_required). */
+  acceptReview(filePath: string, options: { claim?: boolean } = {}): Promise<ReviewInfo> {
+    return this.post('/agents/review/accept', { filePath, ...(options.claim ? { claim: true } : {}) })
   }
 
   start(agentId: string): Promise<StartAgentResult> {

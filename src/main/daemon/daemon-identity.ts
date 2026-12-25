@@ -39,6 +39,7 @@ import { AdfWorkspace } from '../adf/adf-workspace'
 import { deriveOwnerIdentity, validateMnemonic } from '../crypto/mnemonic-identity'
 import { OWNER_SEED_DERIVED_KEY, OwnerIdentityService, ownerMnemonicSupersededKey, type OwnerIdentitySettings, type SecretStatus, type RestampResult, type EnvelopeSweepResult } from '../services/owner-identity.service'
 import { DaemonAppOAuthStore, daemonAppOAuthAccount } from '../services/mcp-oauth-store'
+import { envelopeSlotKeys } from '../services/envelope-actions'
 import { settingsScope } from '../services/provider-key-store'
 import type { WorkspaceIdentityHooks } from '../runtime/identity-provisioner'
 import { testSeamsAllowed } from '../utils/test-seams'
@@ -54,7 +55,7 @@ import {
   type SecretBackend,
 } from '../services/owner-secret-store'
 import { SecretBackendProviderKeyVault, type ProviderKeyVault } from './provider-key-vault'
-import { readRevokedDaemonKeyLabels, rotateDaemonEncKey, type DaemonEncKey } from './daemon-enc-key'
+import { daemonEncKeyLabel, readRevokedDaemonKeyLabels, rotateDaemonEncKey, type DaemonEncKey } from './daemon-enc-key'
 import {
   canonicalSettingsPath,
   serializeStudioRuntimeEntry,
@@ -765,6 +766,27 @@ export class DaemonIdentity {
   }
 
   /**
+   * The public keys a credentials slot can be wrapped to here, by slot label:
+   * the owner's, the runtime's in use, Studio's and this daemon's own (either
+   * may not be the one in use) and each trusted daemon's. All are public, so
+   * the owner identity may be locked.
+   */
+  credentialSlotKeys(): Map<string, Buffer> {
+    const trusted = this.trustedKeys().map((k) => Buffer.from(k, 'base64')).filter((k) => k.length === 32)
+    const keys = new Map<string, Buffer>(trusted.map((k) => [daemonEncKeyLabel(k), k]))
+    const studioDid = stringOrNull(this.store.get('runtimeDid'))
+    const studioKey = Buffer.from(stringOrNull(this.store.get('runtimeEncPublicKey')) ?? '', 'base64')
+    if (studioDid && studioKey.length === 32) keys.set(studioDid, studioKey)
+    if (this.encKey) {
+      keys.set(this.encKey.label, this.encKey.publicKeyRaw)
+      const own = this.daemonRuntimeDid()
+      if (own) keys.set(own, this.encKey.publicKeyRaw)
+    }
+    const recipients = this.service.getEnvelopeRecipients()
+    return recipients ? new Map([...keys, ...envelopeSlotKeys(recipients)]) : keys
+  }
+
+  /**
    * Owner action (`adf identity trust-daemon`, POST /identity/trust-daemon):
    * add this daemon's key to `trustedDaemonEncKeys`. This daemon then keeps a
    * `daemon:<fingerprint>` slot on each agent whose credentials it unlocks
@@ -904,6 +926,7 @@ export class DaemonIdentity {
       },
       unlockEnvelopes: (workspace) => this.unlockWorkspaceEnvelopes(workspace),
       canProvision: () => this.isReady(),
+      opensClaimedIdentity: (filePath, review) => this.service.opensClaimedIdentity(filePath, review),
     }
   }
 

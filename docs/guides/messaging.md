@@ -267,6 +267,11 @@ Same-runtime in-process delivery goes through the same check; the `msg_send` too
 
 Lowering the tier also closes the agent's open inbound WebSockets from callers the new tier refuses.
 
+A request from this computer counts as `localhost`, with two exceptions that count as `lan`, because a website open in a browser here can send them:
+
+- The request names this server by a public host name on the mesh port. `localhost`, IP addresses, this computer's name, names without a dot, `.local`, `.internal`, `.test`, `.lan`, `.home.arpa` and `.ts.net` names, and a tunnel or proxy whose public address uses another port (443, for example) are not affected. For a tunnel on the mesh port itself, set its address in the agent's card endpoint overrides or `reply_to`.
+- A WebSocket upgrade has the `Origin` of another website. The agent's own pages, pages on this computer, clients that send no `Origin`, and upgrades through a proxy that adds a header such as `X-Forwarded-For` are not affected.
+
 ### Runtime Network Binding
 
 The runtime's mesh server binding follows the highest declared tier:
@@ -422,6 +427,7 @@ If an encrypted message arrives for an agent whose keys can't open it (wrong rec
 Not every identity field on an inbox row is equally trustworthy — only some are runtime-verified facts; the rest are unverified sender claims:
 
 - **`from` (verified DID)** — authoritative. When the message signature verifies, `from` is attributable to that DID.
+- **`to` and `id` of a signed message** — a message from another runtime whose signature verifies is accepted only when `to` is the agent's DID or one of its earlier DIDs (otherwise `403`). A repeat with the same `from` and `id` is answered like the first delivery while that message is in the inbox, and is not stored again.
 - **`sender_alias`** — an **unverified** display claim carried in the payload. A remote peer can put anything here. The runtime **strips reserved aliases** (`owner`, `system`, `user`) on ingress, because the runtime assigns those itself for locally-originated messages; a wire-supplied reserved alias is dropped and the verified `from` DID is shown instead. (The original claim survives verbatim only in the tombstoned `original_message`.)
 - **`owner`** — retained on the inbox row **only when the message is cryptographically verified** (`meta.message_verified === true`), so an ownership claim is always attributable to the DID in `from`. An unsigned peer cannot plant an `owner` claim that reads as identity downstream.
 - **`meta.identity_verified`** — **transport-derived**, set by the ingress path from the WebSocket authentication handshake, never taken from the wire (a sender-supplied `identity_verified` / `ws_remote_did` is always discarded). It is present only on WS-delivered messages; **HTTP-delivered messages carry no `identity_verified`**. See [WebSocket Connections](websocket.md#identity-verification).
@@ -836,7 +842,7 @@ The adapter can be configured per-agent. The `config` object is optional — wit
 |-------------|---------|-------------|
 | `config.address` | `EMAIL_USERNAME` | Email address (defaults to the username credential) |
 | `config.imap` | Auto-detected | IMAP host and port |
-| `config.smtp` | Auto-detected | SMTP host and port |
+| `config.smtp` | Auto-detected | SMTP host and port. Port 465 uses TLS; on other ports the server must support STARTTLS, unless `host` is a loopback or private address or a local name such as `mail.lan` |
 | `config.poll_interval` | `30000` | Polling interval in ms (used in poll-only mode) |
 | `config.idle` | `true` | Use IMAP IDLE with a fixed 60-second polling fallback; set `false` for poll-only mode |
 
@@ -847,7 +853,8 @@ The adapter can be configured per-agent. The `config` object is optional — wit
 - Attachments downloaded to `imported/email_{sender}/` with size limits
 - Threading via `References` and `In-Reply-To` headers → `thread_id` and `parent_id`
 - Dedup via IMAP `\Seen` flag — processed messages are not re-fetched
-- Policy filtering: `dm` mode with `all`, `allowlist`, or `none` (email has no group concept)
+- Policy filtering: `dm` mode with `all`, `allowlist`, or `none` (email has no group concept). `allowlist` also refuses mail from a listed address when the mailbox provider's `Authentication-Results` header reports that DMARC failed, or, without a DMARC result, that both SPF and DKIM failed
+- A message that cannot be parsed is skipped after three attempts and stays unread
 - `source_context` captures `message_id`, `to`, `cc`, `in_reply_to`, `references` for reply routing
 - `original_message` stores the raw RFC 822 email source for forensic access
 

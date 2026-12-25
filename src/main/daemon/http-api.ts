@@ -48,6 +48,8 @@ import { DaemonRequestGuard, type DaemonRequestGuardOptions } from './request-gu
 import { isWebStudioRoute, registerWebStudio, type WebStudioOptions } from './web/routes'
 import fastifyWebsocket from '@fastify/websocket'
 import { remoteListenerOf } from './remote-access/listeners'
+import type { IncomingMessage } from 'node:http'
+import type { Socket } from 'node:net'
 import { setRequestAuth } from './remote-access/request-auth'
 import { registerTemplateRoutes } from './template-routes'
 import { registerProviderRoutes } from './provider-routes'
@@ -670,6 +672,9 @@ const SETTINGS_WRITE_DENY_KEYS = [
   'daemonRuntimeDelegation',
   // A forged "seed-derived" flag would stop Studio's legacy migration.
   'ownerDidSeedDerived',
+  // Set by the owner's confirmation (/identity/confirm-backup); a switch of owner relies on it.
+  'ownerSeedBackupConfirmed',
+  'daemonLegacyRuntimeDids',
 ]
 
 // Placeholder returned in place of providers[].apiKey on GET; writes that echo
@@ -779,6 +784,19 @@ export function createDaemonHttpApi(
       try { raw.destroy() } catch { /* already gone */ }
     }
     sseClients.clear()
+    done()
+  })
+
+  // A WebSocket upgrade refused by a hook below: Node hands an upgraded socket
+  // over for good (no error listener, no close after the answer), and
+  // @fastify/websocket sees only the requests that pass the hooks.
+  const upgradedSocket = (raw: IncomingMessage): Socket | null => (raw as { upgrade?: boolean }).upgrade ? raw.socket : null
+  server.addHook('onRequest', (request, _reply, done) => {
+    upgradedSocket(request.raw)?.on('error', () => { /* the client went away; 'close' follows */ })
+    done()
+  })
+  server.addHook('onResponse', (request, _reply, done) => {
+    upgradedSocket(request.raw)?.destroySoon()
     done()
   })
 
@@ -2814,8 +2832,9 @@ const LEASE_CHECK_EXEMPT = new Set(['/agents/:id/start', '/agents/:id/stop', '/a
  * Open documents (design D4) in the HTTP layer:
  *
  * - Studio's FILE_OPEN identity steps run for each newly opened document:
- *   the lazy legacy-DID restamp and ensureWorkspaceIdentity, keys minted only
- *   for a reviewed file (unlock-only while the owner identity is not ready).
+ *   the lazy legacy-DID restamp (a reviewed file, or one that is provably the
+ *   owner's) and ensureWorkspaceIdentity, keys minted only for a reviewed file
+ *   (unlock-only while the owner identity is not ready).
  * - A write through an open document that is not running is refused (409
  *   agent_leased, naming the holder) while another live runtime holds the
  *   file's agent lease: an open document takes no lease (opening is not
@@ -2828,7 +2847,7 @@ function registerOpenDocumentGuards(server: FastifyInstance, runtime: RuntimeSer
     ...(identity ? {
       onOpen: (workspace, { filePath, reviewed }) => {
         if (!identity.isReady()) return // the open already ran the envelope unlock
-        const { restamped } = identity.service.restampAndAttest(workspace)
+        const restamped = (reviewed || identity.service.vouchesFor(filePath)) && identity.service.restampAndAttest(workspace).restamped
         if (restamped) console.log(`[ADF Daemon] Restamped the legacy owner DID of ${filePath} on open`)
         identity.service.ensureWorkspaceIdentity(workspace, { mintKeys: reviewed })
       },

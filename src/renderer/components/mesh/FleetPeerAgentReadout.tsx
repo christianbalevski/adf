@@ -1,8 +1,8 @@
 import { memo, useEffect, useMemo, useState } from 'react'
-import { marked } from 'marked'
 import type { RemotePeerAgent } from '../../../shared/types/ipc.types'
 import { reportFailure } from '../../stores/failure-notices.store'
 import { PeerAvatar } from '../orbital/PeerAvatar'
+import { renderMarkdownToSafeHtml } from '../../utils/markdown'
 import { isRuntimeWebsiteLink, resolveRelativeWebsiteLink } from '../../../shared/utils/agent-website-url'
 
 /**
@@ -24,7 +24,7 @@ interface FileView {
   size?: number
 }
 
-/** Peer file content is untrusted — strip raw HTML before markdown parse. */
+/** Raw HTML in a peer's file is shown as text; the shared renderer sanitizes what the markdown makes. */
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
@@ -148,7 +148,7 @@ export const FleetPeerAgentReadout = memo(function FleetPeerAgentReadout({
 
   const fileHtml = useMemo(() => {
     if (!fileView?.content || fileView.binary || !isMarkdownPath(fileView.path)) return null
-    return marked.parse(escapeHtml(fileView.content)) as string
+    return renderMarkdownToSafeHtml(escapeHtml(fileView.content), { escaped: true })
   }, [fileView])
 
   const openFileLink = (event: React.MouseEvent<HTMLDivElement>): void => {

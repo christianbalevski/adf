@@ -126,7 +126,7 @@ describe('address candidates (§3.3) and what the OS tells about a network (§3.
     expect(Object.fromEntries(parseWindowsRoutes(route))).toEqual({ '192.168.1.23': '192.168.1.1' })
     expect(parseWindowsArp(arp).get('192.168.1.23|192.168.1.1')).toBe('a4:2b:b0:01:02:03')
     const interfaces = { 'Wi-Fi': [nic('192.168.1.23')], Ethernet: [nic('10.0.0.4')] }
-    const win = await readGatewayIdentities(['Wi-Fi', 'Ethernet'], interfaces, { platform: 'win32', exec: async (file) => (file === 'route' ? route : arp), probe: async () => {}, sleep: async () => {} })
+    const win = await readGatewayIdentities(['Wi-Fi', 'Ethernet'], interfaces, { platform: 'win32', exec: async (file) => (file.endsWith('\\route.exe') ? route : arp), probe: async () => {}, sleep: async () => {} })
     expect(Object.fromEntries(win)).toEqual({ 'Wi-Fi': '192.168.1.1|a4:2b:b0:01:02:03', Ethernet: '' })
     const linuxRoute = 'Iface\tDestination\tGateway\nwlan0\t00000000\t0101A8C0\t0003\n'
     const linuxArp = 'IP address       HW type     Flags       HW address            Mask     Device\n192.168.1.1      0x1         0x2         a4:2b:b0:01:02:03     *        wlan0\n'
@@ -351,6 +351,64 @@ describe('device token store (§4.2, §4.3)', () => {
     expect(store.get(device.id)?.lastSeenAddress).toBe('192.168.1.32')
     store.flushLastSeen(true)
     expect(new DeviceStore(dir).get(device.id)?.lastSeenAddress).toBe('192.168.1.32')
+  })
+})
+
+describe('remembered browsers (§4.3)', () => {
+  const paired = (store: DeviceStore) => store.create({ label: 'Tablet', origin: 'paired', createdBy: 'studio' })
+
+  it('resolves an opaque cookie across restarts; the cookie is no device token and the file holds neither', () => {
+    const dir = tempDir()
+    const store = new DeviceStore(dir)
+    const { device, token } = paired(store)
+    const cookie = store.rememberBrowser(token)!
+    expect(cookie).toMatch(/^adfw_[a-z2-7]{10}_[A-Za-z0-9_-]{43}$/)
+    expect(cookie).not.toContain(token.slice(-43))
+    // Two tabs asking at once get the same value.
+    expect(store.rememberBrowser(token)).toBe(cookie)
+    const file = readFileSync(store.path, 'utf-8')
+    expect(file).not.toContain(token.slice(-43))
+    expect(file).not.toContain(cookie.slice(-43))
+    const reloaded = new DeviceStore(dir)
+    expect(reloaded.resolveBrowser(cookie)).toEqual({ token, deviceId: device.id, legacy: false })
+    expect(reloaded.check(cookie)).toEqual({ kind: 'unknown' })
+    expect(reloaded.resolveBrowser(`${cookie.slice(0, -1)}${cookie.endsWith('A') ? 'E' : 'A'}`)).toBeNull()
+    expect(reloaded.resolveBrowser('')).toBeNull()
+    // The older form: the token itself.
+    expect(reloaded.resolveBrowser(token)).toEqual({ token, deviceId: device.id, legacy: true })
+  })
+
+  it('ends on revoke, sign-out (across restarts, both forms) and 30 days after pairing; other devices are not affected', () => {
+    const dir = tempDir()
+    let now = Date.parse('2026-10-18T09:00:00Z')
+    const store = new DeviceStore(dir, { now: () => now })
+    const [revoked, signedOut, other] = [paired(store), paired(store), paired(store)]
+    const cookies = [revoked, signedOut, other].map(d => store.rememberBrowser(d.token)!)
+    store.revoke(revoked.device.id)
+    store.forgetBrowser(signedOut.device.id)
+    const reloaded = new DeviceStore(dir, { now: () => now })
+    expect(cookies.map(c => reloaded.resolveBrowser(c)?.deviceId ?? null)).toEqual([null, null, other.device.id])
+    expect(reloaded.resolveBrowser(signedOut.token)).toBeNull()
+    expect(reloaded.rememberBrowser(signedOut.token)).toBeNull()
+    // Signing the browser out does not revoke the device.
+    expect(reloaded.check(signedOut.token).kind).toBe('device')
+    now += 30 * 86_400_000
+    expect(reloaded.resolveBrowser(cookies[2])).toBeNull()
+    expect(reloaded.resolveBrowser(other.token)).toBeNull()
+  })
+
+  it('a malformed browser entry costs that browser its sign-in, not the device list', () => {
+    const dir = tempDir()
+    const store = new DeviceStore(dir)
+    const { token } = paired(store)
+    const cookie = store.rememberBrowser(token)!
+    const file = JSON.parse(readFileSync(store.path, 'utf-8'))
+    file.devices[0].browser = { valueSha256: 'x' }
+    writeFileSync(store.path, JSON.stringify(file))
+    const reloaded = new DeviceStore(dir)
+    expect(reloaded.problem).toBeNull()
+    expect(reloaded.resolveBrowser(cookie)).toBeNull()
+    expect(reloaded.check(token).kind).toBe('device')
   })
 })
 

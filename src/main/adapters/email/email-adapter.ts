@@ -1,13 +1,15 @@
 import { ImapFlow, FetchMessageObject } from 'imapflow'
 import nodemailer from 'nodemailer'
 import type { Transporter } from 'nodemailer'
-import { simpleParser, type AddressObject } from 'mailparser'
+import type { AddressObject } from 'mailparser'
 import { convert } from 'html-to-text'
 import { marked } from 'marked'
 import { buildGroupMeta } from '../group-meta'
 import { renderFormAsText, parseFormJson } from '../form-render'
 import { FORM_CONTENT_TYPE } from '../../../shared/types/form-hints.types'
 import { HTML_CONTENT_TYPE, htmlToPlainText } from '../shared/html-content'
+import { boundHtml, UnreadableMail } from './email-parse'
+import { envelopeRefused, senderAdmitted, smtpNeedsTls } from './email-policy'
 import { withSetupGuide } from '../shared/error-hints'
 import { describeEmailError } from './email-errors'
 import { backoffDelay } from '../../utils/backoff'
@@ -111,6 +113,7 @@ export class EmailAdapter implements ChannelAdapter {
   // Serializes fetchUnseen — the IDLE 'exists' handler and the 60s fallback
   // poll can fire concurrently and would double-ingest the same UNSEEN set.
   private fetchInFlight = false
+  private unreadable = new UnreadableMail()
   // catch_up.enabled=false: UIDs below this floor existed before connect and
   // are never ingested (they stay UNSEEN and unflagged in the mailbox).
   private uidFloor: number | null = null
@@ -184,6 +187,8 @@ export class EmailAdapter implements ChannelAdapter {
       host: this.emailConfig.smtp.host,
       port: this.emailConfig.smtp.port,
       secure: this.emailConfig.smtp.port === 465,
+      // On other ports: refuse to log in unless STARTTLS succeeds.
+      requireTLS: smtpNeedsTls(this.emailConfig.smtp.host),
       auth: { user: this.credentials.username, pass: this.credentials.password }
     })
 
@@ -297,6 +302,7 @@ export class EmailAdapter implements ChannelAdapter {
     this.clientEpoch++
     this.fetchInFlight = false
     this.uidFloor = null
+    this.unreadable.clear()
     this.lastLimitSummary = ''
 
     this.ctx = null
@@ -580,6 +586,7 @@ export class EmailAdapter implements ChannelAdapter {
       })) {
         // catch_up.enabled=false: pre-connect backlog is permanently out of scope
         if (this.uidFloor != null && msg.uid < this.uidFloor) continue
+        if (this.unreadable.has(client.mailbox, msg.uid)) continue
         const sentAt = msg.envelope?.date?.getTime()
         if (sentAt != null && sentAt < cutoff) { tooOld++; continue }
         if (selectedUids.length >= catchUp.max_messages) { overflow++; continue }
@@ -659,28 +666,25 @@ export class EmailAdapter implements ChannelAdapter {
     policy: { dm?: string; allow_from?: string[] },
     maxAttachmentSize: number
   ): Promise<void> {
-    if (!this.ctx) return
+    if (!this.ctx || !this.emailConfig) return
+    if (envelopeRefused(msg.envelope, policy)) return
     if (!msg.source) {
       // Leave this UID unseen so a later fetch can retry the incomplete result.
       throw new Error(`IMAP did not return the source for email UID ${msg.uid}`)
     }
 
-    const parsed = await simpleParser(msg.source)
+    const { emailConfig: account, ctx: { log } } = this
+    const parsed = await this.unreadable.parse(this.client?.mailbox ?? false, msg.uid, msg.source, log)
 
     const senderAddress = parsed.from?.value?.[0]?.address
     if (!senderAddress) return
 
     // Policy check — email is always DM (no group concept)
-    const dmPolicy = policy.dm ?? 'all'
-    if (dmPolicy === 'none') return
-    if (dmPolicy === 'allowlist') {
-      const allowFrom = policy.allow_from ?? []
-      if (!allowFrom.includes(senderAddress)) return
-    }
+    if (!senderAdmitted(senderAddress, parsed, policy, account, log)) return
 
     // Extract body — prefer plain text, fall back to stripped HTML
     const content = parsed.text
-      || (parsed.html ? convert(parsed.html, { wordwrap: false }) : '')
+      || (parsed.html ? convert(boundHtml(parsed.html), { wordwrap: false }) : '')
 
     if (!content && (!parsed.attachments || parsed.attachments.length === 0)) return
 

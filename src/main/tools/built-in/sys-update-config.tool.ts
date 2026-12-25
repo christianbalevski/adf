@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { resolveExecutionTargetAliases, targetRegistration } from '../../../shared/utils/compute-targets'
 import { describeEndpoint, quoted, quotedShort } from '../../../shared/utils/compute-target'
 import type { ExecutionTarget } from '../../../shared/types/compute.types'
@@ -7,12 +8,13 @@ import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
 import { activePolicy } from '../../services/compute-policy'
 import { AgentNetworks } from '../../services/agent-network'
 import { parseLambdaRef } from '../../../shared/utils/agent-commands'
+import { dedupeToolDeclarations, mcpServerIsRestricted, mcpServerOf } from '../../../shared/utils/tool-declarations'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
-import { UPDATABLE_STATES, RESERVED_AGENT_PATH_SEGMENTS, DEFAULT_TOOLS } from '../../../shared/types/adf-v02.types'
+import { UPDATABLE_STATES, RESERVED_AGENT_PATH_SEGMENTS, DEFAULT_TOOLS, CODE_EXECUTION_DEFAULTS } from '../../../shared/types/adf-v02.types'
 import type { AgentConfig, ComputeConfig, ToolDeclaration } from '../../../shared/types/adf-v02.types'
 import { currentSourceOrUnknown } from '../../runtime/execution-context'
 import { AgentConfigSchema } from '../../adf/adf-schema'
@@ -197,9 +199,99 @@ function effectiveToolRestrictions(config: AgentConfig, name: string): { restric
   const decl = config.tools?.find((t) => t.name === name) as ToolDeclaration | undefined
   const fallback = DEFAULT_TOOLS.find((t) => t.name === name)
   return {
-    restricted: decl?.restricted ?? fallback?.restricted ?? false,
+    restricted: decl?.restricted ?? (mcpServerIsRestricted(name, config) || (fallback?.restricted ?? false)),
     locked: decl?.locked ?? false
   }
+}
+
+/**
+ * `restricted` and `restricted_methods` belong to the owner, whatever path a
+ * write takes to them. Compares the effective settings before and after a
+ * change: a flag the new value leaves out is put back into `after`; a change
+ * that clears one, or drops the entry that carries it, returns an error.
+ * `removed` allows the entry to go: the owner approved that removal by name.
+ */
+function keepRestrictions(before: AgentConfig, after: AgentConfig, removed: boolean): { error?: string; kept: string[] } {
+  const kept: string[] = []
+  const lost = (field: string) => ({ error: `This change would remove '${field}', which only the owner can change.`, kept })
+
+  const declared = dedupeToolDeclarations(before.tools ?? []).deduped
+  const now = dedupeToolDeclarations(after.tools ?? []).deduped
+  for (const tool of declared) {
+    if (tool.restricted !== true || now.some((t) => t.name === tool.name)) continue
+    // The tools of a server that is gone have nothing left to restrict.
+    const orphan = tool.name.startsWith('mcp_') && !mcpServerOf(tool.name, after)
+    if (!removed && !orphan) return lost(`tools.${tool.name}.restricted`)
+  }
+  for (const tool of now) {
+    const old = declared.find((t) => t.name === tool.name)
+    // An owner who cleared the flag on a declared tool may have left it out.
+    const was = old ? old.restricted === true : effectiveToolRestrictions(before, tool.name).restricted
+    if (!was || tool.restricted === true) continue
+    if (tool.restricted === false) return lost(`tools.${tool.name}.restricted`)
+    const i = after.tools.findIndex((t) => t.name === tool.name)
+    after.tools[i] = { ...after.tools[i], restricted: true }
+    kept.push(`tools.${tool.name}.restricted`)
+  }
+
+  for (const server of before.mcp?.servers ?? []) {
+    if (server.restricted !== true) continue
+    const servers = after.mcp?.servers ?? []
+    const i = servers.findIndex((s) => s.name === server.name)
+    if (i === -1) {
+      if (removed) continue
+      return lost(`mcp.servers.${server.name}.restricted`)
+    }
+    if (servers[i].restricted === true) continue
+    if (servers[i].restricted === false) return lost(`mcp.servers.${server.name}.restricted`)
+    servers[i] = { ...servers[i], restricted: true }
+    kept.push(`mcp.servers.${server.name}.restricted`)
+  }
+
+  const methods = before.code_execution?.restricted_methods
+  if (methods && !after.code_execution?.restricted_methods) {
+    after.code_execution = { ...after.code_execution, restricted_methods: methods } as AgentConfig['code_execution']
+    kept.push('code_execution.restricted_methods')
+  }
+  const held = after.code_execution?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
+  if ((methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []).some((m) => !held.includes(m))) {
+    return lost('code_execution.restricted_methods')
+  }
+  return { kept }
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object'
+}
+
+const withoutLock = (value: Record<string, unknown>) => ({ ...value, locked: undefined })
+
+/**
+ * The path of a `locked: true` item that `after` no longer holds unchanged, or
+ * null. The per-element checks see only the element a path names; this also
+ * covers an item inside a replaced parent. A copy that differs only in the
+ * missing flag gets the flag back.
+ */
+function lostLock(before: unknown, after: unknown, path: string[] = []): string | null {
+  if (!isObject(before)) return null
+  if (before.locked === true && !Array.isArray(before)) {
+    return isObject(after) && isDeepStrictEqual(withoutLock(before), withoutLock(after))
+      ? ((after.locked = true), null) : path.join('.')
+  }
+  const used = new Set<unknown>()
+  for (const [key, item] of Object.entries(before)) {
+    let next = isObject(after) ? after[key] : undefined
+    if (Array.isArray(before) && Array.isArray(after) && isObject(item)) {
+      const name = declarationKey(item)
+      next = item.locked === true
+        ? after.find((el) => !used.has(el) && isObject(el) && isDeepStrictEqual(withoutLock(item), withoutLock(el)))
+        : name ? after.find((el) => declarationKey(el) === name) : next
+      used.add(next)
+    }
+    const lost = lostLock(item, next, [...path, declarationKey(item) ?? key])
+    if (lost) return lost
+  }
+  return null
 }
 
 function cloneConfig(config: AgentConfig): AgentConfig {
@@ -433,6 +525,20 @@ export class SysUpdateConfigTool implements Tool {
         return this.err(`Change rejected — it would make the configuration invalid: ${detail}`)
       }
 
+      let kept: string[] = []
+      if (!isAuthorized) {
+        const lock = isOverride ? null : lostLock(snapshot, config)
+        const restrictions = keepRestrictions(snapshot, config, isOverride && action === 'remove')
+        if (lock || restrictions.error) restoreConfig(config, snapshot)
+        if (restrictions.error) return this.err(restrictions.error)
+        if (lock) {
+          return this.errProtected(
+            { message: `'${lock}' is locked. Update individual fields instead.`, target: lock, level: 'locked' },
+            this.lockDescription(path, value, action))
+        }
+        kept = restrictions.kept
+      }
+
       if (segments[0] === 'compute') {
         const given = ownerGrants(snapshot.compute, config.compute, this.registeredEndpoints())
         const { grants, request, refused } = given
@@ -467,6 +573,8 @@ export class SysUpdateConfigTool implements Tool {
           `Changed locked setting "${lockViolation.target}" (${lockViolation.level}) — ${reason}`)
         marker = ` (⚠ protection override: ${lockViolation.level}, ${isOverride ? 'human-approved' : 'authorized'})`
       }
+
+      if (kept.length > 0) marker += ` Kept ${kept.join(', ')}: only the owner can change it.`
 
       // The model's provider could not be built: setting what selects it is an
       // error, also when repeated (it changes nothing). Any other change took,

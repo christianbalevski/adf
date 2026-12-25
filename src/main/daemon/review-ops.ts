@@ -22,11 +22,12 @@ import { dirname, sep } from 'node:path'
 import { agentFileBusy } from '../services/owner-identity.service'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { readAdfAttestations, verifyAttestation } from '../services/attestation.service'
-import { autoLockFields, buildConfigSummary, deriveReviewIdentity, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
+import { autoLockFields, buildConfigSummary, claimedReview, deriveReviewIdentity, isFileReviewed, markConfigReviewed, UNCLAIMED, unlistedFileProviders } from '../services/agent-review'
+import { didFromPublicKeyRow } from '../adf/clone-fixup'
 import { ProviderChecks } from '../services/provider-checks'
 import type { RuntimeService } from '../runtime/runtime-service'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
-import type { AgentConfigSummary, ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
+import type { AgentConfigSummary, ProviderConfig, ProviderKeyStatus, ReviewIdentitySummary } from '../../shared/types/ipc.types'
 import { canonicalizePath, isSameOrSubPath } from '../utils/tracked-paths'
 import type { DaemonIdentity } from './daemon-identity'
 import type { AgentNetworks } from '../services/agent-network'
@@ -83,19 +84,33 @@ function safe<T>(read: () => T, fallback: T): T {
   try { return read() } catch { return fallback }
 }
 
-function summaryParts(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps, relocatable: boolean): SummaryParts {
-  const config = workspace.getAgentConfig()
-  const svc = deps.identity?.service
+/**
+ * Owner shown in review: verified attestation first (proof), meta fallback
+ * (fact). None when the file's keys contradict it: a public key that is not
+ * the DID's, or an identity sealed to keys this owner's do not open.
+ */
+function statedOwnerDid(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps): string | null {
   const agentDid = workspace.getDid()
-  // Owner shown in review: verified attestation first (proof), meta fallback (fact).
+  const keyDid = agentDid ? didFromPublicKeyRow(workspace) : null
+  if (keyDid && keyDid !== agentDid) return null
   const ownerAtt = readAdfAttestations(workspace)
     .filter((a) => a.role === 'owner')
     .find((a) => verifyAttestation(a, agentDid ? { expectedSubject: agentDid } : undefined))
+  if (ownerAtt) return ownerAtt.issuer
+  const stamped = workspace.getMeta('adf_owner_did') ?? null
+  const svc = deps.identity?.service
+  const contradicted = stamped !== null && svc && workspace.getEnvelopeState('identity') !== 'absent' &&
+    safe(() => stamped === svc.getOwnerDid() && svc.ownershipOf(filePath) === 'none', false)
+  return contradicted ? null : stamped
+}
+
+function reviewIdentity(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps): ReviewIdentitySummary {
+  const svc = deps.identity?.service
   const credentialSlots = workspace.readEnvelopeSlots('credentials') ?? []
   const settingsString = (key: string) => (typeof deps.settings?.get(key) === 'string' ? deps.settings!.get(key) as string : '')
-  const identity = deriveReviewIdentity({
-    agentDid,
-    fileOwnerDid: ownerAtt?.issuer ?? workspace.getMeta('adf_owner_did') ?? null,
+  return deriveReviewIdentity({
+    agentDid: workspace.getDid(),
+    fileOwnerDid: statedOwnerDid(workspace, filePath, deps),
     fileRuntimeDid: workspace.getMeta('adf_runtime_did') ?? null,
     localOwnerDid: svc ? safe(() => svc.getOwnerDid(), settingsString('ownerDid')) : settingsString('ownerDid'),
     localRuntimeDid: svc ? safe(() => svc.getRuntimeDid(), settingsString('runtimeDid')) : settingsString('runtimeDid'),
@@ -105,9 +120,17 @@ function summaryParts(workspace: AdfWorkspace, filePath: string, deps: ReviewDep
     filePasswordProtected: workspace.isPasswordProtected(),
     ownerKeyAvailable: svc ? safe(() => svc.hasOwnerKey(), false) : false,
   })
+}
+
+/** `open`: the file is an open document, whose own providers the dialog offers as if settings listed them. */
+function summaryParts(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps, opts: { relocatable: boolean; open: boolean }): SummaryParts {
+  const config = workspace.getAgentConfig()
+  const identity = reviewIdentity(workspace, filePath, deps)
   // Can this install run the agent's model? The configured provider id, else
   // a local provider of the embedded entry's type.
-  const appProviders = (deps.settings?.get('providers') as ProviderConfig[] | undefined) ?? []
+  const listed = (deps.settings?.get('providers') as ProviderConfig[] | undefined) ?? []
+  const fromFile = opts.open ? unlistedFileProviders(config, listed) : []
+  const appProviders = [...listed, ...fromFile]
   const embedded = config.providers?.find((p) => p.id === config.model.provider)
   const localProvider =
     appProviders.find((p) => p.id === config.model.provider) ??
@@ -120,9 +143,10 @@ function summaryParts(workspace: AdfWorkspace, filePath: string, deps: ReviewDep
       configuredType: embedded?.type,
       modelId: config.model.model_id,
       ...(localProvider ? { resolvedLocalId: localProvider.id } : {}),
+      ...(fromFile.length > 0 ? { fromFile: fromFile.map(({ id, name, baseUrl, defaultModel }) => ({ id, name, baseUrl, defaultModel })) } : {}),
     },
     localProvider,
-    willRelocate: relocatable && willRelocateOnAccept(filePath, deps.settings),
+    willRelocate: opts.relocatable && willRelocateOnAccept(filePath, deps.settings),
   }
 }
 
@@ -151,7 +175,7 @@ async function finishSummary(parts: SummaryParts, deps: ReviewDeps): Promise<Age
 
 /** Studio's buildReviewSummaryFor for a workspace the caller holds open (a template: relocatable false). */
 export async function reviewSummaryFor(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps, opts: { relocatable: boolean }): Promise<AgentConfigSummary> {
-  return finishSummary(summaryParts(workspace, filePath, deps, opts.relocatable), deps)
+  return finishSummary(summaryParts(workspace, filePath, deps, { ...opts, open: false }), deps)
 }
 
 export interface AgentReviewCheck {
@@ -170,8 +194,8 @@ export async function checkAgentReview(runtime: RuntimeService, filePath: string
     return {
       agentId: config.id,
       filePath: canonicalPath,
-      reviewed: isConfigReviewed(deps.settings?.get('reviewedAgents'), config),
-      parts: summaryParts(workspace, canonicalPath, deps, true),
+      reviewed: isFileReviewed(deps.settings?.get('reviewedAgents'), config, canonicalPath),
+      parts: summaryParts(workspace, canonicalPath, deps, { relocatable: true, open: !!runtime.getAgentWorkspaceByPath(canonicalPath) }),
     }
   })
   return { agentId: read.agentId, filePath: read.filePath, reviewed: read.reviewed, needsReview: !read.reviewed, summary: await finishSummary(read.parts, deps) }
@@ -214,12 +238,14 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
   const settings = deps.settings
   if (!settings?.set) throw new ReviewError('The settings store is read-only; the review cannot be recorded.', 409, 'read_only')
   // An unknown provider fails before the claim changes the file.
+  const open = runtime.getAgentWorkspaceByPath(filePath)
   let chosenProvider: ProviderConfig | undefined
   if (input.model) {
-    chosenProvider = ((settings.get('providers') as ProviderConfig[] | undefined) ?? []).find((p) => p.id === input.model!.provider)
+    const listed = (settings.get('providers') as ProviderConfig[] | undefined) ?? []
+    const offered = open ? [...listed, ...unlistedFileProviders(open.workspace.getAgentConfig(), listed)] : listed
+    chosenProvider = offered.find((p) => p.id === input.model!.provider)
     if (!chosenProvider) throw new ReviewError(`Provider "${input.model.provider}" is not configured in Settings`, 400, 'provider_unknown')
   }
-  const open = runtime.getAgentWorkspaceByPath(filePath)
   if (input.claim && open?.running) throw new ReviewError('Stop the agent before claiming it: a claim gives it a new identity.', 409, 'agent_running')
   // Accept writes the file (identity, model, locked fields; a claim re-keys
   // it): never while another runtime runs it.
@@ -230,7 +256,10 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
   const identity = deps.identity
 
   const result = withBusyAsReviewError(filePath, () => runtime.withAgentFile(filePath, (workspace, canonicalPath, keyCell) => {
+    let how: string | undefined
     let claimed = false
+    // The file is somebody else's or nobody's: its sender may hold its keys.
+    const needsClaim = !input.claim && reviewIdentity(workspace, canonicalPath, deps).needsClaim
     if (input.claim) {
       // Claim & Open: a fresh identity under the local owner. A legacy whole-
       // file password goes first; without its key the claim would wipe the
@@ -248,6 +277,16 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
       }
       identity.service.claimWorkspace(workspace)
       claimed = true
+      const ownerEncPublicKey = identity.service.getOwnerEncPublicKey()
+      if (ownerEncPublicKey && workspace.getEnvelopeState('identity') === 'unlocked') how = claimedReview(ownerEncPublicKey)
+    } else if (needsClaim) {
+      const locked = workspace.isPasswordProtected() && !keyCell?.current
+      if (identity?.isReady() && identity.service.getEnvelopeRecipients() && !locked) {
+        throw new ReviewError('This agent is not yours: accepting its review must claim it (claim: true), which gives it a new identity.', 409, 'claim_required')
+      }
+      // No claim is possible now. It is accepted as it is, and never attested as the owner's.
+      how = UNCLAIMED
+      console.warn(`[ADF Daemon] Review of ${canonicalPath} accepted without a claim: ${locked ? 'its file password is not unlocked' : 'the owner identity is not ready'}`)
     } else if (identity?.isReady()) {
       // The trust decision that unblocks the provisioning deferred at open.
       identity.service.ensureWorkspaceIdentity(workspace)
@@ -266,11 +305,12 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
     config.locked_fields = [...locked]
     // A closed file is written here; an open one through the runtime below (fan-out).
     if (!open) workspace.setAgentConfig(config)
-    return { canonicalPath, config, claimed, did: workspace.getDid(), newlyLocked }
+    return { canonicalPath, config, claimed, did: workspace.getDid(), newlyLocked, how }
   }))
   let config = result.config
   if (open) config = (await runtime.setAgentConfig(open.agentId, config)).config
-  settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), config))
+  settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), config, result.how))
+  if (open) runtime.surfaceFileProviders(config)
   console.log(`[ADF Daemon] Review accepted for ${result.canonicalPath}${result.claimed ? ' (claimed)' : ''}${result.newlyLocked.length ? `; locked against agent edits: ${result.newlyLocked.join(', ')}` : ''}`)
   return { agentId: config.id, filePath: result.canonicalPath, reviewed: true, claimed: result.claimed, did: result.did, config, lockedFields: result.newlyLocked }
 }

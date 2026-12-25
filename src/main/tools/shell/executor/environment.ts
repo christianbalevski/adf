@@ -8,6 +8,7 @@
 
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import type { AgentConfig } from '@shared/types/adf-v02.types'
+import { CODE_EXECUTION_DEFAULTS } from '../../../../shared/types/adf-v02.types'
 import type { AdfEventDispatch } from '@shared/types/adf-event.types'
 import type {
   InboxEventData, TimerEventData, TaskCreateEventData, TaskCompleteEventData,
@@ -23,9 +24,13 @@ export class EnvironmentResolver {
   /** Exit code of the last executed command, exposed as $? */
   private lastExitCode = 0
   private workspace: AdfWorkspace
+  private getConfig: () => AgentConfig
+  /** True inside an authorized script (see forScript). */
+  private authorized = false
 
-  constructor(config: AgentConfig, workspace: AdfWorkspace) {
+  constructor(config: AgentConfig, workspace: AdfWorkspace, getConfig: () => AgentConfig = () => config) {
     this.workspace = workspace
+    this.getConfig = getConfig
     this.systemVars = {
       AGENT_NAME: config.name ?? '',
       AGENT_STATE: config.state ?? 'active',
@@ -94,6 +99,23 @@ export class EnvironmentResolver {
     return child
   }
 
+  /** The view a script's commands use: shares this state, with the script
+   *  file's own authorization, never its caller's. */
+  forScript(authorized: boolean): EnvironmentResolver {
+    const child: EnvironmentResolver = Object.create(this)
+    child.authorized = authorized
+    return child
+  }
+
+  /** The rule adf.get_identity gets: enabled in code_execution, and only for
+   *  authorized code when it is a restricted method. */
+  private mayReadIdentity(): boolean {
+    const ce = this.getConfig().code_execution
+    if (!(ce?.get_identity ?? CODE_EXECUTION_DEFAULTS.get_identity)) return false
+    const restricted = ce?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
+    return this.authorized || !restricted.includes('get_identity')
+  }
+
   /** Whether a variable is set — distinct from empty (`${VAR-def}` semantics) */
   has(name: string): boolean {
     if (name === '?') return true
@@ -132,6 +154,7 @@ export class EnvironmentResolver {
     // rows the owner hid from code (code_access = 0); getIdentityForCode
     // enforces both, matching get_identity from code. getIdentity here would
     // have leaked signing keys and hidden credentials as ${crypto:signing:...}.
+    if (!this.mayReadIdentity()) return ''
     try {
       const val = this.workspace.getIdentityForCode(name.toLowerCase(), null)
       if (val) return val

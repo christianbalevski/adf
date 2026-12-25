@@ -13,7 +13,7 @@
  * malformed file is simply replaced (clients re-read it on a 401).
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { defaultUserDataPath } from '../utils/user-data-path'
@@ -46,6 +46,34 @@ export function readDaemonToken(settingsDir: string): string | null {
   }
 }
 
+/**
+ * Write the token through a temp file that is restricted to the current user
+ * before the token goes in (an NTFS ACL and mode bits stay with the file). A
+ * failed restriction is logged and the token still written: the daemon must
+ * start where the file system has no ACLs. Without `replace`, throws EEXIST
+ * when the file is there.
+ */
+function writeToken(path: string, token: string, replace: boolean): void {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    writeFileSync(tmp, '', { mode: 0o600, flag: 'wx' })
+    protectSecretFile(tmp)
+    writeFileSync(tmp, `${token}\n`)
+    if (!replace) {
+      try {
+        linkSync(tmp, path) // never over an existing file, and whole from the first read
+        return
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code === 'EEXIST' || existsSync(path)) throw Object.assign(new Error(`${path} exists`), { code: 'EEXIST' })
+        // No hard links here (FAT, some network shares).
+      }
+    }
+    renameSync(tmp, path)
+  } finally {
+    try { unlinkSync(tmp) } catch { /* renamed, or never created */ }
+  }
+}
+
 /** Read the token, minting it (0600) on first use. */
 export function ensureDaemonToken(settingsDir: string): { token: string; path: string; created: boolean } {
   const path = daemonTokenPath(settingsDir)
@@ -59,10 +87,9 @@ export function ensureDaemonToken(settingsDir: string): { token: string; path: s
   const token = randomBytes(32).toString('base64url')
   if (!existsSync(path)) {
     try {
-      // 'wx': two daemons sharing these settings may start at once; the
-      // loser reads the winner's token instead of overwriting it.
-      writeFileSync(path, `${token}\n`, { mode: 0o600, flag: 'wx' })
-      protectSecretFile(path)
+      // Two daemons sharing these settings may start at once; the loser
+      // reads the winner's token instead of overwriting it.
+      writeToken(path, token, false)
       return { token, path, created: true }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err
@@ -71,8 +98,7 @@ export function ensureDaemonToken(settingsDir: string): { token: string; path: s
     }
   }
   // Present but malformed: replace it.
-  writeFileSync(path, `${token}\n`, { mode: 0o600 })
-  protectSecretFile(path)
+  writeToken(path, token, true)
   return { token, path, created: true }
 }
 

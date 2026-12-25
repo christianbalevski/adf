@@ -188,6 +188,8 @@ Claiming (whether from the arrival dialog or Config → Security):
 - appends an owner-signed **`clone` attestation** (`scope` = the prior DID) as permanent provenance,
 - keeps an unlocked credentials envelope, or a locked one with a share password slot, including an empty envelope. A locked foreign envelope without a password slot cannot be recovered on this machine. Claiming drops that envelope and its unreadable rows, then provisions a fresh one under your keys so new credentials can be sealed.
 
+A review covers the agent that was accepted. After a claim, another file with the same agent id is not covered unless your keys open its identity: a copy you make of the claimed file is, a file the sender makes is not. A **Share** copy has an agent id of its own, so it needs a review wherever it is opened, also by you.
+
 Claiming is always explicit and user-confirmed. An agent arriving on the wrong machine should never silently become someone else's.
 
 ## Attestations

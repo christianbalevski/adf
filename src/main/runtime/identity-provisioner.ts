@@ -24,6 +24,8 @@ export interface WorkspaceIdentityHooks {
    * minting plain, unattested keys. Absent = always able (Studio).
    */
   canProvision?: () => boolean
+  /** OwnerIdentityService.opensClaimedIdentity: `review` is a claimed agent's review record (agent-review.ts). */
+  opensClaimedIdentity?: (filePath: string, review: string) => boolean
 }
 
 /** Whether the registered host can mint owner-attested identities right now (true when no hooks: legacy behavior). */
@@ -48,6 +50,11 @@ export function ensureWorkspaceIdentity(workspace: AdfWorkspace): void {
   } catch (err) {
     console.warn('[Identity] Workspace identity provisioning failed:', err)
   }
+}
+
+/** Whether the file still holds the identity a claim gave it. True when the host cannot tell. */
+export function opensClaimedIdentity(filePath: string, review: string): boolean {
+  return hooks?.opensClaimedIdentity?.(filePath, review) ?? true
 }
 
 export function unlockWorkspaceEnvelopes(workspace: AdfWorkspace): void {

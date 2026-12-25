@@ -6,6 +6,10 @@
 
 import { spawn } from 'node:child_process'
 import { writeTerminal } from './terminal'
+import { cjs } from '../interop'
+import * as windowsToolNs from '../../utils/windows-tool'
+
+const { windowsTool } = cjs(windowsToolNs)
 
 export type ClipboardWriter = (text: string) => Promise<boolean>
 export type ClipboardReader = () => Promise<string | null>
@@ -53,7 +57,7 @@ export function osc52(text: string): string {
 async function nativeCopy(text: string): Promise<boolean> {
   if (process.platform === 'win32') {
     // clip.exe reads UTF-16LE with a BOM losslessly.
-    return pipeTo('clip', [], Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]))
+    return pipeTo(windowsTool('clip'), [], Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]))
   }
   const data = Buffer.from(text, 'utf8')
   if (process.platform === 'darwin') return pipeTo('pbcopy', [], data)
@@ -73,7 +77,7 @@ const systemWriter: ClipboardWriter = async text => {
 
 const systemReader: ClipboardReader = async () => {
   if (process.platform === 'win32') {
-    const text = await readFrom('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw'])
+    const text = await readFrom(windowsTool('powershell'), ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Clipboard -Raw'])
     // Get-Clipboard -Raw ends with the console's own newline.
     return text === null ? null : text.replace(/\r?\n$/, '')
   }

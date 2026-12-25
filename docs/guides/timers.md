@@ -71,7 +71,7 @@ sys_set_timer({
 
 ### Cron
 
-Fire on a cron schedule using standard 5-field cron expressions.
+Fire on a cron schedule using standard 5-field cron expressions, at most 256 characters long.
 
 ```
 sys_set_timer({

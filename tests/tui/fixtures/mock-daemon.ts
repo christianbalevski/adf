@@ -442,6 +442,8 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
     if (url.pathname === '/agents/review/accept' && method === 'POST') {
       const f = folderFiles.find(x => x.filePath === body?.filePath)
       if (!f) return notFound('file')
+      // The summary above says it needs a claim.
+      if (body?.claim !== true) return send(409, { error: 'Accepting its review must claim it.', code: 'claim_required' })
       f.reviewed = true
       return send(200, { agentId: `mock-${f.name}`, filePath: f.filePath, reviewed: true, summary: {} })
     }

@@ -804,7 +804,7 @@ Example 200 (`application/json`):
 
 **Mark an .adf file's agent as reviewed**
 
-Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. Move an untracked file into the agents folder afterwards with POST /files/relocate. Refused with 409 `agent_leased` while another runtime runs the file.
+Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`), except while no owner identity is ready or a file password is locked. Move an untracked file into the agents folder afterwards with POST /files/relocate. Refused with 409 `agent_leased` while another runtime runs the file.
 
 Operation `acceptAgentReview` · bearer token
 
@@ -814,7 +814,7 @@ Operation `acceptAgentReview` · bearer token
 |---|---|---|---|
 | `filePath` | string | yes |  |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
-| `model` | object |  | The model chosen in the review dialog (provider must be configured; 400 provider_unknown) |
+| `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
 | `model.model_id` | string | yes |  |
 
@@ -16106,7 +16106,7 @@ Example 200 (`application/json`):
 
 **Clone an agent file**
 
-Copies the selected tables into `<name>_clone.adf` next to the source, with a new config.id, a fresh identity unless adf_identity is kept, and the source as parent (clone-fixup). The clone is marked reviewed; an untracked folder becomes tracked. 409 `identity_not_ready` while the owner identity is not set up.
+Copies the selected tables into `<name>_clone.adf` next to the source, with a new config.id, a fresh identity unless adf_identity is kept, and the source as parent (clone-fixup). The clone is marked reviewed when the source is reviewed or the owner's; an untracked folder becomes tracked. 409 `identity_not_ready` while the owner identity is not set up.
 
 Operation `cloneAgentFile` · bearer token
 
@@ -16588,7 +16588,7 @@ Example 200 (`application/json`):
 
 **Store the app provider's key as an agent file's provider key**
 
-Studio's "Copy app key": the app provider with this id (Settings → Providers) gives its API key, which a client only ever sees as `__redacted__`, and the daemon stores it as `provider:{providerId}:apiKey` in the file. Same locked-envelope rules as PUT /files/agent/providers/{providerId}/credential (409 `credentials_locked`, `replace: true`); a file that is not loaded is refused with 409 `agent_leased` while another runtime runs it. 409 `no_app_key` when the app provider is unknown or has no key.
+Studio's "Copy app key": the app provider with this id (Settings → Providers) gives its API key, which a client only ever sees as `__redacted__`, and the daemon stores it as `provider:{providerId}:apiKey` in the file. Same locked-envelope rules as PUT /files/agent/providers/{providerId}/credential (409 `credentials_locked`, `replace: true`); a file that is not loaded is refused with 409 `agent_leased` while another runtime runs it. 409 `no_app_key` when the app provider is unknown or has no key. 409 `provider_endpoint_differs`, and nothing is stored, when the file's own entry for the provider has another type or base URL than the app provider.
 
 Operation `copyAppProviderKeyToAgentFile` · bearer token
 
@@ -22019,7 +22019,7 @@ An app-level provider as clients see it: never the key.
 |---|---|---|---|
 | `filePath` | string | yes |  |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
-| `model` | object |  | The model chosen in the review dialog (provider must be configured; 400 provider_unknown) |
+| `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
 | `model.model_id` | string | yes |  |
 

@@ -49,3 +49,25 @@ export function dedupeToolDeclarations<T extends DedupableToolDeclaration>(
   }
   return { deduped: [...byName.values()], duplicateNames: [...duplicateNames] }
 }
+
+/** The part of a config that `mcpServerOf` reads. */
+type McpServersConfig<S> = { mcp?: { servers?: S[] } }
+
+/**
+ * The configured server an `mcp_<server>_<tool>` name belongs to. Server names
+ * can contain underscores, so `mcp_git_hub_x` matches both `git` and `git_hub`:
+ * the longest matching name is the owner.
+ */
+export function mcpServerOf<S extends { name: string }>(toolName: string, config: McpServersConfig<S>): S | undefined {
+  if (!toolName.startsWith('mcp_')) return undefined
+  let owner: S | undefined
+  for (const server of config.mcp?.servers ?? []) {
+    if (toolName.startsWith(`mcp_${server.name}_`) && (!owner || server.name.length > owner.name.length)) owner = server
+  }
+  return owner
+}
+
+/** Whether the server an `mcp_*` tool belongs to is restricted (`mcp.servers[].restricted`). */
+export function mcpServerIsRestricted(toolName: string, config: McpServersConfig<{ name: string; restricted?: boolean }>): boolean {
+  return mcpServerOf(toolName, config)?.restricted === true
+}

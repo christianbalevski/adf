@@ -234,7 +234,9 @@ Pick one:
   once the work is queued, not when it finishes. Watch [events](#the-event-stream).
 - **Secrets never come back.** Credential and API-key reads return metadata;
   provider keys in `GET /settings` read `"__redacted__"` (writing that
-  placeholder back keeps the stored key).
+  placeholder back keeps the stored key). Not covered: `GET /settings` returns
+  the `env` values and `headers` of `mcpServers` entries and the `params` of
+  providers as stored.
 
 ## Agents and files
 
@@ -259,7 +261,7 @@ has passed review on this machine.
 | Stop | `POST /agents/:id/stop` (alias `/unload`): unloads, with a five-second grace for in-flight work |
 | End a turn, keep working | `POST /agents/:id/interrupt[?loop=]`: the loop goes `idle` and keeps taking chats, timers and triggers. Use this for "Esc" |
 | Hard stop a turn | `POST /agents/:id/abort[?loop=]`: that loop's executor stays `stopped` until the agent is reloaded |
-| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath}` |
+| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath, claim}` (`claim: true` when the summary's `identity.needsClaim` is set, else 409 `claim_required`) |
 
 Agents a folder scan skips are listed in the autostart report (`skipped` with
 a `reason`, `failed` with an `error`), and `GET /tracked-dirs/agents/all` keeps

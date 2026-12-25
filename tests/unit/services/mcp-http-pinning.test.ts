@@ -7,7 +7,7 @@ import type { McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
 const h = vi.hoisted(() => {
   class MockClient {
-    async connect(_transport: unknown): Promise<void> {}
+    async connect(): Promise<void> {}
     async listTools(): Promise<{ tools: Array<Record<string, unknown>> }> { return { tools: [{ name: 'x', inputSchema: {} }] } }
     getServerVersion(): undefined { return undefined }
     async close(): Promise<void> {}
@@ -49,13 +49,13 @@ describe('MCP HTTP transport', () => {
     await mgr.disconnectAll()
   })
 
-  it('a redirect drops credential headers when the origin changes, and keeps them within it', async () => {
+  it('a redirect to another origin drops every configured header and is refused with a body; within the origin both stay', async () => {
     const seen: Record<string, IncomingHttpHeaders> = {}
-    const listen = async (redirects: Record<string, string>) => {
+    const listen = async (redirects: Record<string, string>, status = 302) => {
       const server = createServer((req, res) => {
         const path = req.url ?? ''
         seen[path] = req.headers
-        if (redirects[path]) res.writeHead(302, { location: redirects[path] })
+        if (redirects[path]) res.writeHead(status, { location: redirects[path] })
         res.end()
       })
       await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
@@ -63,20 +63,29 @@ describe('MCP HTTP transport', () => {
     }
     const other = await listen({})
     const first = await listen({ '/leave': `${other.url}/other`, '/stay': '/same' })
+    const replays = await listen({ '/post-leave': `${other.url}/post-other`, '/post-stay': '/post-same' }, 307)
     const mgr = new TestManager()
     try {
       await mgr.connect(config)
       const fetchFn = mgr.httpOpts[0].fetch as typeof fetch
       const credentials = { authorization: 'Bearer t', cookie: 'a=1', 'proxy-authorization': 'Basic p' }
-      const headers = { ...credentials, 'x-api-key': 'k' }
-      for (const path of ['/leave', '/stay']) await (await fetchFn(first.url + path, { headers })).text()
+      const headers = { ...credentials, 'x-api-key': 'k', 'x-custom': 'c', 'mcp-session-id': 's' }
+      const ordinary = { accept: 'text/event-stream', 'mcp-protocol-version': '2025-06-18' }
+      for (const path of ['/leave', '/stay']) await (await fetchFn(first.url + path, { headers: { ...headers, ...ordinary } })).text()
       expect(seen['/leave']).toMatchObject(headers)
       expect(seen['/same']).toMatchObject(headers)
-      expect(seen['/other']).toMatchObject({ 'x-api-key': 'k' })
-      for (const name of Object.keys(credentials)) expect(seen['/other'], name).not.toHaveProperty(name)
+      expect(seen['/other']).toMatchObject(ordinary)
+      for (const name of Object.keys(headers)) expect(seen['/other'], name).not.toHaveProperty(name)
+
+      const post = { method: 'POST', body: '{"jsonrpc":"2.0"}', headers }
+      await (await fetchFn(`${replays.url}/post-stay`, post)).text()
+      expect(seen['/post-same']).toMatchObject(headers)
+      await expect(fetchFn(`${replays.url}/post-leave`, post)).rejects.toThrow(/body was not sent/)
+      expect(seen).not.toHaveProperty('/post-other')
     } finally {
       await mgr.disconnectAll()
       first.server.close()
+      replays.server.close()
       other.server.close()
     }
   })

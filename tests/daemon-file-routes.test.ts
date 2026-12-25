@@ -276,7 +276,7 @@ describe('daemon file routes: path → id, delete, rename, clone', () => {
     const root = tempDir('adf-files-')
     const elsewhere = tempDir('adf-files-other-')
     const a = seedAgent(elsewhere, 'agent-1')
-    const { server, settings, changes, pushes } = setup({ trackedDirectories: [root] })
+    const { server, settings, changes, pushes } = setup({ trackedDirectories: [root], reviewedAgents: [a.id] })
     await server.ready()
     // The daemon's identity hooks mint keys; a fake stands in for the owner identity here.
     setWorkspaceIdentityHooks({ ensureIdentity: ws => { ws.generateIdentityKeys(null) }, unlockEnvelopes: () => {} })
@@ -1178,6 +1178,22 @@ describe('daemon file routes: re-review fixes', () => {
     })
     expect(result.status).toBe(413)
     expect(JSON.parse(result.body)).toMatchObject({ code: 'too_large' })
+  })
+
+  it('the fresh id of an upload stays, whatever triggers the file holds', async () => {
+    const root = tempDir('adf-files-')
+    const source = seedAgent(tempDir('adf-src-'), 'agent-1')
+    const raw = new Database(source.filePath)
+    raw.exec(`CREATE TRIGGER t_upd AFTER UPDATE ON adf_config WHEN json_extract(new.config_json, '$.id') <> '${source.id}' BEGIN
+      UPDATE adf_config SET config_json = old.config_json WHERE id = 1; END`)
+    raw.close()
+    const { server } = setup({ trackedDirectories: [root], reviewedAgents: { [source.id]: 'accepted' } })
+    const body = (await server.inject({
+      method: 'POST', url: `/files/import?directory=${q(root)}&name=up-1`, payload: readFileSync(source.filePath), headers: { 'content-type': 'application/octet-stream' },
+    })).json()
+    expect(body.agentId).not.toBe(source.id)
+    const ws = AdfWorkspace.open(body.filePath)
+    try { expect(ws.getAgentConfig().id).toBe(body.agentId) } finally { ws.close() }
   })
 
   it('an upload whose id or DID is known here gets a fresh id and no identity: reviewed, loaded, or in a tracked folder', async () => {

@@ -111,11 +111,11 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     if (rows[index].status === 'needs_review') openReview(rows[index])
   }, [agents, pendingReview])
 
-  const act = (agent: FolderAgent, accept: boolean) => {
+  const act = (agent: FolderAgent, accept: boolean, review: ReviewInfo | null = null) => {
     const name = shownText(agent.name)
     setBusy(accept ? `Accepting the review and loading ${name}…` : `Loading ${name}…`)
     setNote(null)
-    void loadFolderAgent(store, agent, { accept }).then(outcome => {
+    void loadFolderAgent(store, agent, { accept, review }).then(outcome => {
       setBusy(null)
       setMode({ kind: 'list' })
       setNote(outcome.ok ? { text: `${name} is loaded.`, error: false } : { text: `${name}: ${outcome.error}`, error: true })
@@ -141,7 +141,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     if (busy) return true
     if (mode.kind === 'review') {
       if (key.escape || input === 'n' || input === 'N') { setMode({ kind: 'list' }); return true }
-      if ((key.return || input === 'y' || input === 'Y') && !mode.error) { act(mode.agent, true); return true }
+      if ((key.return || input === 'y' || input === 'Y') && !mode.error) { act(mode.agent, true, mode.info); return true }
       return true
     }
     if (key.escape || input === 'q' || (key.ctrl && input === 'c')) { close(); return true }

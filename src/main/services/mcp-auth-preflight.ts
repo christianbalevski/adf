@@ -9,6 +9,7 @@ import { join } from 'path'
 import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'fs'
 import type { McpServerConfig } from '../../shared/types/adf-v02.types'
 import { trackChild, killTree } from '../utils/child-registry'
+import { windowsTool } from '../utils/windows-tool'
 import { bundledMcpSpawnEnv, resolveBundledMcpSpawn } from './bundled-mcp-servers'
 
 /**
@@ -473,7 +474,7 @@ export function createHeadlessMcpAuthPreflight(log?: (msg: string) => void): Mcp
     try {
       const [cmd, args] =
         process.platform === 'darwin' ? ['open', [url]] as const :
-        process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] as const :
+        process.platform === 'win32' ? [windowsTool('rundll32'), ['url.dll,FileProtocolHandler', url]] as const :
         ['xdg-open', [url]] as const
       const child = nodeSpawn(cmd, [...args], { detached: true, stdio: 'ignore', windowsHide: true })
       child.on('error', () => { /* no browser available — URL already logged */ })

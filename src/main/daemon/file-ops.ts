@@ -36,7 +36,8 @@ import { nanoid } from 'nanoid'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { cloneAdfFile } from '../adf/clone-fixup'
-import { isConfigReviewed, markConfigReviewed } from '../services/agent-review'
+import { removeForeignSchemaObjects } from '../adf/schema-guard'
+import { isConfigReviewed, isFileReviewed, markConfigReviewed } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
@@ -49,6 +50,7 @@ import {
   type AgentLeaseRegistry,
 } from '../runtime/agent-lease'
 import type { DaemonIdentity } from './daemon-identity'
+import { windowsTool } from '../utils/windows-tool'
 import { runAsClientWrite } from './client-sessions'
 import type { TrackedDirWatcher } from './dir-watcher'
 import { forgetTrackedFile, maxDepthOf, peekBootStatusCached, storedDirs, type TrackedDirsSettings } from './tracked-dirs'
@@ -314,7 +316,7 @@ async function findDocumentsDir(): Promise<string> {
   const fallback = join(homedir(), 'Documents')
   if (process.platform === 'win32') {
     const value = await new Promise<string | null>((done) => {
-      execFile('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders', '/v', 'Personal'],
+      execFile(windowsTool('reg'), ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders', '/v', 'Personal'],
         { windowsHide: true, timeout: 3000 }, (err, stdout) => {
           if (err) return done(null)
           const match = /Personal\s+REG_(?:EXPAND_)?SZ\s+(.+)/i.exec(stdout)
@@ -543,6 +545,7 @@ export function stripPlainSecrets(file: string): number {
   try {
     db.pragma('journal_mode = DELETE')
     db.pragma('secure_delete = ON')
+    removeForeignSchemaObjects(db, basename(file))
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_identity'").get()) return 0
     const rows = db.prepare('SELECT purpose, encryption_algo FROM adf_identity').all() as Array<{ purpose: string; encryption_algo: string | null }>
     const drop = rows.filter((r) => (r.encryption_algo ?? 'plain') === 'plain' && !EXPORT_KEPT_PLAIN.test(r.purpose)).map((r) => r.purpose)
@@ -896,7 +899,7 @@ export class AgentFileOps {
       tracked,
       ...(pendingName ? { pendingName } : {}),
       ...(peek.status
-        ? { reviewed: isConfigReviewed(this.deps.settings?.get('reviewedAgents'), peek.config), passwordProtected: peek.status.hasEncryptedIdentity }
+        ? { reviewed: !!peek.config && isFileReviewed(this.deps.settings?.get('reviewedAgents'), peek.config, filePath), passwordProtected: peek.status.hasEncryptedIdentity }
         : { error: peek.error ? `Not a readable .adf: ${peek.error}` : 'Not a readable .adf.' }),
     }
   }
@@ -1052,7 +1055,7 @@ export class AgentFileOps {
   /**
    * FILE_CLONE with clone-fixup: selected tables only, new config.id, fresh
    * identity unless adf_identity is kept, parented to the source. Marked
-   * reviewed (the owner made it); the folder is tracked if it was not.
+   * reviewed when the source is reviewed or the owner's; the folder is tracked if it was not.
    */
   async clone(input: unknown, selectedTables: unknown): Promise<CloneResult> {
     const filePath = await this.adfPath(input)
@@ -1073,6 +1076,8 @@ export class AgentFileOps {
     if (live) {
       try { live.workspace.checkpoint() } catch (err) { console.warn(`[FileOps] Checkpoint before clone of ${basename(filePath)} failed:`, err) }
     }
+    const { config } = AdfDatabase.peekBootStatusDetailed(filePath)
+    const trusted = !!config && isFileReviewed(this.deps.settings?.get('reviewedAgents'), config, filePath) || svc?.ownershipOf(filePath) === 'held'
     const result = cloneAdfFile(filePath, selectedTables as string[], {
       keys: {
         ownerDid,
@@ -1087,8 +1092,8 @@ export class AgentFileOps {
       network: (id, file) => this.deps.runtime.networks.forCopy(id, file),
       onCreated: (fp) => this.fileCreated(fp),
     })
-    this.markReviewed(result.config)
-    console.log(`[FileOps] Cloned ${filePath} -> ${result.filePath}`)
+    if (trusted) this.markReviewed(result.config)
+    console.log(`[FileOps] Cloned ${filePath} -> ${result.filePath}${trusted ? '' : '; it needs review, as its source does'}`)
     return {
       success: true,
       filePath: result.filePath,
@@ -1363,6 +1368,7 @@ function reassignConfigId(filePath: string, id: string): void {
   const db = new Database(filePath, { fileMustExist: true })
   try {
     db.pragma('busy_timeout = 5000')
+    removeForeignSchemaObjects(db, basename(filePath))
     db.prepare("UPDATE adf_config SET config_json = json_set(config_json, '$.id', ?) WHERE id = 1").run(id)
     try { db.pragma('wal_checkpoint(TRUNCATE)') } catch { /* best effort */ }
   } finally {

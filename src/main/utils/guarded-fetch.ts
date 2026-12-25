@@ -116,6 +116,14 @@ export function dropCrossOriginCredentials(headers: Headers, from: string | URL,
   for (const name of ['authorization', 'proxy-authorization', 'cookie', 'host']) headers.delete(name)
 }
 
+/** Request headers that carry no credential: CORS-safelisted ones, what fetch itself sends, and the MCP version. */
+const CROSS_ORIGIN_HEADERS = new Set(['accept', 'accept-encoding', 'accept-language', 'content-encoding', 'content-language', 'content-type', 'mcp-protocol-version', 'range', 'user-agent'])
+
+/** The same host moving from http to https on the default ports: still the server the caller named. */
+function isHttpsUpgrade(from: URL, to: URL): boolean {
+  return from.protocol === 'http:' && to.protocol === 'https:' && from.hostname === to.hostname && !from.port && !to.port
+}
+
 /** Statuses a fetch with `redirect: 'follow'` follows. */
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 /** fetch's own redirect limit. */
@@ -157,7 +165,7 @@ function abortReason(signal: AbortSignal): unknown {
 }
 
 /** One request over node:http(s) to an address `guardedLookup` checked; no redirect is followed. */
-function pinnedRequest(url: URL, method: string, headers: Headers, body: Buffer | null, signal: AbortSignal, guard: FetchGuardOptions): Promise<Response> {
+function pinnedRequest(url: URL, method: string, headers: Headers, body: Buffer | null, signal: AbortSignal, guard: FetchGuardOptions, connectTimeoutMs?: number): Promise<Response> {
   const sent: Record<string, string> = {}
   headers.forEach((value, name) => { sent[name] = value })
   // The defaults Node's fetch sends.
@@ -200,6 +208,14 @@ function pinnedRequest(url: URL, method: string, headers: Headers, body: Buffer 
       resolve(response)
     })
     signal.addEventListener('abort', onAbort, { once: true })
+    if (connectTimeoutMs) {
+      req.once('socket', (socket) => {
+        if (!socket.connecting) return
+        const timer = setTimeout(() => req.destroy(new Error(`Connect timeout (${connectTimeoutMs}ms)`)), connectTimeoutMs)
+        socket.once('connect', () => clearTimeout(timer))
+        socket.once('close', () => clearTimeout(timer))
+      })
+    }
     req.on('error', (err: NodeJS.ErrnoException) => {
       if (!res) signal.removeEventListener('abort', onAbort)
       if (signal.aborted) reject(abortReason(signal))
@@ -223,7 +239,12 @@ function pinnedRequest(url: URL, method: string, headers: Headers, body: Buffer 
  * Fetch semantics kept: request bodies and headers as `Request` builds
  * them, fetch's default headers, a decoded body (gzip, deflate, br), a
  * streamed body (SSE), `redirect` (`follow` re-checks every hop; `manual`
- * answers the 3xx), the abort reason. A hop that goes through an env proxy
+ * answers the 3xx), the abort reason. Stricter than fetch in one place: a
+ * followed redirect that leaves the server the caller named (another origin,
+ * except its own https upgrade) carries only CROSS_ORIGIN_HEADERS, since any
+ * other header may be a configured credential, and is refused when it would
+ * replay a request body (`replayBody` allows it). sys_fetch follows its own
+ * redirects and documents its own rule. A hop that goes through an env proxy
  * (ssrf-guard envProxyFor) is checked the same way, then sent with Node's
  * fetch (the proxy connects, and resolves a name this machine cannot), one
  * hop at a time: its redirects are checked here, not followed by Node.
@@ -261,7 +282,7 @@ export function pinnedFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)
       const viaFetch = policy.siteRefusal ? null : replaced ?? (envProxyFor(url) ? NATIVE_FETCH : null)
       const response = viaFetch
         ? await viaFetch(url, { method, headers, ...(body ? { body: body as unknown as BodyInit } : {}), signal, redirect: 'manual' })
-        : await pinnedRequest(url, method, headers, body, signal, policy)
+        : await pinnedRequest(url, method, headers, body, signal, policy, opts.connectTimeoutMs)
       if (signal.aborted) {
         try { await response.body?.cancel() } catch { /* best effort */ }
         throw abortReason(signal)
@@ -279,12 +300,20 @@ export function pinnedFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)
         for (const name of ['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']) headers.delete(name)
       }
       dropCrossOriginCredentials(headers, url, next)
+      if (next.origin !== url.origin && !isHttpsUpgrade(url, next)) {
+        for (const name of [...headers.keys()]) if (!CROSS_ORIGIN_HEADERS.has(name)) headers.delete(name)
+        if (body && !opts.replayBody) throw new Error(`The server redirected the request to another address (${next.origin}); its body was not sent there. If that address is right, use it as the server URL.`)
+      }
       url = next
     }
   }) as typeof fetch
 }
 
 export interface PinnedFetchOptions {
+  /** Follow a 307 or 308 to another origin with the request body, as fetch does. Default false. */
+  replayBody?: boolean
+  /** Give up on a connection not made in this time (Node's fetch: 10 s). Default: the system's own limit. */
+  connectTimeoutMs?: number
   /**
    * When the global fetch was replaced (unit tests stub it), send each hop
    * through it instead of node:http(s); every hop is still checked and
@@ -298,8 +327,8 @@ export interface PinnedFetchOptions {
  * A replaced global fetch (unit tests stub it) carries the hops, each one
  * checked (decided per hop).
  */
-export function egressFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)): typeof fetch {
-  return pinnedFetch(guard, { useReplacedFetch: true })
+export function egressFetch(guard: FetchGuardOptions | (() => FetchGuardOptions), opts: Omit<PinnedFetchOptions, 'useReplacedFetch'> = {}): typeof fetch {
+  return pinnedFetch(guard, { ...opts, useReplacedFetch: true })
 }
 
 /** Port the local daemon control API listens on when nothing overrides it. */
@@ -395,7 +424,7 @@ export function isFetchFailure(result: GuardedFetchResult): result is GuardedFet
 }
 
 /** Read a response body, aborting the moment it crosses `maxBytes`. */
-async function readCapped(
+export async function readCapped(
   response: Response,
   maxBytes: number
 ): Promise<Buffer | GuardedFetchFailure> {

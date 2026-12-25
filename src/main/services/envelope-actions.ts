@@ -10,7 +10,7 @@
  * these functions; errors carry messages only.
  */
 
-import type { AdfWorkspace } from '../adf/adf-workspace'
+import type { AdfWorkspace, EnvelopeRecipients } from '../adf/adf-workspace'
 import { issueOwnerAttestation, readAdfAttestations } from './attestation.service'
 import type { OwnerIdentityService } from './owner-identity.service'
 
@@ -28,6 +28,14 @@ export type EnvelopeOwnerIdentity = Pick<
 >
 
 type EnvelopeName = 'identity' | 'credentials'
+
+/** The recipients' public keys by slot label, as replaceSharePassword takes them. */
+export function envelopeSlotKeys(recipients: EnvelopeRecipients): Map<string, Buffer> {
+  return new Map([
+    [recipients.ownerDid, recipients.ownerEncPublicKey],
+    [recipients.runtimeDid, recipients.runtimeEncPublicKey]
+  ])
+}
 
 /** Owner + operator attestations for the file's DID. Failures are logged, never thrown. */
 function issueAttestationsFor(workspace: AdfWorkspace, svc: EnvelopeOwnerIdentity): void {
@@ -87,24 +95,36 @@ export function readEnvelopeStatus(workspace: AdfWorkspace, svc: EnvelopeOwnerId
 /**
  * Share flow (D12): add a password slot to the credentials envelope so the
  * file can travel; identity is never password-shareable. One password slot
- * at a time — replace rather than accumulate.
+ * at a time — replace rather than accumulate. `slotKeys`: the public keys
+ * this install can wrap a key slot to (DaemonIdentity.credentialSlotKeys),
+ * needed to give the credentials a new key when a password goes away
+ * (AdfWorkspace.replaceSharePassword).
  */
-export function setSharePassword(workspace: AdfWorkspace, password: unknown) {
+export function setSharePassword(workspace: AdfWorkspace, password: unknown, slotKeys?: ReadonlyMap<string, Buffer>) {
   if (typeof password !== 'string' || password.length < 8) {
     return { success: false as const, error: 'Share password must be at least 8 characters' }
   }
   try {
-    workspace.removeEnvelopePasswordSlots('credentials')
-    workspace.addEnvelopePasswordSlot('credentials', password)
+    replaceSharePassword(workspace, password, slotKeys)
     return { success: true as const }
   } catch (err) {
     return { success: false as const, error: err instanceof Error ? err.message : String(err) }
   }
 }
 
-export function removeSharePassword(workspace: AdfWorkspace) {
-  workspace.removeEnvelopePasswordSlots('credentials')
+export function removeSharePassword(workspace: AdfWorkspace, slotKeys?: ReadonlyMap<string, Buffer>) {
+  replaceSharePassword(workspace, null, slotKeys)
   return { success: true as const }
+}
+
+function replaceSharePassword(workspace: AdfWorkspace, password: string | null, slotKeys?: ReadonlyMap<string, Buffer>): void {
+  const { replaced, rekeyed } = workspace.replaceSharePassword(password, slotKeys)
+  if (replaced && !rekeyed) {
+    console.warn(
+      `[Envelope] The share password of ${workspace.getFilePath()} was ${password === null ? 'removed' : 'changed'}, but its credentials keep their encryption key: ` +
+      'the envelope is locked, or has a key slot this install cannot renew. Someone who opened an earlier copy with the old password can still open credentials in a later one.'
+    )
+  }
 }
 
 /**
@@ -197,9 +217,9 @@ export function convertOwnLegacyPassword(workspace: AdfWorkspace, derivedKey: Bu
       try {
         svc.ensureWorkspaceIdentity(workspace)
         if (workspace.getEnvelopeState('credentials') === 'unlocked') {
-          // Same replace pattern as the share-password set flow.
-          workspace.removeEnvelopePasswordSlots('credentials')
-          workspace.addEnvelopePasswordSlot('credentials', password)
+          // Same replace as the share-password set flow.
+          const recipients = svc.getEnvelopeRecipients()
+          replaceSharePassword(workspace, password, recipients ? envelopeSlotKeys(recipients) : undefined)
         }
       } catch (err) {
         log.warn(`${label} Post-convert provisioning failed:`, err)

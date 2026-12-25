@@ -102,6 +102,27 @@ describe('ChannelAdapterManager ingest dedup', () => {
   })
 })
 
+describe('ChannelAdapterManager sender names', () => {
+  async function storedAlias(senderName: string): Promise<string | undefined> {
+    const workspace = makeWorkspace()
+    const { ctx } = await startCaptured(workspace)
+    ctx.ingest(inbound({ senderName }))
+    return vi.mocked(workspace.addToInbox).mock.calls[0][0].sender_alias
+  }
+
+  it.each([
+    'owner', ' Owner ', 'SYSTEM', 'user', '\u00a0owner\u3000', 'ow\u200bner', '\u3164owner', '\u2800user\u2800',
+    '\u202euser\ufeff'
+  ])('does not store the reserved name %j', async name => {
+    expect(await storedAlias(name)).toBeUndefined()
+  })
+
+  it.each(['Alice', ' Alice ', 'owner2', 'Homeowner', 'o w n e r', '\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67', '\u0639\u0644\u06cc\u200c\u0631\u0636\u0627'])(
+    'stores %j unchanged', async name => {
+      expect(await storedAlias(name)).toBe(name)
+    })
+})
+
 describe('ChannelAdapterManager catch-up phase', () => {
   it('holds inbound notifications during the drain and flushes them in order on endCatchUp', async () => {
     const workspace = makeWorkspace()

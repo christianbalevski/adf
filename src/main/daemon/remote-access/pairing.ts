@@ -156,6 +156,23 @@ export class PairingManager {
     this.perAddress.set(address, times)
   }
 
+  /** The open window, or the refusal of this source: closed, locked out, or another claim waiting. */
+  private windowFor(source: string): PairingWindow {
+    const w = this.window
+    if (!w || w.expiresAt <= this.now()) throw new PairingError('No pairing window is open on this computer. Open one on the host (Pair a computer, or adf daemon pair) and try again.', 404, 'pairing_closed')
+    if (w.locked.has(source)) {
+      throw new PairingError('Too many wrong codes from this computer for this pairing window. Ask the host to open a new one.', 429, 'rate_limited', { retryAfter: Math.max(1, Math.ceil((w.expiresAt - this.now()) / 1000)) })
+    }
+    if (w.claimId) throw new PairingError('Another computer is waiting for the host to allow it. Try again when the host has answered.', 409, 'pairing_busy')
+    return w
+  }
+
+  /** Count a claim of this source and refuse it before any lookup is made for it; then claim() with `admitted`. */
+  admit(source: string): void {
+    this.rateLimit(source)
+    this.windowFor(source)
+  }
+
   /**
    * A claim. Correct code: the claim waits for the owner (202). Throws
    * PairingError for every refusal; `wrongCode` is true for a wrong code
@@ -166,15 +183,12 @@ export class PairingManager {
     /** Rate-limit key: the socket address, or `tailscale:<login>` behind serve. Default: `address`. */
     source?: string
     address: string; via: 'lan' | 'tailnet' | 'proxy'; tailnetLogin: string | null
+    /** admit() already counted this claim. */
+    admitted?: boolean
   }): { claimId: string; expiresAt: string; collectSecret: string; claim: PairingClaimView } {
-    this.rateLimit(input.source ?? input.address)
-    const w = this.window
-    if (!w || w.expiresAt <= this.now()) throw new PairingError('No pairing window is open on this computer. Open one on the host (Pair a computer, or adf daemon pair) and try again.', 404, 'pairing_closed')
     const source = input.source ?? input.address
-    if (w.locked.has(source)) {
-      throw new PairingError('Too many wrong codes from this computer for this pairing window. Ask the host to open a new one.', 429, 'rate_limited', { retryAfter: Math.max(1, Math.ceil((w.expiresAt - this.now()) / 1000)) })
-    }
-    if (w.claimId) throw new PairingError('Another computer is waiting for the host to allow it. Try again when the host has answered.', 409, 'pairing_busy')
+    if (!input.admitted) this.rateLimit(source)
+    const w = this.windowFor(source)
     const a = Buffer.from(input.code.padEnd(6, ' ').slice(0, 6), 'utf-8')
     const b = Buffer.from(w.code, 'utf-8')
     if (input.code.length !== 6 || !timingSafeEqual(a, b)) {

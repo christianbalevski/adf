@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events'
-import { CronExpressionParser } from 'cron-parser'
+import { parseCron } from '../utils/cron'
 import type {
   AgentConfig,
   TriggerScopeV3,
@@ -844,8 +844,7 @@ export class TriggerEvaluator extends EventEmitter {
         return now + schedule.every_ms
       case 'cron': {
         try {
-          const interval = CronExpressionParser.parse(schedule.cron, { currentDate: new Date(now) })
-          return interval.next().getTime()
+          return parseCron(schedule.cron, now).next().getTime()
         } catch {
           return null
         }

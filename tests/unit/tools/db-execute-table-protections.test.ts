@@ -65,4 +65,31 @@ describe('db_execute table protections', () => {
 
     expect(result.isError).toBe(false)
   })
+
+  it('blocks inserts that overwrite rows on append-only tables', async () => {
+    const workspace = workspaceWithProtections({ local_votes: 'append_only' })
+    for (const sql of [
+      'INSERT OR REPLACE INTO local_votes (id, choice) VALUES (1, 2)',
+      'insert or /**/ replace into local_votes (id, choice) values (1, 2)',
+      'INSERT INTO local_votes (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET choice = 2',
+      'INSERT INTO local_votes (id) VALUES (1) ON/**/CONFLICT(id)DO/**/UPDATE SET choice = 2',
+    ]) {
+      const result = await tool.execute({ sql }, workspace)
+      expect(result.isError, sql).toBe(true)
+      expect(result.content).toContain('append-only')
+    }
+    for (const sql of [
+      'INSERT OR IGNORE INTO local_votes (id) VALUES (1)',
+      'INSERT INTO local_votes (id) VALUES (1) ON CONFLICT DO NOTHING',
+      "INSERT INTO local_votes (choice) VALUES ('on conflict do update')",
+    ]) {
+      expect((await tool.execute({ sql }, workspace)).isError, sql).toBe(false)
+    }
+  })
+
+  it('matches protected names in any case', async () => {
+    const workspace = workspaceWithProtections({ Local_Votes: 'append_only', LOCAL_APPROVALS: 'authorized' })
+    expect((await tool.execute({ sql: 'DELETE FROM local_votes' }, workspace)).isError).toBe(true)
+    expect((await tool.execute({ sql: 'INSERT INTO Local_Approvals (id) VALUES (1)' }, workspace)).isError).toBe(true)
+  })
 })

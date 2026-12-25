@@ -29,6 +29,7 @@ vi.mock('electron', () => {
 import { RuntimeReviewRequiredError, RuntimeService } from '../src/main/runtime/runtime-service'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
+import { AdfDatabase } from '../src/main/adf/adf-database'
 import { RuntimeGate } from '../src/main/runtime/runtime-gate'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import type { CreateAgentOptions } from '../src/shared/types/adf-v02.types'
@@ -251,6 +252,26 @@ describe('RuntimeService', () => {
     expect(ref.id).toBe(agentId)
 
     await runtime.unloadAgent(ref.id)
+  })
+
+  it('reviews what a load opened when the boot peek could not read the file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-service-'))
+    const { filePath, agentId } = createTempAgent(dir, 'agent-1')
+    const settings = { reviewed: [] as string[], get(key: string): unknown { return key === 'reviewedAgents' ? this.reviewed : undefined } }
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
+    const peek = vi.spyOn(AdfDatabase, 'peekBootStatus').mockReturnValue(null)
+    try {
+      await expect(runtime.loadAgent(filePath)).rejects.toBeInstanceOf(RuntimeReviewRequiredError)
+      await expect(runtime.preflightProvider(filePath)).rejects.toBeInstanceOf(RuntimeReviewRequiredError)
+      expect(runtime.listAgents()).toEqual([])
+
+      settings.reviewed = [agentId]
+      const ref = await runtime.loadAgent(filePath)
+      expect(ref.id).toBe(agentId)
+      await runtime.unloadAgent(ref.id)
+    } finally {
+      peek.mockRestore()
+    }
   })
 
   it('autostarts reviewed agents and reports skipped files', async () => {

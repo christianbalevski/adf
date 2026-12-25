@@ -92,6 +92,7 @@ const mcpHandler: CommandHandler = {
       const evalr = evaluateToolNames([mcpToolName], ctx.config)
       const blocked = await enforceToolGate(evalr, ctx.gate, ctx.config, ctx.gate.command ?? `mcp ${server} ${tool}`)
       if (blocked) return blocked
+      ctx.grant?.cleared.add(mcpToolName)
       observed = evalr.intercepted
     }
 

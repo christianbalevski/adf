@@ -65,10 +65,15 @@ async function approveAuthorizedCode(gate: ShellGate | undefined, tool: string, 
 
 /** Wrap a registry so a tool call from an UNAUTHORIZED pipeline that names
  *  authorized code (`./job.ts`, `at ... job.ts`, `adf sys_set_timer ...`) asks
- *  the owner first. Applied per command with that command's gate, so an
+ *  the owner first. `settle` checks the tool's own settings before that, and
+ *  returns why the call may not run (preflight's gateToolCall). Applied per command with that command's gate, so an
  *  authorized script (gate.authorized) is never wrapped. Wraps the unwrapped
  *  base, so re-entry (xargs, nested scripts) never stacks prompts. */
-export function authorizedCodeGatedRegistry(registry: ToolRegistry, gate: ShellGate | undefined): ToolRegistry {
+export function authorizedCodeGatedRegistry(
+  registry: ToolRegistry,
+  gate: ShellGate | undefined,
+  settle?: (tool: string, ownerAsked: boolean) => Promise<string | null>,
+): ToolRegistry {
   const base = baseRegistry(registry)
   return new Proxy(base, {
     get(target, prop, receiver) {
@@ -76,7 +81,8 @@ export function authorizedCodeGatedRegistry(registry: ToolRegistry, gate: ShellG
       if (prop === 'executeTool') {
         return async (name: string, input: unknown, ws: AdfWorkspace, ...rest: unknown[]) => {
           const file = authorizedCodeIn(name, input, ws)
-          const refused = file ? await approveAuthorizedCode(gate, name, input as Record<string, unknown>, file) : null
+          const refused = await settle?.(name, file !== null)
+            ?? (file ? await approveAuthorizedCode(gate, name, input as Record<string, unknown>, file) : null)
           if (refused) return { content: refused, isError: true }
           return (target.executeTool as (...a: unknown[]) => unknown)(name, input, ws, ...rest)
         }
@@ -294,7 +300,7 @@ async function executeShellScript(path: string, ctx: CommandContext): Promise<Co
       workspace: ctx.workspace,
       toolRegistry,
       config: ctx.config,
-      env: ctx.env,
+      env: ctx.env.forScript(authorized),
       gate,
       signal: ctx.signal, // forward abort so a cancelled shell stops the script
       depth,

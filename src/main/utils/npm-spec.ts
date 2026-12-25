@@ -1,6 +1,9 @@
 // npm runs as npm.cmd on Windows, which Node only spawns through cmd.exe, so
 // package names and versions reach a shell. Accept only plain registry specs.
-const NAME = /^(@[\w.-]+\/)?[\w.-]+$/
+// Names also become directory names and npm arguments: no segment starts with a
+// dot, and an unscoped name starts with a letter or digit. Upper case and
+// scopes such as @_x or @-x are kept because published packages use them.
+const NAME = /^(?:@[\w-][\w.-]*\/[\w-]|[A-Za-z0-9])[\w.-]*$/
 const VERSION = /^[\w.^~*+-]+$/
 
 /** Throws unless `name` (optionally `name@version`) and `version` are plain npm registry specs. */

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { AdfWorkspace, type EnvelopeRecipients } from '../../../src/main/adf/adf-workspace'
@@ -518,6 +518,54 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       const { ws, listing } = cloneVia(src.path, [])
       expect(listing).toEqual(['source.adf', 'source_clone.adf'])
       expect(ws.getDid()).toBe(src.did)
+    })
+
+    it('holds no bytes of what was left out, whatever kind of table it was in', () => {
+      const MARK = 'leftoutterm'
+      const large = `${MARK} `.repeat(5000)
+      const vector = Buffer.from(new Float32Array([0.123, 4.567, 8.901, 2.345]).buffer)
+      const src = makeSource()
+      const source = AdfWorkspace.open(src.path)
+      // adf_ tables, emptied by a DELETE without WHERE: small rows, and rows over many overflow pages.
+      for (let i = 0; i < 500; i++) source.appendToLoop('user', [{ type: 'text', text: `${MARK} ${i}` }])
+      source.appendToLoop('user', [{ type: 'text', text: large }])
+      source.writeFile('notes.md', large)
+      source.setIdentity('app:token', `${MARK} credential`)
+      // Dropped tables: ordinary with an index, full-text, vector.
+      source.executeSQL('CREATE TABLE local_facts (fact TEXT)')
+      source.executeSQL('CREATE INDEX local_facts_fact ON local_facts (fact)')
+      source.executeSQL('CREATE VIRTUAL TABLE local_search USING fts5(body)')
+      source.executeSQL('CREATE VIRTUAL TABLE local_vectors USING vec0(embedding float[4], +note text)')
+      for (const text of [MARK, large]) {
+        source.executeSQL('INSERT INTO local_facts VALUES (?)', [text])
+        source.executeSQL('INSERT INTO local_search VALUES (?)', [text])
+        source.executeSQL('INSERT INTO local_vectors (embedding, note) VALUES (?, ?)', [vector, text])
+      }
+      source.setMeta('keepsake', 'KEPT-VALUE', 'none')
+      source.close()
+      const found = (path: string) => {
+        const bytes = readFileSync(path)
+        return { text: bytes.includes(MARK), vector: bytes.includes(vector) }
+      }
+      expect(found(src.path)).toEqual({ text: true, vector: true })
+
+      // The -wal as the clone's connection leaves it, before the close removes it.
+      const wal: number[] = []
+      const close = AdfWorkspace.prototype.close
+      const spy = vi.spyOn(AdfWorkspace.prototype, 'close').mockImplementation(function (this: AdfWorkspace) {
+        const path = this.getFilePath()
+        if (path.endsWith('.partial')) wal.push(statSync(`${path}-wal`).size)
+        close.call(this)
+      })
+      const { ws, result, listing } = cloneVia(src.path, ['adf_loop', 'adf_files', 'adf_identity', 'local_facts', 'local_search', 'local_vectors'])
+      spy.mockRestore()
+      expect(wal).toEqual([0])
+      expect(listing).toEqual(['source.adf', 'source_clone.adf'])
+      expect(ws.querySQL("SELECT name FROM sqlite_master WHERE name LIKE 'local_%'")).toEqual([])
+      expect(ws.querySQL('PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }])
+      expect(ws.getMeta('keepsake')).toBe('KEPT-VALUE')
+      open.pop()!.close()
+      expect(found(result.filePath)).toEqual({ text: false, vector: false })
     })
 
     it('keeps a completed clone when the created-notifier throws', () => {

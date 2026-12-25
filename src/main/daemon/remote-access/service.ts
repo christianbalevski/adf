@@ -948,9 +948,12 @@ export class RemoteAccessService {
 
   async claim(raw: IncomingMessage, body: { code: string; deviceName: string; clientKind: 'studio' | 'cli' }): Promise<PairClaimAccepted> {
     this.requireOn()
-    const { key, address, via, tailnetLogin } = await this.caller(raw, { whois: true })
+    const { key, address, via } = await this.caller(raw, { whois: false })
     try {
-      const accepted = this.pairing.claim({ ...body, source: key, address, via, tailnetLogin })
+      // whois runs a process: only for a claim an open window and the rate limits let through.
+      this.pairing.admit(key)
+      const { tailnetLogin } = await this.caller(raw, { whois: true })
+      const accepted = this.pairing.claim({ ...body, source: key, address, via, tailnetLogin, admitted: true })
       return { claimId: accepted.claimId, expiresAt: accepted.expiresAt, collectSecret: accepted.collectSecret }
     } catch (err) {
       if (err instanceof PairingError) {

@@ -116,13 +116,13 @@ describe('daemon: an agent file another program is writing', () => {
     const release = holdWriteLock(filePath)
     let busy
     try {
-      busy = await call(server, 'POST', '/agents/review/accept', { filePath, claim: false })
+      busy = await call(server, 'POST', '/agents/review/accept', { filePath, claim: true })
     } finally {
       release()
     }
     expect(busy.status).toBe(409)
     expect(busy.body).toEqual({ error: BUSY, code: 'agent_file_busy' })
-    const accepted = await call(server, 'POST', '/agents/review/accept', { filePath, claim: false })
+    const accepted = await call(server, 'POST', '/agents/review/accept', { filePath, claim: true })
     expect(accepted.status).toBe(200)
     expect(accepted.body.did).toMatch(/^did:key:z/)
   }, 60_000)

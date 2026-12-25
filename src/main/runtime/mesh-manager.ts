@@ -42,6 +42,9 @@ import type { MdnsService, DiscoveredRuntime } from '../services/mdns-service'
 import type { DirectoryFetchCache } from '../services/directory-fetch-cache'
 import { currentAgentDerivedKey, subscribeAgentRuntimeSignals } from './agent-runtime-signals'
 import { isUrlRecipient, urlRecipientError } from '../utils/message-recipient'
+import { egressFetch, readCapped } from '../utils/guarded-fetch'
+import { PEER_EGRESS } from '../services/peer-fetch'
+import type { FetchGuardOptions } from '../utils/ssrf-guard'
 
 /**
  * Which cognition stream an inbound owner message is pre-appended to, or `null`
@@ -127,6 +130,17 @@ export function isAllowedByList(
  * ALF protocol default message size (spec, Message Size: 25MB).
  */
 export const MAX_INLINE_ATTACHMENT_BYTES = 25 * 1024 * 1024
+
+/**
+ * Message delivery to another runtime: every hop checked (peers on loopback,
+ * the LAN and a tailnet allowed; the daemon control port and cloud metadata
+ * refused). A redirect takes the message along, as fetch does.
+ */
+const deliverOverHttp = (guard: FetchGuardOptions): typeof fetch => egressFetch(guard, { replayBody: true, connectTimeoutMs: 10_000 })
+/** Whole delivery, large attachments over a slow link included. */
+const DELIVERY_TIMEOUT_MS = 10 * 60_000
+/** The answer is `{ message_id }`. */
+const DELIVERY_RESPONSE_MAX_BYTES = 64 * 1024
 
 const RESERVED_IMPORT_ALIASES = new Set(['owner', 'system', 'user'])
 
@@ -773,6 +787,17 @@ export class MeshManager extends EventEmitter {
       const senderVerified = typeof senderDid === 'string' && senderDid.startsWith('did:') && message.from === senderDid &&
         (message.meta?.message_verified === true || (transport?.identityVerified === true && transport.remoteDid === senderDid))
 
+      // The signature covers `to` and `id`, so a signed message counts for the
+      // DID it names (this agent's current or an earlier one) and only once.
+      const signed = message.meta?.message_verified === true
+      if (signed && typeof message.to === 'string' && message.to.startsWith('did:') &&
+        message.to !== recipientReg.workspace.getDid() && !recipientReg.workspace.getDidHistory().includes(message.to)) {
+        return { success: false, error: 'Message is addressed to a different agent', statusCode: 403 }
+      }
+      const wireId = signed && typeof message.id === 'string' && message.id ? message.id : null
+      // A sender's own retry gets the answer the first delivery got.
+      const alreadyStored = () => wireId === null ? null : recipientReg.workspace.findInboxMessage(senderDid, wireId)
+
       // Transport identity stamps are runtime facts, never wire data: discard
       // whatever arrived and re-stamp only what this transport verified itself.
       // Done AFTER the crypto tier so it cannot perturb the signed message body
@@ -795,6 +820,9 @@ export class MeshManager extends EventEmitter {
         return { success: false, error: 'Sender blocked by allow/block list', statusCode: 403 }
       }
 
+      const stored = alreadyStored()
+      if (stored) return { success: true, messageId: stored }
+
       // Run inbox custom middleware
       const inboxMw = recipientReg.config.security?.middleware?.inbox
       if (inboxMw?.length && recipientReg.codeSandboxService && recipientReg.adfCallHandler) {
@@ -812,6 +840,9 @@ export class MeshManager extends EventEmitter {
         if (mwResult.data) {
           message = mwResult.data as AlfMessage
         }
+        // The same message may have arrived while the middleware ran.
+        const storedMeanwhile = alreadyStored()
+        if (storedMeanwhile) return { success: true, messageId: storedMeanwhile }
       }
 
       const receivedAt = Date.now()
@@ -1265,12 +1296,14 @@ export class MeshManager extends EventEmitter {
     // HTTP delivery for remote agents — POST full ALF message. The sender's
     // network limit applies here, where the message leaves this runtime.
     try {
-      const response = await this.networks.fetchFor(senderConfig.id)(address, {
+      // The msg_send call that sends it stops the request.
+      const stop = currentToolSignal()
+      const deadline = AbortSignal.timeout(DELIVERY_TIMEOUT_MS)
+      const response = await deliverOverHttp(this.networks.egressGuard(senderConfig.id, PEER_EGRESS()))(address, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(message),
-        // The msg_send call that sends it stops the request.
-        signal: currentToolSignal(),
+        signal: stop ? AbortSignal.any([stop, deadline]) : deadline,
       })
 
       const statusCode = response.status
@@ -1280,13 +1313,14 @@ export class MeshManager extends EventEmitter {
         senderReg.workspace.updateOutboxDeliveryFull(outboxId, 'delivered', statusCode, deliveredAt)
         let messageId: string | undefined
         try {
-          const body = await response.json() as { message_id?: string }
-          messageId = body.message_id
+          const body = await readCapped(response, DELIVERY_RESPONSE_MAX_BYTES)
+          if (Buffer.isBuffer(body)) messageId = (JSON.parse(body.toString('utf8')) as { message_id?: string }).message_id
         } catch { /* ignore parse errors */ }
         console.log(`[Mesh] HTTP delivery to ${address}: ${statusCode}`)
         this.emitPeerStationTraffic(senderReg.filePath, address, recipient)
         return { success: true, messageId, statusCode }
       } else {
+        void response.body?.cancel().catch(() => { /* best effort */ })
         senderReg.workspace.updateOutboxDeliveryFull(outboxId, 'failed', statusCode, deliveredAt)
         console.warn(`[Mesh] HTTP delivery to ${address} failed: ${statusCode}`)
         try { senderReg.workspace.insertLog('warn', 'egress', 'delivery_failed', recipient, `HTTP ${statusCode} from ${address}`) } catch { /* non-fatal */ }
@@ -1749,7 +1783,8 @@ export class MeshManager extends EventEmitter {
           in_subdirectory: false,
           card_verified: cardVerified,
           owner_attested: !!ownerAtt,
-          ...(ownerAtt ? { attested_owner_did: ownerAtt.issuer } : {})
+          // Always set: the card is wire data and may carry its own claim.
+          attested_owner_did: ownerAtt?.issuer
         }
       })
     })

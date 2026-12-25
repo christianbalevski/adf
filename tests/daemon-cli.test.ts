@@ -102,6 +102,71 @@ describe('daemon access token', () => {
   })
 })
 
+describe('text from agents and senders in the terminal', () => {
+  const HOSTILE = 'a\u001b[2J\u001b]8;;https://attacker.example\u0007b\r\u202ec'
+  // eslint-disable-next-line no-control-regex
+  const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202e]/
+  const FAMILY = '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}'
+
+  it('prints lists without sequences; --json stays exact', async () => {
+    const timers = { timers: [{ id: HOSTILE, payload: HOSTILE }, { id: `\u06cc\u200c${FAMILY}`, payload: 'x' }] }
+    const io = fakeIo(async () => jsonResponse(timers))
+    expect(await runCli(['timers', 'agent-1'], io)).toBe(0)
+    expect(io.output()).not.toMatch(UNSAFE)
+    expect(io.output()).toContain('abc')
+    expect(io.output()).toContain(FAMILY)
+    const json = fakeIo(async () => jsonResponse(timers))
+    expect(await runCli(['--json', 'timers', 'agent-1'], json)).toBe(0)
+    expect(json.output()).toBe(`${JSON.stringify(timers, null, 2)}\n`)
+  })
+
+  it('a cell is as wide as what is printed of it', async () => {
+    const files = { files: [{ path: `${HOSTILE}.md`, size: 1 }, { path: 'longer-name.md', size: 2 }] }
+    const io = fakeIo(async () => jsonResponse(files))
+    expect(await runCli(['files', 'agent-1'], io)).toBe(0)
+    const lines = io.output().replace(/\n$/, '').split('\n')
+    expect(lines).toHaveLength(4)
+    expect(io.output()).not.toMatch(UNSAFE)
+    expect(new Set(lines.map(line => line.length)).size).toBe(1)
+  })
+
+  it('prints events, errors and configs without sequences', async () => {
+    const event = { seq: 1, event: { type: HOSTILE, agentId: HOSTILE, payload: { text: HOSTILE } } }
+    const stream = fakeIo(async () => new Response(`data: ${JSON.stringify(event)}\n\ndata: not json ${HOSTILE.replace('\r', '')}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } }))
+    expect(await runCli(['events'], stream)).toBe(0)
+    expect(stream.output()).toContain('not json abc')
+    expect(stream.output()).not.toMatch(UNSAFE)
+
+    const failed = fakeIo(async () => jsonResponse({ error: HOSTILE }, 500))
+    expect(await runCli(['timers', 'agent-1'], failed)).toBe(1)
+    expect(failed.errorOutput()).toContain('abc')
+    expect(failed.errorOutput()).not.toMatch(UNSAFE)
+
+    const config = fakeIo(async () => jsonResponse({ name: 'x\u009b2J\u202ey' }))
+    expect(await runCli(['config', 'agent-1'], config)).toBe(0)
+    expect(config.output()).not.toMatch(UNSAFE)
+    expect(JSON.parse(config.output())).toEqual({ name: 'x\u009b2J\u202ey' })
+  })
+
+  it('adf file: exact in a pipe, without sequences in a terminal', async () => {
+    const content = `${HOSTILE}\r\n\u001b[31mred\u001b[0m`
+    const read = async (tty: boolean) => {
+      const own = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+      Object.defineProperty(process.stdout, 'isTTY', { value: tty, configurable: true })
+      try {
+        const io = fakeIo(async () => jsonResponse({ encoding: 'utf-8', content }))
+        expect(await runCli(['file', 'agent-1', 'a.txt'], io)).toBe(0)
+        return io.output()
+      } finally {
+        if (own) Object.defineProperty(process.stdout, 'isTTY', own)
+        else delete (process.stdout as { isTTY?: boolean }).isTTY
+      }
+    }
+    expect(await read(false)).toBe(content)
+    expect(await read(true)).toBe('ab\u202ec\n\u001b[31mred\u001b[0m')
+  })
+})
+
 describe('daemon CLI', () => {
   it('lists agents from the daemon API', async () => {
     const io = fakeIo(async (url) => {

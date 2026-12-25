@@ -8,7 +8,7 @@
 
 import type { ShellNode, PipelineNode, CommandNode, ArgumentNode, RedirectNode } from '../parser/ast'
 import { classifyRedirectTarget, unsupportedDevTargetMessage } from '../parser/parser'
-import type { CommandResult, CommandContext } from '../commands/types'
+import type { CommandGrant, CommandResult, CommandContext } from '../commands/types'
 import { EXIT, err } from '../commands/types'
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import type { ToolRegistry } from '../../tool-registry'
@@ -18,7 +18,8 @@ import { parseBracedExpansion } from '../parser/tokenizer'
 import { getCommand } from '../commands/index'
 import type { McpClientManager } from '../../../services/mcp-client-manager'
 import { shellReadFile } from '../commands/fs-read-helper'
-import { evaluateCommand, enforceToolGate, evaluateToolNames, notifyToolCallObservers } from './preflight'
+import { matchNames } from '../commands/regex-worker'
+import { evaluateCommand, enforceToolGate, evaluateToolNames, gateToolCall, notifyToolCallObservers } from './preflight'
 import type { ShellGate } from '../commands/types'
 import { authorizedCodeGatedRegistry } from '../commands/code'
 
@@ -66,13 +67,15 @@ export const MAX_SHELL_DEPTH = 50
 async function guardCommand(
   cmd: CommandNode,
   ctx: ExecutorContext
-): Promise<{ blocked: CommandResult | null; observed: string[] }> {
+): Promise<{ blocked: CommandResult | null; observed: string[]; grant: CommandGrant }> {
   const gate = ctx.gate
-  if (!gate) return { blocked: null, observed: [] }
+  const grant: CommandGrant = { cleared: new Set() }
+  if (!gate) return { blocked: null, observed: [], grant }
 
   // The only permission boundary is the tools a command resolves to — there is
   // no separate command-name gate. Pure text/data commands (jq, sort, tr, ...)
-  // resolve to no tools and run freely.
+  // resolve to no tools and run freely. A tool the text does not show is
+  // settled when it is called (gateToolCall).
   const evalr = evaluateCommand(cmd, ctx.config)
   // adf itself asks about a tool whose question names where the call runs: only
   // it has the input. No other command reaches such a tool.
@@ -82,7 +85,10 @@ async function guardCommand(
   )
   // on_tool_call matches are observers, fired by the caller AFTER the command
   // runs — a blocked command never ran, so it reports nothing.
-  return { blocked, observed: blocked ? [] : evalr.intercepted }
+  for (const tool of evalr.resolvedTools) {
+    if (!evalr.approvalRequired.includes(tool) || asksHere(tool)) grant.cleared.add(tool)
+  }
+  return { blocked, observed: blocked ? [] : evalr.intercepted, grant }
 }
 
 /** Execute a parsed ShellNode */
@@ -266,13 +272,14 @@ async function executeCommand(
   // A refusal still flows through the command's redirect machinery (with
   // strict no-side-effect target resolution) so scripts can capture WHY the
   // command was refused — see applyGateFailureRedirects.
-  const { blocked, observed } = await guardCommand(cmd, ctx)
+  const { blocked, observed, grant } = await guardCommand(cmd, ctx)
   if (blocked) return applyGateFailureRedirects(blocked, cmd, ctx)
 
   /** Notify on_tool_call observers once the command has actually run. */
   const observe = (result: CommandResult): CommandResult => {
-    if (observed.length > 0 && ctx.gate) {
-      notifyToolCallObservers(observed, ctx.gate, ctx.config, ctx.gate.command ?? cmd.name)
+    const ran = observed.filter(tool => tool !== grant.refused?.tool)
+    if (ran.length > 0 && ctx.gate) {
+      notifyToolCallObservers(ran, ctx.gate, ctx.config, ctx.gate.command ?? cmd.name)
     }
     return result
   }
@@ -381,9 +388,9 @@ async function executeCommand(
   if (name.startsWith('./') || name.startsWith('/')) {
     const handler = getCommand('./')
     if (handler) {
-      const cmdCtx = buildCommandContext([name, ...resolvedArgs], stdin, ctx, handler.valueFlags)
+      const cmdCtx = buildCommandContext([name, ...resolvedArgs], stdin, ctx, grant, name, handler.valueFlags)
       const result = await handler.execute(cmdCtx)
-      return observe(await applyRedirects(result, redirects, ctx))
+      return observe(await applyRedirects(grant.refused?.result ?? result, redirects, ctx))
     }
     return err(`${name}: command not found`, EXIT.NOT_FOUND)
   }
@@ -395,13 +402,15 @@ async function executeCommand(
   }
 
   // Parse flags from resolved args
-  const cmdCtx = buildCommandContext(resolvedArgs, stdin, ctx, handler.valueFlags)
+  const cmdCtx = buildCommandContext(resolvedArgs, stdin, ctx, grant, name, handler.valueFlags)
 
   // Execute
   const result = await handler.execute(cmdCtx)
 
-  // Apply output redirects
-  return observe(await applyRedirects(result, redirects, ctx))
+  // Apply output redirects. A tool refused inside the command is the command's
+  // result, even where the handler went on without it (grep skips a file it
+  // cannot read).
+  return observe(await applyRedirects(grant.refused?.result ?? result, redirects, ctx))
 }
 
 /** Resolve argument nodes to string values. Unquoted literals containing
@@ -414,7 +423,7 @@ async function resolveArgs(
 
   for (const arg of args) {
     if (arg.type === 'literal' && hasGlobChars(arg.value)) {
-      result.push(...expandGlob(arg.value, ctx))
+      result.push(...await expandGlob(arg.value, ctx))
       continue
     }
     result.push(await resolveArg(arg, ctx))
@@ -472,14 +481,15 @@ function hasGlobChars(s: string): boolean {
   return /[*?]/.test(s) || /\[.+\]/.test(s)
 }
 
-/** Convert a glob pattern to a RegExp. `*` and `?` never cross `/`
+/** Convert a glob pattern to a regex source. `*` and `?` never cross `/`
  *  (segment-wise like bash); [...] classes supported ([!...] negates). */
-function globToRegExp(pattern: string): RegExp {
+function globToRegExp(pattern: string): string {
   let re = '^'
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i]
     if (c === '*') {
       re += '[^/]*'
+      while (pattern[i + 1] === '*') i++
     } else if (c === '?') {
       re += '[^/]'
     } else if (c === '[') {
@@ -500,13 +510,13 @@ function globToRegExp(pattern: string): RegExp {
       re += c.replace(/[.+^${}()|\\]/g, '\\$&')
     }
   }
-  return new RegExp(re + '$')
+  return re + '$'
 }
 
 /** Expand a glob pattern against workspace file paths (plus implicit
  *  directory prefixes, so `du imported/*` sees subdirectories). No match →
  *  the literal pattern passes through (bash default, not nullglob). */
-function expandGlob(pattern: string, ctx: ExecutorContext): string[] {
+async function expandGlob(pattern: string, ctx: ExecutorContext): Promise<string[]> {
   if (typeof ctx.workspace.listFiles !== 'function') return [pattern]
   let paths: string[]
   try {
@@ -524,9 +534,13 @@ function expandGlob(pattern: string, ctx: ExecutorContext): string[] {
       idx = p.indexOf('/', idx + 1)
     }
   }
-  const regex = globToRegExp(vfsPath(pattern))
-  const matches = [...candidates]
-    .filter(c => regex.test(c))
+  const names = [...candidates]
+  const matched = await matchNames(globToRegExp(vfsPath(pattern)), names, {
+    timeoutMs: ctx.config.limits?.execution_timeout_ms, signal: ctx.signal
+  })
+  if (!matched.ok) throw new Error(`glob "${pattern}": ${matched.message}`)
+  const matches = names
+    .filter((_, i) => matched.value[i])
     .sort()
     // A matched file named like a flag (-x) must not be parsed as one, nor
     // skew arg-based tool resolution — prefix ./ like bash users do manually
@@ -543,8 +557,11 @@ function buildCommandContext(
   resolvedArgs: string[],
   stdin: string,
   ctx: ExecutorContext,
+  grant: CommandGrant,
+  name: string,
   valueFlags?: Set<string>
 ): CommandContext {
+  const gate = ctx.gate
   const args: string[] = []
   const flags: Record<string, string | boolean | string[]> = {}
 
@@ -643,11 +660,13 @@ function buildCommandContext(
     workspace: ctx.workspace,
     // An unauthorized pipeline asks the owner before it runs or schedules
     // authorized code; an authorized script already holds that authority.
-    toolRegistry: ctx.gate?.authorized ? ctx.toolRegistry : authorizedCodeGatedRegistry(ctx.toolRegistry, ctx.gate),
+    toolRegistry: gate?.authorized ? ctx.toolRegistry : authorizedCodeGatedRegistry(ctx.toolRegistry, gate, gate
+      && (async (tool, ownerAsked) => (await gateToolCall(tool, grant, gate, ctx.config, gate.command ?? name, ownerAsked))?.stderr ?? null)),
     config: ctx.config,
     env: ctx.env,
-    gate: ctx.gate,
-    authorized: ctx.gate?.authorized,
+    gate,
+    grant,
+    authorized: gate?.authorized,
     signal: ctx.signal,
     depth: ctx.depth,
   }

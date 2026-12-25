@@ -20,7 +20,7 @@ import { canProvisionWorkspaceIdentity, ensureWorkspaceIdentity, unlockWorkspace
 import { encrypt } from '../crypto/identity-crypto'
 import { envelopeFromAlgo } from '../crypto/envelope-crypto'
 import { lockedCredentialWrite, replaceLockedCredential, type LockedCredential } from '../services/locked-credential'
-import { buildConfigSummary, deriveReviewIdentity, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
+import { buildConfigSummary, deriveReviewIdentity, isFileReviewed, markConfigReviewed, unlistedFileProviders } from '../services/agent-review'
 import { withDeadline } from '../utils/concurrency'
 import type { LLMProvider } from '../providers/provider.interface'
 import {
@@ -1051,6 +1051,9 @@ export class RuntimeService extends EventEmitter {
       // runtime runs (same id, another file) is refused (W5-D3).
       const fileConfig = workspace.getAgentConfig() as AgentConfig
       progress.agentId = fileConfig.id
+      // The gate above reads the file before this open and passes one it
+      // cannot read: what was opened decides.
+      this.assertConfigReviewed(fileConfig, canonicalPath, opts.enforceReviewGate ?? this.enforceReviewGate)
       this.assertNoDuplicateId(fileConfig.id, canonicalPath)
       // Reserve the ID before yielding to the lease, provider or builder. The
       // existing load slot is removed on both success and failure.
@@ -1828,7 +1831,7 @@ export class RuntimeService extends EventEmitter {
 
       // Review check happens exactly once, from the config the boot peek
       // already parsed in the same readonly open.
-      const reviewed = isConfigReviewed(this.settings?.get('reviewedAgents'), bootResult.config)
+      const reviewed = bootResult.config && isFileReviewed(this.settings?.get('reviewedAgents'), bootResult.config, filePath)
       if (!reviewed) {
         return { kind: 'skipped', entry: { filePath, name, reason: 'unreviewed', agentId: boot.agentId } }
       }
@@ -1916,7 +1919,7 @@ export class RuntimeService extends EventEmitter {
       return {
         agentId: config.id,
         filePath: canonicalPath,
-        reviewed: isConfigReviewed(this.settings?.get('reviewedAgents'), config),
+        reviewed: isFileReviewed(this.settings?.get('reviewedAgents'), config, canonicalPath),
         summary: this.buildReviewSummary(workspace, config),
       }
     })
@@ -2122,7 +2125,7 @@ export class RuntimeService extends EventEmitter {
     unlockWorkspaceEnvelopes(workspace)
     const config = workspace.getAgentConfig() as AgentConfig
     this.assertNoDuplicateId(config.id, canonicalPath)
-    const reviewed = isConfigReviewed(this.settings?.get('reviewedAgents'), config)
+    const reviewed = isFileReviewed(this.settings?.get('reviewedAgents'), config, canonicalPath)
     try {
       this.documentOpenHooks.onOpen?.(workspace, { filePath: canonicalPath, reviewed })
     } catch (err) {
@@ -2130,7 +2133,7 @@ export class RuntimeService extends EventEmitter {
     }
     const fresh = workspace.getAgentConfig() as AgentConfig
     const nameChangedFrom = this.adoptFileName(workspace, fresh, canonicalPath)
-    this.surfaceFileProviders(fresh)
+    if (reviewed) this.surfaceFileProviders(fresh)
     this.sweepOrphanedWal(dirname(canonicalPath))
     return { config: fresh, nameChangedFrom }
   }
@@ -2158,15 +2161,14 @@ export class RuntimeService extends EventEmitter {
   /**
    * Studio's FILE_OPEN surfaces an agent's own providers in app settings
    * (no key; `credentialStorage: 'agent'`) so the provider pickers list them.
+   * Only of a reviewed agent: on open, else when its review is accepted.
    */
-  private surfaceFileProviders(config: AgentConfig): void {
+  surfaceFileProviders(config: AgentConfig): void {
     if (!config.providers?.length || !this.settings?.set) return
-    const appProviders = [...((this.settings.get('providers') as ProviderConfig[] | undefined) ?? [])]
-    const known = new Set(appProviders.map(p => p.id))
-    const added = config.providers.filter(p => !known.has(p.id))
+    const appProviders = (this.settings.get('providers') as ProviderConfig[] | undefined) ?? []
+    const added = unlistedFileProviders(config, appProviders)
     if (added.length === 0) return
-    for (const entry of added) appProviders.push({ ...(entry as unknown as ProviderConfig), apiKey: '', credentialStorage: 'agent' } as ProviderConfig)
-    this.settings.set('providers', appProviders)
+    this.settings.set('providers', [...appProviders, ...added])
     console.log(`[RuntimeService] Added ${config.name}'s own provider${added.length === 1 ? '' : 's'} to settings: ${added.map(p => p.id).join(', ')}`)
   }
 
@@ -3607,7 +3609,11 @@ export class RuntimeService extends EventEmitter {
 
   wipeAgentIdentity(agentId: string): { agentId: string; success: true } {
     const target = this.requireTarget(agentId)
+    const reviewedAgents = this.settings?.get('reviewedAgents')
+    const reviewed = target.filePath !== null && isFileReviewed(reviewedAgents, target.config, target.filePath)
     target.workspace.wipeAllIdentity()
+    // The owner's own act: a claimed agent stays reviewed without the identity its claim gave it.
+    if (reviewed) this.settings?.set?.('reviewedAgents', markConfigReviewed(reviewedAgents, target.config))
     this.dropDerivedKey(target)
     return { agentId: target.id, success: true }
   }
@@ -4022,6 +4028,7 @@ export class RuntimeService extends EventEmitter {
       workspace = AdfWorkspace.open(filePath)
     }
     try {
+      if (!managed && filePath) this.assertConfigReviewed(workspace.getAgentConfig(), filePath, this.enforceReviewGate)
       // The agent's own provider key may be envelope-sealed (the load path's unlock).
       if (!managed && !doc) unlockWorkspaceEnvelopes(workspace)
       const check = await this.checkProviderForStart(workspace.getAgentConfig(), filePath, workspace, derivedKey, this.providerFactory)
@@ -4827,6 +4834,18 @@ export class RuntimeService extends EventEmitter {
     }
   }
 
+  /** Refuses the config of an opened file whose review was never accepted. */
+  private assertConfigReviewed(config: AgentConfig, filePath: string, enforce: boolean): void {
+    if (enforce && !isFileReviewed(this.settings?.get('reviewedAgents'), config, filePath)) {
+      throw new RuntimeReviewRequiredError(config.id, filePath)
+    }
+  }
+
+  /**
+   * Refuses an unreviewed file before anything is announced or leased. A file
+   * that cannot be read passes, so its load reports why; assertConfigReviewed
+   * checks what the open then returns.
+   */
   private assertReviewGate(filePath: string, enforce: boolean): void {
     if (!enforce) return
     const boot = AdfDatabase.peekBootStatus(filePath)
@@ -4841,7 +4860,7 @@ export class RuntimeService extends EventEmitter {
     const workspace = AdfWorkspace.open(filePath)
     try {
       const config = workspace.getAgentConfig() as AgentConfig
-      return isConfigReviewed(this.settings?.get('reviewedAgents'), config)
+      return isFileReviewed(this.settings?.get('reviewedAgents'), config, filePath)
     } finally {
       workspace.dispose()
     }
@@ -5035,9 +5054,8 @@ async function buildTimerMutation(opts: RuntimeTimerMutationOptions): Promise<{ 
       break
     case 'cron': {
       if (!opts.cron) throw new Error('Cron expression required')
-      const { CronExpressionParser } = await import('cron-parser')
-      const interval = CronExpressionParser.parse(opts.cron, { currentDate: new Date(now) })
-      nextWakeAt = interval.next().getTime()
+      const { parseCron } = await import('../utils/cron')
+      nextWakeAt = parseCron(opts.cron, now).next().getTime()
       schedule = {
         mode: 'cron',
         cron: opts.cron,

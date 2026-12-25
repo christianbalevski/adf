@@ -2,7 +2,7 @@
 // notice in the agent's main transcript (so the chat of that agent shows what
 // the owner did to it). Destructive ones ask first.
 
-import { DaemonError, MAIN_LOOP, type AgentRef } from '../../api/types'
+import { DaemonError, MAIN_LOOP, type AgentRef, type ReviewInfo } from '../../api/types'
 import { transcriptKey, type AgentEntry, type ToastLevel } from '../../state/types'
 import type { TuiStore } from '../../state/store'
 import { cjs } from '../../interop'
@@ -11,6 +11,7 @@ import * as agentNetworkNs from '../../../../shared/utils/agent-network'
 import { findTracked, isTrackedKey } from '../../state/tracked'
 import { agentName, describeAgent, lockedNote } from './model'
 import { refreshFleetData } from './data'
+import { acceptReview } from './folders'
 
 const { cleanText, shownProse } = cjs(reviewTextNs)
 const { summarizeNetwork } = cjs(agentNetworkNs)
@@ -177,8 +178,9 @@ function isReviewRequired(body: unknown): boolean {
 
 async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boolean> {
   let summary = ''
+  let info: ReviewInfo | null = null
   try {
-    const info = await store.client.review(filePath)
+    info = await store.client.review(filePath)
     const s = info.summary as unknown as Record<string, unknown>
     const bits = [s?.name, s?.description].filter((v): v is string => typeof v === 'string' && v !== '').map(shownProse).join(' — ')
     const limit = info.summary?.network?.limit
@@ -194,7 +196,7 @@ async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boole
   })
   if (!ok) { store.actions.toast('Not loaded (review declined)', 'warn'); return false }
   try {
-    const accepted = await store.client.acceptReview(filePath)
+    const accepted = await acceptReview(store, filePath, info)
     store.actions.toast(`Review accepted for ${filePath}${lockedNote(accepted.lockedFields)}`, 'success', 6000)
     return true
   } catch (err) {

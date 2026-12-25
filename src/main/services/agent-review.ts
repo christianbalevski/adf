@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
 import type {
   AgentConfigSummary,
@@ -6,6 +7,7 @@ import type {
   ReviewEnvelopeState,
   ReviewIdentitySummary,
   HostProgramVariable,
+  ProviderConfig,
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
@@ -17,6 +19,7 @@ import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities
 import { availableTargets } from '../tools/built-in/compute-target'
 import { computeRoutingSettings, needsHostApproval, shouldContainerize, type ComputeSettings } from './container-routing'
 import type { PodmanService } from './podman.service'
+import { opensClaimedIdentity } from '../runtime/identity-provisioner'
 import type { NetworkRule } from '../../shared/utils/agent-network'
 
 type ReviewedAgentMap = Record<string, string>
@@ -38,7 +41,7 @@ export function getReviewedIds(raw: unknown): string[] {
  * config changes do not re-trigger review — accepting a foreign ADF once is
  * enough.
  */
-export function isConfigReviewed(raw: unknown, config: AgentConfig): boolean {
+export function isConfigReviewed(raw: unknown, config: Pick<AgentConfig, 'id'>): boolean {
   if (Array.isArray(raw)) return raw.includes(config.id)
   // Preserve Object.keys membership without allocating the whole roster
   // for each file. Inherited and non-enumerable properties never grant review.
@@ -46,7 +49,48 @@ export function isConfigReviewed(raw: unknown, config: AgentConfig): boolean {
     Object.prototype.propertyIsEnumerable.call(raw, config.id)
 }
 
-export function markConfigReviewed(raw: unknown, config: AgentConfig): ReviewedAgentMap {
+/**
+ * How the review was accepted, kept as the map's value. Any other value (a
+ * hash from an old build, the array form) reads as 'accepted'.
+ * - `claimed:<owner key>`: claimed here. Whoever sent the file knows its id, so
+ *   the id counts only in a file whose identity that owner key opens.
+ * - 'unclaimed': accepted while no claim was possible. The sender may hold its
+ *   signing key, so no owner attestation is issued for it.
+ */
+const CLAIMED = 'claimed:'
+export const UNCLAIMED = 'unclaimed'
+
+/** The value of a claimed agent's review: the owner encryption key its identity was sealed to, as a fingerprint. */
+export function claimedReview(ownerEncPublicKey: Buffer): string {
+  return `${CLAIMED}${createHash('sha256').update(ownerEncPublicKey).digest('base64url').slice(0, 22)}`
+}
+
+function reviewRecord(raw: unknown, id: string): string {
+  const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>)[id] : undefined
+  return typeof value === 'string' ? value : ''
+}
+
+export function acceptedUnclaimed(raw: unknown, config: Pick<AgentConfig, 'id'>): boolean {
+  return isConfigReviewed(raw, config) && reviewRecord(raw, config.id) === UNCLAIMED
+}
+
+/** Configs a claimed identity was already checked for: folder listings reuse a peek while its file is unchanged. */
+const claimChecked = new WeakMap<object, string>()
+
+/**
+ * Whether the file at `filePath`, whose config was just read, is reviewed:
+ * isConfigReviewed, and for a claimed agent the identity too (claimedReview).
+ */
+export function isFileReviewed(raw: unknown, config: Pick<AgentConfig, 'id'>, filePath: string): boolean {
+  if (!isConfigReviewed(raw, config)) return false
+  const record = reviewRecord(raw, config.id)
+  if (!record.startsWith(CLAIMED) || claimChecked.get(config) === record) return true
+  if (!opensClaimedIdentity(filePath, record)) return false
+  claimChecked.set(config, record)
+  return true
+}
+
+export function markConfigReviewed(raw: unknown, config: AgentConfig, how: string = 'accepted'): ReviewedAgentMap {
   const existing = Array.isArray(raw)
     ? Object.fromEntries(raw.map((id) => [String(id), 'accepted']))
     : raw && typeof raw === 'object' && !Array.isArray(raw)
@@ -54,8 +98,15 @@ export function markConfigReviewed(raw: unknown, config: AgentConfig): ReviewedA
       : {}
   return {
     ...existing,
-    [config.id]: 'accepted',
+    [config.id]: how,
   }
+}
+
+/** The file's own providers that app settings do not list, as app settings would hold them: no key, it stays in the agent. */
+export function unlistedFileProviders(config: AgentConfig, appProviders: ProviderConfig[]): ProviderConfig[] {
+  const known = new Set(appProviders.map((p) => p.id))
+  return (config.providers ?? []).filter((p) => !known.has(p.id))
+    .map((entry) => ({ ...(entry as unknown as ProviderConfig), apiKey: '', credentialStorage: 'agent' }))
 }
 
 export interface ReviewIdentityInput {

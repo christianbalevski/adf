@@ -13,7 +13,8 @@ import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import fleet from '../../src/main/tui/views/fleet/index'
 import runtime from '../../src/main/tui/views/runtime/index'
-import { folderAgentsSummary } from '../../src/main/tui/views/fleet/folders'
+import { acceptReview, folderAgentsSummary } from '../../src/main/tui/views/fleet/folders'
+import { DaemonError } from '../../src/shared/daemon-client/types'
 import { openRuntime } from '../../src/main/tui/views/runtime/state'
 import { startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { renderTui, type RenderedTui } from './fixtures/render'
@@ -144,5 +145,27 @@ describe('tracking a folder shows its agents and the next step', () => {
       { filePath: 'a', name: 'a', status: 'loaded', autostart: true, reviewed: true },
       { filePath: 'b', name: 'b', status: 'stopped', autostart: true, reviewed: true },
     ])).toBe('2 agents: 1 loaded · 1 not loaded')
+  })
+})
+
+describe('accepting a review', () => {
+  const accept = async (needsClaim: boolean, refuse?: string) => {
+    const sent: Array<{ claim?: boolean } | undefined> = []
+    const client = {
+      acceptReview: async (_path: string, options?: { claim?: boolean }) => {
+        sent.push(options)
+        if (options?.claim && refuse) throw new DaemonError('refused', 409, { error: 'refused', code: refuse })
+        return {}
+      },
+    }
+    const outcome = await acceptReview({ client } as never, '/agents/agent-1.adf', { summary: { identity: { needsClaim } } } as never).then(() => 'accepted', () => 'refused')
+    return { outcome, sent }
+  }
+
+  it('claims the agent when its summary says so, and accepts as it is when no claim is possible', async () => {
+    expect(await accept(false)).toEqual({ outcome: 'accepted', sent: [undefined] })
+    expect(await accept(true)).toEqual({ outcome: 'accepted', sent: [{ claim: true }] })
+    expect(await accept(true, 'identity_not_ready')).toEqual({ outcome: 'accepted', sent: [{ claim: true }, undefined] })
+    expect(await accept(true, 'agent_running')).toEqual({ outcome: 'refused', sent: [{ claim: true }] })
   })
 })

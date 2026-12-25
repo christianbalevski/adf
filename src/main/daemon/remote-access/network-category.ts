@@ -12,6 +12,7 @@ import { execFile } from 'node:child_process'
 import { createSocket } from 'node:dgram'
 import { readFile } from 'node:fs/promises'
 import type { NetworkProblem } from '../../../shared/types/remote-access.types'
+import { windowsTool } from '../../utils/windows-tool'
 
 export type Exec = (file: string, args: string[], opts?: { timeoutMs?: number }) => Promise<string>
 
@@ -216,7 +217,7 @@ export async function readGatewayReadings(
   let routes: Map<string, string>
   try {
     routes = platform === 'win32'
-      ? parseWindowsRoutes(await exec('route', ['print', '-4', '0.0.0.0']))
+      ? parseWindowsRoutes(await exec(windowsTool('route'), ['print', '-4', '0.0.0.0']))
       : platform === 'darwin'
         ? parseDarwinDefaultRoutes(await execDarwinTool(exec, 'netstat', ['-rn', '-f', 'inet']))
         : parseLinuxRoutes(await readText('/proc/net/route'))
@@ -243,7 +244,7 @@ export async function readGatewayReadings(
   }
   const arpTool = platform === 'win32' ? 'arp -a' : platform === 'darwin' ? 'arp -an' : '/proc/net/arp'
   const readArp = async () => platform === 'win32'
-    ? parseWindowsArp(await exec('arp', ['-a']))
+    ? parseWindowsArp(await exec(windowsTool('arp'), ['-a']))
     : platform === 'darwin' ? parseDarwinArp(await execDarwinTool(exec, 'arp', ['-an'])) : parseLinuxArp(await readText('/proc/net/arp'))
   // 2. Probe before every read of the table (final check): the MAC must come from this check, never an
   //    earlier one. A gateway that answers is identified; one that gives no MAC after the tries is not.
@@ -348,7 +349,7 @@ export async function readOsCategories(ifaces: readonly string[], deps: Category
   const exec = deps.exec ?? defaultExec
   if (platform !== 'win32' || ifaces.length === 0) return new Map()
   try {
-    const profiles = parseWindowsProfiles(await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROFILE_COMMAND], { timeoutMs: 10_000 }))
+    const profiles = parseWindowsProfiles(await exec(windowsTool('powershell'), ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROFILE_COMMAND], { timeoutMs: 10_000 }))
     return new Map(ifaces.filter(i => profiles.has(i)).map(i => [i, profiles.get(i)!]))
   } catch {
     return new Map()

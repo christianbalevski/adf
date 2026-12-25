@@ -18,6 +18,7 @@ import { execFile } from 'child_process'
 import { killTree } from '../utils/child-registry'
 import { withDeadline } from '../utils/concurrency'
 import { egressFetch, MCP_HTTP_EGRESS } from '../utils/guarded-fetch'
+import { windowsTool } from '../utils/windows-tool'
 import { mcpAuth, mcpClient, mcpHttp, mcpStdio } from './mcp-sdk'
 import type { StreamableHTTPClientTransport, StreamableHTTPClientTransportOptions } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { OAuthClientMissingError, type AdfOAuthClientProvider } from './mcp-http-oauth'
@@ -548,7 +549,7 @@ export class McpClientManager extends EventEmitter {
       const timer = setTimeout(resolve, 3000)
       timer.unref?.()
       try {
-        execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => { clearTimeout(timer); resolve() })
+        execFile(windowsTool('taskkill'), ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => { clearTimeout(timer); resolve() })
       } catch {
         clearTimeout(timer)
         resolve()

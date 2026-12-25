@@ -18,7 +18,7 @@ describe('local proof file permissions', () => {
     const calls: Array<{ file: string; args: string[] }> = []
     restrictToCurrentUserWindows('C:\\x\\daemon-local-proof', (file, args) => { calls.push({ file, args }) })
     expect(calls).toHaveLength(1)
-    expect(calls[0].file).toBe('icacls')
+    expect(calls[0].file).toMatch(/\\System32\\icacls\.exe$/i)
     expect(calls[0].args.slice(0, 3)).toEqual(['C:\\x\\daemon-local-proof', '/inheritance:r', '/grant:r'])
     expect(calls[0].args[3]).toMatch(/:F$/)
   })

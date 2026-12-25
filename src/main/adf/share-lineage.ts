@@ -53,7 +53,7 @@ export function shareLineageSigner(keys: ShareLineageKeys | null | undefined): S
 }
 
 /** The file's DID and private key, or null when the key is missing, locked or not the DID's. */
-function readSigningIdentity(db: Database.Database, keys: ShareLineageKeys | null): { did: string; privateKey: Buffer } | null {
+export function readSigningIdentity(db: Database.Database, keys: ShareLineageKeys | null): { did: string; privateKey: Buffer } | null {
   try {
     const row = db.prepare("SELECT value, encryption_algo FROM adf_identity WHERE purpose = 'crypto:signing:private_key'")
       .get() as { value: Buffer; encryption_algo: string } | undefined
@@ -75,7 +75,8 @@ function readSigningIdentity(db: Database.Database, keys: ShareLineageKeys | nul
   }
 }
 
-function openIdentityDek(db: Database.Database, keys: ShareLineageKeys | null): Buffer | null {
+/** The key of the file's identity envelope, when one of `keys` opens it. */
+export function openIdentityDek(db: Database.Database, keys: ShareLineageKeys | null): Buffer | null {
   const row = db.prepare("SELECT value FROM adf_identity WHERE purpose = 'crypto:envelope:identity'").get() as { value: Buffer | string } | undefined
   if (!row || !keys) return null
   const { slots = [] } = JSON.parse(row.value.toString('utf-8')) as { slots?: EnvelopeSlot[] }

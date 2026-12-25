@@ -1264,6 +1264,8 @@ export interface AgentConfigSummary {
     status: 'ok' | 'failed' | 'offline' | 'unconfigured' | 'missing' | 'unchecked'
     /** Local settings.providers id the probe ran against. */
     resolvedLocalId?: string
+    /** Providers the open file brings that settings do not list yet: accepting the review adds them. */
+    fromFile?: { id: string; name?: string; baseUrl?: string; defaultModel?: string }[]
   }
   /**
    * True when accept/claim will move the file into the managed agents folder

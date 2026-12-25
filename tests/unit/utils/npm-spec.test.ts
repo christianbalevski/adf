@@ -13,4 +13,16 @@ describe('assertNpmSpec', () => {
       expect(() => assertNpmSpec(n, v)).toThrow()
     }
   })
+
+  it('accepts the unusual names published packages have', () => {
+    for (const n of ['JSONStream', '7zip', 'socket.io', 'lodash.merge', '@-x/js', '@_x/js', '@scope/_x', '@scope/pkg.js@latest']) {
+      expect(() => assertNpmSpec(n), n).not.toThrow()
+    }
+  })
+
+  it('rejects dot segments, hidden names and options', () => {
+    for (const n of ['.', '..', '...', '.hidden', '..@1.0.0', '-g', '--prefix', '@scope/.', '@scope/..', '@./x', '@../x', '@../..', 'a/b', '../x', '@a/b/c', '@scope/', 'x\\..']) {
+      expect(() => assertNpmSpec(n), n).toThrow(/Invalid npm package name/)
+    }
+  })
 })

@@ -64,9 +64,11 @@ import { AdfDatabase } from './adf-database'
 import { AgentConfigSchema } from './adf-schema'
 import { AdfWorkspace } from './adf-workspace'
 import { stripHistory } from './agent-history'
+import { removeForeignSchemaObjects } from './schema-guard'
 import { agentTemplateFilesDir } from './agent-template-files'
 import { applyDefaultProviderToOptions, resolveDefaultProvider } from './apply-default-provider'
-import { deriveReviewIdentity, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
+import { deriveReviewIdentity, isFileReviewed, markConfigReviewed } from '../services/agent-review'
+import type { FileOwnership } from '../services/owner-identity.service'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 
 /**
@@ -200,6 +202,7 @@ export async function instantiateTemplateFile(args: InstantiateFileArgs): Promis
     const db = new Database(partial, { fileMustExist: true })
     try {
       db.pragma('busy_timeout = 5000')
+      removeForeignSchemaObjects(db, basename(destPath))
       stripHistory(db)
 
       // --- config ---
@@ -315,6 +318,8 @@ export interface AgentTemplatesDeps {
   settings: TemplatesSettings
   /** Local owner DID, for classifying a template's identity (own / foreign / unclaimed). */
   getOwnerDid: () => string
+  /** What a template file proves about its owner (OwnerIdentityService.ownershipOf). */
+  ownershipOf?: (filePath: string) => FileOwnership
   /** Push IPC.TEMPLATES_CHANGED to the renderer. */
   notifyChanged: () => void
   /**
@@ -625,7 +630,8 @@ export class AgentTemplatesService {
         ownerKeyAvailable: true
       })
       const reviewed =
-        !identity.needsClaim || isConfigReviewed(this.deps.settings.get('reviewedAgents'), peeked.config)
+        isFileReviewed(this.deps.settings.get('reviewedAgents'), peeked.config, filePath) ||
+        (!identity.needsClaim && this.isOwnFile(filePath))
 
       return {
         id,
@@ -655,7 +661,8 @@ export class AgentTemplatesService {
   /**
    * A new template: blank from the code defaults, or a duplicate of `fromId`.
    * A duplicate is a template, not a received file, so it starts clean by the
-   * same rule instances do: no identity, no history.
+   * same rule instances do: no identity, no history. A duplicate of a template
+   * that needs review needs it too, so it gets no identity of this owner.
    */
   async create(args: { name: string; fromId?: string }): Promise<{ success: boolean; id?: string; error?: string }> {
     const name = (args?.name ?? '').trim()
@@ -674,6 +681,7 @@ export class AgentTemplatesService {
     mkdirSync(templatesDir(), { recursive: true })
     try {
       if (source) {
+        const sourceReviewed = this.summarize(source)?.reviewed === true
         const appProviders = this.appProviders()
         await instantiateTemplateFile({
           templateFile: source,
@@ -687,10 +695,10 @@ export class AgentTemplatesService {
         const notes = readTemplateNotes(source)
         const workspace = AdfWorkspace.open(path)
         try {
-          ensureWorkspaceIdentity(workspace)
+          if (sourceReviewed) ensureWorkspaceIdentity(workspace)
           if (notes.description) workspace.setMeta(TEMPLATE_DESCRIPTION_META_KEY, notes.description, 'readonly')
           if (notes.warning) workspace.setMeta(TEMPLATE_WARNING_META_KEY, notes.warning, 'readonly')
-          this.markReviewed(workspace.getAgentConfig())
+          if (sourceReviewed) this.markReviewed(workspace.getAgentConfig())
         } finally {
           workspace.close()
         }
@@ -1236,6 +1244,12 @@ export class AgentTemplatesService {
 
   private defaultProvider(appProviders: ProviderConfig[]): ProviderConfig | undefined {
     return resolveDefaultProvider(appProviders, this.deps.settings.get('defaultProviderId') as string | undefined)
+  }
+
+  /** Not contradicted by the file: when ownership cannot be checked here, the owner DID it names stands. */
+  private isOwnFile(filePath: string): boolean {
+    const ownership = this.deps.ownershipOf?.(filePath) ?? 'unknown'
+    return ownership === 'held' || ownership === 'unknown'
   }
 
   markReviewed(config: AgentConfig): void {

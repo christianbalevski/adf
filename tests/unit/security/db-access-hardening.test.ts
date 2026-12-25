@@ -214,4 +214,52 @@ describe('db access hardening (real sqlite)', () => {
       expect(plain.isError).toBe(false)
     })
   })
+
+  describe('virtual table options', () => {
+    beforeAll(() => { ws.executeSQL('CREATE TABLE local_src (id INTEGER PRIMARY KEY, body TEXT)') })
+    const create = (args: string, name = 'local_opt', module = 'fts5') =>
+      execute.execute({ sql: `CREATE VIRTUAL TABLE ${name} USING ${module}(${args})` }, ws)
+
+    it.each([
+      ...['c', 'co', 'con', 'conte', 'conten', 'CONTEN', 'content'].map(n => `value, ${n}='adf_identity'`),
+      "value, conten = 'adf_identity'",
+      'value, conten="adf_identity"',
+      "value, /* c */ content='adf_identity'",
+      "value, content /* c */ ='adf_identity'",
+      "value, -- c\n content='adf_identity'",
+      "value, tokenize='adf_identity'",
+      "value, conten='sqlite_master'",
+      "value, conten='local_peek'",
+      "value, conten='other'",
+    ])('refuses %s', async (args) => {
+      for (const module of ['fts5', 'fts4']) rejected(await create(args, 'local_opt', module))
+      expect(ws.querySQL("SELECT 1 FROM sqlite_master WHERE name = 'local_opt'")).toEqual([])
+    })
+
+    it('reads the module after a quoted table name, not inside it', async () => {
+      rejected(await create("value, content='adf_identity'", '"local_x using fts5("'))
+    })
+
+    it.each([
+      ['external', "body, content='local_src', content_rowid='id'"],
+      ['short', "body, conten='local_src', content_r='id'"],
+      ['contentless', "body, content='', contentless_delete=1"],
+      ['tuned', "body, tokenize='porter unicode61', prefix='2 3', columnsize=0, detail=column"],
+    ])('keeps legitimate options: %s', async (name, args) => {
+      const r = await create(args, `local_ok_${name}`)
+      expect(r.isError, r.content as string).toBe(false)
+    })
+  })
+
+  describe('foreign keys', () => {
+    it.each(["'adf_identity'(purpose)", 'other(id)', '"Sqlite_x"(id)'])('refuses a parent of %s and leaves no table', async (parent) => {
+      rejected(await execute.execute({ sql: `CREATE TABLE local_child (id INTEGER, p TEXT REFERENCES ${parent})` }, ws))
+      expect(ws.querySQL("SELECT 1 FROM sqlite_master WHERE name = 'local_child'")).toEqual([])
+    })
+
+    it('allows a local_* parent', async () => {
+      const r = await execute.execute({ sql: 'CREATE TABLE local_child_ok (id INTEGER, p INTEGER REFERENCES LOCAL_notes(id))' }, ws)
+      expect(r.isError).toBe(false)
+    })
+  })
 })

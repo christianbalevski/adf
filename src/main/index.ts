@@ -12,6 +12,8 @@ import { withDeadline } from './utils/concurrency'
 import { installMainLogFile } from './utils/main-log-file'
 import { startStallMonitor, stopStallMonitor } from './utils/stall-monitor'
 import { resolveLoginShellPath } from './utils/login-shell-path'
+import { skipCurrentFolderLookup } from './utils/windows-tool'
+import { fileUrlLeavesComputer, folderFileUrl } from '../shared/utils/file-url'
 import { showOrCreateMainWindow } from './utils/main-window'
 import { askBeforeUnload, QuitQuestions, settleUnsavedEdits } from './utils/unsaved-edits'
 import { BootDialogDismissedError, closeBootWindow, dismissBootDialogs, noteMainWindowClosed } from './utils/boot-window'
@@ -72,6 +74,9 @@ process.stderr?.on('error', () => {})
 // lazily by libuv on first pool use, so setting it here — before any async fs
 // or zlib call — is early enough. Respect an operator override if already set.
 process.env.UV_THREADPOOL_SIZE ||= '8'
+
+// Before anything is started: the folder an .adf was opened from is no place to look for programs.
+skipCurrentFolderLookup()
 
 // Register adf-file:// as a privileged scheme so it can be used in <img src>
 // Must be called before app.whenReady()
@@ -633,6 +638,13 @@ function prepareStudioWindow(win: BrowserWindow): void {
         'Content-Security-Policy': [cspDirectives.join('; ')]
       }
     })
+  })
+
+  // For a file: page, 'self' covers file: on every host. Only when Studio itself runs from a
+  // share does it load files from there. A session has one such listener: combine here.
+  const ownFolder = folderFileUrl(join(__dirname, '../renderer'))
+  session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+    callback({ cancel: fileUrlLeavesComputer(details.url, ownFolder) })
   })
 
   // External links open in default browser (safe protocols only)

@@ -33,12 +33,15 @@
 // the agent's provider credential, inside the daemon: the app key reaches a
 // client only as `__redacted__`, so a client cannot copy it itself. It has
 // the locked-envelope rules of PUT /files/agent/providers/:providerId/credential.
+// An agent whose own entry for the provider names another type or address does
+// not get the key (409 provider_endpoint_differs), as it would not borrow it.
 
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { basename } from 'node:path'
 import { AdfDatabase } from '../../adf/adf-database'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import { RuntimeLoopError } from '../../runtime/runtime-service'
+import { mayBorrowAppKey } from '../../providers/provider-factory'
 import { isKeyMaterialPurpose } from '../../../shared/constants/identity-reveal'
 import { AgentFileOps, FileOpError } from '../file-ops'
 import { PathAgentOps } from '../path-agent-ops'
@@ -167,12 +170,17 @@ export function registerCredentialValueRoutes(server: FastifyInstance, ctx: Daem
     async (request, reply) => {
       const { providerId } = request.params
       if (request.body?.replace !== undefined && typeof request.body.replace !== 'boolean') return badRequest(reply, 'replace must be a boolean')
-      const appKey = providerSettings(settings).getProvider(providerId)?.apiKey
+      const appProvider = providerSettings(settings).getProvider(providerId)
+      const appKey = appProvider?.apiKey
       if (!appKey) {
         return reply.code(409).send({ error: `The app provider "${providerId}" has no API key to copy.`, code: 'no_app_key' })
       }
       try {
-        const result = await pathOps.setProviderCredential(request.query.path, providerId, { value: appKey, replace: request.body?.replace === true })
+        const result = await pathOps.setProviderCredential(request.query.path, providerId, { value: appKey, replace: request.body?.replace === true }, (entry) => {
+          if (entry && !mayBorrowAppKey(entry, appProvider)) {
+            throw new FileOpError(`This agent's copy of provider "${providerId}" has another type or address than the app provider, so the app's API key is not copied to it. Enter its API key instead.`, 409, 'provider_endpoint_differs')
+          }
+        })
         console.log(`[ADF Daemon] Copied the app key of provider "${providerId}" into ${basename(result.filePath)}`)
         return result
       } catch (err) {
