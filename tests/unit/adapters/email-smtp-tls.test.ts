@@ -68,6 +68,7 @@ describe('SMTP without STARTTLS', () => {
     const { port, commands } = await plainSmtpServer()
     const result = await startWith('smtp.example.com', port)
     expect(result).toContain('did not offer an encrypted connection')
+    expect(result).toMatch(/your own network, turn on TLS on that server, or set the "smtp" host to its private IP address/)
     expect(result).toContain('Setup guide:')
     expect(commands.some(line => /^AUTH/.test(line))).toBe(false)
   })

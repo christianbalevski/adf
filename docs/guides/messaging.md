@@ -842,7 +842,7 @@ The adapter can be configured per-agent. The `config` object is optional — wit
 |-------------|---------|-------------|
 | `config.address` | `EMAIL_USERNAME` | Email address (defaults to the username credential) |
 | `config.imap` | Auto-detected | IMAP host and port |
-| `config.smtp` | Auto-detected | SMTP host and port. Port 465 uses TLS; on other ports the server must support STARTTLS, unless `host` is a loopback or private address or a local name such as `mail.lan` |
+| `config.smtp` | Auto-detected | SMTP host and port. Port 465 uses TLS; on other ports the server must support STARTTLS, unless `host` is a loopback or private address or a local name such as `mail.lan`. For a mail server on your own network that has a public-looking name and no TLS, set `host` to its private IP address |
 | `config.poll_interval` | `30000` | Polling interval in ms (used in poll-only mode) |
 | `config.idle` | `true` | Use IMAP IDLE with a fixed 60-second polling fallback; set `false` for poll-only mode |
 
