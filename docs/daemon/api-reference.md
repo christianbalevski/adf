@@ -388,7 +388,7 @@ Example 200 (`application/json`):
 
 **Load an agent from an .adf file**
 
-Loading an already-loaded file returns its existing reference. Direct loads bypass the review gate unless `requireReview` is true. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.
+Loading an already-loaded file returns its existing reference. An agent that is not reviewed here is refused (403), unless `requireReview` is false. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.
 
 Operation `loadAgent` · bearer token
 
@@ -397,7 +397,7 @@ Operation `loadAgent` · bearer token
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes | Absolute path of the .adf file |
-| `requireReview` | boolean |  | Enforce the review gate for this load (direct loads bypass it by default) |
+| `requireReview` | boolean |  | false loads a file that nobody reviewed on this machine. Default true |
 
 ```json
 {
@@ -413,7 +413,7 @@ Operation `loadAgent` · bearer token
 | 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
-| 409 | [ErrorResponse](#schema-errorresponse) | Not loaded: another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own) |
+| 409 | [ErrorResponse](#schema-errorresponse) | Not loaded: the review of the agent can only be checked with the owner key, which is locked (`owner_locked`), another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own) |
 | 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
@@ -1406,7 +1406,7 @@ Operation `startAgent` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
-| 409 | [AmbiguousAgentResponse](#schema-ambiguousagentresponse) \| [ErrorResponse](#schema-errorresponse) | The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`) |
+| 409 | [AmbiguousAgentResponse](#schema-ambiguousagentresponse) \| [ErrorResponse](#schema-errorresponse) | The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), its review can only be checked with the locked owner key (`owner_locked`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`) |
 | 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
@@ -11039,7 +11039,7 @@ Example 200 (`application/json`):
 
 **The agents of one tracked folder and what each needs**
 
-`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).
+`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); owner_locked (reviewed, but only the locked owner key can check it: `error` says what to do); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).
 
 Operation `listTrackedDirAgents` · bearer token
 
@@ -20372,9 +20372,9 @@ One question of an ask form. No `options` = free text; with `options` = one pick
 | `skipped` | object[] | yes |  |
 | `skipped[].filePath` | string | yes |  |
 | `skipped[].name` | string | yes |  |
-| `skipped[].reason` | `"already_loaded"` \| `"not_autostart"` \| `"password_protected"` \| `"unreviewed"` \| `"leased_elsewhere"` | yes |  |
+| `skipped[].reason` | `"already_loaded"` \| `"not_autostart"` \| `"password_protected"` \| `"unreviewed"` \| `"owner_locked"` \| `"leased_elsewhere"` | yes |  |
 | `skipped[].agentId` | string |  |  |
-| `skipped[].message` | string |  | leased_elsewhere: which process on this machine runs the agent and what to do. |
+| `skipped[].message` | string |  | leased_elsewhere: which process on this machine runs the agent and what to do. owner_locked: what it waits for; it starts by itself once the owner identity is unlocked. |
 | `failed` | object[] | yes |  |
 | `failed[].filePath` | string | yes |  |
 | `failed[].name` | string | yes |  |
@@ -20900,10 +20900,10 @@ One of content / content_base64 is required.
 | `filePath` | string | yes |  |
 | `name` | string | yes |  |
 | `agentId` | string |  |  |
-| `status` | `"loaded"` \| `"needs_review"` \| `"not_autostart"` \| `"stopped"` \| `"password_protected"` \| `"unreadable"` | yes |  |
+| `status` | `"loaded"` \| `"needs_review"` \| `"owner_locked"` \| `"not_autostart"` \| `"stopped"` \| `"password_protected"` \| `"unreadable"` | yes |  |
 | `autostart` | boolean | yes |  |
 | `reviewed` | boolean | yes |  |
-| `error` | string |  | Load error or why the file is unreadable |
+| `error` | string |  | Load error, or why the file is unreadable or waits |
 
 <a id="schema-folderagentslist"></a>
 
@@ -21296,7 +21296,7 @@ Whose runtime identity the daemon uses. `adopted`: ADF Studio's, from a verified
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes | Absolute path of the .adf file |
-| `requireReview` | boolean |  | Enforce the review gate for this load (direct loads bypass it by default) |
+| `requireReview` | boolean |  | false loads a file that nobody reviewed on this machine. Default true |
 
 <a id="schema-logentry"></a>
 

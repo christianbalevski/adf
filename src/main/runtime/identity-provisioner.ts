@@ -13,12 +13,15 @@
 
 import type { AdfWorkspace } from '../adf/adf-workspace'
 
-/**
- * Whether a file's identity opens with this install's keys, and the review
- * record of an agent sealed to the owner's key (agent-review.ts). `review` is
- * null when that key cannot be checked here.
- */
-export interface FileSeal { opens: boolean; review: string | null }
+/** What this install can tell about the identity in a file (agent-review.ts). */
+export interface FileIdentity {
+  /** The agent's DID, when the file holds its private key in a form that opens here. */
+  did: string | null
+  /** The key of this install that its identity is sealed to: the machine's own, else the owner's. */
+  opensWith: 'machine' | 'owner' | null
+  /** It is sealed to an owner key, no key here opens it, and this owner's cannot be read now. */
+  ownerKeyMissing: boolean
+}
 
 export interface WorkspaceIdentityHooks {
   /** Idempotent provision/migrate: envelopes, keys, owner/runtime stamps, attestations. */
@@ -31,8 +34,8 @@ export interface WorkspaceIdentityHooks {
    * minting plain, unattested keys. Absent = always able (Studio).
    */
   canProvision?: () => boolean
-  /** OwnerIdentityService.fileSeal. */
-  fileSeal?: (filePath: string) => FileSeal
+  /** OwnerIdentityService.fileIdentity. */
+  fileIdentity?: (filePath: string) => FileIdentity
 }
 
 /** Whether the registered host can mint owner-attested identities right now (true when no hooks: legacy behavior). */
@@ -60,8 +63,8 @@ export function ensureWorkspaceIdentity(workspace: AdfWorkspace): void {
 }
 
 /** Null when no host is registered to check the file. */
-export function fileSeal(filePath: string): FileSeal | null {
-  return hooks?.fileSeal?.(filePath) ?? null
+export function readFileIdentity(filePath: string): FileIdentity | null {
+  return hooks?.fileIdentity?.(filePath) ?? null
 }
 
 export function unlockWorkspaceEnvelopes(workspace: AdfWorkspace): void {

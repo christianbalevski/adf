@@ -31,7 +31,7 @@ import { remoteAccessTestProbes } from './remote-access/test-probes'
 import { isLoopbackName } from './request-guard'
 import { DaemonEventBus } from './event-bus'
 import { defaultSettingsPath, FileSettingsStore } from './file-settings-store'
-import { noteAutostartReport } from './tracked-dirs'
+import { autostartWaitingAgents, noteAutostartReport } from './tracked-dirs'
 import { TrackedDirWatcher } from './dir-watcher'
 import { createMeshControls, createMeshServerBinder } from './mesh-controls'
 import { ensureDaemonEncKey, type DaemonEncKey } from './daemon-enc-key'
@@ -360,19 +360,21 @@ const runtime = new RuntimeService({
 ownerIdentity.onReady(() => {
   runtime.refreshAgentCredentials('owner identity ready')
     .catch(err => console.error('[ADF Daemon] Credential re-check failed:', err))
+  withSource('system:daemon', () => autostartWaitingAgents(runtime, settings))
+    .catch(err => console.error('[ADF Daemon] Autostart of the waiting agents failed:', err))
 })
 // Same when the daemon starts or stops using Studio's runtime identity.
 ownerIdentity.onRuntimeChange((adoption) => {
   runtime.refreshAgentCredentials(`runtime identity ${adoption.state}`)
     .catch(err => console.error('[ADF Daemon] Credential re-check failed:', err))
 })
-// While any agent is degraded, re-check once a minute: picks up a keychain
+// While any agent is degraded or waits for the owner key, re-check once a minute: picks up a keychain
 // phrase, a Studio runtime entry or a trusted-daemon slot Studio wrote, with
 // no daemon restart. Silent while nothing changes; every unlock is logged +
 // evented.
 const CREDENTIAL_RECHECK_MS = 60_000
 setInterval(() => {
-  if (!runtime.hasDegradedAgents()) return
+  if (!runtime.hasDegradedAgents() && !runtime.hasWaitingAgents()) return
   try {
     ownerIdentity.refresh() // a transition fires onReady / onRuntimeChange
   } catch (err) {

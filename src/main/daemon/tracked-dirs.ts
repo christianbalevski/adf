@@ -11,15 +11,13 @@ import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { AdfDatabase } from '../adf/adf-database'
 import { AgentReviews } from '../services/agent-review'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
-import { AGENT_LEASED_CODE } from '../runtime/agent-lease'
-import {
-  RuntimeLoopError,
-  RuntimeReviewRequiredError,
-  type RuntimeAutostartFailed,
-  type RuntimeAutostartReport,
-  type RuntimeAutostartSkipped,
-  type RuntimeAutostartStarted,
-  type RuntimeService,
+import { OWNER_LOCKED_TEXT } from '../../shared/utils/review-text'
+import type {
+  RuntimeAutostartFailed,
+  RuntimeAutostartReport,
+  RuntimeAutostartSkipped,
+  RuntimeAutostartStarted,
+  RuntimeService,
 } from '../runtime/runtime-service'
 
 export interface TrackedDirsSettings {
@@ -47,12 +45,14 @@ export interface TrackedDirsList {
  * - loaded: running in this daemon
  * - needs_review: never reviewed here; review it (GET /agents/review), accept
  *   (POST /agents/review/accept), then load
+ * - owner_locked: reviewed, but only the owner key can check that the file is
+ *   that agent, and it is not readable now (`error` says what to do)
  * - not_autostart: reviewed, not set to autostart; load it by hand
  * - stopped: reviewed autostart agent that is not loaded (stopped, or its load failed: `error`)
  * - password_protected: its identity is password-encrypted; autostart skips it
  * - unreadable: not a readable .adf (`error` says why)
  */
-export type FolderAgentStatus = 'loaded' | 'needs_review' | 'not_autostart' | 'stopped' | 'password_protected' | 'unreadable'
+export type FolderAgentStatus = 'loaded' | 'needs_review' | 'owner_locked' | 'not_autostart' | 'stopped' | 'password_protected' | 'unreadable'
 
 export interface FolderAgent {
   filePath: string
@@ -251,43 +251,26 @@ export type TrackedFileAutostart =
  * and the sentence is kept for the fleet listing (GET /tracked-dirs/agents).
  */
 export async function autostartTrackedFile(
-  runtime: Pick<RuntimeService, 'listAgents' | 'loadAgent' | 'startAgent'>,
-  settings: TrackedDirsSettings,
+  runtime: Pick<RuntimeService, 'autostartFiles'>,
   filePath: string,
 ): Promise<TrackedFileAutostart> {
-  const name = basename(filePath, '.adf')
-  let key = filePath
-  try { key = canonicalizePath(filePath) } catch { /* gone already */ }
-  for (const agent of runtime.listAgents()) {
-    if (!agent.filePath) continue
-    let loaded = agent.filePath
-    try { loaded = canonicalizePath(agent.filePath) } catch { /* keep */ }
-    if (loaded === key) return { outcome: 'skipped', filePath, name, reason: 'already_loaded', agentId: agent.id }
-  }
-  const peek = AdfDatabase.peekBootStatusDetailed(filePath)
-  const boot = peek.status
-  if (!boot || !peek.config) {
-    return { outcome: 'failed', filePath, name, error: peek.error ? `Unable to read ADF boot status: ${peek.error}` : 'Unable to read ADF boot status.' }
-  }
-  if (!boot.autostart) return { outcome: 'skipped', filePath, name, reason: 'not_autostart', agentId: boot.agentId }
-  if (boot.hasEncryptedIdentity) return { outcome: 'skipped', filePath, name, reason: 'password_protected', agentId: boot.agentId }
-  if (!new AgentReviews(settings).covers(peek.config, filePath)) {
-    return { outcome: 'skipped', filePath, name, reason: 'unreviewed', agentId: boot.agentId }
-  }
-  try {
-    const ref = await runtime.loadAgent(filePath, { enforceReviewGate: false })
-    const startupTriggered = await runtime.startAgent(ref.id)
-    loadFailures.delete(failureKey(filePath))
-    return { outcome: 'started', agentId: ref.id, filePath, name: ref.config.name, startupTriggered }
-  } catch (err) {
-    if (err instanceof RuntimeReviewRequiredError) return { outcome: 'skipped', filePath, name, reason: 'unreviewed', agentId: err.agentId }
-    const message = err instanceof Error ? err.message : String(err)
-    loadFailures.set(failureKey(filePath), message)
-    if (err instanceof RuntimeLoopError && err.code === AGENT_LEASED_CODE) {
-      return { outcome: 'skipped', filePath, name, reason: 'leased_elsewhere', agentId: boot.agentId, message }
-    }
-    return { outcome: 'failed', filePath, name, error: message }
-  }
+  const report = await runtime.autostartFiles([filePath])
+  noteAutostartReport(report)
+  const [started] = report.started
+  if (started) return { outcome: 'started', ...started }
+  const [skipped] = report.skipped
+  if (!skipped) return { outcome: 'failed', ...report.failed[0] }
+  if (skipped.reason === 'leased_elsewhere' && skipped.message) loadFailures.set(failureKey(filePath), skipped.message)
+  return { outcome: 'skipped', ...skipped }
+}
+
+/** Once the owner key is readable: start the autostart agents that waited for it, in the folders that are still tracked. */
+export async function autostartWaitingAgents(runtime: RuntimeService, settings: TrackedDirsSettings): Promise<void> {
+  if (!runtime.hasWaitingAgents()) return
+  const tracked = storedDirs(settings)
+  const report = await runtime.autostartWaiting(filePath => tracked.some(dir => { try { return isSameOrSubPath(dir, filePath) } catch { return false } }))
+  noteAutostartReport(report)
+  console.log('[ADF Daemon] The owner identity is ready; agents that waited for it:', JSON.stringify(report))
 }
 
 // --- Folder tree (Studio's TRACKED_DIRS_SCAN) ------------------------------------
@@ -379,6 +362,7 @@ export async function scanTrackedTree(
       const fp = join(current, e.name)
       const msg = await peekMessagingCached(fp)
       const boot = msg ? undefined : await peekBootStatusCachedAsync(fp)
+      const state = msg?.id ? reviews.stateOf(msg, fp) : undefined
       result.push({
         filePath: fp,
         fileName: e.name,
@@ -390,8 +374,8 @@ export async function scanTrackedTree(
         agentId: msg?.id,
         icon: msg?.icon,
         did: msg?.did,
-        reviewed: msg?.id ? reviews.covers(msg, fp) : undefined,
-        problem: boot && !boot.status ? unusableReason(boot) : undefined,
+        reviewed: state && state !== 'owner_locked' ? state === 'reviewed' : undefined,
+        problem: boot && !boot.status ? unusableReason(boot) : state === 'owner_locked' ? OWNER_LOCKED_TEXT : undefined,
         isDirectory: false,
       })
     }
@@ -448,12 +432,14 @@ async function folderAgents(
         error: unusableReason(peek),
       }
     }
-    const reviewed = reviews.covers(peek.config, filePath)
+    const state = reviews.stateOf(peek.config, filePath)
+    const reviewed = state === 'reviewed'
     const base = { filePath, name: boot.agentName || fallbackName, agentId: running?.id ?? boot.agentId, autostart: boot.autostart, reviewed }
     if (running) return { ...base, status: 'loaded' }
     const status: FolderAgentStatus = boot.hasEncryptedIdentity
       ? 'password_protected'
-      : !reviewed ? 'needs_review' : boot.autostart ? 'stopped' : 'not_autostart'
+      : state === 'unreviewed' ? 'needs_review' : state === 'owner_locked' ? 'owner_locked' : boot.autostart ? 'stopped' : 'not_autostart'
+    if (status === 'owner_locked') return { ...base, status, error: OWNER_LOCKED_TEXT }
     return failure ? { ...base, status, error: failure } : { ...base, status }
   }
   const agents: FolderAgent[] = []

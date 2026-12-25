@@ -2528,7 +2528,7 @@ export function createDaemonHttpApi(
       // A load is a deliberate start: reopen the runtime gate an emergency
       // stop closed, as POST /agents/:id/start does (RuntimeService.startAgent).
       RuntimeGate.resume()
-      return await runtime.loadAgent(filePath, { enforceReviewGate: request.body?.requireReview === true })
+      return await runtime.loadAgent(filePath, { enforceReviewGate: request.body?.requireReview !== false })
     } catch (err) {
       return handleRuntimeError(reply, err)
     }

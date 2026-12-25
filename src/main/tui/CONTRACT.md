@@ -357,8 +357,8 @@ track the real shapes.
   respondSuspend`
 - tracked folders: `trackedDirs trackDir(path) untrackDir(path, {unload?})
   folderAgents(path)` (GET /tracked-dirs/agents: each agent's status —
-  loaded, needs_review, not_autostart, stopped + error, password_protected,
-  unreadable) · `trackedAgents()` (GET /tracked-dirs/agents/all: every
+  loaded, needs_review, owner_locked + error, not_autostart, stopped + error,
+  password_protected, unreadable) · `trackedAgents()` (GET /tracked-dirs/agents/all: every
   folder with its agents; falls back to per-folder reads on older daemons)
 - tools: `agentTools(id)` (GET /agents/:id/tools: built-in + MCP + declared
   tools with declared state, source and description; read-only, writes go

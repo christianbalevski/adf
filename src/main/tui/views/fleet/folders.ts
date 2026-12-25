@@ -101,6 +101,7 @@ export function folderAgentLabel(agent: FolderAgent): string {
   switch (agent.status) {
     case 'loaded': return 'loaded'
     case 'needs_review': return 'needs review'
+    case 'owner_locked': return 'waits for unlock'
     case 'not_autostart': return agent.error ? 'failed to load' : 'not autostart'
     case 'stopped': return agent.error ? 'failed to load' : 'not loaded'
     case 'password_protected': return 'password-protected'
@@ -117,6 +118,7 @@ export function folderAgentNextStep(agent: FolderAgent): string {
     case 'stopped': return agent.error ? 'Enter tries to load it again.' : 'Set to autostart but not loaded (stopped). Enter loads and starts it.'
     case 'password_protected': return FILE_PASSWORD_TEXT
     case 'unreadable': return 'Not a loadable agent file.'
+    case 'owner_locked': return 'Reviewed, but it cannot run yet.'
   }
 }
 
@@ -125,7 +127,7 @@ export function folderAgentsSummary(agents: FolderAgent[]): string {
   if (agents.length === 0) return 'No agent files (.adf) in this folder.'
   const counts = new Map<string, number>()
   for (const a of agents) counts.set(folderAgentLabel(a), (counts.get(folderAgentLabel(a)) ?? 0) + 1)
-  const order = ['loaded', 'needs review', 'failed to load', 'not loaded', 'not autostart', 'password-protected', 'unreadable']
+  const order = ['loaded', 'needs review', 'waits for unlock', 'failed to load', 'not loaded', 'not autostart', 'password-protected', 'unreadable']
   const parts = order.filter(l => counts.get(l)).map(l => `${counts.get(l)} ${l}`)
   return `${plural(agents.length, 'agent')}: ${parts.join(' · ')}`
 }

@@ -28,7 +28,8 @@ import { readAdfAttestations, verifyAttestation } from '../services/attestation.
 import { AgentReviews, autoLockFields, buildConfigSummary, deriveReviewIdentity, unlistedFileProviders } from '../services/agent-review'
 import { didFromPublicKeyRow } from '../adf/clone-fixup'
 import { ProviderChecks } from '../services/provider-checks'
-import type { RuntimeService } from '../runtime/runtime-service'
+import { OWNER_LOCKED_CODE, type RuntimeService } from '../runtime/runtime-service'
+import { OWNER_LOCKED_TEXT } from '../../shared/utils/review-text'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { AgentConfigSummary, ProviderConfig, ProviderKeyStatus, ReviewIdentitySummary } from '../../shared/types/ipc.types'
 import { canonicalizePath, isSameOrSubPath } from '../utils/tracked-paths'
@@ -91,9 +92,15 @@ function reviewDigest(workspace: AdfWorkspace, base: SummaryParts['base'], runni
   return hash.digest('base64url')
 }
 
+/** Neither shows nor accepts a review of an agent that was reviewed and only waits for the owner key. */
+function requireOwnerKey(config: AgentConfig, filePath: string, deps: ReviewDeps): void {
+  if (new AgentReviews(deps.settings).stateOf(config, filePath) === 'owner_locked') throw new ReviewError(OWNER_LOCKED_TEXT, 409, OWNER_LOCKED_CODE)
+}
+
 /** Refuse to accept a file that is not the one the owner was shown. A reviewed file needs no digest. */
 export function requireShownReview(workspace: AdfWorkspace, filePath: string, digest: string | undefined, deps: ReviewDeps, running = false): void {
   const config = workspace.getAgentConfig()
+  requireOwnerKey(config, filePath, deps)
   if (digest === undefined && new AgentReviews(deps.settings).covers(config, filePath)) return
   if (digest !== reviewDigest(workspace, summaryBase(workspace, filePath, deps), running)) {
     throw new ReviewError('The file changed after this review was shown, so it was not accepted. Review it again.', 409, 'review_changed')
@@ -224,6 +231,7 @@ export interface AgentReviewCheck {
 export async function checkAgentReview(runtime: RuntimeService, filePath: string, deps: ReviewDeps): Promise<AgentReviewCheck> {
   const read = runtime.withAgentFile(filePath, (workspace, canonicalPath) => workspace.transaction(() => {
     const config = workspace.getAgentConfig()
+    requireOwnerKey(config, canonicalPath, deps)
     const reviewed = new AgentReviews(deps.settings).covers(config, canonicalPath)
     return {
       agentId: config.id,

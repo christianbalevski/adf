@@ -199,6 +199,9 @@ export function claimCredentialsEffect(identity: ReviewIdentitySummary): string 
 /** For a terminal client, which has no way to enter the password of an agent file. */
 export const FILE_PASSWORD_TEXT = 'It is protected with a file password. Open it in ADF Studio and enter the password there.'
 
+/** A reviewed agent whose identity only the owner key can check, while that key is not readable. */
+export const OWNER_LOCKED_TEXT = 'Unlock the owner identity first (adf identity unlock, or adf identity restore): only its key can check that this is the agent you reviewed. If the agent is set to autostart, it then starts by itself.'
+
 /** Both, as the lines a terminal review shows. None when accepting makes no claim. */
 export function claimLines(identity: ReviewIdentitySummary | undefined, template = false): string[] {
   if (!identity || !(template || identity.needsClaim)) return []

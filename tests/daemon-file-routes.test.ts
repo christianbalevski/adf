@@ -1285,6 +1285,12 @@ describe('daemon file routes: re-review fixes', () => {
     expect(AdfDatabase.peekIdentityPurposes(a.filePath, 'mcp:A_')).toEqual(['mcp:A_B:KEY'])
   })
 
+  it('daemon/index.ts starts the waiting agents once the owner identity is ready, and re-checks while any waits', () => {
+    const source = readFileSync(join(__dirname, '../src/main/daemon/index.ts'), 'utf-8').replaceAll('\r\n', '\n')
+    expect(source.match(/^ownerIdentity\.onReady\(\(\) => \{([\s\S]*?)^\}\)/m)?.[1]).toContain('autostartWaitingAgents(runtime, settings)')
+    expect(source).toContain('if (!runtime.hasDegradedAgents() && !runtime.hasWaitingAgents()) return')
+  })
+
   it('daemon/index.ts wires the watcher into the routes and closes it at shutdown', () => {
     const source = readFileSync(join(__dirname, '../src/main/daemon/index.ts'), 'utf-8')
     expect(source).toMatch(/const trackedDirWatcher = new TrackedDirWatcher\(\{\s*runtime,\s*settings,\s*onTrackedDirectoriesChanged: \(dirs\) => meshManager\.setTrackedDirectories\(dirs\),/)

@@ -19,6 +19,7 @@ import { openChat } from './ops'
 import { computeTargetText, hostCommandTexts } from '../../templates/model'
 import { cjs } from '../../interop'
 import * as reviewMcpNs from '../../../../shared/utils/review-mcp'
+import { cannotLoad } from '../../state/tracked'
 import * as reviewTextNs from '../../../../shared/utils/review-text'
 import * as agentNetworkNs from '../../../../shared/utils/agent-network'
 
@@ -31,6 +32,7 @@ type Mode =
   | { kind: 'review'; agent: FolderAgent; info: ReviewInfo | null; error?: string; notice?: string }
 
 function glyphOf(theme: Theme, agent: FolderAgent): { glyph: string; color: string | undefined } {
+  if (agent.status === 'owner_locked') return { glyph: theme.glyph.warn, color: theme.color.warn }
   if (agent.error || agent.status === 'unreadable') return { glyph: theme.glyph.cross, color: theme.color.error }
   switch (agent.status) {
     case 'loaded': return { glyph: theme.glyph.dot, color: theme.color.live }
@@ -83,7 +85,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
   // Load errors seen in this dialog (the track's autostart pass, or a load
   // here): a re-read only knows the file is not loaded, so they are kept.
   const [errors, setErrors] = useState<Record<string, string>>(() =>
-    Object.fromEntries((props.result?.agents ?? []).filter(a => a.error && a.status !== 'unreadable').map(a => [a.filePath, a.error as string])))
+    Object.fromEntries((props.result?.agents ?? []).filter(a => a.error && !cannotLoad(a)).map(a => [a.filePath, a.error as string])))
   const dialogWidth = Math.max(44, Math.min(width - 4, 100))
   const inner = dialogWidth - 4
 

@@ -159,9 +159,9 @@ Autostart checks:
 - The file can be scanned for boot status.
 - `autostart` is enabled.
 - The file is not password protected.
-- The agent has been reviewed on this machine (recorded in the `reviewedAgents` setting). The agent's id counts only in a file whose identity the owner's keys open, once the agent has such an identity.
+- The agent has been reviewed on this machine (recorded in the `reviewedAgents` setting). The record holds the agent's DID once it has one. Its id then counts only in a file that holds that DID's private key, or whose identity this machine's or the owner's keys open. While only the locked owner key could tell, the agent waits (`owner_locked`) and starts by itself after `adf identity unlock`.
 
-Direct `/agents/load` calls bypass review by default because they are explicit local operator actions. Clients can set `requireReview: true` to enforce the same gate.
+`/agents/load` applies the same gate. A caller that wants to load a file nobody reviewed says so with `requireReview: false`.
 
 Review endpoints use `buildConfigSummary` so clients can show a concise review payload before accepting.
 

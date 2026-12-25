@@ -492,7 +492,7 @@ describe('POST /agents/load after an emergency stop', () => {
     await server.inject({ method: 'POST', url: '/runtime/emergency-stop' })
     expect(RuntimeGate.stopped).toBe(true)
     const agent = seedAgent(dir, 1)
-    const res = await server.inject({ method: 'POST', url: '/agents/load', payload: { filePath: agent.filePath } })
+    const res = await server.inject({ method: 'POST', url: '/agents/load', payload: { filePath: agent.filePath, requireReview: false } })
     expect(res.statusCode).toBe(200)
     expect(RuntimeGate.stopped).toBe(false)
     await runtime.sendChat(res.json().id, 'hello')
