@@ -258,6 +258,22 @@ describe('a local server whose tools are known', () => {
     expect(most).toBeLessThanOrEqual(6)
   })
 
+  it('edited while its first start waits for a turn, it starts as edited', async () => {
+    const names = Array.from({ length: 7 }, (_, i) => `s${i}`)
+    const file = await agentFile(names)
+    await file.known()
+    file.behave({ delayMs: 1000 })
+    const env = await file.load()
+    const calls = names.map(name => env.call(name))
+    await waitFor(() => file.starts().length === 6)
+    const last = names.find(name => !file.starts().includes(name))!
+    env.save(config => { config.mcp!.servers.find(s => s.name === last)!.args = [file.script, 'edited'] })
+    await Promise.all(calls)
+    await waitFor(() => env.state(last)?.status === 'connected')
+    expect((await env.call(last)).content).toBe('edited')
+    expect(file.starts().filter(label => label === last)).toEqual([])
+  })
+
   it('the owner can start it, and removing it leaves nothing to call', async () => {
     const file = await agentFile(['one', 'two'])
     await file.known()

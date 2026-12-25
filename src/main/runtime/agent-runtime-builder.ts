@@ -843,7 +843,6 @@ export class AgentRuntimeBuilder {
     ) => {
       const { entry, registration, cfg: connCfg, placement } = resolveServer(serverName, agentConfig)
       const { willContainerize, isolated, location, hostDenied } = placement
-      lastAttempted.set(serverName, structuredClone(entry))
       if (entry.transport !== 'http') connectedWith.set(serverName, mcpConnectionHash(entry, registration, installs))
       manager.setHostDenied(serverName, hostDenied ?? null)
       const moved = place && movedFrom(place, serverName, placement)
@@ -1002,6 +1001,8 @@ export class AgentRuntimeBuilder {
       const signInSignal = initial ? AbortSignal.any([initial.signal, lifecycle.signal]) : lifecycle.signal
       const signal = AbortSignal.any([signInSignal, attempt.signal])
       if (signal.aborted) return stopped
+      const entry = freshConfig.mcp?.servers?.find(s => s.name === serverName)
+      if (entry) lastAttempted.set(serverName, structuredClone(entry))
       const prepared = await prepareServer(freshConfig, serverName, connectOpts, signal, signInSignal).catch((err: unknown) => {
         if (err instanceof ComputeUnavailableError) manager.markFailed({ name: serverName, transport: 'stdio' }, err)
         throw err
@@ -1328,8 +1329,6 @@ export class AgentRuntimeBuilder {
       // it. Remote servers cost no process, and those in a container start at load.
       const readWith = toolsReadWith()
       const holdUntilCalled = (server: McpServerConfig): boolean => {
-        // Under a network limit some servers may not start. Their connect says so at load.
-        if (this.networks.get(config.id)) return false
         try {
           const { registration, cfg, placement } = resolveServer(server.name, config)
           if (readWith[server.name] !== mcpConnectionHash(server, registration, installs)) return false
