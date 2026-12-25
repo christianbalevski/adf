@@ -66,7 +66,7 @@ import { createHeadlessMcpAuthPreflight, type McpAuthPreflightRunner } from '../
 import { materializeCredentialFiles, writeBackCredentialFiles, containerCredentialTarget, type CredentialFileTarget } from '../services/mcp-credential-files'
 import { inheritableEnv } from '../utils/child-env'
 import { mcpContainerHomeEnv, mcpHostHomeEnv, mcpServerContainerHome, mcpServerCredentials, mcpServerHostHome } from '../services/mcp-server-home'
-import { AgentKeystoreOAuthStore, type McpAppOAuthStore } from '../services/mcp-oauth-store'
+import { AgentKeystoreOAuthStore, oauthKeystorePurpose, type McpAppOAuthStore } from '../services/mcp-oauth-store'
 import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn, MCP_OAUTH_AUTHORIZE_APPROVAL } from '../services/mcp-oauth-connect'
 import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
 import { canonicalizeServerUrl, type McpOAuthStore } from '../services/mcp-oauth.types'
@@ -110,10 +110,11 @@ export interface AgentRuntimeBuilderOptions {
   credentialEnvelopeLockedHint?: string
   /**
    * App-level MCP OAuth token store (the daemon's counterpart of Studio's
-   * `mcpOauthCredentials`). When set, a token signed in at app level is sealed
-   * into the agent before an http+oauth connect (Studio's capture-on-attach),
-   * and an interactive sign-in stores into it first. Absent: the agent
-   * keystore is the only store.
+   * `mcpOauthCredentials`), for servers in Settings. When set, a token signed
+   * in at app level is sealed into the agent before an http+oauth connect
+   * (Studio's capture-on-attach), and an interactive sign-in stores into it
+   * first. Absent, or for an agent's own server: the agent keystore is the
+   * only store.
    */
   mcpOAuthAppStore?: McpAppOAuthStore | null
   /** Interactive HTTP-OAuth flow runner. Tests inject a fake; defaults to runMcpHttpOAuthFlow. */
@@ -646,7 +647,7 @@ export class AgentRuntimeBuilder {
     const serverDirs = new Map<string, string>()
     // OAuth (http) connect: attach + silently refresh the agent-sealed token.
     // The connect itself never opens a browser: an absent token surfaces the
-    // terminal "sign in from Settings" status, a locked envelope surfaces the
+    // terminal "Authorization required" status, a locked envelope surfaces the
     // keystore's actionable hint (both propagate as the server's error). The
     // interactive sign-in runs BEFORE the connect, from an agent call only
     // (prepareHttpOAuth). Reads use the agent's current derived key.
@@ -955,6 +956,7 @@ export class AgentRuntimeBuilder {
         ...connectOptions,
         signal,
         backgroundRetry: connectOpts.backgroundRetry,
+        ...(registration ? {} : { signInMessage: `Authorization required — turn on the tool mcp_restart in this agent's settings (Tools), then ask the agent to restart "${serverName}". You are then asked to sign in.` }),
       })
       if (signal.aborted) return stopped
       if (!tools) {
@@ -1209,6 +1211,8 @@ export class AgentRuntimeBuilder {
       cancelConnects(serverName)
       lastAttempted.delete(serverName)
       manager.disconnect(serverName).catch(() => {})
+      // Added again, it asks to sign in. Keys the owner entered for it stay.
+      workspace.deleteIdentity(oauthKeystorePurpose(serverName))
     }))
 
     if (!config.mcp?.servers?.length) return runtime
@@ -1340,19 +1344,19 @@ export class AgentRuntimeBuilder {
     const { serverCfg, url, workspace, executor } = params
     const serverName = serverCfg.name
     const agentStore = new AgentKeystoreOAuthStore(workspace, serverName, params.keyRef.current)
-    // The app store's record of this server (by name), if this runtime has one.
-    const appStore = this.mcpOAuthAppStore?.forServer(serverName) ?? null
+    const settingsStore = this.settingsSignIn(params.registration)
+    const signInStore = settingsStore ?? agentStore
+    // The connect reads the agent's store only: a Settings sign-in is copied there first.
+    const copyToAgent = async () => { if (settingsStore) await copyOAuthRecord(settingsStore, agentStore, url) }
     const log = (level: 'info' | 'warn', message: string): void => {
       ;(level === 'warn' ? console.warn : console.log)(`[AgentRuntimeBuilder][MCP] ${message}`)
       try { workspace.insertLog(level, 'mcp', 'oauth_signin', serverName, message.slice(0, 500)) } catch { /* non-fatal */ }
     }
 
-    if (appStore) {
-      try {
-        await copyOAuthRecord(appStore, agentStore, url)
-      } catch (err) {
-        log('warn', `OAuth capture-on-attach failed for "${serverName}": ${err instanceof Error ? err.message : String(err)}`)
-      }
+    try {
+      await copyToAgent()
+    } catch (err) {
+      log('warn', `OAuth capture-on-attach failed for "${serverName}": ${err instanceof Error ? err.message : String(err)}`)
     }
 
     if (params.signal.aborted) return 'unknown'
@@ -1364,18 +1368,22 @@ export class AgentRuntimeBuilder {
         server: { name: serverName, url },
         executor: gateExecutor,
         isAlreadySignedIn: async () => !!(await agentStore.get(url))?.tokens || params.signal.aborted,
-        ...(ownerClientFile(params.registration) ? { canSignIn: () => ownerClientReady(appStore ?? agentStore, url, oauthClientOpts(params.registration)) } : {}),
-        runInteractiveFlow: () => params.signal.aborted ? Promise.resolve(false) : this.runInteractiveOAuthFlow({
-          serverName,
-          url,
-          oauth: oauthClientOpts(params.registration),
-          executor: executor!,
-          agentStore,
-          appStore,
-          signIns: params.signIns,
-          restoreState: params.restoreState,
-          log,
-        }),
+        ...(ownerClientFile(params.registration) ? { canSignIn: () => ownerClientReady(signInStore, url, oauthClientOpts(params.registration)) } : {}),
+        runInteractiveFlow: async () => {
+          if (params.signal.aborted) return false
+          const authorized = await this.runInteractiveOAuthFlow({
+            serverName,
+            url,
+            oauth: oauthClientOpts(params.registration),
+            executor: executor!,
+            store: signInStore,
+            signIns: params.signIns,
+            restoreState: params.restoreState,
+            log,
+          })
+          if (authorized) await copyToAgent()
+          return authorized
+        },
         log,
       })
     } catch (err) {
@@ -1385,7 +1393,7 @@ export class AgentRuntimeBuilder {
     try {
       if ((await agentStore.get(url))?.tokens) return 'signed_in'
       // No owner client: the connect's "is not stored" error is final, no sign-in is pending.
-      return await ownerClientReady(appStore ?? agentStore, url, oauthClientOpts(params.registration)) ? 'no_token' : 'no_client'
+      return await ownerClientReady(signInStore, url, oauthClientOpts(params.registration)) ? 'no_token' : 'no_client'
     } catch {
       return 'unknown' // locked keystore: the connect reports it
     }
@@ -1396,13 +1404,12 @@ export class AgentRuntimeBuilder {
     url: string
     oauth: McpHttpOAuthClientOpts
     executor: AgentExecutor
-    agentStore: AgentKeystoreOAuthStore
-    appStore: McpOAuthStore | null
+    store: McpOAuthStore
     signIns: Set<AbortController>
     restoreState: boolean
     log: (level: 'info' | 'warn', message: string) => void
   }): Promise<boolean> {
-    const { serverName, url, executor, agentStore, appStore, log } = params
+    const { serverName, url, executor, log } = params
     const controller = new AbortController()
     params.signIns.add(controller)
     // The pending authorize request, if any. Its input object is the
@@ -1448,7 +1455,7 @@ export class AgentRuntimeBuilder {
     }
     let flow: { authorized: boolean; error?: string }
     try {
-      flow = await this.mcpHttpOAuthFlow(url, appStore ?? agentStore, io, {
+      flow = await this.mcpHttpOAuthFlow(url, params.store, io, {
         ...params.oauth,
         signal: controller.signal,
       })
@@ -1465,11 +1472,17 @@ export class AgentRuntimeBuilder {
       log('warn', `OAuth sign-in for "${serverName}" did not complete: ${flow.error ?? 'unknown'}`)
       return false
     }
-    // Seal the app-level token into this agent so the silent connect finds it
-    // (and it travels with the .adf). Without an app store it is already there.
-    if (appStore) await copyOAuthRecord(appStore, agentStore, url)
-    log('info', `OAuth sign-in for "${serverName}" complete — token sealed into the agent.`)
+    log('info', `OAuth sign-in for "${serverName}" complete.`)
     return true
+  }
+
+  /**
+   * The one decision on where a server's sign-in is kept: a Settings server's in
+   * the app store, shared by its agents. Null for an agent's own server, also one
+   * with the same name as another agent's: its sign-in stays in that agent.
+   */
+  private settingsSignIn(registration: McpServerRegistration | undefined): McpOAuthStore | null {
+    return (registration && this.mcpOAuthAppStore?.forServer(registration.name)) ?? null
   }
 
   private getMcpRegistrations(): McpServerRegistration[] {
@@ -1824,16 +1837,14 @@ function createLockedCredentialsAdapter(adapterType: string): ChannelAdapter {
 
 /**
  * Seal an app-level OAuth record into the agent keystore, stamped with the
- * canonical server URL (the agent store is keyed by server NAME and refuses a
+ * canonical server URL (the agent store is keyed by server NAME and returns no
  * token minted for another endpoint). Same contract as DaemonAppOAuthStore,
- * for the app store's view of one server (`forServer(name)`). Returns false
+ * for the app store's view of one server (`forServer(name)`). Nothing to do
  * when the app store holds nothing for it.
  */
-async function copyOAuthRecord(appStore: McpOAuthStore, agentStore: AgentKeystoreOAuthStore, serverUrl: string): Promise<boolean> {
+async function copyOAuthRecord(appStore: McpOAuthStore, agentStore: AgentKeystoreOAuthStore, serverUrl: string): Promise<void> {
   const record = await appStore.get(serverUrl)
-  if (!record) return false
-  await agentStore.save(serverUrl, { ...record, serverUrl: canonicalizeServerUrl(serverUrl) })
-  return true
+  if (record) await agentStore.save(serverUrl, { ...record, serverUrl: canonicalizeServerUrl(serverUrl) })
 }
 
 /** Settle the still-pending HIL request whose input is `input` (no human decision; no-op when gone). */

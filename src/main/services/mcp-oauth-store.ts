@@ -33,29 +33,12 @@ import type {
 import { canonicalizeServerUrl } from './mcp-oauth.types'
 
 /**
- * URL-binding guard for the agent keystore store's `get`. A record stamped with a
- * `serverUrl` may only be returned for the endpoint it was minted for — a
- * mismatch throws a fail-plainly error rather than handing a live token to a
- * different origin (a tampered `.adf` that swaps a server's URL while keeping
- * its name, per the store-keyed-by-name daemon gap). Legacy records with no
- * stored `serverUrl` are returned for back-compat, with a warning; every new
- * write stamps it. Never logs a token value.
+ * The record, if its sign-in was made for this address. One made for another
+ * address reads as signed out, so a changed URL asks to sign in again and never
+ * gets the old token. Records from before the address was stored are accepted.
  */
-function assertRecordUrlBinding(record: McpOAuthRecord, requestedUrl: string, context: string): void {
-  if (!record.serverUrl) {
-    console.warn(
-      `[MCP][oauth] ${context}: stored token has no pinned serverUrl (legacy record) — returning without URL-binding check`,
-    )
-    return
-  }
-  const pinned = canonicalizeServerUrl(record.serverUrl)
-  const requested = canonicalizeServerUrl(requestedUrl)
-  if (pinned !== requested) {
-    throw new Error(
-      `sealed OAuth token was minted for ${pinned}, not ${requested}; ` +
-      'refusing to send credentials to a different endpoint',
-    )
-  }
+function recordForUrl(record: McpOAuthRecord | undefined, serverUrl: string): McpOAuthRecord | undefined {
+  return record?.serverUrl && canonicalizeServerUrl(record.serverUrl) !== canonicalizeServerUrl(serverUrl) ? undefined : record
 }
 
 /** The settings key where an older Studio (0.8.x and older) kept every server's OAuth record; the handover moves it. */
@@ -79,19 +62,11 @@ export interface McpAppOAuthStore {
   forServer(serverName: string): McpOAuthStore
 }
 
-/**
- * One server's view of an app store: the record is stored under the server
- * NAME and bound to the URL it was minted for. The URL comes from the
- * registration, which only the user edits, so a record minted for another URL
- * is one the user moved away from: it reads as absent (signed out), and the
- * next sign-in replaces it.
- */
+/** One server's view of an app store: the record is stored under the server NAME, for one URL (recordForUrl). */
 function serverOAuthView(records: OAuthRecordAccess, serverName: string): McpOAuthStore {
   return {
     async get(serverUrl) {
-      const record = records.readRecord(serverName)
-      if (record?.serverUrl && canonicalizeServerUrl(record.serverUrl) !== canonicalizeServerUrl(serverUrl)) return undefined
-      return record
+      return recordForUrl(records.readRecord(serverName), serverUrl)
     },
     async save(serverUrl, record) {
       records.writeRecord(serverName, { ...record, serverUrl: canonicalizeServerUrl(serverUrl), updatedAt: record.updatedAt || Date.now() })
@@ -499,17 +474,11 @@ export class AgentKeystoreOAuthStore implements McpOAuthStore {
       }
       return undefined
     }
-    let record: McpOAuthRecord
     try {
-      record = JSON.parse(raw) as McpOAuthRecord
+      return recordForUrl(JSON.parse(raw) as McpOAuthRecord, serverUrl)
     } catch {
       throw new Error(`Identity row "${this.purpose}" is not an MCP OAuth record (expected JSON).`)
     }
-    // URL binding: this store is keyed by server NAME and would otherwise hand
-    // the sealed token back for ANY requested url. Refuse when the pinned url
-    // does not match the requested one.
-    assertRecordUrlBinding(record, serverUrl, `AgentKeystoreOAuthStore.get(${this.purpose})`)
-    return record
   }
 
   async save(_serverUrl: string, record: McpOAuthRecord): Promise<void> {
