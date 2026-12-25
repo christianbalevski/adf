@@ -22,83 +22,54 @@ import type { PodmanService } from './podman.service'
 import { opensClaimedIdentity } from '../runtime/identity-provisioner'
 import type { NetworkRule } from '../../shared/utils/agent-network'
 
-type ReviewedAgentMap = Record<string, string>
-
 /**
- * Read reviewedAgents from settings, handling both the array form and the
- * legacy Record<string, string> form (values were previously config hashes).
- */
-export function getReviewedIds(raw: unknown): string[] {
-  if (Array.isArray(raw)) return raw as string[]
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return Object.keys(raw as ReviewedAgentMap)
-  }
-  return []
-}
-
-/**
- * An agent is reviewed if the user has ever accepted its review. Subsequent
- * config changes do not re-trigger review — accepting a foreign ADF once is
- * enough.
- */
-export function isConfigReviewed(raw: unknown, config: Pick<AgentConfig, 'id'>): boolean {
-  if (Array.isArray(raw)) return raw.includes(config.id)
-  // Preserve Object.keys membership without allocating the whole roster
-  // for each file. Inherited and non-enumerable properties never grant review.
-  return raw !== null && typeof raw === 'object' && typeof config.id === 'string' &&
-    Object.prototype.propertyIsEnumerable.call(raw, config.id)
-}
-
-/**
- * How the review was accepted, kept as the map's value. Any other value (a
- * hash from an old build, the array form) reads as 'accepted'.
- * - `claimed:<owner key>`: claimed here. Whoever sent the file knows its id, so
- *   the id counts only in a file whose identity that owner key opens.
- * - 'unclaimed': accepted while no claim was possible. The sender may hold its
- *   signing key, so no owner attestation is issued for it.
+ * How a review was accepted, kept as the map's value. Any other value (a hash
+ * from an old build, the array form) reads as 'accepted'.
+ * `claimed:<owner key>`: claimed here. Whoever sent the file knows its id, so
+ * the id counts only in a file whose identity that owner key opens.
  */
 const CLAIMED = 'claimed:'
-export const UNCLAIMED = 'unclaimed'
 
 /** The value of a claimed agent's review: the owner encryption key its identity was sealed to, as a fingerprint. */
 export function claimedReview(ownerEncPublicKey: Buffer): string {
   return `${CLAIMED}${createHash('sha256').update(ownerEncPublicKey).digest('base64url').slice(0, 22)}`
 }
 
-function reviewRecord(raw: unknown, id: string): string {
-  const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>)[id] : undefined
-  return typeof value === 'string' ? value : ''
-}
-
-export function acceptedUnclaimed(raw: unknown, config: Pick<AgentConfig, 'id'>): boolean {
-  return isConfigReviewed(raw, config) && reviewRecord(raw, config.id) === UNCLAIMED
-}
-
 /** Configs a claimed identity was already checked for: folder listings reuse a peek while its file is unchanged. */
 const claimChecked = new WeakMap<object, string>()
 
 /**
- * Whether the file at `filePath`, whose config was just read, is reviewed:
- * isConfigReviewed, and for a claimed agent the identity too (claimedReview).
+ * The reviews the owner accepted, in the `reviewedAgents` setting (a map, or
+ * the older list of ids). Accepting an agent once is enough: later config
+ * changes ask for no new review.
  */
-export function isFileReviewed(raw: unknown, config: Pick<AgentConfig, 'id'>, filePath: string): boolean {
-  if (!isConfigReviewed(raw, config)) return false
-  const record = reviewRecord(raw, config.id)
-  if (!record.startsWith(CLAIMED) || claimChecked.get(config) === record) return true
-  if (!opensClaimedIdentity(filePath, record)) return false
-  claimChecked.set(config, record)
-  return true
-}
+export class AgentReviews {
+  constructor(private readonly settings: { get(key: string): unknown; set?(key: string, value: unknown): void } | undefined) {}
 
-export function markConfigReviewed(raw: unknown, config: AgentConfig, how: string = 'accepted'): ReviewedAgentMap {
-  const existing = Array.isArray(raw)
-    ? Object.fromEntries(raw.map((id) => [String(id), 'accepted']))
-    : raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? raw as ReviewedAgentMap
-      : {}
-  return {
-    ...existing,
-    [config.id]: how,
+  /** How the agent with this id was accepted, or null. It says nothing about a file: ask `covers`. */
+  recordOf(id: string): string | null {
+    const raw = this.settings?.get('reviewedAgents')
+    if (Array.isArray(raw)) return raw.includes(id) ? 'accepted' : null
+    // Inherited and non-enumerable properties never grant review.
+    if (!raw || typeof raw !== 'object' || typeof id !== 'string' || !Object.prototype.propertyIsEnumerable.call(raw, id)) return null
+    return String((raw as Record<string, unknown>)[id])
+  }
+
+  /** Whether the file at `filePath`, whose config was just read, is a reviewed agent. */
+  covers(config: Pick<AgentConfig, 'id'>, filePath: string): boolean {
+    const record = this.recordOf(config.id)
+    if (record === null) return false
+    if (!record.startsWith(CLAIMED) || claimChecked.get(config) === record) return true
+    if (!opensClaimedIdentity(filePath, record)) return false
+    claimChecked.set(config, record)
+    return true
+  }
+
+  /** Record the owner's review of this agent. Nothing is kept in a read-only store. */
+  accept(config: Pick<AgentConfig, 'id'>, how = 'accepted'): void {
+    const raw = this.settings?.get('reviewedAgents')
+    const existing = Array.isArray(raw) ? Object.fromEntries(raw.map((id) => [String(id), 'accepted'])) : raw
+    this.settings?.set?.('reviewedAgents', { ...(existing as object | undefined), [config.id]: how })
   }
 }
 

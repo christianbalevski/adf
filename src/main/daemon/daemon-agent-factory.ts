@@ -11,7 +11,7 @@ import { basename, isAbsolute, join, resolve } from 'path'
 import { agentFileBusy } from '../services/owner-identity.service'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { AgentTemplatesService, templateFilePath, templatesDir } from '../adf/agent-templates'
-import { autoLockFields, claimedReview, isFileReviewed, markConfigReviewed } from '../services/agent-review'
+import { AgentReviews, autoLockFields, claimedReview } from '../services/agent-review'
 import { canonicalizePath, isSameOrSubPath } from '../utils/tracked-paths'
 import { generateAgentName } from '../../shared/utils/agent-names'
 import type { AgentConfigSummary, AgentTemplateListResult, ProviderConfig } from '../../shared/types/ipc.types'
@@ -197,7 +197,7 @@ export class DaemonAgentFactory {
     const file = this.existingTemplateFile(id)
     const workspace = AdfWorkspace.open(file)
     try {
-      const reviewed = isFileReviewed(this.deps.settings.get('reviewedAgents'), workspace.getAgentConfig(), file)
+      const reviewed = new AgentReviews(this.deps.settings).covers(workspace.getAgentConfig(), file)
       const summary = await reviewSummaryFor(workspace, file, { networks: this.deps.runtime.networks, settings: this.deps.settings, identity: this.deps.identity }, { relocatable: false })
       return { needsReview: !reviewed, reviewed, summary }
     } finally {
@@ -245,7 +245,7 @@ export class DaemonAgentFactory {
       workspace.setAgentConfig(config)
       const ownerEncPublicKey = service.getOwnerEncPublicKey()
       const how = ownerEncPublicKey && workspace.getEnvelopeState('identity') === 'unlocked' ? claimedReview(ownerEncPublicKey) : undefined
-      this.deps.settings.set('reviewedAgents', markConfigReviewed(this.deps.settings.get('reviewedAgents'), config, how))
+      new AgentReviews(this.deps.settings).accept(config, how)
       return { reviewed: true }
     } finally {
       try { workspace.close() } catch { /* ignore */ }
@@ -445,7 +445,7 @@ export class DaemonAgentFactory {
     }
 
     // --- bookkeeping: reviewed (the owner made it), directory tracked ---
-    this.deps.settings.set('reviewedAgents', markConfigReviewed(this.deps.settings.get('reviewedAgents'), config!))
+    new AgentReviews(this.deps.settings).accept(config!)
     const tracked = (this.deps.settings.get('trackedDirectories') as string[] | undefined) ?? []
     if (!tracked.some((d) => { try { return isSameOrSubPath(d, directory) } catch { return false } })) {
       this.deps.settings.set('trackedDirectories', [...tracked, canonicalizePath(directory)])

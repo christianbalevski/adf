@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { markChildTrusted, setChildTrustRegistrar } from '../../../src/main/runtime/child-trust'
-import { isConfigReviewed, markConfigReviewed } from '../../../src/main/services/agent-review'
+import { AgentReviews } from '../../../src/main/services/agent-review'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 
 const child = { id: 'child-1', name: 'agent-1' } as AgentConfig
@@ -13,11 +13,12 @@ describe('child-trust', () => {
   })
 
   it('marks a spawned child reviewed through the registrar, host-independently', () => {
-    let reviewed: unknown = []
-    setChildTrustRegistrar((cfg) => { reviewed = markConfigReviewed(reviewed, cfg) })
-    expect(isConfigReviewed(reviewed, child)).toBe(false)
+    let stored: unknown = []
+    const reviews = new AgentReviews({ get: () => stored, set: (_key, value) => { stored = value } })
+    setChildTrustRegistrar((cfg) => reviews.accept(cfg))
+    expect(reviews.covers(child, 'child-1.adf')).toBe(false)
     markChildTrusted(child)
-    expect(isConfigReviewed(reviewed, child)).toBe(true)
+    expect(reviews.covers(child, 'child-1.adf')).toBe(true)
   })
 
   it('swallows registrar errors so child creation never fails on review bookkeeping', () => {

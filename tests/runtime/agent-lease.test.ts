@@ -41,7 +41,6 @@ import {
 import { RuntimeLoopError, RuntimeService } from '../../src/main/runtime/runtime-service'
 import { RuntimeGate } from '../../src/main/runtime/runtime-gate'
 import { createHeadlessAgent, MockLLMProvider } from '../../src/main/runtime/headless'
-import { markConfigReviewed } from '../../src/main/services/agent-review'
 import { daemonPaths, studioConflict } from '../../src/main/cli/daemon-control'
 import { ComputeUserRegistry } from '../../src/main/services/compute-users'
 import type { AgentConfig } from '../../src/shared/types/adf-v02.types'
@@ -817,7 +816,7 @@ describe('RuntimeService lease hooks', () => {
     const theirs = registry(leases, { kind: 'studio-embedded' })
     expect((await theirs.acquire(one.filePath)).ok).toBe(true)
 
-    const reviewed = markConfigReviewed(markConfigReviewed(undefined, one.config), two.config)
+    const reviewed = [one.config.id, two.config.id]
     const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (k: string) => (k === 'reviewedAgents' ? reviewed : undefined) },
       providerFactory: () => new MockLLMProvider(),

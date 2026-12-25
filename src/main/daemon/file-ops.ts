@@ -36,7 +36,7 @@ import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { cloneAdfFile } from '../adf/clone-fixup'
 import { openAdfForWrite } from '../adf/schema-guard'
-import { isConfigReviewed, isFileReviewed, markConfigReviewed } from '../services/agent-review'
+import { AgentReviews } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
@@ -897,7 +897,7 @@ export class AgentFileOps {
       tracked,
       ...(pendingName ? { pendingName } : {}),
       ...(peek.status
-        ? { reviewed: !!peek.config && isFileReviewed(this.deps.settings?.get('reviewedAgents'), peek.config, filePath), passwordProtected: peek.status.hasEncryptedIdentity }
+        ? { reviewed: !!peek.config && new AgentReviews(this.deps.settings).covers(peek.config, filePath), passwordProtected: peek.status.hasEncryptedIdentity }
         : { error: peek.error ? `Not a readable .adf: ${peek.error}` : 'Not a readable .adf.' }),
     }
   }
@@ -1075,7 +1075,7 @@ export class AgentFileOps {
       try { live.workspace.checkpoint() } catch (err) { console.warn(`[FileOps] Checkpoint before clone of ${basename(filePath)} failed:`, err) }
     }
     const { config } = AdfDatabase.peekBootStatusDetailed(filePath)
-    const trusted = !!config && isFileReviewed(this.deps.settings?.get('reviewedAgents'), config, filePath) || svc?.ownershipOf(filePath) === 'held'
+    const trusted = !!config && new AgentReviews(this.deps.settings).covers(config, filePath) || svc?.ownershipOf(filePath) === 'held'
     const result = cloneAdfFile(filePath, selectedTables as string[], {
       keys: {
         ownerDid,
@@ -1090,7 +1090,7 @@ export class AgentFileOps {
       network: (id, file) => this.deps.runtime.networks.forCopy(id, file),
       onCreated: (fp) => this.fileCreated(fp),
     })
-    if (trusted) this.markReviewed(result.config)
+    if (trusted) new AgentReviews(this.deps.settings).accept(result.config)
     console.log(`[FileOps] Cloned ${filePath} -> ${result.filePath}${trusted ? '' : '; it needs review, as its source does'}`)
     return {
       success: true,
@@ -1209,7 +1209,7 @@ export class AgentFileOps {
       }
       agentId = peek.status.agentId
       const did = AdfDatabase.peekMessagingConfig(partial)?.did ?? null
-      const reason = isConfigReviewed(this.deps.settings?.get('reviewedAgents'), peek.config) ? 'reviewed' : await this.knownAgent(agentId, did)
+      const reason = new AgentReviews(this.deps.settings).recordOf(agentId) !== null ? 'reviewed' : await this.knownAgent(agentId, did)
       if (reason) {
         const fresh = nanoid(12)
         AdfDatabase.stripIdentity(partial)
@@ -1352,12 +1352,6 @@ export class AgentFileOps {
       return
     }
     this.deps.events.notifyPathChanged(filePath)
-  }
-
-  private markReviewed(config: Parameters<typeof markConfigReviewed>[1]): void {
-    const settings = this.deps.settings
-    if (!settings?.set) return
-    settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), config))
   }
 }
 

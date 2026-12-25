@@ -60,7 +60,7 @@ Current responsibilities:
 - Credential methods write identity values (refusing with `credentials_locked` while the envelope is locked, unless `replace`) and return metadata only; `refreshAgentCredentials` unlocks degraded agents in place.
 - Task and human-in-the-loop methods expose tasks, resolve, always-approve and approve-all, pending asks and answers, and suspend responses, across `main` and running inner loops.
 - Diagnostics methods expose adapters, MCP, triggers, WebSocket state, tools and context breakdowns.
-- `getReviewInfo` and `acceptReview` implement the review/trust gate.
+- `AgentReviews` (`src/main/services/agent-review.ts`) answers whether a file's review was accepted; `loadAgent` refuses one it does not cover. `src/main/daemon/review-ops.ts` builds the review and accepts it.
 
 Runtime events:
 

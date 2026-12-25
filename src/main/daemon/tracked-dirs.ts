@@ -9,7 +9,7 @@ import { existsSync, statSync, type Dirent } from 'node:fs'
 import { readdir, realpath, stat as fsStat } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { AdfDatabase } from '../adf/adf-database'
-import { isFileReviewed } from '../services/agent-review'
+import { AgentReviews } from '../services/agent-review'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
 import { AGENT_LEASED_CODE } from '../runtime/agent-lease'
 import {
@@ -265,7 +265,7 @@ export async function autostartTrackedFile(
   }
   if (!boot.autostart) return { outcome: 'skipped', filePath, name, reason: 'not_autostart', agentId: boot.agentId }
   if (boot.hasEncryptedIdentity) return { outcome: 'skipped', filePath, name, reason: 'password_protected', agentId: boot.agentId }
-  if (!isFileReviewed(settings.get('reviewedAgents'), peek.config, filePath)) {
+  if (!new AgentReviews(settings).covers(peek.config, filePath)) {
     return { outcome: 'skipped', filePath, name, reason: 'unreviewed', agentId: boot.agentId }
   }
   try {
@@ -360,7 +360,7 @@ export async function scanTrackedTree(
     } catch { depthOffset = 0 }
   }
   const maxDepth = maxDepthOf(settings)
-  const reviewedAgents = settings.get('reviewedAgents')
+  const reviews = new AgentReviews(settings)
   const walk = async (current: string, depth: number): Promise<TrackedTreeEntry[]> => {
     if (depth > maxDepth) return []
     let entries: Dirent[]
@@ -381,7 +381,7 @@ export async function scanTrackedTree(
         agentId: msg?.id,
         icon: msg?.icon,
         did: msg?.did,
-        reviewed: msg?.id ? isFileReviewed(reviewedAgents, msg, fp) : undefined,
+        reviewed: msg?.id ? reviews.covers(msg, fp) : undefined,
         isDirectory: false,
       })
     }
@@ -418,7 +418,7 @@ async function folderAgents(
 ): Promise<FolderAgent[]> {
   if (!await isDirectoryAsync(dir)) return []
   const loaded = options.loaded ?? await loadedFolderAgents(runtime)
-  const reviewedRaw = settings.get('reviewedAgents')
+  const reviews = new AgentReviews(settings)
   const describeFile = (filePath: string, peek: PeekResult): FolderAgent => {
     const fallbackName = basename(filePath, '.adf')
     // The asynchronous scanner already resolved each file's real path.
@@ -438,7 +438,7 @@ async function folderAgents(
         error: peek.error ? `Not a readable .adf: ${peek.error}` : 'Not a readable .adf.',
       }
     }
-    const reviewed = isFileReviewed(reviewedRaw, peek.config, filePath)
+    const reviewed = reviews.covers(peek.config, filePath)
     const base = { filePath, name: boot.agentName || fallbackName, agentId: running?.id ?? boot.agentId, autostart: boot.autostart, reviewed }
     if (running) return { ...base, status: 'loaded' }
     const status: FolderAgentStatus = boot.hasEncryptedIdentity

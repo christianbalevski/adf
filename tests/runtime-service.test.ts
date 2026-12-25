@@ -33,7 +33,7 @@ import { AdfDatabase } from '../src/main/adf/adf-database'
 import { RuntimeGate } from '../src/main/runtime/runtime-gate'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import type { CreateAgentOptions } from '../src/shared/types/adf-v02.types'
-import { isConfigReviewed } from '../src/main/services/agent-review'
+import { AgentReviews } from '../src/main/services/agent-review'
 import { resolveAgentProviderConfig } from '../src/main/providers/provider-factory'
 import type { ProviderConfig } from '../src/shared/types/ipc.types'
 import type { Tool } from '../src/main/tools/tool.interface'
@@ -229,10 +229,12 @@ describe('RuntimeService', () => {
     created.dispose()
 
     const reviewed = { [agentId]: 'accepted' }
-    expect(isConfigReviewed(reviewed, config)).toBe(true)
-    expect(isConfigReviewed(Object.create(reviewed), config)).toBe(false)
-    expect(isConfigReviewed(Object.defineProperty({}, agentId, { value: 'accepted' }), config)).toBe(false)
-    expect(isConfigReviewed({}, { ...config, id: 'constructor' })).toBe(false)
+    const covers = (stored: unknown, of = config) => new AgentReviews({ get: () => stored }).covers(of, filePath)
+    expect(covers(reviewed)).toBe(true)
+    expect(covers(Object.create(reviewed))).toBe(false)
+    expect(covers(Object.defineProperty({}, agentId, { value: 'accepted' }))).toBe(false)
+    expect(covers({}, { ...config, id: 'constructor' })).toBe(false)
+    expect(new AgentReviews(undefined).covers(config, filePath)).toBe(false)
 
     const settings = {
       reviewedAgents: [] as string[],
@@ -442,7 +444,7 @@ describe('RuntimeService', () => {
     expect(child).toBeDefined()
     expect(child?.filePath ? basename(child.filePath) : null).toBe('child-agent.adf')
     expect(childProvider.getCallCount()).toBe(1)
-    expect(isConfigReviewed(reviewedState.reviewedAgents, child!.config)).toBe(true)
+    expect(new AgentReviews({ get: key => reviewedState[key] }).covers(child!.config, child!.filePath!)).toBe(true)
 
     await Promise.all(runtime.listAgents().map(agent => runtime.unloadAgent(agent.id)))
   })

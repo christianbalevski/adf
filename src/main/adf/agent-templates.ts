@@ -66,7 +66,7 @@ import { stripHistory } from './agent-history'
 import { openAdfForWrite } from './schema-guard'
 import { agentTemplateFilesDir } from './agent-template-files'
 import { applyDefaultProviderToOptions, resolveDefaultProvider } from './apply-default-provider'
-import { deriveReviewIdentity, isFileReviewed, markConfigReviewed } from '../services/agent-review'
+import { AgentReviews, deriveReviewIdentity } from '../services/agent-review'
 import type { FileOwnership } from '../services/owner-identity.service'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 
@@ -627,7 +627,7 @@ export class AgentTemplatesService {
         ownerKeyAvailable: true
       })
       const reviewed =
-        isFileReviewed(this.deps.settings.get('reviewedAgents'), peeked.config, filePath) ||
+        new AgentReviews(this.deps.settings).covers(peeked.config, filePath) ||
         (!identity.needsClaim && this.isOwnFile(filePath))
 
       return {
@@ -1250,7 +1250,7 @@ export class AgentTemplatesService {
   }
 
   markReviewed(config: AgentConfig): void {
-    this.deps.settings.set('reviewedAgents', markConfigReviewed(this.deps.settings.get('reviewedAgents'), config))
+    new AgentReviews(this.deps.settings).accept(config)
   }
 }
 

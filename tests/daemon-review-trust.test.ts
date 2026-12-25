@@ -246,6 +246,15 @@ describe('accepting a review never vouches for keys the sender holds', () => {
     expect(ownerCerts(filePath)).toHaveLength(1)
   })
 
+  it('counts no claimed agent as reviewed while nothing can check its identity', async () => {
+    const { call, review } = await makeDaemon()
+    const filePath = file('agent-1')
+    expect((await call('POST', '/agents/review/accept', { filePath, claim: true })).status).toBe(200)
+    clearPeekCache()
+    setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {} })
+    expect((await review(filePath)).reviewed).toBe(false)
+  })
+
   it('a file that names this owner, with an identity the owner key does not open or a key of another DID, is not the owner\'s', async () => {
     const { identity, review } = await makeDaemon()
     const owner = identity.service.getOwnerDid()

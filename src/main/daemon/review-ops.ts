@@ -22,7 +22,7 @@ import { dirname, sep } from 'node:path'
 import { agentFileBusy } from '../services/owner-identity.service'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { readAdfAttestations, verifyAttestation } from '../services/attestation.service'
-import { autoLockFields, buildConfigSummary, claimedReview, deriveReviewIdentity, isFileReviewed, markConfigReviewed, unlistedFileProviders } from '../services/agent-review'
+import { AgentReviews, autoLockFields, buildConfigSummary, claimedReview, deriveReviewIdentity, unlistedFileProviders } from '../services/agent-review'
 import { didFromPublicKeyRow } from '../adf/clone-fixup'
 import { ProviderChecks } from '../services/provider-checks'
 import type { RuntimeService } from '../runtime/runtime-service'
@@ -194,7 +194,7 @@ export async function checkAgentReview(runtime: RuntimeService, filePath: string
     return {
       agentId: config.id,
       filePath: canonicalPath,
-      reviewed: isFileReviewed(deps.settings?.get('reviewedAgents'), config, canonicalPath),
+      reviewed: new AgentReviews(deps.settings).covers(config, canonicalPath),
       parts: summaryParts(workspace, canonicalPath, deps, { relocatable: true, open: !!runtime.getAgentWorkspaceByPath(canonicalPath) }),
     }
   })
@@ -302,7 +302,7 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
   }))
   let config = result.config
   if (open) config = (await runtime.setAgentConfig(open.agentId, config)).config
-  settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), config, result.how))
+  new AgentReviews(settings).accept(config, result.how)
   if (open) runtime.surfaceFileProviders(config)
   console.log(`[ADF Daemon] Review accepted for ${result.canonicalPath}${result.claimed ? ' (claimed)' : ''}${result.newlyLocked.length ? `; locked against agent edits: ${result.newlyLocked.join(', ')}` : ''}`)
   return { agentId: config.id, filePath: result.canonicalPath, reviewed: true, claimed: result.claimed, did: result.did, config, lockedFields: result.newlyLocked }

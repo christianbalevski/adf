@@ -17,7 +17,7 @@
 import { dirname, isAbsolute } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import { AdfWorkspace } from '../../adf/adf-workspace'
-import { markConfigReviewed } from '../../services/agent-review'
+import { AgentReviews } from '../../services/agent-review'
 import { canonicalizePath, isSameOrSubPath } from '../../utils/tracked-paths'
 import { prepareFoundAgent } from '../../utils/found-agent'
 import type { FleetSettableState, FleetStateResult } from '../../../shared/types/ipc.types'
@@ -134,7 +134,7 @@ export function registerFleetClientRoutes(server: FastifyInstance, ctx: DaemonRo
         } catch (err) {
           console.warn('[OwnerIdentity] Identity provisioning on found failed:', err)
         }
-        options.settingsStore?.set?.('reviewedAgents', markConfigReviewed(options.settingsStore.get('reviewedAgents'), workspace.getAgentConfig()))
+        new AgentReviews(options.settingsStore).accept(workspace.getAgentConfig())
       } finally {
         workspace.close()
       }
