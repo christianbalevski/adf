@@ -128,7 +128,7 @@ Tools for working with custom SQLite tables.
 
 **Parameters:** `sql`, `params?`
 
-Execute a read-only SELECT statement. Results are capped at **500 rows** by default — queries returning more are truncated with a footer showing the total count. Add a `LIMIT` clause to your query, or use [`_full: true`](#_full-parameter) from code execution to get all rows.
+Execute a read-only SELECT statement. Results are capped at **500 rows** by default — queries returning more are truncated with a footer showing the total count. Add a `LIMIT` clause to your query, or use [`_full: true`](#_full-parameter) from code execution to get all rows. A query still running after `limits.execution_timeout_ms` is stopped with an error.
 
 Can query:
 

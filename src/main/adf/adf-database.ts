@@ -25,6 +25,7 @@ import { omitShareTables } from './share-tables'
 import { recordWrites, writeShareCopy, type RecordedWrites } from './share-copy-writer'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
+import { dbReadInFlight, readElsewhere, stopDbReaders, type DbReadOptions, type DbReadOutcome } from './db-reader'
 import type {
   AdfProviderConfig,
   AgentConfig,
@@ -3232,10 +3233,13 @@ export class AdfDatabase {
    * no-op in dev (no `app.asar` segment) and idempotent for the unpacked path.
    */
   private loadVecExtension(): void {
-    const loadablePath = sqliteVec
+    this.db.loadExtension(AdfDatabase.vecExtensionPath())
+  }
+
+  private static vecExtensionPath(): string {
+    return sqliteVec
       .getLoadablePath()
       .replace(`app.asar${sep}`, `app.asar.unpacked${sep}`)
-    this.db.loadExtension(loadablePath)
   }
 
   private statement(name: keyof typeof AdfDatabase.queries): Database.Statement {
@@ -5248,6 +5252,34 @@ export class AdfDatabase {
     })
   }
 
+  /** Changes with every schema change, by any connection. */
+  schemaVersion(): number {
+    return this.db.pragma('schema_version', { simple: true }) as number
+  }
+
+  /**
+   * Whether another connection sees what this one does. Not inside a
+   * transaction, nor in memory, nor when the file could not be put in WAL
+   * mode (there a reader would also block this connection's writes).
+   */
+  canReadElsewhere(): boolean {
+    return !this.db.inTransaction && this.db.pragma('journal_mode', { simple: true }) === 'wal'
+  }
+
+  /**
+   * querySQLPreview (querySQL without a `limit`) in a separate process, off
+   * the event loop: see db-reader.ts. The caller has checked `sql` against
+   * `schemaVersion` and that it is read-only, and canReadElsewhere().
+   */
+  readElsewhere(
+    sql: string, params: unknown[] | undefined, limit: number | undefined, schemaVersion: number, opts?: DbReadOptions,
+  ): Promise<DbReadOutcome> {
+    const counters = this.db.prepare('SELECT changes(), total_changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[]
+    return readElsewhere(AdfDatabase.canonicalKey(this.filePath), {
+      path: this.filePath, sql, params, limit, schemaVersion, counters, vecPath: AdfDatabase.vecExtensionPath(),
+    }, opts)
+  }
+
   /**
    * `count(*)` over a read query whose rows stream, which counts them without
    * reading each one. null when the query cannot be wrapped (EXPLAIN), or
@@ -5329,6 +5361,11 @@ export class AdfDatabase {
   }
 
   checkpoint(): void {
+    // A running query would keep part of the WAL out of the file the caller
+    // is about to copy or move, after blocking here for busy_timeout. It
+    // starts over once its process is gone.
+    const file = AdfDatabase.canonicalKey(this.filePath)
+    if (dbReadInFlight(file)) stopDbReaders(file)
     this.db.pragma('wal_checkpoint(TRUNCATE)')
   }
 
@@ -5344,6 +5381,10 @@ export class AdfDatabase {
     const remaining = AdfDatabase.decrementOpen(this.filePath)
     // Loaded media of a file no connection holds any more is dead weight.
     if (remaining === 0) this.getFileRefRegistry().media.clear()
+    // Query readers must be gone first: this must be the last connection for
+    // SQLite to remove the sidecars, and on Windows an open handle keeps the
+    // file from being moved or deleted.
+    if (remaining === 0 && stopDbReaders(AdfDatabase.canonicalKey(this.filePath))) this.awaitSoleConnection()
     // Clean-shutdown marker: MUST be the last write before the connection
     // closes. Its presence lets the next open() skip the full O(file-size)
     // integrity_check (see open()). If this session crashes instead of
@@ -5374,6 +5415,21 @@ export class AdfDatabase {
     // succeeds silently and every frame that process writes afterwards goes to
     // a deleted inode, i.e. guaranteed data loss. Orphaned sidecars from
     // crashes are handled by cleanupOrphanedWalFiles() instead.
+  }
+
+  /**
+   * Wait for the readers close() just killed to let go of the file: the
+   * exclusive lock is free once their handles are. Gives up after two seconds,
+   * as when another program has the file open.
+   */
+  private awaitSoleConnection(): void {
+    try {
+      this.db.pragma('busy_timeout = 2000')
+      this.db.pragma('locking_mode = EXCLUSIVE')
+      this.db.exec('BEGIN IMMEDIATE; COMMIT')
+    } catch {
+      try { this.db.pragma('locking_mode = NORMAL') } catch { /* closing anyway */ }
+    }
   }
 
   getFilePath(): string {
