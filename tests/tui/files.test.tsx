@@ -10,7 +10,7 @@ import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { startMockDaemon, AGENT_1_ID, type MockDaemon } from './fixtures/mock-daemon'
 import { createFilesFetch, type FilesFixture } from './fixtures/files-daemon'
 import { LIVE_RELOAD_MS } from '../../src/main/tui/views/files/state'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
 
 const KEY = { tab: '\t', enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', right: '\u001b[C', left: '\u001b[D', backspace: '\u007f', del: '\u001b[3~' }
 
@@ -260,6 +260,22 @@ describe('files view', () => {
     const reloads = lists() - before
     expect(reloads).toBeGreaterThanOrEqual(2)
     expect(reloads).toBeLessThanOrEqual(1 + windows)
+  })
+
+  it('says why a message was not delivered, and what a pending one waits for', async () => {
+    const tui = await mountFiles()
+    const at = Date.now()
+    fixture.data(AGENT_1_ID).outbox = [
+      { id: 'out_2', from: 'did:key:z6MkAgent1', to: 'did:key:z6MkAgent3', recipient_alias: 'agent-3', content: 'May I join?', created_at: at, status: 'failed', status_code: 403, delivered_at: at },
+      { id: 'out_3', from: 'did:key:z6MkAgent1', to: 'did:key:z6MkAgent4', recipient_alias: 'agent-4', content: 'Are you there?', created_at: at - 1000, status: 'pending' },
+    ]
+    await tui.press(KEY.right)
+    await tui.press(KEY.right)
+    const cut = (f: string) => f.replace(/^.*│/gm, '')
+    const refused = await waitFor(tui, f => f.includes('May I join?') && wrapped("The server at this address refused the message, for example because of an allow or block list, the agent's visibility or a signature check.")(cut(f)))
+    expect(refused).not.toContain('delivered')
+    await tui.press(KEY.down)
+    await waitFor(tui, f => f.includes('Are you there?') && wrapped('No result recorded. The message is still being sent, or ADF stopped before it finished; it is not sent again.')(cut(f)))
   })
 
   it('shows inbox, outbox and meta as read-only tabs', async () => {

@@ -128,6 +128,31 @@ describe('Workspace defaults', () => {
 })
 
 describe('Inventory', () => {
+  it('lists an agent whose config cannot be read, with the reason, next to the others', async () => {
+    const problem = "This agent's config can't be read: it is nested more than 200 levels deep."
+    inventory = async () => ({ containers: [shared, mine], agents: [agent], uncheckedAgents: 1, unreadableAgents: [{ name: 'deep', filePath: '/agents/deep.adf', problem }], policy: stored.policy })
+    await computeTab()
+    await click('Agents (2)')
+    expect(mounted!.text()).toContain('bob')
+    expect(mounted!.text()).toContain('deep')
+    expect(mounted!.text()).toContain(problem)
+  })
+
+  it('an agent whose config cannot be read is on one page only', async () => {
+    const problem = "This agent's config can't be read."
+    const agents = Array.from({ length: 14 }, (_, i) => ({ ...agent, id: 'id-' + i, name: 'agent-' + i }))
+    const unreadableAgents = [1, 2, 3].map(i => ({ name: 'broken-' + i, filePath: '/agents/broken-' + i + '.adf', problem }))
+    inventory = async () => ({ containers: [shared], agents, uncheckedAgents: 3, unreadableAgents, policy: stored.policy })
+    await computeTab()
+    await click('Agents (17)')
+    const listed = () => unreadableAgents.map(a => a.name).filter(name => mounted!.text().includes(name))
+    expect(listed()).toEqual(['broken-1'])
+    expect(mounted!.text()).toContain('1 – 15 of 17')
+    await click('Next')
+    expect(listed()).toEqual(['broken-2', 'broken-3'])
+    expect(mounted!.text()).toContain('16 – 17 of 17')
+  })
+
   it('keeps an environment’s actions off while it rebuilds, after its dialog is dismissed', async () => {
     let finish!: (r: unknown) => void
     api.computeRebuildContainer.mockReturnValue(new Promise(resolve => { finish = resolve }))

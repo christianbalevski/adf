@@ -22,6 +22,7 @@ import { readdir } from 'fs/promises'
 import { basename, join } from 'path'
 import { AdfDatabase } from '../adf/adf-database'
 import { otherAddress } from '../providers/provider-factory'
+import { readProviderCopy } from '../../shared/utils/agent-config-problem'
 import type { ProviderConfig, ProviderCredentialFileInfo } from '../../shared/types/ipc.types'
 
 export interface CredentialFileInfo {
@@ -142,18 +143,16 @@ function providerCheck(providerId: string, app: ProviderConfig | undefined): Fil
     // it to the app values to tell a real override from Studio's unchanged
     // copy-on-create.
     const copy = AdfDatabase.peekProviderConfig(filePath, providerId)
-    const providerConfig = copy
-      ? { defaultModel: copy.defaultModel, params: copy.params, requestDelayMs: copy.requestDelayMs }
-      : undefined
+    const values = readProviderCopy(copy)
     const address = copy && app ? otherAddress(copy, app) : undefined
 
     if (populatedKeys.length > 0) {
-      return { filePath, fileName: basename(filePath), hasCredentials: true, populatedKeys, providerConfig, otherAddress: address }
+      return { filePath, fileName: basename(filePath), hasCredentials: true, populatedKeys, ...values, otherAddress: address }
     }
 
     // Also include if the file references this provider in its config
     if (copy) {
-      return { filePath, fileName: basename(filePath), hasCredentials: false, populatedKeys: [], providerConfig, otherAddress: address }
+      return { filePath, fileName: basename(filePath), hasCredentials: false, populatedKeys: [], ...values, otherAddress: address }
     }
     return null
   }

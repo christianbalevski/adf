@@ -107,7 +107,10 @@ it('counts the tracked files it cannot read, and open ones waiting for a passwor
   try {
     for (const name of ['broken.adf', 'locked.adf']) writeFileSync(join(dir, name), 'not a database')
     const settings = { get: (key: string) => key === 'trackedDirectories' ? [dir] : undefined }
-    await expect(includeTrackedAgents([], [join(dir, 'locked.adf')], settings, new AgentNetworks())).resolves.toEqual({ agents: [], uncheckedAgents: 2 })
+    await expect(includeTrackedAgents([], [join(dir, 'locked.adf')], settings, new AgentNetworks())).resolves.toEqual({
+      agents: [], uncheckedAgents: 2,
+      unreadableAgents: [{ name: 'broken', filePath: join(dir, 'broken.adf'), problem: 'Not a readable .adf: file is not a database' }],
+    })
     await expect(includeTrackedAgents([], ['/elsewhere.adf'], undefined, new AgentNetworks())).resolves.toEqual({ agents: [], uncheckedAgents: 1 })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })

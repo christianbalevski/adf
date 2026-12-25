@@ -16,7 +16,7 @@ import { Spinner } from '../../ui/Spinner'
 import { displayWidth, truncate } from '../../ui/text'
 import { MAIN_LOOP } from '../../api/types'
 import type { AgentEntry, LoopState } from '../../state/types'
-import { folderName, isTrackedKey, stoppedLabel, type TrackedAgent, type TrackedState } from '../../state/tracked'
+import { CANNOT_OPEN, folderName, isTrackedKey, stoppedLabel, type TrackedAgent, type TrackedState } from '../../state/tracked'
 import type { SidebarProps } from '../types'
 import { agentName, describeAgent, describeLoop, formatIn, nextRunByLoop, type AgentKind } from './model'
 import { useFleetData, useFleetPoller } from './data'
@@ -334,7 +334,7 @@ function StoppedRow({ row, selected, focused, width, errors, busy }: { row: Extr
   const name = truncate(entry.agent.name, nameRoom)
   const stateRoom = nameRoom - displayWidth(name) - 1
   const stateText = stateRoom >= 4 ? truncate(label, stateRoom) : ''
-  const labelColor = label === 'needs review' ? theme.color.warn : label === 'load error' || label === 'unreadable' ? theme.color.error : theme.color.dim
+  const labelColor = label === 'needs review' ? theme.color.warn : label === 'load error' || label === CANNOT_OPEN ? theme.color.error : theme.color.dim
   return (
     <Text backgroundColor={c.bg} inverse={c.inverse} underline={c.underline} wrap="truncate-end">
       <Text>  </Text>

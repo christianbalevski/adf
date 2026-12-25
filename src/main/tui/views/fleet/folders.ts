@@ -9,6 +9,7 @@
 import { DaemonError, isReviewChanged, type FolderAgent, type ReviewInfo, type TrackDirResult, type TrackedDirEntry, type UntrackDirResult } from '../../api/types'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
+import { CANNOT_OPEN, cannotLoadText } from '../../state/tracked'
 import { completePath, lockedNote, type PathCompletionOptions } from './model'
 import { cjs } from '../../interop'
 import * as autostartTextNs from '../../../../shared/constants/autostart-text'
@@ -105,7 +106,7 @@ export function folderAgentLabel(agent: FolderAgent): string {
     case 'not_autostart': return agent.error ? 'failed to load' : 'not autostart'
     case 'stopped': return agent.error ? 'failed to load' : 'not loaded'
     case 'password_protected': return 'password-protected'
-    case 'unreadable': return 'unreadable'
+    case 'unreadable': return CANNOT_OPEN
   }
 }
 
@@ -117,8 +118,8 @@ export function folderAgentNextStep(agent: FolderAgent): string {
     case 'not_autostart': return `${NOT_AUTOSTART_TEXT} Enter loads it now.`
     case 'stopped': return agent.error ? 'Enter tries to load it again.' : 'Set to autostart but not loaded (stopped). Enter loads and starts it.'
     case 'password_protected': return FILE_PASSWORD_TEXT
-    case 'unreadable': return 'Not a loadable agent file.'
-    case 'owner_locked': return 'Reviewed, but it cannot run yet.'
+    case 'unreadable':
+    case 'owner_locked': return cannotLoadText(agent)
   }
 }
 
@@ -127,7 +128,7 @@ export function folderAgentsSummary(agents: FolderAgent[]): string {
   if (agents.length === 0) return 'No agent files (.adf) in this folder.'
   const counts = new Map<string, number>()
   for (const a of agents) counts.set(folderAgentLabel(a), (counts.get(folderAgentLabel(a)) ?? 0) + 1)
-  const order = ['loaded', 'needs review', 'waits for unlock', 'failed to load', 'not loaded', 'not autostart', 'password-protected', 'unreadable']
+  const order = ['loaded', 'needs review', 'waits for unlock', 'failed to load', 'not loaded', 'not autostart', 'password-protected', CANNOT_OPEN]
   const parts = order.filter(l => counts.get(l)).map(l => `${counts.get(l)} ${l}`)
   return `${plural(agents.length, 'agent')}: ${parts.join(' · ')}`
 }

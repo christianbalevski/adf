@@ -11,6 +11,7 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mount } from './support/host-render'
 import type { ConnectionsView, RuntimeView } from '../../../src/shared/types/connection.types'
 import type { PendingNotification, TrackedDirEntry } from '../../../src/shared/types/ipc.types'
 
@@ -179,6 +180,38 @@ describe('Not reviewed', () => {
     const row = rowOf(await sidebar({ problem: 'agent-2.adf cannot be opened.' }), 'agent-2')
     expect(row).toContain('data-review-shield')
     expect(row).toContain('role="img" aria-label="agent-2.adf cannot be opened." tabindex="0"')
+  })
+
+  it('the reason a file cannot be used is on the page as text, not only as the shield’s label', async () => {
+    const html = await sidebar({ problem: 'agent-2.adf cannot be opened.' })
+    expect(html).toContain('>agent-2.adf cannot be opened.<')
+    expect(await sidebar()).not.toContain('data-agent-problem')
+  })
+
+  it('an agent that waits for the owner key says so in one line; the full text is the shield’s label', async () => {
+    const { OWNER_LOCKED_TEXT } = await import('../../../src/shared/utils/review-text')
+    const html = await sidebar({ problem: OWNER_LOCKED_TEXT })
+    expect(html).toContain('>Waits for the owner identity to be unlocked.<')
+    expect(html).not.toContain(`>${OWNER_LOCKED_TEXT}<`)
+    expect(rowOf(html, 'agent-2')).toContain(`aria-label="${OWNER_LOCKED_TEXT}"`)
+  })
+
+  it('a click on the reason opens the agent, as one on its row', async () => {
+    await sidebar({ problem: 'agent-2.adf cannot be opened.' })
+    // An api whose reads never answer, and whose subscriptions can be ended.
+    const pending: object = Object.assign(() => {}, { then: () => pending, catch: () => pending, finally: () => pending })
+    vi.stubGlobal('document', { hidden: false, addEventListener() {}, removeEventListener() {}, documentElement: { dataset: { theme: 'light' } } })
+    vi.stubGlobal('MutationObserver', class { observe() {} disconnect() {} })
+    vi.stubGlobal('window', { ...window, adfApi: new Proxy({}, { get: () => () => pending }), matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) })
+    const { Sidebar } = await import('../../../src/renderer/components/layout/Sidebar')
+    const ui = mount(<Sidebar />)
+    try {
+      expect(ui.errors).toEqual([])
+      const reason = ui.find((n) => n.props['data-agent-problem'] === '')[0]
+      const rows = ui.find((n) => n.props['data-sidebar-agent-row'] === '')
+      expect(reason.props.onClick).toBeTypeOf('function')
+      expect(rows.map((r) => r.props.onClick)).toContain(reason.props.onClick)
+    } finally { ui.unmount() }
   })
 
   it('a reviewed agent keeps its avatar', async () => {

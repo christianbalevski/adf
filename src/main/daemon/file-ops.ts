@@ -999,6 +999,7 @@ export class AgentFileOps {
     await this.assertNotLeasedElsewhere(filePath)
     const open = this.openDocumentAt(filePath)
     if (open) {
+      AdfDatabase.assertUsable(filePath)
       // Open here without a runtime: RuntimeService closes the document's
       // workspace, moves the file and reopens it, as Studio renames its open
       // file (performAdfRename); 'agent-file-renamed' feeds file_renamed.
@@ -1022,6 +1023,8 @@ export class AgentFileOps {
       if (!checkpointBeforeMove(filePath)) {
         throw new FileOpError('WAL sidecars could not be checkpointed (another process has the file open); rename aborted to avoid losing unflushed data.', 409, 'file_busy')
       }
+      // After the move, the new name is written into the file.
+      AdfDatabase.assertUsable(filePath)
       // The move is the owner's, not a new agent: the watcher must not autostart it.
       this.deps.events.expectFile(newPath)
       try {

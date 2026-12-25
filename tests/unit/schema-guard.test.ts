@@ -210,6 +210,14 @@ describe('schema objects in an .adf', () => {
     expect(() => AdfDatabase.open(filePath)).toThrow()
   })
 
+  it('a name from the file cannot add lines to the refusal, act on the terminal, reorder it or fill it', () => {
+    edit(`CREATE TABLE "adf_x\nOpen it.\u001b[2J\u202e${'y'.repeat(200)}" (a TEXT UNIQUE)`)
+    const error = (() => { try { AdfDatabase.open(filePath) } catch (err) { return (err as Error).message } })()
+    expect(error).toContain('Its built-in table adf_x\uFFFDOpen it.\uFFFD[2J\uFFFDyyy')
+    expect(error).toMatch(/y… has rules that ADF never adds/)
+    expect(error).not.toMatch(/[\n\u001b\u202e]|y{60}/)
+  })
+
   it('opens a file whose local_* tables reference a built-in table, which keeps its rows', () => {
     const first = AdfDatabase.open(filePath)
     first.writeFile('lib/a.ts', Buffer.from('1'), 'text/plain')

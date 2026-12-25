@@ -1,10 +1,13 @@
+import { basename } from 'node:path'
 import { rawParams, type AgentNetworks, type UnloadedLimits } from './agent-network'
 import { otherAddress } from '../providers/provider-factory'
 import type { ProviderConfig } from '../../shared/types/ipc.types'
+import { AgentConfigUnreadableError } from '../adf/agent-config-read'
 import { listAdfFilesCached } from '../utils/adf-file-scan'
-import { maxDepthOf, peekBootStatusCachedAsync, storedDirs, type TrackedDirsSettings } from '../daemon/tracked-dirs'
+import { maxDepthOf, peekBootStatusCachedAsync, storedDirs, unusableReason, type TrackedDirsSettings } from '../daemon/tracked-dirs'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
-import type { ComputeAgent, ComputeInventory } from '../../shared/types/compute.types'
+import type { ComputeAgent, ComputeInventory, UnreadableAgent } from '../../shared/types/compute.types'
+import { CONFIG_UNREADABLE_TEXT } from '../../shared/utils/agent-config-problem'
 import { commandTargets, privateWorkspace } from '../../shared/utils/compute-policy'
 import { activePolicy } from './compute-policy'
 import { isolatedContainerName } from './podman.service'
@@ -42,6 +45,27 @@ export function computeAgent(
   }
 }
 
+const COMPUTE_UNUSABLE_TEXT = "This agent's compute settings can't be used."
+const NO_ID_TEXT = "This agent's config has no id."
+const unreadable = (name: string, filePath: string | null | undefined, problem = CONFIG_UNREADABLE_TEXT): UnreadableAgent => ({ name, filePath, problem })
+
+/** One agent's entry. Nobody has checked its config, so an odd one gets an
+ * entry that says so and grants nothing, and must not cost the owner the list. */
+export function readComputeAgent(
+  file: { name: string; filePath: string | null | undefined }, config: () => AgentConfig, entry: (config: AgentConfig) => ComputeAgent,
+): { agent: ComputeAgent; unreadable?: undefined } | { agent?: undefined; unreadable: UnreadableAgent } {
+  try {
+    const c = config()
+    if (!c.id) return { unreadable: unreadable(file.name, file.filePath, NO_ID_TEXT) }
+    const { target, default_target, allowed_targets } = c.compute ?? {}
+    const usable = [allowed_targets ?? [], c.locked_fields ?? []].every(Array.isArray)
+      && [target ?? '', default_target ?? '', ...(allowed_targets ?? [])].every(value => typeof value === 'string')
+    return usable ? { agent: entry({ ...c, name: c.name || file.name }) } : { unreadable: unreadable(file.name, file.filePath, COMPUTE_UNUSABLE_TEXT) }
+  } catch (err) {
+    return { unreadable: unreadable(file.name, file.filePath, err instanceof AgentConfigUnreadableError ? err.message : undefined) }
+  }
+}
+
 /** The limits in all agent files of the tracked folders. A password protects an
  * agent's credentials, not its limit, so those files count too. */
 export async function trackedLimits(settings: TrackedDirsSettings): Promise<UnloadedLimits> {
@@ -58,34 +82,38 @@ export async function trackedLimits(settings: TrackedDirsSettings): Promise<Unlo
 /** Include stopped agents without opening a document, starting an agent or
  * migrating a file. The sidebar's WAL-aware cache keeps refreshes cheap.
  * `locked` are open files that wait for their password. They and every tracked
- * file that cannot be read are only counted. */
+ * file with a password are only counted. `broken` are open agents without an
+ * entry; the tracked files that cannot be read join them. */
 export async function includeTrackedAgents(
-  open: ComputeAgent[], locked: string[], settings: TrackedDirsSettings | undefined, networks: AgentNetworks,
-): Promise<Required<Pick<ComputeInventory, 'agents' | 'uncheckedAgents'>>> {
-  const unchecked = new Set(locked)
-  if (!settings) return { agents: open, uncheckedAgents: unchecked.size }
+  open: ComputeAgent[], locked: string[], settings: TrackedDirsSettings | undefined, networks: AgentNetworks, broken: UnreadableAgent[] = [],
+): Promise<Pick<ComputeInventory, 'unreadableAgents'> & Required<Pick<ComputeInventory, 'agents' | 'uncheckedAgents'>>> {
+  const passworded = new Set(locked)
+  const unreadableAgents = [...broken]
   const agents = new Map(open.map(a => [a.id, a]))
-  const seen = new Set(open.map(a => a.filePath))
+  const seen = new Set([...[...open, ...broken].map(a => a.filePath), ...locked])
+  const found = () => ({
+    agents: [...agents.values()], uncheckedAgents: passworded.size + unreadableAgents.length,
+    ...(unreadableAgents.length && { unreadableAgents }),
+  })
+  if (!settings) return found()
   for (const root of storedDirs(settings)) {
     for (const path of await listAdfFilesCached(root, maxDepthOf(settings))) {
       if (seen.has(path)) continue
       seen.add(path)
       const peek = await peekBootStatusCachedAsync(path)
       if (peek.config && agents.has(peek.config.id)) continue
-      const config = peek.config
-      const ids = config?.compute?.allowed_targets
-      if (!peek.status || !config || peek.status.hasEncryptedIdentity
-        || typeof config.id !== 'string' || !config.id || typeof config.name !== 'string'
-        || (config.locked_fields && !Array.isArray(config.locked_fields))
-        || (ids && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')))) {
-        unchecked.add(path)
-        continue
+      const file = { name: basename(path, '.adf'), filePath: path }
+      if (!peek.status) {
+        unreadableAgents.push(unreadable(file.name, path, unusableReason(peek)))
+      } else if (peek.status.hasEncryptedIdentity) {
+        passworded.add(path)
+      } else {
+        const read = readComputeAgent(file, () => peek.config, config =>
+          computeAgent(config, path, networks.peek(config.id, peek.networkFile), peek.providerKey, settings.get('providers')))
+        if (read.agent) agents.set(read.agent.id, { ...read.agent, closed: true })
+        else unreadableAgents.push(read.unreadable)
       }
-      // Nobody has checked a closed file, so an odd one must not cost the owner the list.
-      try {
-        agents.set(config.id, { ...computeAgent(config, path, networks.peek(config.id, peek.networkFile), peek.providerKey, settings.get('providers')), closed: true })
-      } catch { unchecked.add(path) }
     }
   }
-  return { agents: [...agents.values()], uncheckedAgents: unchecked.size }
+  return found()
 }

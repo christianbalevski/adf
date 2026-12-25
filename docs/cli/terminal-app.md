@@ -129,7 +129,8 @@ their state:
 | `needs review` | Open its review (what it can do); `y` accepts, loads and starts it |
 | `load error` | Try again (the error is shown) |
 | `locked` | Password-protected: open it in ADF Studio and enter its password |
-| `unreadable` | ADF cannot use this file (the reason is shown) |
+| `can't open` | ADF cannot use this file (the reason is shown) |
+| `waits for unlock` | Unlock the owner identity first (`adf identity unlock`) |
 
 A stopped agent can be selected like any other; sending it a chat message
 starts it first. `H` on the Fleet (or `/agents running|all`) hides or shows

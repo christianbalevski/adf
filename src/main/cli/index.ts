@@ -787,9 +787,34 @@ async function controlAgent(
 ): Promise<number> {
   const agent = args[0]
   if (!agent) throw new Error(`Usage: adf ${action} <agent>`)
-  const data = await requestJson(io, options, `/agents/${enc(agent)}/${action}`, { method: 'POST' })
+  let data: JsonValue
+  try {
+    data = await requestJson(io, options, `/agents/${enc(agent)}/${action}`, { method: 'POST' })
+  } catch (err) {
+    if (action !== 'start' || !(err instanceof DaemonRequestError) || err.status !== 404) throw err
+    const problem = agent.endsWith('.adf')
+      ? "No agent file at this path on the daemon's computer."
+      : `${err.message}. Pass the id, handle or name of an agent that is loaded (adf agents) or in a tracked folder, or the full path of its .adf file.`
+    throw new Error(problem + await similarAgents(io, options, agent))
+  }
   io.stdout(options.json ? `${JSON.stringify(data, null, 2)}\n` : formatAgentControl(action, agent, data))
   return 0
+}
+
+/** The loaded and tracked agents whose name, handle or file name contains `wanted`, or is part of it: at most five, one per line. */
+async function similarAgents(io: CliIo, options: CliOptions, wanted: string): Promise<string> {
+  const read = (path: string) => requestJson(io, options, path).catch(() => null)
+  const [loaded, tracked] = await Promise.all([read('/agents'), read('/tracked-dirs/agents/all')])
+  const folders = isRecord(tracked) && Array.isArray(tracked.folders) ? tracked.folders.filter(isRecord) : []
+  const byPath = new Map([...(Array.isArray(loaded) ? loaded : []), ...folders.flatMap(f => Array.isArray(f.agents) ? f.agents : [])]
+    .filter(isRecord).map(a => [String(a.filePath ?? a.id), a]))
+  const fileName = (path: string) => (path.split(/[\\/]/).pop() ?? '').replace(/\.adf$/i, '')
+  const plain = (value: unknown) => typeof value === 'string' ? value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') : ''
+  const near = (a: string, b: string) => Math.min(a.length, b.length) > 2 && (a.includes(b) || b.includes(a))
+  const name = plain(fileName(wanted))
+  const lines = [...byPath].filter(([path, a]) => [a.name, a.handle, fileName(path)].some(n => near(plain(n), name)))
+    .slice(0, 5).map(([path, a]) => `\n  ${[a.name, path, a.error].filter(Boolean).map(v => printable(String(v)).replace(/\s+/g, ' ')).join('  ')}`)
+  return lines.length ? `\nMatching agent files:${lines.join('')}` : ''
 }
 
 /** Test seams and the daemon transport for the shared sign-in flows (./auth-flow). */
