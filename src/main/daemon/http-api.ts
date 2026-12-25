@@ -27,6 +27,7 @@ import {
 import { getChatGptAuthManager } from '../providers/chatgpt-subscription/auth-manager'
 import { getGrokAuthManager } from '../providers/grok-subscription/auth-manager'
 import { getClaudeAuthManager } from '../providers/claude-subscription/auth-manager'
+import { releaseClaudeSessions } from '../providers/claude-subscription/provider'
 import type { ClaudeAuthStatus } from '../providers/claude-subscription/types'
 import { MIN_CLAUDE_CODE_VERSION } from '../providers/claude-subscription/claude-code'
 import { listProviderModelCatalog } from '../providers/model-catalog'
@@ -1563,6 +1564,8 @@ export function createDaemonHttpApi(
     flow.completion
       .then(() => {
         console.log('[ADF Daemon] Claude auth completed.')
+        // A kept process stays on the account it was started with.
+        releaseClaudeSessions('account changed')
         recoverAfterSignIn(runtime, 'claude-subscription', 'Claude')
       })
       .catch(err => console.error('[ADF Daemon] Claude auth failed:', err))
@@ -1588,6 +1591,7 @@ export function createDaemonHttpApi(
   server.post('/auth/claude/logout', async (_request, reply) => {
     try {
       await getClaudeAuthManager().logout()
+      releaseClaudeSessions('account changed')
     } catch (err) {
       return badRequest(reply, err instanceof Error ? err.message : String(err))
     }

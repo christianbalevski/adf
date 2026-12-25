@@ -56,6 +56,18 @@ export function closeAllClaudeSessions(): void {
 }
 process.once('exit', closeAllClaudeSessions)
 
+/**
+ * End the kept processes of one agent loop (its promptCacheKey), or of every
+ * loop. One that is answering a request ends with its turn.
+ */
+export function releaseClaudeSessions(reason: 'superseded' | 'agent stopped' | 'account changed', loopKey?: string): void {
+  for (const s of pool) {
+    if (loopKey !== undefined && s.loopKey !== loopKey) continue
+    if (inUse.has(s)) s.oneShot = true
+    else { s.close(reason); pool.delete(s) }
+  }
+}
+
 function admit(session: ClaudeCodeSession): void {
   pool.add(session)
   if (pool.size <= MAX_SESSIONS) return
@@ -173,10 +185,14 @@ type Plan =
   | { kind: 'tools'; session: ClaudeCodeSession; results: Map<string, ToolOutcome>; followUp: ApiBlock[] }
   | { kind: 'user'; session: ClaudeCodeSession; content: ApiBlock[] }
 
-/** Find a pooled session this call's history continues. */
-function planContinuation(key: string, messages: LLMMessage[], fps: string[]): Plan | null {
+/**
+ * Find a pooled session this call's history continues. Only the loop's own:
+ * another loop can have the same config and history, but not the same dynamic
+ * instructions.
+ */
+function planContinuation(key: string, loopKey: string | undefined, messages: LLMMessage[], fps: string[]): Plan | null {
   for (const session of pool) {
-    if (session.isClosed || inUse.has(session) || session.configKey !== key) continue
+    if (session.isClosed || session.oneShot || inUse.has(session) || session.loopKey !== loopKey || session.configKey !== key) continue
     const known = session.fingerprints
     // A session that never completed a turn holds content ADF doesn't know.
     if (known.length === 0 || known.length >= fps.length || !known.every((fp, i) => fp === fps[i])) continue
@@ -203,23 +219,6 @@ function planContinuation(key: string, messages: LLMMessage[], fps: string[]): P
     }
   }
   return null
-}
-
-/**
- * A cold start replaces any session still holding this conversation's past:
- * the loop's own (after a compaction it matches nothing any more, and one left
- * waiting on tools would stay an hour), or one with the same history.
- */
-function retireSuperseded(key: string, loopKey: string | undefined, fps: string[]): void {
-  for (const s of pool) {
-    if (inUse.has(s)) continue
-    const known = s.fingerprints
-    if ((loopKey !== undefined && s.loopKey === loopKey)
-      || (s.configKey === key && known.length > 0 && known.length <= fps.length && known.every((fp, i) => fp === fps[i]))) {
-      s.close('superseded')
-      pool.delete(s)
-    }
-  }
 }
 
 export class ClaudeSubscriptionProvider implements LLMProvider {
@@ -251,7 +250,7 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
 
     const oneShot = options.oneShot === true
     // A one-shot neither continues nor replaces a conversation.
-    const plan = oneShot ? null : planContinuation(key, options.messages, fps)
+    const plan = oneShot ? null : planContinuation(key, options.promptCacheKey, options.messages, fps)
     // Logged before anything that can wait on Claude Code, so a stalled call
     // still shows which path it took.
     const path = !plan ? 'new session' : plan.kind === 'tools' ? 'continue (tool results)' : 'continue (user message)'
@@ -266,7 +265,9 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
           ? session.sendToolResults(plan.results, options.dynamicInstructions, plan.followUp, callbacks, options.signal)
           : session.sendUser(plan.content, options.dynamicInstructions, callbacks, options.signal)
       } else {
-        if (!oneShot) retireSuperseded(key, options.promptCacheKey, fps)
+        // After a compaction the loop's old session matches nothing any more,
+        // and one left waiting on tools would stay an hour.
+        if (!oneShot && options.promptCacheKey) releaseClaudeSessions('superseded', options.promptCacheKey)
         const { history, prompt } = splitForColdStart(options.messages)
         session = await ClaudeCodeSession.start(config, key, (sessionId, cwd) => buildTranscript(history, sessionId, cwd, this.modelId))
         session.oneShot = oneShot
@@ -288,7 +289,7 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
     } finally {
       if (session) {
         inUse.delete(session)
-        if (oneShot) session.finish()
+        if (session.oneShot) session.finish()
       }
     }
   }

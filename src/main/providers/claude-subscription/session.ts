@@ -291,13 +291,13 @@ export const SILENCE_LIMIT_MS = 20 * 60_000
  */
 export type CloseReason =
   | 'idle timeout' | 'evicted' | 'superseded' | 'finished' | 'aborted' | 'silent'
-  | `failed (status ${number})` | 'exited' | 'crashed' | 'truncated or refused' | 'shutdown'
+  | `failed (status ${number})` | 'exited' | 'crashed' | 'truncated or refused' | 'shutdown' | 'agent stopped' | 'account changed'
 
 export class ClaudeCodeSession {
   /** Fingerprints of the ADF messages this session's conversation contains. */
   readonly fingerprints: string[] = []
   readonly configKey: string
-  /** Holds a request nothing continues (compaction, model_invoke). */
+  /** Holds a request nothing continues (compaction, model_invoke, or its loop was released meanwhile). */
   oneShot = false
   /** The agent loop this conversation is of (CreateMessageOptions.promptCacheKey). */
   loopKey: string | undefined

@@ -43,7 +43,7 @@ vi.mock('../../../src/main/providers/claude-subscription/claude-code', () => ({
   claudeCodeEnv: (extra?: Record<string, string>) => ({ ...extra }),
 }))
 
-const { ClaudeSubscriptionProvider, closeAllClaudeSessions } = await import('../../../src/main/providers/claude-subscription/provider')
+const { ClaudeSubscriptionProvider, closeAllClaudeSessions, releaseClaudeSessions } = await import('../../../src/main/providers/claude-subscription/provider')
 
 const MINUTE = 60_000
 const ev = (event: unknown) => ({ type: 'stream_event', parent_tool_use_id: null, event })
@@ -136,6 +136,38 @@ describe('claude-subscription processes between requests', () => {
     const fresh = await request([user('[Loop Compacted] summary')], { promptCacheKey: 'agent-1' })
     expect(live()).toEqual([other.process, fresh.process])
     await fresh.answer(...text('on it'), success)
+  })
+
+  it('a loop with the same history and config as another gets its own process, and leaves the other one', async () => {
+    const first = await request([user('hi')], { promptCacheKey: 'agent-1', dynamicInstructions: 'You are one.' })
+    const reply = await first.answer(...text('hello'), success)
+    await pumped()
+    const history = [user('hi'), { role: 'assistant', content: reply.content } as LLMMessage, user('and now?')]
+    const other = await request(history, { promptCacheKey: 'agent-2' })
+    expect(other.process).not.toBe(first.process)
+    await other.answer(...text('fine'), success)
+    await pumped()
+    const next = await request(history, { promptCacheKey: 'agent-1' })
+    expect(next.process).toBe(first.process)
+    await next.answer(...text('fine'), success)
+    expect(live()).toEqual([first.process, other.process])
+  })
+
+  it('releasing a loop ends its process; one that is answering ends with its turn', async () => {
+    const idle = await request([user('hi')], { promptCacheKey: 'agent-1' })
+    await idle.answer(...toolUse('t1'))
+    const other = await request([user('hi')], { promptCacheKey: 'agent-2' })
+    await other.answer(...text('hello'), success)
+    await pumped()
+    releaseClaudeSessions('agent stopped', 'agent-1')
+    expect(live()).toEqual([other.process])
+
+    const busy = await request([user('work')], { promptCacheKey: 'agent-3' })
+    releaseClaudeSessions('account changed')
+    expect(live()).toEqual([busy.process])
+    expect((await busy.answer(...text('done'), success)).content).toEqual([{ type: 'text', text: 'done' }])
+    await pumped()
+    expect(live()).toEqual([])
   })
 
   it('never ends a request in flight', async () => {

@@ -377,8 +377,8 @@ describe('claude-subscription reason logs', () => {
   }
 
   /** One complete turn on a fresh session; returns its process and the reply. */
-  async function oneTurn(prov: InstanceType<typeof ClaudeSubscriptionProvider>, messages: LLMMessage[], n: number) {
-    const turn = track(prov.createMessage({ system: 's', messages }))
+  async function oneTurn(prov: InstanceType<typeof ClaudeSubscriptionProvider>, messages: LLMMessage[], n: number, promptCacheKey?: string) {
+    const turn = track(prov.createMessage({ system: 's', messages, promptCacheKey }))
     await until(() => sdk.processes.length === n)
     const p = sdk.processes[n - 1]
     await p.inputCount(1)
@@ -435,13 +435,13 @@ describe('claude-subscription reason logs', () => {
     expect(log.all().join('\n')).not.toContain(PROMPT)
   })
 
-  it('logs superseded when a cold start replaces a session holding the same past', async () => {
+  it('logs superseded when a cold start replaces the session of the same loop', async () => {
     const log = infoLines()
     const prov = provider()
-    const { reply } = await oneTurn(prov, prompt, 1)
+    const { reply } = await oneTurn(prov, prompt, 1, 'loop')
     // History that extends the session's but not as a continuation (an
     // assistant message it never produced): a cold start retires it.
-    await oneTurn(prov, [...prompt, { role: 'assistant', content: reply.content }, { role: 'user', content: 'x' }, { role: 'assistant', content: 'y' }, { role: 'user', content: 'z' }], 2)
+    await oneTurn(prov, [...prompt, { role: 'assistant', content: reply.content }, { role: 'user', content: 'x' }, { role: 'assistant', content: 'y' }, { role: 'user', content: 'z' }], 2, 'loop')
     expect(log.closed()).toEqual([`[ClaudeSubscription] Claude Code session closed: superseded (was idle)`])
     expect(log.all().join('\n')).not.toContain(PROMPT)
   })

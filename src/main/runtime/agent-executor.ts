@@ -31,6 +31,7 @@ import {
 } from '../../shared/types/adf-event.types'
 import { getTokenUsageService } from '../services/token-usage.service'
 import { MIN_CLAUDE_CODE_VERSION } from '../providers/claude-subscription/claude-code'
+import { releaseClaudeSessions } from '../providers/claude-subscription/provider'
 import { getFleetBurnService } from '../services/fleet-burn.service'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { fitCompactionTranscript, buildCompactionUserMessage, COMPACTION_FOOTER } from './compaction-prompt'
@@ -4830,6 +4831,7 @@ export class AgentExecutor extends EventEmitter {
     this._ownerStateTransitionRequested = false
     this._ownerTransitionReason = null
     this.abortController?.abort()
+    releaseClaudeSessions('agent stopped', this.promptCacheKey())
     this.cancelScheduledRecovery('abort')
     this._recoveryAttempts = 0
     this._lastRecoveryAttemptAt = null
