@@ -31,6 +31,7 @@ import type {
   TaskStatus
 } from '@shared/types/adf-v02.types'
 import { AdfDatabase, type LoopEntryRow } from './adf-database'
+import type { DbReadOptions, DbReadOutcome } from './db-reader'
 import { SkillIndexer, skillsRegistryRefusal, type SkillIndexResult, type SkillIndexRunResult } from './skill-indexer'
 import { existsAlready, fileRevision, staleRevision, staleRevisionMessage } from '../runtime/resource-revisions'
 import { FILE_BATCH_MAX_BYTES, FILE_BATCH_MAX_FILES } from '../../shared/utils/file-batch'
@@ -2804,6 +2805,20 @@ export class AdfWorkspace {
 
   querySQLPreview(sql: string, params: unknown[] | undefined, limit: number): { rows: unknown[]; total: number } {
     return this.db.querySQLPreview(sql, params, limit)
+  }
+
+  schemaVersion(): number {
+    return this.db.schemaVersion()
+  }
+
+  canReadElsewhere(): boolean {
+    return this.db.canReadElsewhere()
+  }
+
+  readElsewhere(
+    sql: string, params: unknown[] | undefined, limit: number | undefined, schemaVersion: number, opts?: DbReadOptions,
+  ): Promise<DbReadOutcome> {
+    return this.db.readElsewhere(sql, params, limit, schemaVersion, opts)
   }
 
   /**

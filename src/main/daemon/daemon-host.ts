@@ -19,6 +19,7 @@ import type { DaemonEventBus } from './event-bus'
 import type { DaemonRouteDeps } from './routes'
 import { daemonHostAllowList, isLoopbackName, parseAllowedHostsEnv } from './request-guard'
 import { shutdownSandboxHosts } from '../runtime/sandbox-host'
+import { shutdownDbReaders } from '../adf/db-reader'
 
 export interface DaemonHostOptions {
   runtime: RuntimeService
@@ -376,6 +377,7 @@ export class DaemonHost {
     } finally {
       await this.stopRuntimeAgents()
       shutdownSandboxHosts()
+      shutdownDbReaders()
       await this.stopCompute()
       await this.runShutdownHooks()
       this.removePidFile()

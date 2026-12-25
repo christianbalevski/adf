@@ -1,10 +1,11 @@
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
-import type { Tool } from '../tool.interface'
+import type { Tool, ToolCallContext } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import { sanitizeSQL } from './sql-sanitizer'
 import { emitUmbilicalEvent } from '../../runtime/emit-umbilical'
+import { liveExecutionTimeout } from '../../runtime/live-execution-timeout'
 
 const InputSchema = z.object({
   sql: z.string().describe(
@@ -41,6 +42,10 @@ function isAllowedReadTable(name: string): boolean {
   return name === 'sqlite_master' || name.startsWith('local_') || ADF_READ_ALLOWED.has(name)
 }
 
+const MAX_ROWS = 500
+/** Runs of one query, each after a new check: the schema can change between check and run. */
+const MAX_ATTEMPTS = 5
+
 export class DbQueryTool implements Tool {
   readonly name = 'db_query'
   readonly description =
@@ -49,7 +54,7 @@ export class DbQueryTool implements Tool {
   readonly inputSchema = InputSchema
   readonly category = 'database' as const
 
-  async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
+  async execute(input: unknown, workspace: AdfWorkspace, call?: ToolCallContext): Promise<ToolResult> {
     const { sql, params } = input as z.infer<typeof InputSchema>
 
     const trimmed = sql.trim().toLowerCase()
@@ -104,6 +109,54 @@ export class DbQueryTool implements Tool {
       return { content: 'Access to raw-page virtual tables (sqlite_dbpage, dbstat) is not allowed.', isError: true }
     }
 
+    const limit = (input as Record<string, unknown>)?._full === true ? undefined : MAX_ROWS
+
+    try {
+      // In a process of its own, so a slow query can be stopped and holds up
+      // nobody else. Here only when no other connection can give the answer.
+      let separate = workspace.canReadElsewhere()
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        const schemaVersion = workspace.schemaVersion()
+        const denied = this.checkAccess(sql, params, workspace)
+        if (denied) return denied
+        if (!separate) {
+          const rows = limit === undefined ? workspace.querySQL(sql, params) : null
+          const preview = rows ? { rows, total: rows.length } : workspace.querySQLPreview(sql, params, MAX_ROWS)
+          return this.report(sql, params, JSON.stringify(preview.rows, blobReplacer, 2), preview.rows.length, preview.total)
+        }
+        const read = await workspace.readElsewhere(sql, params, limit, schemaVersion, {
+          timeoutMs: liveExecutionTimeout(workspace)(),
+          signal: call?.signal,
+        })
+        if (read.status === 'ok') return this.report(sql, params, read.json, read.count, read.total)
+        if (read.status === 'error') return { content: `SQL error: ${read.message}`, isError: true }
+        if (read.status === 'unavailable') separate = false
+      }
+      return { content: 'SQL error: the database schema kept changing while the query ran. Try again.', isError: true }
+    } catch (error) {
+      return { content: `SQL error: ${String(error)}`, isError: true }
+    }
+  }
+
+  private report(sql: string, params: unknown[] | undefined, json: string, count: number, total: number): ToolResult {
+    emitUmbilicalEvent({
+      event_type: 'db.read',
+      payload: { sql, params: params ?? [], row_count: total }
+    })
+    if (total <= count) return { content: json, isError: false }
+    return {
+      content: [
+        json,
+        ``,
+        `--- TRUNCATED at ${MAX_ROWS} rows (query returned ${total} rows) ---`,
+        `Add LIMIT to your query, or use _full: true from code execution to get all rows.`
+      ].join('\n'),
+      isError: false
+    }
+  }
+
+  /** The refusal for a statement db_query may not run, or null. */
+  private checkAccess(sql: string, params: unknown[] | undefined, workspace: AdfWorkspace): ToolResult | null {
     // Fail-closed enforcement on what the statement ACTUALLY touches, resolved
     // statically (quoting, aliases, views, subqueries and CTEs are all defeated
     // by mapping opened root pages back to their owning table). The text checks
@@ -130,37 +183,7 @@ export class DbQueryTool implements Tool {
       // the same shape the execution path would have produced.
       return { content: `SQL error: ${String(error)}`, isError: true }
     }
-
-    const _full = (input as Record<string, unknown>)?._full === true
-    const MAX_ROWS = 500
-
-    try {
-      const fullRows = _full ? workspace.querySQL(sql, params) : null
-      const { rows, total } = fullRows
-        ? { rows: fullRows, total: fullRows.length }
-        : workspace.querySQLPreview(sql, params, MAX_ROWS)
-      emitUmbilicalEvent({
-        event_type: 'db.read',
-        payload: { sql, params: params ?? [], row_count: total }
-      })
-      if (rows.length === 0) {
-        return { content: '[]', isError: false }
-      }
-      if (total > rows.length) {
-        return {
-          content: [
-            JSON.stringify(rows, blobReplacer, 2),
-            ``,
-            `--- TRUNCATED at ${MAX_ROWS} rows (query returned ${total} rows) ---`,
-            `Add LIMIT to your query, or use _full: true from code execution to get all rows.`
-          ].join('\n'),
-          isError: false
-        }
-      }
-      return { content: JSON.stringify(rows, blobReplacer, 2), isError: false }
-    } catch (error) {
-      return { content: `SQL error: ${String(error)}`, isError: true }
-    }
+    return null
   }
 
   toProviderFormat(): ToolProviderFormat {
