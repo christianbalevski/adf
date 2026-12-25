@@ -1155,6 +1155,8 @@ export interface ProviderCredentialFileInfo {
   populatedKeys: string[]
   /** The agent's copy of the provider config (no secrets), when its config carries one */
   providerConfig?: { defaultModel?: string; params?: { key: string; value: string }[]; requestDelayMs?: number }
+  /** Where the copy sends requests, when that is not where the app's provider does */
+  otherAddress?: string
 }
 
 // --- Agent review (file open flow) ---

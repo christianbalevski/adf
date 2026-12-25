@@ -21,7 +21,9 @@
 import { readdir } from 'fs/promises'
 import { basename, join } from 'path'
 import { AdfDatabase } from '../adf/adf-database'
-import type { ProviderCredentialFileInfo } from '../../shared/types/ipc.types'
+import { mayBorrowAppKey } from '../providers/provider-factory'
+import { redactUrl } from '../runtime/effective-runtime'
+import type { ProviderConfig, ProviderCredentialFileInfo } from '../../shared/types/ipc.types'
 
 export interface CredentialFileInfo {
   filePath: string
@@ -132,7 +134,7 @@ function adapterCheck(adapterType: string): FileCheck<CredentialFileInfo> {
 }
 
 /** `provider:<id>:*` credentials, else a copy of the provider in the config. */
-function providerCheck(providerId: string): FileCheck<ProviderCredentialFileInfo> {
+function providerCheck(providerId: string, app: ProviderConfig | undefined): FileCheck<ProviderCredentialFileInfo> {
   const prefix = `provider:${providerId}:`
   return (filePath) => {
     const purposes = AdfDatabase.peekIdentityPurposes(filePath, prefix)
@@ -144,14 +146,15 @@ function providerCheck(providerId: string): FileCheck<ProviderCredentialFileInfo
     const providerConfig = copy
       ? { defaultModel: copy.defaultModel, params: copy.params, requestDelayMs: copy.requestDelayMs }
       : undefined
+    const otherAddress = copy && app && !mayBorrowAppKey(copy, app) ? redactUrl(copy.baseUrl) ?? copy.type : undefined
 
     if (populatedKeys.length > 0) {
-      return { filePath, fileName: basename(filePath), hasCredentials: true, populatedKeys, providerConfig }
+      return { filePath, fileName: basename(filePath), hasCredentials: true, populatedKeys, providerConfig, otherAddress }
     }
 
     // Also include if the file references this provider in its config
     if (copy) {
-      return { filePath, fileName: basename(filePath), hasCredentials: false, populatedKeys: [], providerConfig }
+      return { filePath, fileName: basename(filePath), hasCredentials: false, populatedKeys: [], providerConfig, otherAddress }
     }
     return null
   }
@@ -171,6 +174,6 @@ export async function listAdapterCredentialFiles(adapterType: string, sources: C
 }
 
 /** Files holding `provider:<id>:*` credentials or a copy of the provider in their config. */
-export async function listProviderCredentialFiles(providerId: string, sources: CredentialFileSources): Promise<{ files: ProviderCredentialFileInfo[] }> {
-  return { files: await collect(sources, providerCheck(providerId)) }
+export async function listProviderCredentialFiles(providerId: string, sources: CredentialFileSources, app?: ProviderConfig): Promise<{ files: ProviderCredentialFileInfo[] }> {
+  return { files: await collect(sources, providerCheck(providerId, app)) }
 }

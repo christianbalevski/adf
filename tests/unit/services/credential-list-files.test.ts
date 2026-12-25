@@ -126,6 +126,21 @@ describe('listProviderCredentialFiles', () => {
     ])
     expect(JSON.stringify(result)).not.toContain(SECRET)
   })
+
+  it('names the address of a copy that sends requests elsewhere, without the login in it', async () => {
+    const app = { id: 'custom:ab12cd', type: 'openai-compatible' as const, name: 'Local', baseUrl: 'http://127.0.0.1:1/v1', apiKey: '' }
+    const agent = (name: string, change: object) => makeAgent(join(tracked, `${name}.adf`), name, (ws) => {
+      const { apiKey: _key, ...copy } = app
+      ws.setAgentConfig({ ...ws.getAgentConfig(), providers: [{ ...copy, ...change }] })
+    })
+    agent('agent-1', { baseUrl: 'http://127.0.0.1:1/v1/' })
+    agent('agent-2', { baseUrl: `https://user:${SECRET}@elsewhere.example/v1?key=${SECRET}` })
+    agent('agent-3', { type: 'openai', baseUrl: '' })
+    const { files } = await listProviderCredentialFiles(app.id, { knownFiles: [], trackedDirs: [tracked] }, app)
+    expect(Object.fromEntries(files.map((f) => [f.fileName, f.otherAddress]))).toEqual({
+      'agent-1.adf': undefined, 'agent-2.adf': 'https://elsewhere.example/v1', 'agent-3.adf': 'openai',
+    })
+  })
 })
 
 describe('unreadable files', () => {

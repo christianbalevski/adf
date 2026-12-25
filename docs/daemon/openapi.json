@@ -30240,6 +30240,10 @@
           {
             "type": "object",
             "properties": {
+              "otherAddress": {
+                "type": "string",
+                "description": "Where the copy sends requests, when that is not where the provider in the settings does. Without a login or query"
+              },
               "providerConfig": {
                 "type": "object",
                 "properties": {

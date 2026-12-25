@@ -134,12 +134,12 @@ export function ProviderAgentOverrides({ provider, apiKeyPlaceholder, onCountCha
         if (r && !r.success) throw new Error(r.error ?? 'Failed to save key')
       }
       setFiles((prev) => prev.map((f) => f.filePath === filePath
-        ? { ...f, hasCredentials: !!apiKey || f.hasCredentials, populatedKeys: apiKey ? ['apiKey'] : f.populatedKeys, providerConfig: { ...f.providerConfig, ...o } }
+        ? { ...f, hasCredentials: !!apiKey || f.hasCredentials, populatedKeys: apiKey ? ['apiKey'] : f.populatedKeys, providerConfig: { ...f.providerConfig, ...o }, otherAddress: undefined }
         : f))
       setStatus((prev) => ({ ...prev, [filePath]: 'ok' }))
       manualPaths.current.delete(filePath)
       onCountChangeRef.current?.(countOverrides(
-        files.map((f) => (f.filePath === filePath ? { ...f, hasCredentials: !!apiKey || f.hasCredentials, providerConfig: { ...f.providerConfig, ...o } } : f)),
+        files.map((f) => (f.filePath === filePath ? { ...f, hasCredentials: !!apiKey || f.hasCredentials, providerConfig: { ...f.providerConfig, ...o }, otherAddress: undefined } : f)),
         provider,
       ))
     } catch (err) {
