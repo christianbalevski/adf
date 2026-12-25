@@ -124,6 +124,17 @@ function isHttpsUpgrade(from: URL, to: URL): boolean {
   return from.protocol === 'http:' && to.protocol === 'https:' && from.hostname === to.hostname && !from.port && !to.port
 }
 
+/** A request that was to be followed to another address with its body, which may hold credentials. It was not sent there. */
+export class RedirectRefusedError extends Error {
+  /** `target` names no user, query or fragment: it is shown and logged. */
+  readonly target: string
+  constructor(readonly requested: string, target: URL) {
+    const shown = `${target.origin}${target.pathname}`
+    super(`The server redirected the request to another address (${shown}); its body was not sent there.`)
+    this.target = shown
+  }
+}
+
 /** Statuses a fetch with `redirect: 'follow'` follows. */
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 /** fetch's own redirect limit. */
@@ -242,8 +253,9 @@ function pinnedRequest(url: URL, method: string, headers: Headers, body: Buffer 
  * answers the 3xx), the abort reason. Stricter than fetch in one place: a
  * followed redirect that leaves the server the caller named (another origin,
  * except its own https upgrade) carries only CROSS_ORIGIN_HEADERS, since any
- * other header may be a configured credential, and is refused when it would
- * replay a request body (`replayBody` allows it). sys_fetch follows its own
+ * other header may be a configured credential. A request with a body is not
+ * redirected there (RedirectRefusedError), and none from https to http: that
+ * 3xx is the answer. `replayBody` allows both. sys_fetch follows its own
  * redirects and documents its own rule. A hop that goes through an env proxy
  * (ssrf-guard envProxyFor) is checked the same way, then sent with Node's
  * fetch (the proxy connects, and resolves a name this machine cannot), one
@@ -289,20 +301,22 @@ export function pinnedFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)
       }
       const location = response.headers.get('location')
       if (!REDIRECTS.has(response.status) || !location || request.redirect === 'manual') return response
+      const next = new URL(location, url)
+      const leaves = next.origin !== url.origin && !isHttpsUpgrade(url, next)
+      if (leaves && !opts.replayBody && !request.body && url.protocol === 'https:' && next.protocol === 'http:') return response
       try { await response.body?.cancel() } catch { /* best effort */ }
       stopIfAborted()
       if (request.redirect === 'error') throw new TypeError('fetch failed', { cause: new Error(`unexpected redirect to ${location}`) })
       if (hop >= MAX_FOLLOWED_REDIRECTS) throw new TypeError('fetch failed', { cause: new Error('redirect count exceeded') })
-      const next = new URL(location, url)
+      if (leaves && !opts.replayBody && request.body) throw new RedirectRefusedError(request.url, next)
       if (response.status === 303 ? method !== 'GET' && method !== 'HEAD' : (response.status === 301 || response.status === 302) && method === 'POST') {
         method = 'GET'
         body = null
         for (const name of ['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']) headers.delete(name)
       }
       dropCrossOriginCredentials(headers, url, next)
-      if (next.origin !== url.origin && !isHttpsUpgrade(url, next)) {
+      if (leaves) {
         for (const name of [...headers.keys()]) if (!CROSS_ORIGIN_HEADERS.has(name)) headers.delete(name)
-        if (body && !opts.replayBody) throw new Error(`The server redirected the request to another address (${next.origin}); its body was not sent there. If that address is right, use it as the server URL.`)
       }
       url = next
     }
@@ -310,7 +324,7 @@ export function pinnedFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)
 }
 
 export interface PinnedFetchOptions {
-  /** Follow a 307 or 308 to another origin with the request body, as fetch does. Default false. */
+  /** Follow any redirect to another origin as fetch does, with the request body and to plain http too. Default false. */
   replayBody?: boolean
   /** Give up on a connection not made in this time (Node's fetch: 10 s). Default: the system's own limit. */
   connectTimeoutMs?: number

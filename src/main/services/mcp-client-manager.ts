@@ -17,11 +17,11 @@ import { hostLinkedFileReader, loadLinkedImages, type McpLinkedFileReader } from
 import { execFile } from 'child_process'
 import { killTree } from '../utils/child-registry'
 import { withDeadline } from '../utils/concurrency'
-import { egressFetch, MCP_HTTP_EGRESS } from '../utils/guarded-fetch'
+import { egressFetch, MCP_HTTP_EGRESS, RedirectRefusedError } from '../utils/guarded-fetch'
 import { windowsTool } from '../utils/windows-tool'
 import { mcpAuth, mcpClient, mcpHttp, mcpStdio } from './mcp-sdk'
 import type { StreamableHTTPClientTransport, StreamableHTTPClientTransportOptions } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { OAuthClientMissingError, type AdfOAuthClientProvider } from './mcp-http-oauth'
+import { OAuthClientMissingError, refusedRedirectAdvice, type AdfOAuthClientProvider } from './mcp-http-oauth'
 
 /**
  * Connect-time OAuth provider factory. Given an http server config with
@@ -329,6 +329,8 @@ export class McpClientManager extends EventEmitter {
           // stay reachable, cloud metadata and the daemon control API do not,
           // and a DNS answer that changes to one of them is refused (W4-B).
           fetch: egressFetch(MCP_HTTP_EGRESS),
+          // The fetch above decides about redirects, not the SDK (pinnedFetch).
+          redirectPolicy: 'follow',
         })
       } else {
         // Default: spawn directly on host via StdioClientTransport
@@ -452,18 +454,21 @@ export class McpClientManager extends EventEmitter {
       // the background backoff, and the onclose auto-restart; a manual
       // mcp_restart re-arms after the user signs in.
       const isOAuthHttp = managed.config.transport === 'http' && managed.config.oauth === true
-      // The owner's OAuth client is not stored or was rejected: no retry
-      // fixes that, and the tokens are not what failed.
-      const clientMissing = isOAuthHttp && error instanceof OAuthClientMissingError ? error : undefined
-      if (clientMissing) {
+      // The owner's OAuth client is not stored or was rejected, or the server
+      // redirects to another address: no retry fixes that, and the tokens are
+      // not what failed.
+      const ownerMustAct = isOAuthHttp && error instanceof OAuthClientMissingError ? error.message
+        : error instanceof RedirectRefusedError ? refusedRedirectAdvice(error, managed.config.url!)
+          : undefined
+      if (ownerMustAct) {
         managed.autoRestart = false
         this.clearRetryTimer(managed)
         managed.status = 'error'
-        managed.error = clientMissing.message
+        managed.error = ownerMustAct
         managed.client = null
         managed.transport = null
         managed.serverVersion = undefined
-        this.addLog(managed, 'system', clientMissing.message)
+        this.addLog(managed, 'system', ownerMustAct)
         this.emitStatusChange(managed)
         return null
       }
