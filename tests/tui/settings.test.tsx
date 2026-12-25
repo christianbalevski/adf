@@ -191,7 +191,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await tui.waitFor('Comment on an issue')
     // s: approval for the server as a whole, from any row of it.
     await tui.press('s')
-    await tui.waitFor(f => f.includes('server needs approval') && f.includes('its server needs your approval for each call (s changes it)'))
+    await tui.waitFor(f => f.includes('server needs approval') && f.includes('MCP server github needs your approval for each call (s changes it)'))
     expect((lastPut().mcp as { servers: Array<{ restricted?: boolean }> }).servers[0].restricted).toBe(true)
     await tui.press('s')
     await tui.waitFor(f => !f.includes('server needs approval'))

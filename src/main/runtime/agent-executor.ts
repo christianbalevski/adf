@@ -42,8 +42,7 @@ import { parseLoopToDisplay, formatTurnErrorRow, providerContextCategory } from 
 // Shared with deriveLoopConfig — both enforcement points must read a duplicated
 // declaration the same way, or a side loop inherits an un-gated copy of a tool
 // the executor treats as restricted.
-import { dedupeToolDeclarations, mcpServerIsRestricted, toolIsRestricted } from '../../shared/utils/tool-declarations'
-import { mcpToolServer } from '../../shared/utils/mcp-config'
+import { dedupeToolDeclarations, mcpToolPrefix, restrictingMcpServer, toolIsRestricted } from '../../shared/utils/tool-declarations'
 // Config derivation + the host-loop name + main's loops prompt section; the
 // module imports only shared types, so no runtime cycle.
 import { MAIN_LOOP, buildMainLoopsSection } from '../adf/derive-loop-config'
@@ -1379,13 +1378,13 @@ export class AgentExecutor extends EventEmitter {
     if (authorizedCodeIn(name, input, this.session.getWorkspace()) !== null) {
       return { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'Runs authorized code' }
     }
-    if (mcpServerIsRestricted(name, this.config)) {
-      const server = mcpToolServer(name, this.config.mcp?.servers ?? [])!.name
+    const server = restrictingMcpServer(name, this.config)
+    if (server) {
       return {
         reason: 'restricted',
         canAlwaysApprove: false,
         alwaysApproveBlockedReason: `The MCP server "${server}" needs approval as a whole`,
-        description: `The MCP server "${server}" needs your approval as a whole, so each call of its tools asks, whatever the tool's own setting is. Change it on the server: in the agent's config under MCP Servers, in the terminal app with /tools, or with adf mcp <agent> approval ${server} off.`,
+        description: `The MCP server "${server}" needs your approval as a whole, so each call of a tool named ${mcpToolPrefix(server)}… asks, whatever the tool's own setting is. Change it on the server: in the agent's config under MCP Servers, in the terminal app with /tools, or with adf mcp <agent> approval ${server} off.`,
       }
     }
     if (this.config.tools.find(t => t.name === name)?.locked === true) {

@@ -59,7 +59,7 @@ import type {
   StatFactor
 } from '../types/agent-vitals.types'
 import { commandTargets, POLICY_DEFAULTS } from './compute-policy'
-import { toolIsRestricted } from './tool-declarations'
+import { mcpToolPrefix, restrictingMcpServer, toolIsRestricted } from './tool-declarations'
 
 // =============================================================================
 // Level curve
@@ -775,7 +775,7 @@ export function powerInputsFromConfig(config: Partial<AgentConfig>, tables: Powe
   }
   const mcpServers = (config.mcp?.servers ?? []).map((s) => ({
     name: s.name,
-    restricted: !!s.restricted,
+    restricted: restrictingMcpServer(mcpToolPrefix(s.name), config) !== undefined,
     hasCredentials: !!(
       s.oauth ||
       s.bearer_token_env_var ||
