@@ -216,7 +216,7 @@ settings.setProviderKeyVault(ownerIdentity.providerKeys)
 // §5.3), then the daemon's own runtime-enc-key, then the owner key.
 setWorkspaceIdentityHooks(ownerIdentity.workspaceHooks())
 // Children spawned via sys_create_adf are trusted (see child-trust.ts). RuntimeService also wires the per-agent hook.
-setChildTrustRegistrar((childConfig) => new AgentReviews(settings).accept(childConfig))
+setChildTrustRegistrar((childConfig, childPath) => new AgentReviews(settings).accept(childConfig, childPath))
 // Seed + persist the set of OpenRouter models that mandate reasoning (they 400
 // on an explicit disable). Persisting means a model fails at most once, ever.
 seedMandatoryReasoningModels((settings.get('openrouterMandatoryReasoningModels') as string[] | undefined) ?? [])

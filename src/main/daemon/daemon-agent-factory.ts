@@ -11,7 +11,7 @@ import { basename, isAbsolute, join, resolve } from 'path'
 import { agentFileBusy } from '../services/owner-identity.service'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { AgentTemplatesService, templateFilePath, templatesDir } from '../adf/agent-templates'
-import { AgentReviews, autoLockFields, claimedReview } from '../services/agent-review'
+import { AgentReviews, autoLockFields } from '../services/agent-review'
 import { canonicalizePath, isSameOrSubPath } from '../utils/tracked-paths'
 import { generateAgentName } from '../../shared/utils/agent-names'
 import type { AgentConfigSummary, AgentTemplateListResult, ProviderConfig } from '../../shared/types/ipc.types'
@@ -253,9 +253,7 @@ export class DaemonAgentFactory {
     }
     try {
       const config = acceptAtomically(workspace, accept)
-      const ownerEncPublicKey = service.getOwnerEncPublicKey()
-      const how = ownerEncPublicKey && workspace.getEnvelopeState('identity') === 'unlocked' ? claimedReview(ownerEncPublicKey) : undefined
-      new AgentReviews(this.deps.settings).accept(config, how)
+      new AgentReviews(this.deps.settings).accept(config, file)
       return { reviewed: true }
     } finally {
       try { workspace.close() } catch { /* ignore */ }
@@ -455,7 +453,7 @@ export class DaemonAgentFactory {
     }
 
     // --- bookkeeping: reviewed (the owner made it), directory tracked ---
-    new AgentReviews(this.deps.settings).accept(config!)
+    new AgentReviews(this.deps.settings).accept(config!, filePath)
     const tracked = (this.deps.settings.get('trackedDirectories') as string[] | undefined) ?? []
     if (!tracked.some((d) => { try { return isSameOrSubPath(d, directory) } catch { return false } })) {
       this.deps.settings.set('trackedDirectories', [...tracked, canonicalizePath(directory)])

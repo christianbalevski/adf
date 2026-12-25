@@ -3562,7 +3562,7 @@ export class RuntimeService extends EventEmitter {
     const reviewed = target.filePath !== null && this.reviews.covers(target.config, target.filePath)
     target.workspace.wipeAllIdentity()
     // The owner's own act: a claimed agent stays reviewed without the identity its claim gave it.
-    if (reviewed) this.reviews.accept(target.config)
+    if (reviewed) this.reviews.accept(target.config, target.filePath!)
     this.dropDerivedKey(target)
     return { agentId: target.id, success: true }
   }
@@ -4533,7 +4533,7 @@ export class RuntimeService extends EventEmitter {
     } | undefined
     if (!createAdfTool) return
 
-    createAdfTool.onChildCreated = (_childPath, childConfig) => this.reviews.accept(childConfig)
+    createAdfTool.onChildCreated = (childPath, childConfig) => this.reviews.accept(childConfig, childPath)
     createAdfTool.onAutostartChild = async (childPath) => this.startCreatedChildAgent(childPath)
     createAdfTool.getDefaultProvider = () => {
       const providers = (this.settings?.get('providers') as ProviderConfig[] | undefined) ?? []

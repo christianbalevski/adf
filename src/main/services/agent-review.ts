@@ -19,24 +19,26 @@ import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities
 import { availableTargets } from '../tools/built-in/compute-target'
 import { computeRoutingSettings, needsHostApproval, shouldContainerize, type ComputeSettings } from './container-routing'
 import type { PodmanService } from './podman.service'
-import { opensClaimedIdentity } from '../runtime/identity-provisioner'
+import { fileSeal } from '../runtime/identity-provisioner'
 import type { NetworkRule } from '../../shared/utils/agent-network'
 
 /**
- * How a review was accepted, kept as the map's value. Any other value (a hash
- * from an old build, the array form) reads as 'accepted'.
- * `claimed:<owner key>`: claimed here. Whoever sent the file knows its id, so
- * the id counts only in a file whose identity that owner key opens.
+ * How a review was accepted, kept as the map's value.
+ * `claimed:<owner key>`: the agent's identity is sealed to that owner key. An
+ * id is no secret, so it counts only in a file whose identity the key opens.
+ * Any other value (a hash from an old build, the array form) reads as
+ * 'accepted': the agent had no sealed identity yet. Its id alone counts until
+ * a file with that id is sealed to the owner's key, which settles the record.
  */
 const CLAIMED = 'claimed:'
 
-/** The value of a claimed agent's review: the owner encryption key its identity was sealed to, as a fingerprint. */
+/** The value of a sealed agent's review: the owner encryption key its identity was sealed to, as a fingerprint. */
 export function claimedReview(ownerEncPublicKey: Buffer): string {
   return `${CLAIMED}${createHash('sha256').update(ownerEncPublicKey).digest('base64url').slice(0, 22)}`
 }
 
-/** Configs a claimed identity was already checked for: folder listings reuse a peek while its file is unchanged. */
-const claimChecked = new WeakMap<object, string>()
+/** Configs whose file was already checked against a record: folder listings reuse a peek while its file is unchanged. */
+const checked = new WeakMap<object, string>()
 
 /**
  * The reviews the owner accepted, in the `reviewedAgents` setting (a map, or
@@ -59,17 +61,28 @@ export class AgentReviews {
   covers(config: Pick<AgentConfig, 'id'>, filePath: string): boolean {
     const record = this.recordOf(config.id)
     if (record === null) return false
-    if (!record.startsWith(CLAIMED) || claimChecked.get(config) === record) return true
-    if (!opensClaimedIdentity(filePath, record)) return false
-    claimChecked.set(config, record)
+    if (checked.get(config) === record) return true
+    const seal = fileSeal(filePath)
+    if (seal?.opens) {
+      if (seal.review && seal.review !== record) this.record(config.id, seal.review)
+    } else if (record.startsWith(CLAIMED) && (!seal || seal.review === record)) {
+      return false
+    }
+    checked.set(config, this.recordOf(config.id) ?? record)
     return true
   }
 
-  /** Record the owner's review of this agent. Nothing is kept in a read-only store. */
-  accept(config: Pick<AgentConfig, 'id'>, how = 'accepted'): void {
+  /** Record the owner's review of this agent, held by the file at `filePath`. */
+  accept(config: Pick<AgentConfig, 'id'>, filePath: string): void {
+    const seal = fileSeal(filePath)
+    this.record(config.id, (seal?.opens && seal.review) || 'accepted')
+  }
+
+  /** Nothing is kept in a read-only store. */
+  private record(id: string, how: string): void {
     const raw = this.settings?.get('reviewedAgents')
     const existing = Array.isArray(raw) ? Object.fromEntries(raw.map((id) => [String(id), 'accepted'])) : raw
-    this.settings?.set?.('reviewedAgents', { ...(existing as object | undefined), [config.id]: how })
+    this.settings?.set?.('reviewedAgents', { ...(existing as object | undefined), [id]: how })
   }
 }
 

@@ -134,7 +134,7 @@ export function registerFleetClientRoutes(server: FastifyInstance, ctx: DaemonRo
         } catch (err) {
           console.warn('[OwnerIdentity] Identity provisioning on found failed:', err)
         }
-        new AgentReviews(options.settingsStore).accept(workspace.getAgentConfig())
+        new AgentReviews(options.settingsStore).accept(workspace.getAgentConfig(), filePath)
       } finally {
         workspace.close()
       }

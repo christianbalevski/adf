@@ -926,7 +926,7 @@ export class DaemonIdentity {
       },
       unlockEnvelopes: (workspace) => this.unlockWorkspaceEnvelopes(workspace),
       canProvision: () => this.isReady(),
-      opensClaimedIdentity: (filePath, review) => this.service.opensClaimedIdentity(filePath, review),
+      fileSeal: (filePath) => this.service.fileSeal(filePath),
     }
   }
 

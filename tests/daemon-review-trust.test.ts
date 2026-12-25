@@ -212,6 +212,60 @@ describe('a review covers the agent that was accepted', () => {
   })
 })
 
+describe('the id of a reviewed agent counts only in a file with its identity', () => {
+  /** Every way to run or list a file. */
+  async function reviewedEverywhere({ runtime, call, review }: Awaited<ReturnType<typeof makeDaemon>>, filePath: string): Promise<boolean[]> {
+    const folder = (await call('GET', `/tracked-dirs/agents?path=${encodeURIComponent(dir)}`)).body.agents.find(a => (a as unknown as { filePath: string }).filePath === filePath)!
+    const tree = (await call('GET', `/tracked-dirs/tree?path=${encodeURIComponent(dir)}`)).body as unknown as { files: Array<{ filePath: string; reviewed: boolean }> }
+    const report = await runtime.autostartFromDirectories([dir])
+    const skipped = report.skipped.some(s => s.filePath === filePath && s.reason === 'unreviewed')
+    for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' })
+    const loaded = await call('POST', '/agents/load', { filePath, requireReview: true })
+    for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' })
+    const started = await call('POST', `/agents/${encodeURIComponent(filePath)}/start`)
+    for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' })
+    return [(await review(filePath)).reviewed, folder.reviewed, tree.files.find(f => f.filePath === filePath)!.reviewed, !skipped, loaded.status === 200, started.status === 200]
+  }
+  const YES = Array(6).fill(true)
+  const NO = Array(6).fill(false)
+
+  it('an agent made here', async () => {
+    const daemon = await makeDaemon()
+    const { filePath } = (await daemon.call('POST', '/agents/create', { name: 'agent-1', directory: dir, load: false })).body
+    const other = file('other', { id: idOf(filePath), keys: false })
+    expect((await daemon.review(other)).reviewed).toBe(false)
+    expect(await reviewedEverywhere(daemon, other)).toEqual(NO)
+    rmSync(other)
+    read(filePath, ws => ws.setAgentConfig({ ...ws.getAgentConfig(), autostart: true }))
+    expect(await reviewedEverywhere(daemon, filePath)).toEqual(YES)
+  }, 60_000)
+
+  it('an agent reviewed before it had an owner, and its copies, once the daemon sealed them', async () => {
+    const daemon = await makeDaemon()
+    const mine = file('mine', { keys: false })
+    const copy = join(dir, 'copy.adf')
+    copyFileSync(mine, copy)
+    daemon.settings.set('reviewedAgents', [idOf(mine)])
+    expect((await daemon.review(copy)).reviewed).toBe(true)
+    expect((await daemon.identity.service.sweepEnvelopeMigration()).needUpgradeOrReview).toEqual([])
+    const other = file('other', { id: idOf(mine), keys: false })
+    expect((await daemon.review(other)).reviewed).toBe(false)
+    expect(await reviewedEverywhere(daemon, other)).toEqual(NO)
+    rmSync(other)
+    expect((await daemon.review(copy)).reviewed).toBe(true)
+    rmSync(copy)
+    expect(await reviewedEverywhere(daemon, mine)).toEqual(YES)
+  }, 60_000)
+
+  it('a template', async () => {
+    const { call } = await makeDaemon()
+    expect((await call('POST', '/templates', { name: 'Mine' })).status).toBeLessThan(300)
+    file('other', { path: templateFilePath('other'), id: idOf(templateFilePath('mine')), keys: false })
+    const listed = Object.fromEntries((await call('GET', '/templates')).body.templates.map(t => [t.id, t.reviewed]))
+    expect(listed).toMatchObject({ mine: true, other: false })
+  })
+})
+
 describe('accepting a review accepts what it showed', () => {
   /** What decides whether a file was left as it was. */
   const state = (filePath: string) => read(filePath, ws => ({ did: ws.getDid(), config: ws.getAgentConfig(), identity: ws.getDatabase().getAllIdentityRaw() }))

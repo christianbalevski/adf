@@ -24,6 +24,7 @@ import { generateMnemonic, validateMnemonic, deriveOwnerIdentity, deriveOwnerEnc
 import { envelopeForPurpose, generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
 import { appendAdfAttestation, createAttestation, issueOwnerAttestation, readAdfAttestations, upgradeOwnAttestations, verifyAttestation } from './attestation.service'
 import { AgentReviews, claimedReview } from './agent-review'
+import type { FileSeal } from '../runtime/identity-provisioner'
 import { openIdentityDek, readSigningIdentity } from '../adf/share-lineage'
 
 /** `locked`: a value is stored but cannot be decrypted here (keychain denied or changed). */
@@ -444,18 +445,14 @@ export class OwnerIdentityService {
     return proof ?? (this.hasOwnerKey() ? 'none' : 'unknown')
   }
 
-  /**
-   * Whether the file's identity opens with this install's keys, as it does in
-   * every copy of an agent claimed here (`review`: claimedReview). True when
-   * that cannot be told: the owner key is not readable or is another one now.
-   */
-  opensClaimedIdentity(filePath: string, review: string): boolean {
-    const ownerEncPublicKey = this.getOwnerEncPublicKey()
-    if (!ownerEncPublicKey || claimedReview(ownerEncPublicKey) !== review) return true
+  /** Read-only; see FileSeal. */
+  fileSeal(filePath: string): FileSeal {
+    let opens = false
     try {
-      if (AdfDatabase.peek(filePath, (db) => openIdentityDek(db, this) !== null)) return true
+      opens = AdfDatabase.peek(filePath, (db) => openIdentityDek(db, this) !== null)
     } catch { /* unreadable: not proven */ }
-    return !this.hasOwnerKey()
+    const ownerEncPublicKey = this.getOwnerEncPublicKey()
+    return { opens, review: ownerEncPublicKey && (opens || this.hasOwnerKey()) ? claimedReview(ownerEncPublicKey) : null }
   }
 
   /** Runtime X25519 encryption private key (PKCS8 DER) — day-to-day envelope unwrapping. */
@@ -808,6 +805,7 @@ export class OwnerIdentityService {
     }
 
     const reviews = new AgentReviews(this.settings)
+    const provisioned: Array<{ id: string; filePath: string }> = []
 
     for (const filePath of files) {
       await new Promise<void>((resolve) => setImmediate(resolve))
@@ -847,6 +845,7 @@ export class OwnerIdentityService {
           const { keysGenerated, sealed } = opts.provision ? opts.provision(workspace, busy) : this.ensureWorkspaceIdentity(workspace, busy)
           if (keysGenerated) result.provisioned++
           result.sealed += sealed
+          provisioned.push({ id: status.agentId, filePath })
         } finally {
           workspace.close()
         }
@@ -854,6 +853,8 @@ export class OwnerIdentityService {
         result.failures.push(`${filePath}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
+    // Last, so that every copy of an agent from before sealed identities is sealed first.
+    for (const { id, filePath } of provisioned) reviews.covers({ id }, filePath)
     return result
   }
 

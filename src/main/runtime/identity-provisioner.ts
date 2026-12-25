@@ -13,6 +13,13 @@
 
 import type { AdfWorkspace } from '../adf/adf-workspace'
 
+/**
+ * Whether a file's identity opens with this install's keys, and the review
+ * record of an agent sealed to the owner's key (agent-review.ts). `review` is
+ * null when that key cannot be checked here.
+ */
+export interface FileSeal { opens: boolean; review: string | null }
+
 export interface WorkspaceIdentityHooks {
   /** Idempotent provision/migrate: envelopes, keys, owner/runtime stamps, attestations. */
   ensureIdentity: (workspace: AdfWorkspace) => void
@@ -24,8 +31,8 @@ export interface WorkspaceIdentityHooks {
    * minting plain, unattested keys. Absent = always able (Studio).
    */
   canProvision?: () => boolean
-  /** OwnerIdentityService.opensClaimedIdentity: `review` is a claimed agent's review record (agent-review.ts). */
-  opensClaimedIdentity?: (filePath: string, review: string) => boolean
+  /** OwnerIdentityService.fileSeal. */
+  fileSeal?: (filePath: string) => FileSeal
 }
 
 /** Whether the registered host can mint owner-attested identities right now (true when no hooks: legacy behavior). */
@@ -52,9 +59,9 @@ export function ensureWorkspaceIdentity(workspace: AdfWorkspace): void {
   }
 }
 
-/** Whether the file still holds the identity a claim gave it. False when no host is registered to check it. */
-export function opensClaimedIdentity(filePath: string, review: string): boolean {
-  return hooks?.opensClaimedIdentity?.(filePath, review) ?? false
+/** Null when no host is registered to check the file. */
+export function fileSeal(filePath: string): FileSeal | null {
+  return hooks?.fileSeal?.(filePath) ?? null
 }
 
 export function unlockWorkspaceEnvelopes(workspace: AdfWorkspace): void {

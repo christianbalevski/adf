@@ -558,7 +558,7 @@ export class CreateAdfTool implements Tool {
         // A spawned child is trusted by construction (the HIL gate was on this
         // tool call). Host-independent registrar first; the optional per-host
         // hook remains for hosts that keep their own review store.
-        markChildTrusted(newConfig)
+        markChildTrusted(newConfig, newPath)
         if (this.onChildCreated) {
           try {
             this.onChildCreated(newPath, newConfig)

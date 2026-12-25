@@ -25,7 +25,7 @@ import { dirname, sep } from 'node:path'
 import { agentFileBusy, PROVISION_BUSY_TIMEOUT_MS } from '../services/owner-identity.service'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { readAdfAttestations, verifyAttestation } from '../services/attestation.service'
-import { AgentReviews, autoLockFields, buildConfigSummary, claimedReview, deriveReviewIdentity, unlistedFileProviders } from '../services/agent-review'
+import { AgentReviews, autoLockFields, buildConfigSummary, deriveReviewIdentity, unlistedFileProviders } from '../services/agent-review'
 import { didFromPublicKeyRow } from '../adf/clone-fixup'
 import { ProviderChecks } from '../services/provider-checks'
 import type { RuntimeService } from '../runtime/runtime-service'
@@ -303,7 +303,6 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
 
   const result = withBusyAsReviewError(filePath, () => runtime.withAgentFile(filePath, (workspace, canonicalPath, keyCell) => acceptAtomically(workspace, () => {
     requireShownReview(workspace, canonicalPath, input.digest, deps, open?.running)
-    let how: string | undefined
     let claimed = false
     if (input.claim) {
       // Claim & Open: a fresh identity under the local owner. A legacy whole-
@@ -319,8 +318,6 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
       if (workspace.isPasswordProtected() && derivedKey) workspace.removePassword(derivedKey)
       identity.service.claimWorkspace(workspace)
       claimed = true
-      const ownerEncPublicKey = identity.service.getOwnerEncPublicKey()
-      if (ownerEncPublicKey && workspace.getEnvelopeState('identity') === 'unlocked') how = claimedReview(ownerEncPublicKey)
     } else if (reviewIdentity(workspace, canonicalPath, deps).needsClaim) {
       // The file is somebody else's or nobody's: its sender may hold its keys.
       throw new ReviewError('This agent is not yours: accepting its review must claim it (claim: true), which gives it a new identity.', 409, 'claim_required')
@@ -342,12 +339,12 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
     config.locked_fields = [...locked]
     // A closed file is written here; an open one through the runtime below (fan-out).
     if (!open) workspace.setAgentConfig(config)
-    return { canonicalPath, config, claimed, did: workspace.getDid(), newlyLocked, how }
+    return { canonicalPath, config, claimed, did: workspace.getDid(), newlyLocked }
   })))
   if (result.claimed) runtime.forgetFileDerivedKey(result.canonicalPath)
   let config = result.config
   if (open) config = (await runtime.setAgentConfig(open.agentId, config)).config
-  new AgentReviews(settings).accept(config, result.how)
+  new AgentReviews(settings).accept(config, result.canonicalPath)
   if (open) runtime.surfaceFileProviders(config)
   console.log(`[ADF Daemon] Review accepted for ${result.canonicalPath}${result.claimed ? ' (claimed)' : ''}${result.newlyLocked.length ? `; locked against agent edits: ${result.newlyLocked.join(', ')}` : ''}`)
   return { agentId: config.id, filePath: result.canonicalPath, reviewed: true, claimed: result.claimed, did: result.did, config, lockedFields: result.newlyLocked }

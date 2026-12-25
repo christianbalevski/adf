@@ -1087,7 +1087,7 @@ export class AgentFileOps {
       network: (id, file) => this.deps.runtime.networks.forCopy(id, file),
       onCreated: (fp) => this.fileCreated(fp),
     })
-    if (trusted) new AgentReviews(this.deps.settings).accept(result.config)
+    if (trusted) new AgentReviews(this.deps.settings).accept(result.config, result.filePath)
     console.log(`[FileOps] Cloned ${filePath} -> ${result.filePath}${trusted ? '' : '; it needs review, as its source does'}`)
     return {
       success: true,

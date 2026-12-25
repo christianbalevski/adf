@@ -159,7 +159,7 @@ Autostart checks:
 - The file can be scanned for boot status.
 - `autostart` is enabled.
 - The file is not password protected.
-- The agent has been reviewed on this machine (recorded in the `reviewedAgents` setting).
+- The agent has been reviewed on this machine (recorded in the `reviewedAgents` setting). The agent's id counts only in a file whose identity the owner's keys open, once the agent has such an identity.
 
 Direct `/agents/load` calls bypass review by default because they are explicit local operator actions. Clients can set `requireReview: true` to enforce the same gate.
 

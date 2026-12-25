@@ -525,7 +525,7 @@ export class AgentTemplatesService {
         workspace.setMeta(TEMPLATE_DESCRIPTION_META_KEY, shipped.description, 'readonly')
         if (shipped.warning) workspace.setMeta(TEMPLATE_WARNING_META_KEY, shipped.warning, 'readonly')
         else workspace.deleteMeta(TEMPLATE_WARNING_META_KEY)
-        this.markReviewed(workspace.getAgentConfig())
+        this.markReviewed(workspace)
       } finally {
         workspace.close()
       }
@@ -695,7 +695,7 @@ export class AgentTemplatesService {
           if (sourceReviewed) ensureWorkspaceIdentity(workspace)
           if (notes.description) workspace.setMeta(TEMPLATE_DESCRIPTION_META_KEY, notes.description, 'readonly')
           if (notes.warning) workspace.setMeta(TEMPLATE_WARNING_META_KEY, notes.warning, 'readonly')
-          if (sourceReviewed) this.markReviewed(workspace.getAgentConfig())
+          if (sourceReviewed) this.markReviewed(workspace)
         } finally {
           workspace.close()
         }
@@ -703,7 +703,7 @@ export class AgentTemplatesService {
         const workspace = AdfWorkspace.create(path, { name })
         try {
           ensureWorkspaceIdentity(workspace)
-          this.markReviewed(workspace.getAgentConfig())
+          this.markReviewed(workspace)
         } finally {
           workspace.close()
         }
@@ -1122,7 +1122,7 @@ export class AgentTemplatesService {
         // must not describe themselves as a migrated settings snapshot.
         workspace.setMeta(TEMPLATE_DESCRIPTION_META_KEY, MIGRATED_TEMPLATE_NOTE, 'readonly')
         ensureWorkspaceIdentity(workspace)
-        this.markReviewed(workspace.getAgentConfig())
+        this.markReviewed(workspace)
       } finally {
         workspace.close()
       }
@@ -1249,8 +1249,8 @@ export class AgentTemplatesService {
     return ownership === 'held' || ownership === 'unknown'
   }
 
-  markReviewed(config: AgentConfig): void {
-    new AgentReviews(this.deps.settings).accept(config)
+  markReviewed(workspace: AdfWorkspace): void {
+    new AgentReviews(this.deps.settings).accept(workspace.getAgentConfig(), workspace.getFilePath())
   }
 }
 
