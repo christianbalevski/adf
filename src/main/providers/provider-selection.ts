@@ -1,6 +1,7 @@
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { MAIN_LOOP } from '../adf/derive-loop-config'
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
+import { cleanText } from '../../shared/utils/review-text'
 import type { LLMProvider } from './provider.interface'
 
 /** The fields of `model` that select a provider; the rest (temperature, ...) is read per request. */
@@ -42,8 +43,9 @@ export function modelNotInEffect(loop: string, config: AgentConfig, error: unkno
   const what = same && (!model_id || model_id === inUse?.model_id) ? 'changed model settings' : `saved model ${model_id || 'default'}${name && ` (${name})`}`
   return {
     loop,
-    text: `The ${what}${loop === MAIN_LOOP ? '' : ` of loop ${loop}`} ${what.startsWith('saved') ? 'is' : 'are'} not in use: ${reason}. ` +
-      (current ? `Requests still go to ${current.modelId} (${current.name}).` : 'The loop does not run.'),
+    // Names and ids come from the agent file.
+    text: cleanText(`The ${what}${loop === MAIN_LOOP ? '' : ` of loop ${loop}`} ${what.startsWith('saved') ? 'is' : 'are'} not in use: ${reason}. ` +
+      (current ? `Requests still go to ${current.modelId} (${current.name}).` : 'The loop does not run.')),
     fix: missing ? 'provider' : 'retry',
     inUse,
   }

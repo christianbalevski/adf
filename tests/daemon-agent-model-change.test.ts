@@ -362,6 +362,26 @@ describe('daemon: a loop with its own model that cannot be built', () => {
     expect(sent.at(-1)).toEqual([LOOP])
   })
 
+  it('an aborted loop runs again after the agent is stopped and started', async () => {
+    const { runtime, ref } = await daemon(c => { c.loops = [innerLoop()] })
+    const pool = () => runtime.getLoadedAgent(ref.id)!.agent.loopPool
+    const filePath = runtime.getLoadedAgent(ref.id)!.agent.workspace.getFilePath()
+    await runtime.abortAgent(ref.id, 'inner')
+    expect(pool().notRunning('inner')?.reason).toBe('loop "inner" was stopped')
+    await runtime.stopAgent(ref.id)
+    await runtime.loadAgent(filePath)
+    expect(pool().notRunning('inner')).toBeUndefined()
+  })
+
+  it('text from the file reaches the reason without control or invisible characters', async () => {
+    const { runtime, ref } = await daemon(c => {
+      c.providers = [{ id: 'custom:gone', type: 'openai-compatible', name: 'Good\u202e\u001b[31m', baseUrl: 'http://127.0.0.1:1' }] as never
+      c.loops = [innerLoop({ model: { provider: 'custom:gone', model_id: 'loop\u200b-model\n' } })]
+    })
+    const [{ text }] = runtime.getAgentConfig(ref.id).modelNotInEffect!
+    expect(text).toBe('The saved model loop\uFFFD-model\uFFFD (Good\uFFFD\uFFFD[31m) of loop inner is not in use: the provider does not exist. The loop does not run.')
+  })
+
   it('with another provider that does not exist, the loop does not start and is said to be so until it does or is removed', async () => {
     const model = { provider: 'custom:gone', model_id: 'loop-model' }
     const { runtime, ref, server } = await daemon(c => { c.loops = [innerLoop({ model })] })

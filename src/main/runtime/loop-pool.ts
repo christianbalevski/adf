@@ -533,10 +533,20 @@ export class LoopPool implements LoopPoolApi {
     // Enabled again before the stop was over: finishStop starts it.
     if (stopping) return { reason: `loop "${name}" is ${stopping}`, fix: 'It starts again in a moment.' }
     if (!loop) return { reason: `no loop named "${name}" on this agent`, fix: 'Create it first.' }
-    if (runtime) return undefined
+    if (runtime) {
+      // An owner's hard abort, or the loop's own switch to `off`: this executor runs nothing any more.
+      if (runtime.executor.getState() !== 'stopped') return undefined
+      return { reason: `loop "${name}" was stopped`, fix: 'Disable and enable it, or stop the agent and start it again.' }
+    }
     if (this.disposed) return { reason: 'the agent is stopped', fix: 'Start it first.' }
     const model = this.notInEffect.get(name)
-    if (model) return { reason: model.text.replace(/\.$/, ''), fix: 'It needs another model, or its provider fixed and the config saved again.' }
+    if (model) {
+      return {
+        reason: model.text.replace(/\.$/, ''),
+        // No `fix`: this host cannot build a model for a loop (providerFor).
+        fix: model.fix ? 'It needs another model, or its provider fixed and the config saved again.' : 'Remove its own model, and it runs on the agent\'s.',
+      }
+    }
     return { reason: `loop "${name}" could not start (the agent's log says why)`, fix: 'Restart the agent to try again.' }
   }
 
@@ -546,8 +556,7 @@ export class LoopPool implements LoopPoolApi {
     return state ? `${state.reason[0].toUpperCase()}${state.reason.slice(1)}. ${state.fix}` : `Loop "${name}" is running.`
   }
 
-  /** The loop's stream is about to be archived and cleared: a row added now would go with it. */
-  private isBeingRemoved(name: string): boolean {
+  isBeingRemoved(name: string): boolean {
     const reason = this.stopping.get(name)?.reason
     return reason === 'being deleted' || reason === 'being removed'
   }
@@ -597,20 +606,20 @@ export class LoopPool implements LoopPoolApi {
    * prevent.
    */
   dispatchToLoop(name: string, value: AdfEventDispatch | AdfBatchDispatch): { ok: true; done: Promise<void> } | { ok: false; reason: string } {
-    // Stopping counts as not running: a turn started now would have its writes
-    // wiped by the archive of a delete.
-    const blocked = this.notRunning(name)
-    if (blocked) return { ok: false, reason: blocked.reason }
-    const runtime = this.runtimes.get(name)
-    if (!runtime) return { ok: false, reason: `"${name}" is not an inner loop` }
     // suspend/off cascade (§6.3). Trigger-borne dispatches are already gated by
     // the evaluator's shouldFire (which reads main's display state), but a
     // loop_send wake and a direct invoke are not — and a suspended agent whose
     // side loops keep thinking is not suspended.
+    const runtime = this.runtimes.get(name)
     const mainState = this.deps.main.getState()
-    if (mainState === 'suspended' || mainState === 'off' || mainState === 'stopped') {
+    if (runtime && (mainState === 'suspended' || mainState === 'off' || mainState === 'stopped')) {
       return { ok: false, reason: `the agent is ${mainState}` }
     }
+    // Stopping counts as not running: a turn started now would have its writes
+    // wiped by the archive of a delete.
+    const blocked = this.notRunning(name)
+    if (blocked) return { ok: false, reason: blocked.reason }
+    if (!runtime) return { ok: false, reason: `"${name}" is not an inner loop` }
     return { ok: true, done: runtime.dispatch(value) }
   }
 
@@ -724,7 +733,7 @@ export class LoopPool implements LoopPoolApi {
    */
   canReceive(name: string): boolean {
     if (name === MAIN_LOOP) return true
-    return !this.notRunning(name) && this.runtimes.get(name)?.executor.getState() !== 'stopped'
+    return !this.notRunning(name)
   }
 
   /** An inner loop's published gate facts (the same ones the UI's store holds). */
@@ -1013,11 +1022,15 @@ export class LoopPool implements LoopPoolApi {
       // them is stale by however long the stop and archive took, and writing it
       // back would silently revert every config change made in that window.
       const freshHost = this.deps.getHostConfig()
-      // Already torn down here — the reconcile that `writeLoops` triggers must
-      // not tear it down a second time.
-      this.declaredNames.delete(name)
-      this.dropLoopTimers(name)
-      this.writeLoops(freshHost, (freshHost.loops ?? []).filter(l => l.name !== name))
+      // A config edit removed the loop meanwhile: a loop declared under this
+      // name now is a new one, and stays.
+      if (this.stopping.get(name)?.reason !== 'being removed') {
+        // Already torn down here — the reconcile that `writeLoops` triggers must
+        // not tear it down a second time.
+        this.declaredNames.delete(name)
+        this.dropLoopTimers(name)
+        this.writeLoops(freshHost, (freshHost.loops ?? []).filter(l => l.name !== name))
+      }
 
       return { archivedEntries, interruptedTurn: interrupted }
     } catch (error) {

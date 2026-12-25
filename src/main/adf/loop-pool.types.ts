@@ -164,6 +164,9 @@ export interface LoopPoolApi {
   /** Why a side loop takes no work now; `undefined` when it does, and for `main`. */
   notRunning(name: string): LoopNotRunning | undefined
 
+  /** The loop's stream is about to be archived and cleared: a row added now would go with it. */
+  isBeingRemoved(name: string): boolean
+
   /**
    * Peer-to-peer inter-loop message. Appends `[from loop:<fromLoop>] <content>`
    * to `toLoop`'s stream; when `wake`, also dispatches a turn there. See the
@@ -178,7 +181,7 @@ export interface LoopPoolApi {
    *   self-schedules successor turns, so that read races the turn boundary and
    *   makes delivery nondeterministic. The row is appended at send time either
    *   way, so the tool's "it will read this on its next run" is literally true.
-   * - A target that does not run (disabled, still stopping, failed start)
+   * - A target that does not run (disabled, still stopping, stopped, failed start)
    *   appends and never wakes, with the reason `notRunning` gives: the
    *   message waits until the loop runs again.
    * - A target that is being deleted or removed is refused: its stream is

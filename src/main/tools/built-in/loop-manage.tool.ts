@@ -214,7 +214,8 @@ export class LoopManageTool implements Tool {
       return errorResult(`Conflicting names: "name" is "${nameArg}" but "config.name" is "${configArg.name}".`)
     }
 
-    if (pool.hasLoop(name)) {
+    // For a loop that is being removed, createLoop refuses with that reason.
+    if (pool.hasLoop(name) && !pool.isBeingRemoved(name)) {
       return errorResult(
         name === MAIN_LOOP
           ? 'main already exists — it is the implicit host loop and cannot be created.'

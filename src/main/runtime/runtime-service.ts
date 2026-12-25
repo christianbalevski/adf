@@ -2630,7 +2630,8 @@ export class RuntimeService extends EventEmitter {
     const pool = managed.agent.loopPool
     if (!input || typeof input.name !== 'string') throw new RuntimeLoopError('name is required', 400)
     if (input.name === MAIN_LOOP) throw new RuntimeLoopError('"main" is the implicit host loop and cannot be created.', 409)
-    if (pool.hasLoop(input.name)) throw new RuntimeLoopError(`A loop named "${input.name}" already exists.`, 409)
+    // For a loop that is being removed, createLoop refuses with that reason.
+    if (pool.hasLoop(input.name) && !pool.isBeingRemoved(input.name)) throw new RuntimeLoopError(`A loop named "${input.name}" already exists.`, 409)
     const host = managed.agent.workspace.getAgentConfig()
     const available = new Set(listAvailableLoopTools(host))
     const candidate = {
