@@ -76,18 +76,19 @@ async function connectedPeer(opts: { requireSignature?: boolean } = {}) {
   const keys = generateEd25519KeyPair()
   const did = publicKeyToDid(extractRawPublicKey(keys.publicKey))
   const received: string[] = []
+  const peerLog: unknown[][] = []
   const peer = new WsConnectionManager({
     getAgentDid: () => did,
     getPrivateKey: () => keys.privateKey,
-    processIngressMessage: async (_file: string, message: { payload: { content: string } }) => { received.push(message.payload.content); return {} },
-    getWorkspace: () => ({ getAgentConfig: () => ({ id: 'peer-1' }), insertLog: () => {} }),
+    processIngressMessage: async (_file: string, message: { payload: { content: string } }) => { received.push(message.payload.content); return message.payload.content === 'refuse me' ? { error: 'Blocked' } : {} },
+    getWorkspace: () => ({ getAgentConfig: () => ({ id: 'peer-1' }), insertLog: (...entry: unknown[]) => { peerLog.push(entry) } }),
   } as never, new AgentNetworks())
   cleanups.push(() => peer.stopAll())
   const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}`
   expect((await peer.connectOutbound('peer.adf', { id: 'a', url, enabled: true, auto_reconnect: false })).error).toBeUndefined()
   const send = (address: string, content: string) => local.mesh.sendMessage(local.filePath, did, address, content)
   const outbox = () => local.agent.workspace.getOutbox().map(m => m.status).sort()
-  return { received, send, outbox, url, local, connections, did }
+  return { received, send, outbox, url, local, connections, did, peerLog }
 }
 
 describe('msg_send delivery to another runtime', () => {
@@ -160,6 +161,12 @@ describe('msg_send to a peer connected over a WebSocket', () => {
     await vi.waitFor(() => expect(peer.received).toEqual(['small']))
     expect(sizes).toHaveLength(1)
   }, 60_000)
+
+  it('a message that the recipient refuses is in the log of the recipient', async () => {
+    const { send, peerLog } = await connectedPeer()
+    await send('http://127.0.0.1:1/inbox', 'refuse me')
+    await vi.waitFor(() => expect(peerLog.flat()).toContainEqual(expect.stringMatching(/^Refused a message from did:key:.*: Blocked$/)))
+  })
 
   it('sends an attachment up to the attachment limit, and nothing with a larger one', async () => {
     const { local, send, outbox, received, did } = await connectedPeer()
