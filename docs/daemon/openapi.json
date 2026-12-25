@@ -472,7 +472,7 @@
           "Agents"
         ],
         "summary": "Load an agent from an .adf file",
-        "description": "Loading an already-loaded file returns its existing reference. Direct loads bypass the review gate unless `requireReview` is true. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.",
+        "description": "Loading an already-loaded file returns its existing reference. An agent that is not reviewed here is refused (403), unless `requireReview` is false. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.",
         "operationId": "loadAgent",
         "requestBody": {
           "required": true,
@@ -24383,7 +24383,7 @@
           },
           "requireReview": {
             "type": "boolean",
-            "description": "Enforce the review gate for this load (direct loads bypass it by default)"
+            "description": "false loads a file that nobody reviewed on this machine. Default true"
           }
         },
         "example": {

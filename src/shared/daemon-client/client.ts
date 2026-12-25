@@ -619,8 +619,8 @@ export class DaemonClient {
     return this.get(`/agents/${enc(agentId)}/usage`)
   }
 
-  /** Load an .adf file from disk. Direct loads bypass review unless `requireReview`. */
-  load(filePath: string, requireReview = false): Promise<AgentRef> {
+  /** Load an .adf file from disk. Only a reviewed one, unless `requireReview` is false. */
+  load(filePath: string, requireReview = true): Promise<AgentRef> {
     return this.post('/agents/load', { filePath, requireReview })
   }
 

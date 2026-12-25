@@ -1790,7 +1790,7 @@ describe('daemon HTTP API', () => {
     expect(providerDetach.json()).toEqual(expect.objectContaining({ deletedCredentials: 1 }))
   })
 
-  it('loads directly by default but can enforce review for stricter clients', async () => {
+  it('loads only a reviewed file unless the caller says otherwise', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-load-'))
     const filePath = join(dir, 'unreviewed.adf')
     const created = createHeadlessAgent({ networks: new AgentNetworks(),
@@ -1811,7 +1811,7 @@ describe('daemon HTTP API', () => {
     const directLoad = await server.inject({
       method: 'POST',
       url: '/agents/load',
-      payload: { filePath },
+      payload: { filePath, requireReview: false },
     })
     expect(directLoad.statusCode).toBe(200)
     expect(directLoad.json()).toEqual(expect.objectContaining({ id: agentId }))
@@ -1821,7 +1821,7 @@ describe('daemon HTTP API', () => {
     const strictLoad = await server.inject({
       method: 'POST',
       url: '/agents/load',
-      payload: { filePath, requireReview: true },
+      payload: { filePath },
     })
 
     expect(strictLoad.statusCode).toBe(403)

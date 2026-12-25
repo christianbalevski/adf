@@ -256,7 +256,7 @@ has passed review on this machine.
 | Overview activity (Studio's agent overview, lower sections) | `GET /agents/:id/activity[?force=1]`: the next three timer wakes, 14 local days of messages and cost per day (read from the file; compacted history estimated), and what the file holds (`mind/` files and skills with approximate tokens, `local_*` tables with rows). Resolves `:id` like `/vitals`. Cached; `force=1` rereads |
 | Every agent on disk, loaded or not | `GET /tracked-dirs/agents/all`: each tracked folder with its agents and a `status`: `loaded`, `stopped` (should run, did not: `error` says why), `not_autostart`, `needs_review`, `password_protected`, `unreadable` |
 | Track / untrack a folder | `POST /tracked-dirs {path}` (loads its autostart agents at once; unreviewed ones come back in `needsReview`), `DELETE /tracked-dirs?path=…&unload=true` |
-| Load a file | `POST /agents/load {filePath}` (bypasses review unless `requireReview: true`) |
+| Load a file | `POST /agents/load {filePath}` (an unreviewed one is refused with 403, unless `requireReview: false`) |
 | Start | `POST /agents/:id/start`: loads the agent if needed (by id, handle or name found in tracked folders, or an `.adf` path), then fires its startup turn when `start_in_state` is `active`. Returns `{loaded, startupTriggered, agent}` |
 | Stop | `POST /agents/:id/stop` (alias `/unload`): unloads, with a five-second grace for in-flight work |
 | End a turn, keep working | `POST /agents/:id/interrupt[?loop=]`: the loop goes `idle` and keeps taking chats, timers and triggers. Use this for "Esc" |
