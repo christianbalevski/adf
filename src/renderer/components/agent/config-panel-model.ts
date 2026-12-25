@@ -4,7 +4,8 @@
  * labels, the save status line and the Timers notice. No React, no store.
  */
 
-import type { AgentConfig, McpServerStatus, ToolDeclaration, TriggersConfigV3 } from '../../../shared/types/adf-v02.types'
+import type { AgentConfig, McpServerStatus, TriggersConfigV3 } from '../../../shared/types/adf-v02.types'
+import { toolIsRestricted, withMcpServerRestricted } from '../../../shared/utils/tool-declarations'
 
 // ---------------------------------------------------------------------------
 // Permission vocabulary. Labels and tooltips only: the config keys stay
@@ -94,20 +95,37 @@ export function toolMatchesFilter(toolName: string, groupLabel: string, query: s
 // Approval-removal undo.
 // ---------------------------------------------------------------------------
 
-/** Names of tools that needed approval before and do not after. */
-export function approvalRemoved(before: ToolDeclaration[], after: ToolDeclaration[]): string[] {
-  const was = new Set(before.filter((t) => t.restricted).map((t) => t.name))
-  return after.filter((t) => was.has(t.name) && !t.restricted).map((t) => t.name)
+type Approvals = Pick<AgentConfig, 'tools' | 'mcp'>
+
+export interface RemovedApproval {
+  /** Tools whose calls needed approval and do not any more. */
+  count: number
+  /** The flags that were cleared: of tools, and of MCP servers. */
+  tools: string[]
+  servers: string[]
 }
 
-/** Put the approval gate back on `names`; every other field is left as it is now. */
-export function restoreApproval(tools: ToolDeclaration[], names: string[]): ToolDeclaration[] {
-  const set = new Set(names)
-  return tools.map((t) => (set.has(t.name) && !t.restricted ? { ...t, restricted: true } : t))
+export function approvalRemoved(before: Approvals, after: Approvals): RemovedApproval | null {
+  const cleared = <T extends { name: string; restricted?: boolean }>(old: T[] = [], now: T[] = []) => {
+    const was = new Set(old.filter((e) => e.restricted).map((e) => e.name))
+    return now.filter((e) => was.has(e.name) && !e.restricted).map((e) => e.name)
+  }
+  const tools = cleared(before.tools, after.tools)
+  const servers = cleared(before.mcp?.servers, after.mcp?.servers)
+  if (tools.length + servers.length === 0) return null
+  return { count: after.tools.filter((t) => toolIsRestricted(t.name, before) && !toolIsRestricted(t.name, after)).length, tools, servers }
+}
+
+/** Put the approval gate back; every other field is left as it is now. */
+export function restoreApproval<C extends Approvals>(config: C, { tools, servers }: RemovedApproval): C {
+  const set = new Set(tools)
+  return servers.reduce((next, name) => withMcpServerRestricted(next, name, true), {
+    ...config, tools: config.tools.map((t) => (set.has(t.name) && !t.restricted ? { ...t, restricted: true } : t)),
+  })
 }
 
 export function approvalRemovedMessage(count: number): string {
-  return `Approval removed from ${count} tool${count === 1 ? '' : 's'}`
+  return `Approval removed from ${count === 0 ? 'the server' : `${count} tool${count === 1 ? '' : 's'}`}`
 }
 
 // ---------------------------------------------------------------------------
