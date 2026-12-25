@@ -24,7 +24,7 @@ import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
-import { removeForeignSchemaObjects } from './schema-guard'
+import { enforceAdfSchema, openAdfForWrite } from './schema-guard'
 import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
@@ -1237,7 +1237,7 @@ export class AdfDatabase {
 
       // Before the first write: nothing in the file may act on the runtime's writes.
       try {
-        removeForeignSchemaObjects(db, basename(filePath))
+        enforceAdfSchema(db, basename(filePath))
       } catch (err) {
         if (AdfDatabase.isBusyError(err)) throw AdfDatabase.lockedError(filePath)
         throw err
@@ -2786,10 +2786,8 @@ export class AdfDatabase {
    * copy this install sends out, and a registry file it brings home.
    */
   static stripIdentity(filePath: string): void {
-    const db = new Database(filePath, { fileMustExist: true })
+    const db = openAdfForWrite(filePath)
     try {
-      db.pragma('busy_timeout = 5000')
-      removeForeignSchemaObjects(db, basename(filePath))
       db.pragma('secure_delete = ON')
       AdfDatabase.stripIdentityRows(db)
       try { db.pragma('wal_checkpoint(TRUNCATE)') } catch { /* best-effort */ }
@@ -2866,9 +2864,8 @@ export class AdfDatabase {
     const working = join(dir, 'working.adf')
     try {
       await AdfDatabase.snapshotTo(filePath, working)
-      const db = new Database(working, { fileMustExist: true })
+      const db = openAdfForWrite(working, basename(filePath))
       try {
-        removeForeignSchemaObjects(db, basename(filePath))
         const lineage = signLineage?.(db) ?? null
         AdfDatabase.stripIdentityRows(db)
         db.prepare("UPDATE adf_config SET config_json = json_set(config_json, '$.id', ?) WHERE id = 1").run(_nanoid(12))
@@ -3318,7 +3315,7 @@ export class AdfDatabase {
       'SELECT config_json FROM adf_config WHERE id = 1'
     ),
     setConfig: db => db.prepare(
-      'INSERT OR REPLACE INTO adf_config (id, config_json, updated_at) VALUES (1, ?, ?)'
+      'INSERT INTO adf_config (id, config_json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at'
     ),
 
     // Loop. seq is stable identity; ord (nullable) is a position override used

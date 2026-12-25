@@ -31,12 +31,11 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Readable } from 'node:stream'
-import Database from 'better-sqlite3'
 import { nanoid } from 'nanoid'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { cloneAdfFile } from '../adf/clone-fixup'
-import { removeForeignSchemaObjects } from '../adf/schema-guard'
+import { openAdfForWrite } from '../adf/schema-guard'
 import { isConfigReviewed, isFileReviewed, markConfigReviewed } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
@@ -541,11 +540,10 @@ const EXPORT_KEPT_PLAIN = /^crypto:(signing:public_key$|envelope:|kdf:)/
  * were removed.
  */
 export function stripPlainSecrets(file: string): number {
-  const db = new Database(file, { fileMustExist: true })
+  const db = openAdfForWrite(file)
   try {
     db.pragma('journal_mode = DELETE')
     db.pragma('secure_delete = ON')
-    removeForeignSchemaObjects(db, basename(file))
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_identity'").get()) return 0
     const rows = db.prepare('SELECT purpose, encryption_algo FROM adf_identity').all() as Array<{ purpose: string; encryption_algo: string | null }>
     const drop = rows.filter((r) => (r.encryption_algo ?? 'plain') === 'plain' && !EXPORT_KEPT_PLAIN.test(r.purpose)).map((r) => r.purpose)
@@ -1365,10 +1363,8 @@ export class AgentFileOps {
 
 /** Give a closed .adf a new config.id in place (one plain connection, no migration). */
 function reassignConfigId(filePath: string, id: string): void {
-  const db = new Database(filePath, { fileMustExist: true })
+  const db = openAdfForWrite(filePath)
   try {
-    db.pragma('busy_timeout = 5000')
-    removeForeignSchemaObjects(db, basename(filePath))
     db.prepare("UPDATE adf_config SET config_json = json_set(config_json, '$.id', ?) WHERE id = 1").run(id)
     try { db.pragma('wal_checkpoint(TRUNCATE)') } catch { /* best effort */ }
   } finally {

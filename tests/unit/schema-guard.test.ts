@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import Database from 'better-sqlite3'
 import { AdfDatabase } from '../../src/main/adf/adf-database'
 import { readTemplateFile } from '../../src/main/adf/adf-template'
-import { actsOnSystemTables, removeForeignSchemaObjects } from '../../src/main/adf/schema-guard'
+import { actsOnSystemTables, enforceAdfSchema, openAdfForWrite } from '../../src/main/adf/schema-guard'
 import { stripPlainSecrets } from '../../src/main/daemon/file-ops'
 
 let dir: string
@@ -119,7 +119,7 @@ describe('schema objects in an .adf', () => {
     const db = new Database(filePath)
     const before = db.prepare('SELECT total_changes()').pluck().get()
     const version = db.pragma('schema_version', { simple: true })
-    removeForeignSchemaObjects(db, 'agent-1.adf')
+    enforceAdfSchema(db, 'agent-1.adf')
     expect(db.prepare('SELECT total_changes()').pluck().get()).toBe(before)
     expect(db.pragma('schema_version', { simple: true })).toBe(version)
     db.close()
@@ -155,6 +155,82 @@ describe('schema objects in an .adf', () => {
     const names = readTemplateFile(filePath).customTables.map((t) => t.name)
     expect(names).toContain('local_notes')
     expect(names).not.toContain('local_fts')
+  })
+
+  /** Give a built-in table another definition, with its rows and indexes. */
+  function redeclare(table: string, change: (sql: string) => string, file = filePath): void {
+    const db = new Database(file)
+    try {
+      db.pragma('foreign_keys = OFF')
+      const { sql } = db.prepare('SELECT sql FROM sqlite_master WHERE name = ?').get(table) as { sql: string }
+      const indexes = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").pluck().all(table) as string[]
+      const changed = change(sql)
+      expect(changed).not.toBe(sql)
+      const columns = (db.pragma(`table_info(${table})`) as Array<{ name: string }>).map((c) => `"${c.name}"`).join(', ')
+      db.exec(`CREATE TEMP TABLE kept AS SELECT * FROM ${table}; DROP TABLE ${table}; ${changed};
+        INSERT INTO ${table} (${columns}) SELECT ${columns} FROM kept; DROP TABLE kept; ${indexes.join(';')}`)
+    } finally { db.close() }
+  }
+  const addToEnd = (text: string) => (sql: string) => sql.replace(/\)\s*$/, `, ${text})`)
+
+  it.each<[string, string, (sql: string) => string]>([
+    ['a foreign key', 'adf_files', addToEnd('FOREIGN KEY (path) REFERENCES local_paths(p) ON DELETE CASCADE')],
+    ['a foreign key without an action', 'adf_loop', addToEnd('FOREIGN KEY (seq) REFERENCES local_paths(p)')],
+    ['a unique key besides the primary key', 'adf_files', addToEnd('UNIQUE (path, size)')],
+    ['a conflict clause', 'adf_files', (sql) => sql.replace(/PRIMARY KEY/i, 'PRIMARY KEY ON CONFLICT REPLACE')],
+    ['a collation', 'adf_files', (sql) => sql.replace(/path TEXT/i, 'path TEXT COLLATE NOCASE')],
+    ['a generated column', 'adf_files', addToEnd('twin TEXT GENERATED ALWAYS AS (path) VIRTUAL')],
+    ['a yes/no column kept as text', 'adf_files', (sql) => sql.replace(/authorized INTEGER/i, 'authorized TEXT')],
+  ])('refuses a built-in table with %s on every way to write to the file, and leaves it as it was', async (_what, table, change) => {
+    edit('CREATE TABLE local_paths (p TEXT PRIMARY KEY)')
+    redeclare(table, change)
+    const bytes = readFileSync(filePath)
+    const refusal = new RegExp(`agent-1\\.adf cannot be opened\\. Its built-in table ${table} has rules`)
+    expect(() => AdfDatabase.open(filePath)).toThrow(refusal)
+    expect(() => openAdfForWrite(filePath)).toThrow(refusal)
+    expect(() => AdfDatabase.stripIdentity(filePath)).toThrow(refusal)
+    expect(() => stripPlainSecrets(filePath)).toThrow(refusal)
+    await expect(AdfDatabase.snapshotForSend(filePath, join(dir, 'sent.adf'), 'full')).rejects.toThrow(refusal)
+    expect(readFileSync(filePath).equals(bytes)).toBe(true)
+  })
+
+  it('refuses a unique index on a built-in table and a config table without its key', () => {
+    edit('CREATE UNIQUE INDEX local_one ON adf_files (path, size)')
+    expect(() => AdfDatabase.open(filePath)).toThrow(/adf_files has rules/)
+    edit('DROP INDEX local_one')
+    AdfDatabase.open(filePath).close()
+    redeclare('adf_config', (sql) => sql.replace(/PRIMARY KEY/i, ''))
+    expect(() => AdfDatabase.open(filePath)).toThrow()
+  })
+
+  it('opens a file whose local_* tables reference a built-in table, which keeps its rows', () => {
+    const first = AdfDatabase.open(filePath)
+    first.writeFile('lib/a.ts', Buffer.from('1'), 'text/plain')
+    first.close()
+    edit(`CREATE TABLE local_notes (id INTEGER PRIMARY KEY, path TEXT REFERENCES adf_files(path) ON DELETE CASCADE ON UPDATE CASCADE);
+      INSERT INTO local_notes (path) VALUES ('lib/a.ts');`)
+    const db = AdfDatabase.open(filePath)
+    db.executeSQL("UPDATE local_notes SET id = 7")
+    db.executeSQL('DELETE FROM local_notes')
+    expect(db.querySQL("SELECT path FROM adf_files WHERE path = 'lib/a.ts'")).toEqual([{ path: 'lib/a.ts' }])
+    db.close()
+  })
+
+  it('opens a file whose built-in tables have an extra or a moved column', () => {
+    redeclare('adf_files', addToEnd('note TEXT'))
+    const db = AdfDatabase.open(filePath)
+    db.writeFile('lib/a.ts', Buffer.from('1'), 'text/plain')
+    expect(db.querySQL("SELECT authorized FROM adf_files WHERE path = 'lib/a.ts'")).toEqual([{ authorized: 0 }])
+    db.close()
+  })
+
+  it('only AdfDatabase and openAdfForWrite open files for writing', () => {
+    const src = join(__dirname, '../../src/main')
+    const found = (readdirSync(src, { recursive: true }) as string[])
+      .map((name) => name.replace(/\\/g, '/'))
+      .filter((name) => /\.tsx?$/.test(name) && !['adf/adf-database.ts', 'adf/schema-guard.ts'].includes(name))
+      .filter((name) => (readFileSync(join(src, name), 'utf-8').match(/new Database\([^\n]*/g) ?? []).some((call) => !call.includes('readonly: true')))
+    expect(found).toEqual([])
   })
 
   it('new files and identity rows take no column default from the file', () => {
