@@ -103,6 +103,11 @@ describe('allow-listed email senders', () => {
     expect(await verdict([], gmail, 'From: =?utf-8?Q?Al=C3=ADce?= <alice@example.com>')).toBe('admitted')
     const intl = { dm: 'allowlist', allow_from: ['alice@bücher.example'] }
     expect(await verdict([], gmail, 'From: <alice@xn--bcher-kva.example>', intl)).toBe('admitted')
+    const encoded = { dm: 'allowlist', allow_from: ['alice@XN--bcher-kva.example'] }
+    expect(await verdict([], gmail, 'From: <alice@xn--bcher-kva.example>', encoded)).toBe('admitted')
+    expect(await verdict([], gmail, 'From: <alice@bücher.example>', encoded)).toBe('admitted')
+    expect(await verdict([], gmail, 'From: <alice@bucher.example>', encoded)).toBe('ignored')
+    expect(await verdict([], gmail, 'From: <alice@example.com>', { dm: 'allowlist', allow_from: ['alice@xn--example-.com'] })).toBe('ignored')
   })
 
   it('leaves the other policies alone', async () => {

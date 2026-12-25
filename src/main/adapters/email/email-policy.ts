@@ -1,4 +1,4 @@
-import { domainToASCII } from 'node:url'
+import { domainToASCII, domainToUnicode } from 'node:url'
 import type { MessageEnvelopeObject } from 'imapflow'
 import type { ParsedMail } from 'mailparser'
 import { getDomain } from 'tldts'
@@ -37,10 +37,14 @@ export function smtpNeedsTls(host: string | undefined): boolean {
 // Sender policy
 // ---------------------------------------------------------------------------
 
-/** Lowercase the domain, which is case-insensitive. The local part may not be. */
+/**
+ * Lowercase the domain, which is case-insensitive (the local part may not be),
+ * and decode punycode, as the mail parser does.
+ */
 function normalizeAddress(address: string): string {
   const at = address.lastIndexOf('@') + 1
-  return address.slice(0, at) + address.slice(at).replace(/[A-Z]/g, c => c.toLowerCase())
+  const domain = address.slice(at).replace(/[A-Z]/g, c => c.toLowerCase())
+  return address.slice(0, at) + ((/(?:^|\.)xn--/.test(domain) && domainToUnicode(domain)) || domain)
 }
 
 function isAllowed(address: string, policy: EmailPolicy): boolean {
