@@ -298,7 +298,7 @@ export interface CloneAdfResult {
  * migration `.bak` unless `keepMain`. Missing files are fine; other errors
  * are swallowed unless `strict`.
  */
-function removeSqliteFiles(path: string, opts: { keepMain?: boolean; strict?: boolean } = {}): void {
+export function removeSqliteFiles(path: string, opts: { keepMain?: boolean; strict?: boolean } = {}): void {
   const targets = opts.keepMain
     ? [`${path}-wal`, `${path}-shm`, `${path}.corrupt`]
     : [path, `${path}-wal`, `${path}-shm`, `${path}-journal`, `${path}.corrupt`, `${path}.bak`]
@@ -310,6 +310,9 @@ function removeSqliteFiles(path: string, opts: { keepMain?: boolean; strict?: bo
     }
   }
 }
+
+/** The names buildClone works under: one left behind is a clone that was never finished. */
+export const UNFINISHED_CLONE = /_clone(_\d+)?\.adf\.(cleared\.)?partial$/
 
 /** Final paths of the clones being made, by canonicalPathKey: two at once take different names. */
 const claimed = new Set<string>()
