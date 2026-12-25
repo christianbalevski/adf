@@ -683,7 +683,7 @@ A message to a **disabled** loop is delivered (the row lands) but never read, be
 
 **Parameters:** *(none)*
 
-Read-only roster of this agent's loops — each loop's name, a summary of its goal, whether it is enabled, and whether it is running right now. Marks which loop you are. This is the discovery step for `loop_send`. `main`'s entry summarizes its goal rather than reproducing its full instructions.
+Read-only roster of this agent's loops — each loop's name, a summary of its goal, whether it is enabled, and whether it is running right now. An inner loop whose own saved model is not in use also has `model_not_in_effect`: why, and where its requests go now or that it does not run. Marks which loop you are. This is the discovery step for `loop_send`. `main`'s entry summarizes its goal rather than reproducing its full instructions.
 
 ### loop_manage
 
@@ -694,9 +694,11 @@ Create, inspect, update, and tear down this agent's own inner loops at runtime. 
 | Action | Effect |
 |---|---|
 | `create` | Define a new inner loop and start it. `config.autostart` defaults to `true`: the calling loop immediately sends it a kickoff message (`wake: true`), so it runs its first turn on its goal at once, and the pool repeats that every time the agent starts. `autostart: false` leaves it waiting for a trigger, timer, or `loop_send`. Omit `config.tools` and the loop is seeded with `loop_send + loop_list`; pass `[]` for a mute loop that only thinks. |
-| `get` | One loop's full definition plus its live status. (Use `loop_list` to enumerate.) |
-| `update` | Patch `goal`, `enabled`, `autostart`, `autonomous`, `model`, `compact_threshold`, or `tools`; the loop is re-derived and restarted. Loops cannot be renamed. `enabled: false` stops a running loop immediately (its turn is aborted and flushed). |
+| `get` | One loop's full definition plus its live status, and `model_not_in_effect` as in `loop_list`. (Use `loop_list` to enumerate.) |
+| `update` | Patch `goal`, `enabled`, `autostart`, `autonomous`, `model`, `compact_threshold`, or `tools`; the loop is re-derived. Loops cannot be renamed. `enabled: false` stops a running loop immediately (its turn is aborted and flushed). |
 | `delete` | Stop the loop (mid-turn included — never refused for being busy), archive its stream to the audit log under `loop:<name>`, then remove it. A config-edit removal takes the same stop → archive path. |
+
+`create` and `update` save the loop even when its own model cannot be used, for example because its provider does not exist. The answer is then not an error: it says the saved model is not in use and why, and where requests go now or that the loop does not run.
 
 An agent may declare up to **16** inner loops.
 

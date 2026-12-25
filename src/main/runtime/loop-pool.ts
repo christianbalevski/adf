@@ -617,7 +617,7 @@ export class LoopPool implements LoopPoolApi {
           )
         }
         target.appendToLoop('user', blocks)
-        return { delivered: true, woke: false, reason: 'loop disabled' }
+        return { delivered: true, woke: false, reason: this.getLoop(toLoop)?.enabled === false ? 'loop disabled' : 'loop does not run' }
       }
 
       // Append-at-send (RT-F6): the row exists whether or not a wake runs, so
@@ -1270,6 +1270,10 @@ export class LoopPool implements LoopPoolApi {
 
   modelsNotInEffect(): ModelNotInEffect[] {
     return [...this.notInEffect.values()]
+  }
+
+  modelNotInEffect(name: string): ModelNotInEffect | undefined {
+    return this.notInEffect.get(name)
   }
 
   /**
