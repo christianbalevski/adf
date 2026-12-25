@@ -12,6 +12,12 @@ import { stubPanelWindow } from './support/panel-window'
 // Vitest compiles JSX with the classic runtime (the renderer build uses the automatic one).
 ;(globalThis as { React?: typeof React }).React = React
 
+// The items of the server's menu, without the menu's own positioning.
+vi.mock('../../../src/renderer/components/common/ContextMenu', () => ({
+  ContextMenu: ({ items }: { items: Array<{ label: string; onSelect: () => void }> }) =>
+    <>{items.map((i) => <button key={i.label} onClick={i.onSelect}>{i.label}</button>)}</>,
+}))
+
 let form: Mounted
 beforeEach(() => stubPanelWindow({ setAgentConfig: async () => ({ success: true }) }))
 afterEach(() => {
@@ -32,11 +38,11 @@ const saved = () => {
 const GROUP = 'Needs approval for all tools from this server'
 const LINE = 'The whole server needs approval'
 
-async function start(restricted: { server?: boolean; tool?: boolean; locked?: boolean }) {
+async function start(restricted: { server?: boolean; tool?: boolean; locked?: boolean }, more: { servers: unknown[]; tools: unknown[] } = { servers: [], tools: [] }) {
   const config = {
     ...JSON.parse(JSON.stringify(DEFAULT_AGENT_CONFIG)), id: 'agent-1', name: 'agent-1', handle: 'agent-1', metadata: { created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' },
-    tools: [{ name: 'mcp_box_run', enabled: true, visible: true, restricted: restricted.tool, locked: restricted.locked }],
-    mcp: { servers: [{ name: 'box', transport: 'stdio', command: 'x', restricted: restricted.server, available_tools: [{ name: 'run' }] }] },
+    tools: [{ name: 'mcp_box_run', enabled: true, visible: true, restricted: restricted.tool, locked: restricted.locked }, ...more.tools],
+    mcp: { servers: [{ name: 'box', transport: 'stdio', command: 'x', restricted: restricted.server, available_tools: [{ name: 'run' }] }, ...more.servers] },
   } as Config
   useDocumentStore.getState().setFilePath('/agents/agent-1.adf', 'local')
   useAgentStore.getState().setConfig(config)
@@ -80,6 +86,22 @@ describe('an MCP server that needs approval as a whole', () => {
     expect(buttons(GROUP)[0].props.disabled).toBe(false)
     await press(buttons(GROUP)[0])
     expect(saved()).toEqual([undefined, true])
+  })
+
+  it('is turned on in the menu of the server', async () => {
+    await start({})
+    await press(buttons('Need approval for the whole server')[0])
+    expect(saved()).toEqual([true, undefined])
+    expect(buttons('Need approval for the whole server')).toEqual([])
+  })
+
+  it('Remove takes the tools of that server only, also when names begin alike', async () => {
+    await start({}, { servers: [{ name: 'box_a', transport: 'stdio', command: 'y' }], tools: [{ name: 'mcp_box_a_run', enabled: true, visible: true }] })
+    ;(window as { confirm?: () => boolean }).confirm = () => true
+    await press(buttons('Remove')[0])
+    const { mcp, tools } = useAgentStore.getState().config!
+    expect(mcp!.servers.map((s) => s.name)).toEqual(['box_a'])
+    expect(tools.map((t) => t.name).filter((n) => n.startsWith('mcp_box'))).toEqual(['mcp_box_a_run'])
   })
 
   it('without it the toggle sets the tools only', async () => {
