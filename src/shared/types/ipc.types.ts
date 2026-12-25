@@ -5,6 +5,7 @@ import type { AdapterRegistration, AdapterState, AdapterInstallProgress, Adapter
 import type { ProviderType } from '../constants/adf-defaults'
 import type { ComputeAppSettings } from './compute.types'
 import type { ProtectionDenial } from './tool.types'
+import type { NetworkRule } from '../utils/agent-network'
 import type { AskQuestion } from '../utils/ask-form'
 
 export interface AgentExecutionEvent {
@@ -1093,6 +1094,7 @@ export interface AgentTemplateListResult {
 
 /** Editable contents of a template: its config plus the seed files. */
 export interface AgentTemplateContents {
+  network?: import('../utils/agent-network').NetworkRule
   config: import('./adf-v02.types').AgentConfig
   files: { readme: string; mind: string; soul: string }
   /** Every other file in the template's VFS (the "extra files" of the old snapshot). */
@@ -1153,6 +1155,8 @@ export interface ProviderCredentialFileInfo {
   populatedKeys: string[]
   /** The agent's copy of the provider config (no secrets), when its config carries one */
   providerConfig?: { defaultModel?: string; params?: { key: string; value: string }[]; requestDelayMs?: number }
+  /** Where the copy sends requests, when that is not where the app's provider does */
+  otherAddress?: string
 }
 
 // --- Agent review (file open flow) ---
@@ -1239,6 +1243,8 @@ export interface AgentConfigSummary {
     wsConnections: { url: string; did?: string; id: string }[]
     serving: { routeCount: number } | null
     adapters: string[]
+    /** The network limit, when the agent has one. */
+    limit?: NetworkRule
   }
   security: {
     tableProtections: { table: string; protection: 'append_only' | 'authorized' }[]

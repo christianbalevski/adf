@@ -5,6 +5,7 @@ import type { ExecutionTarget } from '../../../shared/types/compute.types'
 import { privateWorkspace } from '../../../shared/utils/compute-policy'
 import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
 import { activePolicy } from '../../services/compute-policy'
+import { AgentNetworks } from '../../services/agent-network'
 import { parseLambdaRef } from '../../../shared/utils/agent-commands'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
@@ -262,6 +263,8 @@ type Segment = string | number
 type LockViolation = { message: string; target: string; level: 'locked' | 'locked_fields' }
 
 export class SysUpdateConfigTool implements Tool {
+  constructor(private readonly networks: AgentNetworks) {}
+
   readonly name = 'sys_update_config'
   readonly description =
     'Update your operational configuration using a dot-path. ' +
@@ -376,9 +379,21 @@ export class SysUpdateConfigTool implements Tool {
       const resolved = this.resolveNamedSegments(config, segments)
       if (typeof resolved === 'string') return this.err(resolved)
 
+      // Ways out that no site list covers. Before the owner is asked: approving a lock does not lift a limit.
+      let publicQuestion: string | null = null
+      if (this.networks.get(config.id)) {
+        const after = cloneConfig(config)
+        if (!this.applyChange(after, resolved, value, action, index, true)) {
+          const limited = this.networks.configRefusal(config.id, config, after)
+          if (limited) return this.err(limited)
+          publicQuestion = this.networks.publicQuestion(config.id, config, after)
+        }
+      }
+
       // Lock check. We compute it even for authorized/override callers so a
       // bypass of a REAL lock can be audited + marked below (No Secrets).
-      let lockViolation = this.checkLocks(config, resolved)
+      let lockViolation = this.checkLocks(config, resolved) ?? (publicQuestion
+        ? { message: publicQuestion, target: 'messaging.visibility', level: 'locked_fields' } : null)
       if (lockViolation && !isAuthorized && !isOverride) {
         const after = cloneConfig(config)
         // One approval covers the lock and the grant, so it names both.

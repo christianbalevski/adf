@@ -21,6 +21,7 @@
  *      flag as "already read" and dropped the kick: a silent total loss.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -125,9 +126,9 @@ beforeEach(() => {
   events = []
 
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
+  registerBuiltInTools(registry, new AgentNetworks())
   let live = ws.getAgentConfig()
-  pool = new LoopPool({
+  pool = new LoopPool({ networks: new AgentNetworks(),
     workspace: ws,
     registry,
     getProvider: () => provider,

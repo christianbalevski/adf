@@ -29,6 +29,8 @@ import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { AgentConfigSummary, ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
 import { canonicalizePath, isSameOrSubPath } from '../utils/tracked-paths'
 import type { DaemonIdentity } from './daemon-identity'
+import type { AgentNetworks } from '../services/agent-network'
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
 import { leaseHolderElsewhere, resolveAgentsFolderSync } from './file-ops'
 import { AGENT_LEASED_CODE } from '../runtime/agent-lease'
 
@@ -39,6 +41,7 @@ export interface ReviewSettings {
 }
 
 export interface ReviewDeps {
+  networks: AgentNetworks
   settings?: ReviewSettings
   identity?: Pick<DaemonIdentity, 'isReady' | 'service'>
 }
@@ -110,7 +113,8 @@ function summaryParts(workspace: AdfWorkspace, filePath: string, deps: ReviewDep
     appProviders.find((p) => p.id === config.model.provider) ??
     (embedded ? appProviders.find((p) => p.type === embedded.type) : undefined)
   return {
-    base: buildConfigSummary(config, identity, deps.settings && { compute: deps.settings.get('compute'), mcpServers: deps.settings.get('mcpServers') }),
+    base: buildConfigSummary(config, identity, deps.settings && { compute: deps.settings.get('compute'), mcpServers: deps.settings.get('mcpServers'),
+      network: deps.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active }),
     provider: {
       configuredId: config.model.provider,
       configuredType: embedded?.type,

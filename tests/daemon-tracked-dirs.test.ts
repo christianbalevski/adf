@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -43,7 +44,7 @@ afterEach(async () => {
 
 /** An agent file on disk; returns its id. */
 function seedAgent(dir: string, name: string, autostart = true): string {
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath: join(dir, `${name}.adf`),
     name,
     provider: new MockLLMProvider(),
@@ -70,7 +71,7 @@ function memorySettings(initial: Record<string, unknown> = {}) {
 
 function setup(initial: Record<string, unknown> = {}) {
   const settings = memorySettings(initial)
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings: settings.store,
     providerFactory: () => new MockLLMProvider({ tokensPerResponse: 40 }),
   })
@@ -179,7 +180,7 @@ describe('daemon tracked folders API', () => {
     writeFileSync(join(root, 'broken.adf'), 'not a sqlite file')
 
     const settings = memorySettings({ reviewedAgents: [readyId, manualId, failingId] })
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: settings.store,
       providerFactory: (config: { name?: string }) => {
         if (config.name === 'agent-4') throw new Error('Provider "anthropic" not found. Configure it in Settings → Providers.')
@@ -276,7 +277,7 @@ describe('daemon tracked folders API', () => {
     clearPeekCache()
 
     const settings = memorySettings({ reviewedAgents: [readyId, failingId, stoppedId] })
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: settings.store,
       providerFactory: (config: { name?: string }) => {
         if (config.name === 'agent-2') throw new Error('Provider "anthropic" not found.')
@@ -321,7 +322,7 @@ describe('daemon tracked folders API', () => {
   })
 
   it('answers 503 without a settings store and 405 for a read-only one', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     runtimes.push(runtime)
     const none = createDaemonHttpApi(runtime)
     servers.push(none)

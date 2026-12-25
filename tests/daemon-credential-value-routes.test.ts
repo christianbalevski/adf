@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { existsSync, mkdtempSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -43,7 +44,7 @@ const reviewed: Record<string, string> = {}
 function seedAgent(name: string): string {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-credential-values-')))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name, start_in_state: 'hibernate' } }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name, start_in_state: 'hibernate' } }).dispose()
   const ws = AdfWorkspace.open(filePath)
   try {
     reviewed[ws.getAgentConfig().id] = 'accepted'
@@ -65,7 +66,7 @@ function setup() {
     getAll: () => ({ ...data }),
     update: (values: Record<string, unknown>) => { Object.assign(data, values) },
   }
-  const runtime = new RuntimeService({ settings: store, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings: store, providerFactory: () => new MockLLMProvider() })
   runtimes.push(runtime)
   const server = createDaemonHttpApi(runtime, { settingsStore: store, security: { localProof: PROOF } })
   servers.push(server)

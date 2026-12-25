@@ -1,3 +1,6 @@
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
+import { enteredNetwork, readNetworkFile } from '../services/network-rules'
+import { writeNetworkFile } from './network-file'
 /**
  * Agent templates: the `.adf` files in `<userData>/templates`.
  *
@@ -830,6 +833,7 @@ export class AgentTemplatesService {
       const workspace = AdfWorkspace.open(path)
       try {
         const contents: AgentTemplateContents = {
+          network: readNetworkFile(workspace.readFile(NETWORK_FILE)),
           config: workspace.getAgentConfig(),
           files: {
             readme: workspace.readFile('README.md') ?? '',
@@ -838,7 +842,7 @@ export class AgentTemplatesService {
           },
           extra: workspace
             .listFiles()
-            .filter((f) => !SEED_PATHS.includes(f.path))
+            .filter((f) => !SEED_PATHS.includes(f.path) && f.path !== NETWORK_FILE)
             .map((f) => ({ path: f.path, size: f.size, mime: f.mime_type ?? 'application/octet-stream' }))
         }
         return { success: true, contents }
@@ -894,7 +898,8 @@ export class AgentTemplatesService {
     try {
       const workspace = AdfWorkspace.open(path)
       try {
-        workspace.writeFile(file, args.content ?? '')
+        if (file === NETWORK_FILE) writeNetworkFile(workspace.getDatabase(), enteredNetwork(JSON.parse(args.content)))
+        else workspace.writeFile(file, args.content ?? '')
       } finally {
         workspace.close()
       }
@@ -965,7 +970,8 @@ export class AgentTemplatesService {
     try {
       const workspace = AdfWorkspace.open(path)
       try {
-        workspace.deleteFile(file, { force: true })
+        if (file === NETWORK_FILE) writeNetworkFile(workspace.getDatabase(), undefined)
+        else workspace.deleteFile(file, { force: true })
       } finally {
         workspace.close()
       }

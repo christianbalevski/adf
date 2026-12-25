@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -51,7 +52,7 @@ describe('DaemonHost', () => {
     const hub = new ApprovalHub()
     hub.initializePersistence(path)
     hub.register({ id: 'pending', kind: 'approval', requestId: 'pending', filePath: '/a.adf', agentName: 'a', loop: 'main', preview: 'Write a file', requestedAt: 1 })
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const unload = vi.spyOn(runtime, 'shutdownAll').mockImplementation(async () => {
       // Still saved if teardown subsequently hangs or the process is killed.
       expect(JSON.parse(readFileSync(path, 'utf8')).pending).toHaveLength(1)
@@ -75,7 +76,7 @@ describe('DaemonHost', () => {
   })
 
   it('unloads agents and stops all compute containers on shutdown', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'shutdown-agent', provider: new MockLLMProvider() })
     let stopCalled = 0
     let stopAllCalled = 0
@@ -102,7 +103,7 @@ describe('DaemonHost', () => {
   })
 
   it('stops compute even when an agent unload hangs', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'stuck-agent', provider: new MockLLMProvider() })
     runtime.unloadAgent = async () => new Promise<void>(() => {})
     let stopAllCalled = 0
@@ -125,7 +126,7 @@ describe('DaemonHost', () => {
   })
 
   it('runs onShutdownStart hooks before agent unload and onShutdown hooks after', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     runtime.createAgent({ name: 'order-agent', provider: new MockLLMProvider() })
     const events: string[] = []
     const origUnload = runtime.unloadAgent.bind(runtime)
@@ -142,7 +143,7 @@ describe('DaemonHost', () => {
   })
 
   it('does not re-run shutdown hooks when stop() is called again after completion', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     let startHooks = 0
     let hooks = 0
     const host = new DaemonHost({
@@ -161,7 +162,7 @@ describe('DaemonHost', () => {
   it('writes a JSON identity pid file and removes it on stop', async () => {
     const pidFile = pidFilePath('identity.pid')
     rmSync(pidFile, { force: true })
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const host = new DaemonHost({ runtime, host: '127.0.0.1', port: 0, pidFile })
 
     await host.start()
@@ -183,7 +184,7 @@ describe('DaemonHost', () => {
     // before the current OS boot must still be treated as stale.
     const preBoot = Date.now() - osUptime() * 1000 - 60_000
     writeFileSync(pidFile, `${JSON.stringify({ pid: process.ppid, startedAt: preBoot, image: 'adf-daemon' })}\n`, 'utf-8')
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const host = new DaemonHost({ runtime, host: '127.0.0.1', port: 0, pidFile })
 
     await host.start()
@@ -198,7 +199,7 @@ describe('DaemonHost', () => {
   it('refuses to start when the pid file names a live post-boot process', async () => {
     const pidFile = pidFilePath('live.pid')
     writeFileSync(pidFile, `${JSON.stringify({ pid: process.ppid, startedAt: Date.now(), image: 'adf-daemon' })}\n`, 'utf-8')
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const host = new DaemonHost({ runtime, host: '127.0.0.1', port: 0, pidFile })
 
     await expect(host.start()).rejects.toThrow(/already running as PID/)
@@ -214,7 +215,7 @@ describe('DaemonHost Host allow-list behind a proxy on a loopback bind (W4-B rev
   })
 
   it('accepts ADF_DAEMON_ALLOWED_HOSTS names on a 127.0.0.1 bind, as a TLS proxy or tailscale serve forwards them', async () => {
-    const host = new DaemonHost({ runtime: new RuntimeService({ enforceReviewGate: false }), host: '127.0.0.1', port: 0, token: 'w'.repeat(43), allowedHosts: ['adf.tail1234.ts.net'] })
+    const host = new DaemonHost({ runtime: new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), host: '127.0.0.1', port: 0, token: 'w'.repeat(43), allowedHosts: ['adf.tail1234.ts.net'] })
     await host.start()
     try {
       const address = host.getServer()!.server.address()

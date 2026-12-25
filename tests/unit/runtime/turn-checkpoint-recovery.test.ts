@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -16,7 +17,7 @@ const CHECKPOINT_KEY = 'adf_runtime_turn_checkpoint'
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-turn-checkpoint-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -87,7 +88,7 @@ describe('AgentExecutor — turn checkpoint recovery', () => {
   it('writes an in-progress checkpoint before provider execution and marks it completed after a clean turn', async () => {
     const { filePath, workspace } = makeWorkspace('complete')
     const provider = new InspectingProvider(workspace)
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),
@@ -131,7 +132,7 @@ describe('AgentExecutor — turn checkpoint recovery', () => {
 
     const reopened = AdfWorkspace.open(filePath)
     const provider = new InspectingProvider(reopened)
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace: reopened,
       filePath,
       config: reopened.getAgentConfig(),
@@ -166,7 +167,7 @@ describe('AgentExecutor — turn checkpoint recovery', () => {
 
   it('marks the checkpoint failed (not completed) when the turn ends in error state', async () => {
     const { filePath, workspace } = makeWorkspace('failed')
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),
@@ -205,7 +206,7 @@ describe('AgentExecutor — turn checkpoint recovery', () => {
 
     const reopened = AdfWorkspace.open(filePath)
     const provider = new InspectingProvider(reopened)
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace: reopened,
       filePath,
       config: reopened.getAgentConfig(),
@@ -241,7 +242,7 @@ describe('AgentExecutor — turn checkpoint recovery', () => {
     workspace.dispose()
 
     const reopened = AdfWorkspace.open(filePath)
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace: reopened,
       filePath,
       config: reopened.getAgentConfig(),

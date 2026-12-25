@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../services/agent-network'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool, ToolCallContext } from '../tool.interface'
@@ -7,7 +8,7 @@ import type { SecurityConfig } from '../../../shared/types/adf-v02.types'
 import type { CodeSandboxService } from '../../runtime/code-sandbox'
 import type { AdfCallHandler } from '../../runtime/adf-call-handler'
 import { executeMiddlewareChain } from '../../services/middleware-executor'
-import { checkFetchTarget, type FetchGuardOptions } from '../../utils/ssrf-guard'
+import { checkFetchTarget } from '../../utils/ssrf-guard'
 import { dropCrossOriginCredentials, egressFetch } from '../../utils/guarded-fetch'
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024 // 25 MB response body limit
@@ -94,6 +95,8 @@ const InputSchema = z.object({
 })
 
 export class SysFetchTool implements Tool {
+  constructor(private readonly networks: AgentNetworks) {}
+
   readonly name = 'sys_fetch'
   readonly description =
     'Make an HTTP request to a URL. Returns the response status, headers, and body. Useful for calling APIs, webhooks, or fetching web content. ' +
@@ -171,11 +174,11 @@ export class SysFetchTool implements Tool {
     const allowLocal =
       (this.getSecurityConfig?.() as unknown as { allow_local_fetch?: boolean } | undefined)
         ?.allow_local_fetch === true
-    const guardOpts: FetchGuardOptions = {
+    const guardOpts = this.networks.egressGuard(_workspace.getAgentConfig?.()?.id, {
       allowLocal,
       daemonPort: Number(process.env.ADF_DAEMON_PORT) || 7385,
       ...(this.getFetchGuardContext?.() ?? {})
-    }
+    })
     {
       const blocked = await checkFetchTarget(params.url, guardOpts)
       if (blocked) {

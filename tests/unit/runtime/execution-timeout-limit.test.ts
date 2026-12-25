@@ -3,6 +3,7 @@
  * has no ceiling of its own, and sys_code / sys_lambda read the limit live, so
  * a limit raised with sys_update_config applies without a restart.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -50,7 +51,7 @@ describe('execution_timeout_ms is the one code-execution limit', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-exec-limit-'))
     cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
     const filePath = join(dir, 'agent-1.adf')
-    createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     const config = workspace.getAgentConfig()
     config.limits = { ...config.limits, execution_timeout_ms: 600_000 }
@@ -61,7 +62,7 @@ describe('execution_timeout_ms is the one code-execution limit', () => {
 
     const sandbox = new CodeSandboxService()
     cleanup.push(() => sandbox.destroyAll())
-    const agent = await new AgentRuntimeBuilder({ codeSandboxService: sandbox })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService: sandbox })
       .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     cleanup.push(() => { void agent.disposeAsync() })
 

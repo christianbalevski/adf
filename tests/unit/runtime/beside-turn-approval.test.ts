@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -64,10 +65,10 @@ async function build() {
   const dir = mkdtempSync(join(tmpdir(), 'adf-beside-turn-'))
   dirs.push(dir)
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const provider = new CountingProvider()
-  const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
   const dispose = async () => {
     await agent.dispose?.()
     try { workspace.close() } catch { /* disposed with the agent */ }

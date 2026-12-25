@@ -25,6 +25,12 @@ describe('compute targets in the review dialog', () => {
     expect(out).not.toContain('Host Access')
   })
 
+  it('names the network limit and its sites', () => {
+    expect(html({ network: { ...summary.network, limit: { mode: 'allowlist', domains: ['a.org', '*.b.org'] } } })).toContain('Allowed sites: a.org, *.b.org')
+    expect(html({ network: { ...summary.network, limit: { mode: 'allowlist', domains: Array.from({ length: 1024 }, (_, i) => i + '.org') } } })).toContain('8.org, 9.org and 1014 more')
+    expect(html({})).not.toContain('Limit')
+  })
+
   it('shows text from the file apart from the wording around it', () => {
     const out = html({ computeTargets: [{ name: 'reports', nameFromFile: true, folder: '/work', shortenedFrom: 900, kind: 'external', status: 'available', detail: 'A folder' }] })
     expect(out).toMatch(/<code[^>]*>reports<\/code>/)

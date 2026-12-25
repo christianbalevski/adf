@@ -1,4 +1,5 @@
 import { MockLLMProvider } from '../mock-provider'
+import { AgentNetworks } from '../../../services/agent-network'
 import { RuntimeService } from '../../runtime-service'
 import { MetricsCollector, type MetricsReport } from './metrics'
 import { LoadDriver } from './load-driver'
@@ -17,7 +18,7 @@ export interface HarnessResult {
  */
 export async function runHarness(scenario: ScenarioConfig): Promise<HarnessResult> {
   const collector = new MetricsCollector()
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
 
   const agentIds: string[] = []
   const targets: Array<{ id: string; dispatch: (dispatch: Parameters<RuntimeService['trigger']>[1]) => Promise<void> }> = []

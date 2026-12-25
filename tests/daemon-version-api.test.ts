@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, expect, it, vi } from 'vitest'
@@ -40,7 +41,7 @@ function validateVersionInfo(body: unknown): string[] {
 describe('GET /version', () => {
   it('identifies the daemon run', async () => {
     const settingsPath = join(tmpdir(), 'adf-version-test', 'adf-settings.json')
-    const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
       version: '0.7.8',
       routes: { startedBy: 'studio' },
       settingsStore: settingsStore(settingsPath, { runtimeId: 'runtime-1' }),
@@ -68,7 +69,7 @@ describe('GET /version', () => {
   })
 
   it('needs the access token', async () => {
-    const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), { security: { token: TOKEN } })
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { security: { token: TOKEN } })
     try {
       const res = await server.inject({ method: 'GET', url: '/version' })
       expect(res.statusCode).toBe(401)
@@ -78,7 +79,7 @@ describe('GET /version', () => {
   })
 
   it('defaults: never a null version, started by the CLI, no settings file', async () => {
-    const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }))
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }))
     try {
       const body = (await server.inject({ method: 'GET', url: '/version' })).json()
       expect(typeof body.version).toBe('string')

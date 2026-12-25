@@ -8,6 +8,7 @@ import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { isDirectLocal, RemoteListeners } from '../src/main/daemon/remote-access/listeners'
 import { MockLLMProvider } from '../src/main/runtime/headless'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { DaemonClient, staticCredentials } from '../src/shared/daemon-client'
 
 const TOKEN = 't'.repeat(43)
@@ -16,7 +17,7 @@ const closers: Array<() => unknown> = []
 afterEach(async () => { for (const close of closers.splice(0).reverse()) await close() })
 
 async function start(): Promise<{ server: FastifyInstance; agentId: string }> {
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const settings: Record<string, unknown> = { theme: 'x'.repeat(20_000) }
   const server = createDaemonHttpApi(runtime, {
     settingsStore: { filePath: 'settings.json', get: key => settings[key], getAll: () => settings },

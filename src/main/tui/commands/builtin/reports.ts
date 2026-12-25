@@ -218,12 +218,12 @@ export const REPORTS: Record<ReportKind, Report> = {
       lines.push(blank(), heading(`Environments (${rows.length})`))
       if (rows.length) {
         lines.push(...tableLines(
-          ['name', 'state', 'agents', 'also used by', 'kind'],
-          rows.map(r => [r.name, r.state, r.assigned.map(a => a.name).join(', ') || '-', r.users?.join(', ') || '-', r.kind]),
+          ['name', 'state', 'agents', 'also used by', 'kind', 'network'],
+          rows.map(r => [r.name, r.state, r.assigned.map(a => a.name).join(', ') || '-', r.users?.join(', ') || '-', r.kind, r.network.label]),
           { maxWidth: 40 },
         ).map(indent))
       } else lines.push(indent(plain(list.error ?? 'None.', 'muted')))
-      lines.push(blank(), plain('/compute agents · /compute cp · /compute show NAME activity · /compute targets · /compute help', 'muted'))
+      lines.push(blank(), plain('/compute agents · /compute network · /compute cp · /compute show NAME activity · /compute targets · /compute help', 'muted'))
       return { data: { status: status.value ?? status.error, environments: list.value ?? list.error }, lines }
     },
   },

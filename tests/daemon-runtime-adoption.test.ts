@@ -4,6 +4,7 @@
  * keychain entry, verified against the owner on record. Every keychain here is
  * in memory or a temp file; ADF_KEYCHAIN=0 keeps the real one out of reach.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -103,7 +104,7 @@ function makeDaemon(backend: SecretBackend, opts: { eventBus?: DaemonEventBus } 
   const encKey = ensureDaemonEncKey(h.userDataDir)
   const identity = new DaemonIdentity({ settings, settingsPath, encKey, backend })
   setWorkspaceIdentityHooks(identity.workspaceHooks())
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   runtimes.push(runtime)
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory, eventBus: opts.eventBus, security: { localProof: PROOF } })

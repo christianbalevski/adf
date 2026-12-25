@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -29,14 +30,14 @@ function gate() {
 function seed(name: string) {
   const dir = mkdtempSync(join(process.env.ADF_USER_DATA_DIR!, 'lifecycle-races-'))
   const filePath = join(dir, `${name}.adf`)
-  const agent = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider(), createOptions: { start_in_state: 'hibernate' } })
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider(), createOptions: { start_in_state: 'hibernate' } })
   const id = agent.workspace.getAgentConfig().id
   agent.dispose()
   return { filePath, id }
 }
 
 function runtime() {
-  const service = new RuntimeService({ agentLeases: null, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const service = new RuntimeService({ networks: new AgentNetworks(), agentLeases: null, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   runtimes.push(service)
   return service
 }
@@ -123,7 +124,7 @@ describe('bounded runtime shutdown', () => {
     const { filePath, id } = seed('pending-lease')
     const leases = new AgentLeaseRegistry({ dir: join(process.env.ADF_USER_DATA_DIR!, 'pending-lease-registry') })
     leaseRegistries.push(leases)
-    const service = new RuntimeService({ agentLeases: leases, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const service = new RuntimeService({ networks: new AgentNetworks(), agentLeases: leases, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
     runtimes.push(service)
     const paused = gate()
     const entered = gate()

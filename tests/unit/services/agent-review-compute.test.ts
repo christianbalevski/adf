@@ -283,3 +283,9 @@ describe('the review agrees with the tools and the MCP routing', () => {
     }
   })
 })
+
+it('names the network limit of the agent, and nothing without one', () => {
+  const limit = { mode: 'allowlist' as const, domains: ['a.org'] }
+  expect(buildConfigSummary(agent(undefined), identity, { network: limit }).network.limit).toEqual(limit)
+  expect(buildConfigSummary(agent(undefined), identity, {}).network).not.toHaveProperty('limit')
+})

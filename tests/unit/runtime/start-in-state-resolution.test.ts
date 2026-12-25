@@ -4,6 +4,7 @@
  * startup-turn decision and the initial display state.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHeadlessAgent, MockLLMProvider, type HeadlessAgent } from '../../../src/main/runtime/headless'
 import { clearAllUmbilicalBuses } from '../../../src/main/runtime/umbilical-bus'
@@ -37,7 +38,7 @@ describe('assembled agent: displayed initial state == runtime start behaviour', 
   ]
 
   it.each(cases)('start_in_state=%s → shown %s, startup turn %s', async (startIn, shown, turns) => {
-    const agent = createHeadlessAgent({
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(),
       name: 'agent-1',
       provider: new MockLLMProvider(),
       profile: 'benchmark',

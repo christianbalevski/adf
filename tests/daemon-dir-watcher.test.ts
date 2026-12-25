@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -42,7 +43,7 @@ function tempDir(prefix: string): string {
 
 function seedAgent(dir: string, name: string, autostart: boolean): { id: string; filePath: string } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -59,7 +60,7 @@ function memorySettings(initial: Record<string, unknown>) {
 }
 
 function runtimeFor(settings: { get(k: string): unknown }, agentLeases?: AgentLeaseRegistry): RuntimeService {
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings,
     providerFactory: () => new MockLLMProvider({ tokensPerResponse: 10 }),
     ...(agentLeases ? { agentLeases } : {}),

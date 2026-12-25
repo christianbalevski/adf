@@ -805,6 +805,8 @@ describe('browser Studio authentication and transport', () => {
     const index = await server.inject({ url: '/studio/', headers })
     expect(index.statusCode).toBe(200)
     expect(index.headers['content-security-policy']).toContain("frame-ancestors 'none'")
+    // A chat reply can hold a remote image. The browser must not fetch it.
+    expect(index.headers['content-security-policy']).toMatch(/img-src 'self' data: blob:;/)
     expect((await server.inject({ url: '/studio/manifest.webmanifest', headers })).headers['content-type']).toContain('application/manifest+json')
     const worker = await server.inject({ url: '/studio/sw.js', headers })
     expect(worker.headers['content-type']).toContain('javascript')

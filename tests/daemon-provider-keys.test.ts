@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -47,7 +48,7 @@ function setup(vault = new MemoryProviderKeyVault()) {
   const file = join(dir, 'adf-settings.json')
   const settings = new FileSettingsStore(file)
   settings.setProviderKeyVault(vault)
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), { settingsStore: settings, providerKeys: vault })
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { settingsStore: settings, providerKeys: vault })
   servers.push(server)
   return { server, settings, vault, file }
 }

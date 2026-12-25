@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 358 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 359 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -45,7 +45,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Tracked folders](#tag-tracked-folders) (6)
 - [Runtime](#tag-runtime) (18)
 - [Network](#tag-network) (15)
-- [Compute](#tag-compute) (19)
+- [Compute](#tag-compute) (20)
 - [Admin](#tag-admin) (16)
 - [Settings](#tag-settings) (4)
 - [Fleet](#tag-fleet) (13)
@@ -6608,6 +6608,7 @@ Example 200 (`application/json`):
       "populatedKeys": [
         "string"
       ],
+      "otherAddress": "string",
       "providerConfig": {
         "defaultModel": "string",
         "params": [
@@ -13010,6 +13011,7 @@ The Podman compute environment and its containers.
 | POST | [`/compute/containers/{name}/destroy`](#op-destroycomputecontainer) | Destroy one container |
 | POST | [`/compute/containers/{name}/rebuild`](#op-rebuildcomputecontainer) | Rebuild a container |
 | POST | [`/compute/execution-targets/test`](#op-testexecutiontarget) | Probe an external execution target |
+| POST | [`/compute/network/check`](#op-checknetworklimit) | Check a network limit |
 | GET | [`/compute/browser-info`](#op-getcomputebrowserinfo) | Container phase and noVNC port of an agent |
 | POST | [`/agents/{id}/compute/transfer`](#op-transferagentcomputefile) | Copy a file between an agent’s compute environments |
 | POST | [`/compute/shared/stop`](#op-stopsharedcomputecontainer) | Stop the shared container |
@@ -13469,6 +13471,47 @@ Example 200 (`application/json`):
   "success": true,
   "error": "string"
 }
+```
+
+<a id="op-checknetworklimit"></a>
+
+### POST `/compute/network/check`
+
+**Check a network limit**
+
+What the runtime would save for a limit that the owner enters. Changes nothing.
+
+Operation `checkNetworkLimit` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `mode` | `"offline"` \| `"allowlist"` | yes |  |
+| `domains` | string[] |  |  |
+
+```json
+{
+  "mode": "offline",
+  "domains": [
+    "string"
+  ]
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | object | The limit, with its sites sorted and in lower case. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+
+Example 200 (`application/json`):
+
+```json
+{}
 ```
 
 <a id="op-getcomputebrowserinfo"></a>
@@ -23256,6 +23299,7 @@ Claude sign-in as reported by the Claude Code CLI on the daemon host.
 | `fileName` | string | yes |  |
 | `hasCredentials` | boolean | yes |  |
 | `populatedKeys` | string[] | yes | Names of the stored keys; never their values |
+| `otherAddress` | string |  | Where the copy sends requests, when that is not where the provider in the settings does: an address without a login or query, or the type of a provider with a fixed address |
 | `providerConfig` | object |  | The agent's copy of the provider, without secrets |
 | `providerConfig.defaultModel` | string |  |  |
 | `providerConfig.params` | object[] |  |  |

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -43,9 +44,9 @@ async function run(finishReason: 'length' | 'tool_calls', args: string[]) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-unparsed-input-'))
   const filePath = join(dir, 'agent-1.adf')
   const tools = [{ name: 'sys_update_config', enabled: true, visible: true, restricted: true }]
-  createHeadlessAgent({ filePath, name: 'agent-1', provider, createOptions: { tools } }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider, createOptions: { tools } }).dispose()
   const workspace = AdfWorkspace.open(filePath)
-  const agent = await new AgentRuntimeBuilder({}).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
   cleanup.push(async () => {
     try { await agent.disposeAsync() } catch { /* cleanup */ }
     rmSync(dir, { recursive: true, force: true })

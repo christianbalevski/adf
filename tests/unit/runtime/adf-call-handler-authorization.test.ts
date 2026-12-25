@@ -10,6 +10,7 @@
  * tests exercise handleCall directly under different ALS scopes.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { withAuthorization } from '../../../src/main/runtime/authorization-context'
@@ -70,7 +71,7 @@ function makeHandler(taskOverrides: Partial<TaskRow> = {}) {
     } as AgentConfig['code_execution'],
   } as unknown as AgentConfig
 
-  const handler = new AdfCallHandler({
+  const handler = new AdfCallHandler({ networks: new AgentNetworks(),
     toolRegistry: { get: () => null, executeTool: async () => ({ content: '', isError: false }) } as never,
     workspace: workspace as never,
     config,

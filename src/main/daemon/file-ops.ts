@@ -73,7 +73,7 @@ export interface FileOpsSettings extends TrackedDirsSettings {
 
 export type FileOpsRuntime = Pick<RuntimeService,
   | 'listAgents' | 'listLiveAgents' | 'getAgent' | 'getAgentConfig' | 'setAgentConfig' | 'unloadAgent'
-  | 'rekeyAgentPath' | 'syncAgentFileToName' | 'getPendingRename' | 'cancelPendingRename'>
+  | 'rekeyAgentPath' | 'syncAgentFileToName' | 'getPendingRename' | 'cancelPendingRename' | 'networks'>
   // Open documents (D4, W2-A): a file open for editing without a runtime.
   & Partial<Pick<RuntimeService, 'getOpenDocument' | 'getAgentWorkspaceByPath' | 'closeDocument' | 'withDocumentMoved'>>
 
@@ -1088,6 +1088,7 @@ export class AgentFileOps {
         if (svc) svc.ensureWorkspaceIdentity(ws)
         else ensureWorkspaceIdentity(ws)
       },
+      network: (id, file) => this.deps.runtime.networks.forCopy(id, file),
       onCreated: (fp) => this.fileCreated(fp),
     })
     this.markReviewed(result.config)

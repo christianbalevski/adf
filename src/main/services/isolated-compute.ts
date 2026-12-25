@@ -149,8 +149,13 @@ export class IsolatedCompute {
 /** "podman top NAME pid comm args" on the Linux container, including on
  * macOS and Windows. Only an init process and our exact keepalive are idle.
  * MCP, desktops, detached jobs and unknown output all veto eviction. */
-export function onlyKeepalive(stdout: string): boolean {
+export function onlyKeepalive(stdout: string, relayPid?: number): boolean {
   const rows = stdout.trim().split(/\r?\n/).map(line => line.trim())
+  if (relayPid) {
+    const relay = rows.findIndex(row => row.split(/\s+/).join(' ') === relayPid + ' adf-https adf-https')
+    if (relay < 0) return false
+    rows.splice(relay, 1)
+  }
   return rows.length === 3 && /^PID\s+COMMAND\s+COMMAND$/i.test(rows[0])
     && /^1\s+(podman-init|catatonit|tini)\s/.test(rows[1])
     && /^\d+\s+sleep\s+sleep infinity$/.test(rows[2])

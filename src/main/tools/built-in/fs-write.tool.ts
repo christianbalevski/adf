@@ -5,7 +5,7 @@ import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import { currentSourceOrUnknown } from '../../runtime/execution-context'
 import { withFileLock } from '../file-lock'
-import { skillsRegistryRefusal } from '../../adf/skill-indexer'
+import { ownedFileRefusal } from '../../adf/network-file'
 
 const EditSchema = z.object({
   old_text: z.string().min(1).describe('Exact text to find.'),
@@ -61,7 +61,7 @@ export class FsWriteTool implements Tool {
     const isOverride = parsed._protection_override === true
 
     // Runtime-owned: refused plainly, with no override to approve.
-    const refusal = skillsRegistryRefusal(path, 'write')
+    const refusal = ownedFileRefusal(path, 'write')
     if (refusal) return { content: refusal, isError: true }
 
     // File protection check. Only read_only blocks writes (no_delete permits

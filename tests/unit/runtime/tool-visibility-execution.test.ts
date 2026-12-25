@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect } from 'vitest'
 import { z } from 'zod'
 import { ToolRegistry } from '../../../src/main/tools/tool-registry'
@@ -30,7 +31,7 @@ function fakeProvider(): LLMProvider {
 }
 
 function makeHandler(registry: ToolRegistry, config: AgentConfig): AdfCallHandler {
-  const handler = new AdfCallHandler({
+  const handler = new AdfCallHandler({ networks: new AgentNetworks(),
     toolRegistry: registry,
     workspace: fakeWorkspace(),
     config,

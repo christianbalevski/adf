@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -87,7 +88,7 @@ function makeDaemon(opts: { backend?: ConstructorParameters<typeof DaemonIdentit
   const identity = new DaemonIdentity({ settings, settingsPath, encKey, backend: opts.backend ?? fakeKeychain().backend })
   // Same wiring as src/main/daemon/index.ts.
   setWorkspaceIdentityHooks(identity.workspaceHooks())
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   runtimes.push(runtime)
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory })
@@ -339,7 +340,7 @@ describe('daemon agent creation', () => {
     const parentPath = join(agentsDir, 'agent-1.adf')
     const parent = AdfWorkspace.create(parentPath, { name: 'agent-1' })
     try {
-      const bare = await new CreateAdfTool().execute({ name: 'agent-2' }, parent)
+      const bare = await new CreateAdfTool(new AgentNetworks()).execute({ name: 'agent-2' }, parent)
       expect(bare.isError).toBe(false)
       expect(bare.content).toContain('DID: none')
       const bareWs = AdfWorkspace.open(join(agentsDir, 'agent-2.adf'))
@@ -352,7 +353,7 @@ describe('daemon agent creation', () => {
 
       const { mnemonic } = (await server.inject({ method: 'POST', url: '/identity/create', payload: {} })).json()
       const status = identity.status()
-      const child = await new CreateAdfTool().execute({ name: 'agent-3' }, parent)
+      const child = await new CreateAdfTool(new AgentNetworks()).execute({ name: 'agent-3' }, parent)
       expect(child.isError).toBe(false)
       expectSealedOwnedIdentity(join(agentsDir, 'agent-3.adf'), mnemonic, status.ownerDid!, status.runtimeDid!)
     } finally {
@@ -366,10 +367,10 @@ describe('daemon agent creation', () => {
     const parent = AdfWorkspace.create(join(agentsDir, 'agent-1.adf'), { name: 'agent-1' })
     try {
       // The template is a sealed agent file carried in the parent's VFS (an agent cloning itself).
-      expect((await new CreateAdfTool().execute({ name: 'agent-2' }, parent)).isError).toBe(false)
+      expect((await new CreateAdfTool(new AgentNetworks()).execute({ name: 'agent-2' }, parent)).isError).toBe(false)
       parent.getDatabase().writeFile('tpl.adf', readFileSync(join(agentsDir, 'agent-2.adf')))
 
-      const made = await new CreateAdfTool().execute({ name: 'agent-3', template: 'tpl.adf' }, parent)
+      const made = await new CreateAdfTool(new AgentNetworks()).execute({ name: 'agent-3', template: 'tpl.adf' }, parent)
       expect(made.isError).toBe(false)
       const ws = AdfWorkspace.open(join(agentsDir, 'agent-3.adf'))
       try {

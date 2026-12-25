@@ -35,7 +35,7 @@ import { ensureHostWorkspace, hostWorkspacePath } from '../../services/host-exec
 import { ExternalExecutionService } from '../../services/external-execution.service'
 import type { CopyReport } from '../../services/copy-archive'
 import { formatSize } from './mime-utils'
-import { skillsRegistryRefusal } from '../../adf/skill-indexer'
+import { ownedFileRefusal } from '../../adf/network-file'
 
 const BUILT_IN_ENDPOINTS = ['vfs', 'isolated', 'shared', 'host'] as const
 const EXTERNAL_COPY_TIMEOUT_MS = 120_000
@@ -187,7 +187,7 @@ export class FsTransferTool implements Tool {
     if (err) return { content: err, isError: true }
     if (to === 'vfs') {
       // Before anyone is asked to approve a write that cannot happen.
-      const refusal = skillsRegistryRefusal(destPath, 'write')
+      const refusal = ownedFileRefusal(destPath, 'write')
       if (refusal) return { content: refusal, isError: true }
     }
     const transfer: Transfer = { from, to, sourcePath, destPath }
@@ -519,7 +519,7 @@ export class FsTransferTool implements Tool {
     else await this.walkDir(staging, target === '.' ? '' : `${target}/`, files)
 
     for (const { vfsPath } of files) {
-      const refusal = skillsRegistryRefusal(vfsPath, 'write')
+      const refusal = ownedFileRefusal(vfsPath, 'write')
       if (refusal) return { content: refusal, isError: true }
     }
     const mayOverwrite = bypass === 'authorized' || (bypass === 'approved' && single)

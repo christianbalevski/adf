@@ -7,7 +7,7 @@
  */
 import { create } from 'zustand'
 import type { ComputeInventory } from '../../../shared/types/compute.types'
-import { describeDefaultChanges, hostRefusal, movesToHost, removedTargets, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
+import { describeDefaultChanges, hostRefusal, movesToHost, networkChange, removedTargets, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
 import { POLICY_DEFAULTS } from '../../../shared/utils/compute-policy'
 import { quoted } from '../../../shared/utils/compute-target'
 import { ConfirmDialog, type ConfirmOptions } from '../common/ConfirmDialog'
@@ -60,7 +60,8 @@ async function agentsOf(api: ComputeReviewSource): Promise<{ found: ComputeInven
 
 /** Null when `patch` may be saved, else the reason why not. */
 export async function reviewCompute(patch: PlaceSettings, api: ComputeReviewSource): Promise<string | null> {
-  if (!patch.executionTargets && !patch.policy && patch.hostAccessEnabled === undefined) return null
+  const edit = patch.networkEdit
+  if (!edit && !patch.executionTargets && !patch.policy && patch.hostAccessEnabled === undefined) return null
   if (!api.getSettings) return 'The runtime’s compute settings could not be read.'
   let first: string | undefined
   let answered: string | undefined
@@ -69,19 +70,24 @@ export async function reviewCompute(patch: PlaceSettings, api: ComputeReviewSour
     const stored = (await api.getSettings()).compute ?? {}
     first ??= places(stored)
     if (places(stored) !== first) return 'The runtime’s compute settings changed in the meantime.'
-    if (places({ ...stored, ...patch, policy: { ...stored.policy, ...patch.policy } }) === first) return null
+    if (!edit && places({ ...stored, ...patch, policy: { ...stored.policy, ...patch.policy } }) === first) return null
     const { found, failed } = await agentsOf(api)
     const { changes, unchecked } = settingsChanges(stored, patch, found)
-    // Switching host access on names the host. No other setting may choose it.
-    const refused = patch.hostAccessEnabled !== true && hostRefusal(changes, undefined, quoted)
+    const agent = edit && found.agents?.find(a => a.id === edit.agentId)
+    if (edit && !agent) return failed ?? 'The agent could not be checked. Refresh the agent list and try again.'
+    const network = agent && edit && networkChange(agent, edit.rule, stored, quoted)
+    // Going back to a saved host default is a choice of its own in the dialog.
+    const restoreHost = !!network?.lifted && changes.some(movesToHost) && !patch.executionTargets && !patch.policy
+    const refused = !restoreHost && patch.hostAccessEnabled !== true && hostRefusal(changes, undefined, quoted)
     if (refused) return `${refused} Choose another default environment for ${changes.filter(movesToHost).length === 1 ? 'this agent' : 'these agents'} first.\n${describeDefaultChanges(changes, quoted)}`
-    const text = [changes.length > 0 && describeDefaultChanges(changes, quoted), failed ?? unchecked].filter(Boolean).join('\n')
+    const text = [network?.gain || (network && changes.length > 0 && 'The new network limit applies after the runtime restarts.'), changes.length > 0 && describeDefaultChanges(changes, quoted), network?.note, failed ?? unchecked].filter(Boolean).join('\n')
     if (!text || text === answered) return null
     const removed = removedTargets(stored, patch, quoted)
+    const title = network?.lifted ? 'Lift the network limit?' : network ? 'Change the network limit?' : 'Change where commands run'
     if (!await ask({
-      title: removed.length > 0 ? 'Remove compute target' : 'Change where commands run',
+      title: removed.length > 0 ? 'Remove compute target' : title,
       body: <span className="whitespace-pre-line break-words">{removed.length > 0 ? `This removes ${removed.join(', ')}.\n${text}` : text}</span>,
-      confirmLabel: removed.length > 0 ? 'Remove target' : 'Save',
+      confirmLabel: removed.length > 0 ? 'Remove target' : restoreHost ? 'Lift and use the host' : network?.lifted ? 'Lift limit' : 'Save',
       danger: true,
     })) return 'You canceled the change.'
     answered = text

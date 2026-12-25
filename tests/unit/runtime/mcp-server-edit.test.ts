@@ -5,6 +5,7 @@
  * (the servers here never start, so every attempt fails and is recorded).
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -69,13 +70,13 @@ const server = (name: string, extra: Partial<McpServerConfig> = {}): McpServerCo
 async function startAgent(servers: McpServerConfig[], registrations: unknown[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-edit-'))
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'mcp-edit', provider: new ScriptedProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'mcp-edit', provider: new ScriptedProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.recovery = { ...(config.recovery ?? {}), auto_retry: false }
   config.mcp = { ...(config.mcp ?? {}), servers }
   workspace.setAgentConfig(config)
-  const agent = await new AgentRuntimeBuilder({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
     settings: { get: (key: string) => (key === 'mcpServers' ? registrations : undefined) } as never,
   }).build({ workspace, filePath, config, provider: new ScriptedProvider() })
   cleanups.push(() => agent.disposeAsync())
@@ -253,10 +254,10 @@ describe('an edit racing the initial connect', () => {
     cleanups.push(() => spy.mockRestore())
     const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-race-'))
     const filePath = join(dir, 'agent.adf')
-    createHeadlessAgent({ filePath, name: 'race', provider: new ScriptedProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'race', provider: new ScriptedProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: [server('one', { command: '/nonexistent/old' })] } } as AgentConfig)
-    const agent = await new AgentRuntimeBuilder({}).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new ScriptedProvider(), autostart: true } as never)
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new ScriptedProvider(), autostart: true } as never)
     cleanups.push(() => agent.disposeAsync())
     const started = agent.start()
     await sleep(50)

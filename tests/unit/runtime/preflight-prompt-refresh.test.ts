@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createHeadlessAgent } from '../../../src/main/runtime/headless'
 import { clearAllUmbilicalBuses } from '../../../src/main/runtime/umbilical-bus'
@@ -47,7 +48,7 @@ function chat(text: string) {
 }
 
 function build(provider: RecordingProvider) {
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     name: 'agent-1',
     profile: 'benchmark',
     provider,

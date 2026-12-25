@@ -141,16 +141,16 @@ Open **Settings → Compute** on the runtime that owns the agents. **Environment
 
 Use **Workspace defaults** to select shared or private workspaces, then the private backend. An agent with no explicit routing and isolation off follows the runtime default. Use **Agent → Config → Compute** to pin Shared Podman or Private, choose command targets and select a default. Advanced settings include exceptions by agent ID, container customization, pool size, host grants and the external registry. Restart the runtime after changing workspace defaults. Existing ADF_FIRECRACKER_* and ADF_COMPUTE_* environment variables take precedence over saved policy. If a saved value is invalid at startup, the runtime logs it and uses a safe value for that field. An invalid workspace value means private. The shared MCP base stays on Podman.
 
-Open **Settings → Compute → Workspace defaults → Guest network** to choose Offline or Public internet for all managed VMs. The active runtime policy is shown beside the saved choice. Back up existing VMs before changing their network. Stop them, restart the runtime and rebuild affected VMs. Rebuilding deletes the guest disk. Inspect **Environments → select a row → Summary** or run `adf compute show NAME` to check an environment’s own policy. Search for “Offline” or “Public internet” in the inventory.
+Open **Settings → Compute → Workspace defaults → Guest network** to choose Offline or Public internet as the default for managed VMs. The active runtime policy is shown beside the saved choice. Back up existing VMs before changing their network. Stop them, restart the runtime and rebuild affected VMs. Rebuilding deletes the guest disk. Inspect **Environments → select a row → Summary** or run `adf compute show NAME` to check an environment’s own policy. Search for “Offline” or “Public internet” in the inventory.
 
 | Target | Network access |
 | --- | --- |
 | Managed Firecracker, jailer or QEMU guest | Offline by default. Public mode enables filtered IPv4 and DNS as described above. |
-| Shared MCP or private Podman | Bridge outbound access. New containers attempt to filter inbound traffic from sibling containers. Firewall setup can fail and is not an outbound restriction. |
+| Shared MCP or unrestricted private Podman | Bridge outbound access. New containers attempt to filter inbound traffic from sibling containers. Firewall setup can fail and is not an outbound restriction. |
 | Registered container, VM or server | Its engine, firewall and network administrator control connectivity. Registration leaves them unchanged. |
 | Host | Commands use the runtime host’s network permissions. |
 
-**Offline applies to that VM only.** Review other allowed command targets in **Agent → Config → Compute**, shared MCP installations and any other tools that can access the network.
+The guest network default controls only the VM. To restrict the whole set of compute targets for an agent, use the agent's **Network** control.
 
 The same commands work in the terminal app with /compute in place of adf compute. Use --json with the standalone CLI for structured output. The text output of `adf compute agents` lists each agent’s name followed by the ID that `adf compute agent` takes. `--state` accepts all, running, stopped, failed, absent or unknown.
 
@@ -168,7 +168,36 @@ The same commands work in the terminal app with /compute in place of adf compute
     adf compute agent AGENT_ID workspace=private access=locked
     adf compute help
 
-Stream bindings that run a program on this computer have their own switch, independent of host access. See [Host bindings](tools.md#host-bindings).
+Stream bindings that run a program on this computer have their own switch, independent of host access. Agent network restrictions take precedence over this switch. See [Host bindings](tools.md#host-bindings).
+
+### Network limits for agents and templates
+
+An agent has **No limit**, **Allowed sites** or **Offline**. In Studio, open **Settings → Compute → Agents** and select **Network** beside the agent. For the agents that a template makes, use **Network limit** in **Settings → Agent templates**. A change for one agent applies after the runtime restarts, and Studio shows the limit now and after the restart. A change in a template applies at once to the agents made from then on, without a restart. The agent's files stay.
+
+    adf compute network AGENT_ID
+    adf compute network AGENT_ID allowlist 'example.org,*.example.org' --yes
+    adf compute network AGENT_ID offline --yes
+    adf compute network AGENT_ID unlimited --yes
+    adf compute network AGENT_ID inherit --yes
+    adf compute network --template researcher allowlist example.org --yes
+
+The terminal app takes the same commands as `/compute network`. Without `--yes` a command only says what the agent will be able to do.
+
+**Which limit applies.** A template puts its limit into each new agent's file (`adf/network-policy.json`). A later change of the template does not reach existing agents. A limit that you set for one agent replaces the one in its file, also a stricter or a broken one. **No limit** (`unlimited`) lifts it, and **From the agent file** (`inherit`) goes back to it. Only the owner can do this: a change that the agent tries is refused without asking you. A limit that cannot be read counts as Offline, and Studio says so.
+
+- An agent made with `sys_create_adf` keeps a copy of its parent's limit at that time, narrowed by its template's. Later changes of the parent do not reach it.
+- A clone or a child gets the limit in force, narrowed by the one that you saved since the last restart. Which tables you select for a clone does not matter.
+- On another computer, only the limit in the file applies, and the owner there can lift it. A limit that you set for one agent is saved in this runtime's settings and does not travel with an exported file. Versions of ADF from before network limits ignore both; there, a container or VM made under a limit stays without network, and the disks remain.
+
+**What a limit does.** Commands and local MCP servers run in the agent's private Podman container or VM, which has no other network. The shared container, the host, external targets, MCP servers at a URL or on this computer, MCP sign-in, host packages and stream bindings are off. `sys_fetch`, WebSocket connections and messages to agents of other runtimes obey the same list. Agents of the same runtime can still message each other. The agent cannot change its own channels, the sign-in of its model providers or the extra parameters of its model requests, and it cannot choose any of these for an agent it makes. The agent's own provider key, provider address or request parameters keep working, and you are told so when you set a limit. Media that a model provider would fetch must be on an allowed site. If the agent asks to be public (`messaging.visibility`), you are asked first. The container or VM is made anew when the limit changes, with the same disk. **Start** and **Rebuild** read the limit from the agent's file when the agent is not loaded; if the file is not found or cannot be read, they are refused for a container or VM that was made under a limit, until you open the agent.
+
+**Allowed sites** opens HTTPS and secure WebSockets on port 443 for up to 100 names. `*.example.org` covers all its subdomains but not `example.org`, which you add separately. A wildcard covers the sites of one owner only: `*.github.io` is refused, and `*.amazonaws.com` does not reach `bucket.s3.amazonaws.com`. Add the names used for redirects and downloads too. For example, pip needs `pypi.org` and `files.pythonhosted.org`.
+
+ADF checks the server name at the start of each TLS connection and passes the encrypted traffic on, so certificates and certificate pinning work as usual. It cannot see what is sent or restrict a path. Plain HTTP, UDP, other ports and custom DNS do not work.
+
+**What a limit does not stop.** Messages through the channels that you connected (email can go to any address), requests to your model providers (they may open web addresses they are sent), visitors of pages that the agent serves, and messages to other agents in this runtime. If many customers share an allowed site, data can reach any of them. Use exact names or Offline for sensitive work.
+
+If lifting a limit makes this computer the agent's default again, Studio asks for that separately, and the CLI needs `--restore-host`.
 
 ### External containers, servers and VMs
 

@@ -10,6 +10,7 @@
  * 3. State that lives ONLY in memory survives: undelivered loop_inject queue
  *    entries, and retry-buffered loop writes whose flush failed.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -114,8 +115,8 @@ describe('a session released between turns', () => {
     })({ tokensPerResponse: 4 })
 
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
-    const agent = assembleAgent({
+    registerBuiltInTools(registry, new AgentNetworks())
+    const agent = assembleAgent({ networks: new AgentNetworks(),
       profile: 'headlessLive',
       workspace,
       config: workspace.getAgentConfig(),
@@ -192,8 +193,8 @@ describe('a session released before a re-entrant turn', () => {
     })({ tokensPerResponse: 4 })
 
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
-    const agent = assembleAgent({
+    registerBuiltInTools(registry, new AgentNetworks())
+    const agent = assembleAgent({ networks: new AgentNetworks(),
       profile: 'headlessLive',
       workspace,
       config: workspace.getAgentConfig(),
@@ -247,8 +248,8 @@ describe('the gap between a turn and the trigger queued behind it', () => {
     })({ tokensPerResponse: 4 })
 
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
-    const agent = assembleAgent({
+    registerBuiltInTools(registry, new AgentNetworks())
+    const agent = assembleAgent({ networks: new AgentNetworks(),
       profile: 'headlessLive',
       workspace,
       config: workspace.getAgentConfig(),

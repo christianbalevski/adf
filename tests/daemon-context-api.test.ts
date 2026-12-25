@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -46,7 +47,7 @@ class MeasuredMockProvider extends MockLLMProvider {
 }
 
 function setup(provider: MockLLMProvider = new MockLLMProvider({ tokensPerResponse: 40 })) {
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
   const ref = runtime.createAgent({ name: 'agent-1', provider })
   const server = createDaemonHttpApi(runtime)
   servers.push(server)

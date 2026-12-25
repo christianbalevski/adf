@@ -10,6 +10,7 @@
  * history it was seeded with, and whether it was closed.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -135,7 +136,7 @@ afterEach(async () => {
 async function startAgent() {
   const dir = mkdtempSync(join(tmpdir(), 'adf-model-change-claude-'))
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'model-change', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'model-change', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.model = { ...config.model, provider: PROVIDER_ID, model_id: 'claude-old' }
@@ -144,7 +145,7 @@ async function startAgent() {
     if (t.name === 'sys_update_config' || t.name === 'sys_get_config') Object.assign(t, { enabled: true, visible: true, restricted: false })
   }
   workspace.setAgentConfig(config)
-  const agent = await new AgentRuntimeBuilder({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
     codeSandboxService: new CodeSandboxService(),
     sandboxPackagesService: {} as never,
   }).build({

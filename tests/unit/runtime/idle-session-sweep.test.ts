@@ -3,6 +3,7 @@
  * adf_loop stream keeps them. A release that loses anything truncates the next
  * request without an error, so these tests compare what the model is sent.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -80,7 +81,7 @@ beforeEach(() => {
   RuntimeGate._resetForTests()
   // Only the sweep's clock: turns and teardown keep real timeouts.
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
-  runtime = new RuntimeService({ enforceReviewGate: false, agentLeases: null })
+  runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, agentLeases: null })
 })
 
 afterEach(async () => {

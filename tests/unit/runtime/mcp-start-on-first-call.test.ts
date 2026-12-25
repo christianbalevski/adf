@@ -15,6 +15,7 @@ import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-bui
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { mcpConnectorFor } from '../../../src/main/runtime/mcp-connectors'
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
 // Each case starts and stops real processes.
@@ -65,7 +66,7 @@ async function agentFile(names: string[], extra: Partial<McpServerConfig> = {}) 
   const startsFile = join(dir, 'starts')
   const starts = () => existsSync(startsFile) ? readFileSync(startsFile, 'utf-8').split('\n').filter(Boolean) : []
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
 
   const change = (apply: (config: AgentConfig) => void) => {
     const workspace = AdfWorkspace.open(filePath)
@@ -84,7 +85,7 @@ async function agentFile(names: string[], extra: Partial<McpServerConfig> = {}) 
   const load = async (settings: Settings = ON_HOST, options: Record<string, unknown> = {}, build: { autostart?: boolean } = {}) => {
     const workspace = AdfWorkspace.open(filePath)
     const provider = new MockLLMProvider()
-    const agent = await new AgentRuntimeBuilder({ settings: { get: (key: string) => settings[key] }, ...options } as never)
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings: { get: (key: string) => settings[key] }, ...options } as never)
       .build({ workspace, filePath, config: workspace.getAgentConfig(), provider, ...build })
     let stopped = false
     const unload = async () => { if (!stopped) { stopped = true; await agent.disposeAsync() } }
@@ -296,6 +297,17 @@ describe('a local server whose tools are known', () => {
 })
 
 describe('a server that still starts at load', () => {
+  it('of an agent with a network limit: a refusal shows at load, not at the first call', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    const id = (await file.load()).workspace.getAgentConfig().id
+    const networks = new AgentNetworks(() => ({ networks: { [id]: { mode: 'offline' } } }))
+    const env = await file.load(ON_HOST, { networks })
+    expect(env.state()?.status).toBe('error')
+    expect(env.state()?.error).toMatch(/network/i)
+    expect(file.starts()).toEqual([])
+  })
+
   it('without a tool list', async () => {
     const file = await agentFile(['one'])
     await file.known()

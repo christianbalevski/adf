@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -52,7 +53,7 @@ function fixture(bare = false) {
   const filePath = join(dir, 'agent.adf')
   const provider = new Recorder()
   const options = { filePath, provider, profile: 'benchmark' as const, basePrompt: 'Existing base prompt.', toolPrompts: {}, compactionPrompt }
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     ...options,
     createOptions: {
       instructions: `Existing principal scope: explain the anomaly within the agreed budget.\n\n${activation}`,
@@ -111,7 +112,7 @@ describe('investigation activation through existing instruction file interpolati
     agent.workspace.writeFile(journalPath, JSON.stringify(updated))
     await agent.disposeAsync()
     agents.delete(agent)
-    const reopened = openHeadlessAgent(options)
+    const reopened = openHeadlessAgent({ networks: new AgentNetworks(), ...options })
     agents.add(reopened)
     await reopened.executor.executeTurn(chat('Resume the assigned investigation'))
     expect(provider.calls[1].system).toContain(skill)
@@ -132,7 +133,7 @@ describe('investigation activation through existing instruction file interpolati
     const provider = new Recorder()
     const loop = LoopConfigSchema.parse({ name: 'research', enabled: true, autostart: false, goal: `Explain the control failure.\n${activation}`, tools: ['fs_read'] })
     const config = deriveLoopConfig({ ...agent.workspace.getAgentConfig(), instructions: 'Main has unrelated coordination instructions.' }, loop)
-    const worker = await new AgentRuntimeBuilder({ basePrompt: '', toolPrompts: {}, compactionPrompt }).build({
+    const worker = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), basePrompt: '', toolPrompts: {}, compactionPrompt }).build({
       workspace: agent.workspace.forLoop('research'), filePath: options.filePath,
       config, provider,
     })

@@ -37,7 +37,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf auth login <chatgpt\|grok\|claude>` | Sign in to a subscription provider [--relay\|--loopback] chooses where the ChatGPT OAuth callback is served; defaults to relay when --url points at a remote daemon. claude signs in through Claude Code on the daemon host (ADF stores no Claude credentials) |
 | `adf auth logout <chatgpt\|grok\|claude>` | Clear a subscription provider's tokens (claude: signs Claude Code out on that host) |
 | `adf settings` | Show sanitized daemon runtime settings |
-| `adf compute [help]` | Environments, agents, file copies, targets, tools, policy and lifecycle |
+| `adf compute [help]` | Environments, agents, network limits, file copies, targets, tools, policy and lifecycle |
 | `adf host-bindings [agent] [--show-env]` | List stream bindings that run a program on this computer |
 | `adf host-bindings on\|off <agent> <binding> [<revision> --yes]` | Allow or stop one; on shows it first, with the command that allows it |
 | `adf network` | Show mesh and WebSocket diagnostics |
@@ -342,7 +342,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | `/usage` |  | Token usage across agents, by model (Runtime › Usage) |
 | `/providers` |  | LLM providers and which agents use them (Runtime › Providers) |
 | `/network` |  | Mesh, LAN and WebSocket status; mesh and server on/off (Runtime › Network) |
-| `/compute [help\|list\|agents\|status\|show\|cp\|agent\|workdir\|tools\|desktop\|settings\|approve\|targets\|add\|edit\|test\|forget\|setup\|start\|stop\|restart\|rebuild\|remove]` |  | Compute environments and agent access (Runtime › Compute) |
+| `/compute [help\|list\|agents\|status\|show\|cp\|agent\|workdir\|tools\|desktop\|settings\|network\|approve\|targets\|add\|edit\|test\|forget\|setup\|start\|stop\|restart\|rebuild\|remove]` |  | Compute environments and agent access (Runtime › Compute) |
 | `/host-bindings [agent] [--show-env] \| on\|off <agent> <binding>` |  | Stream bindings that run a program on the runtime’s computer: list them, switch one on or off (Runtime › Compute) |
 | `/settings` |  | Daemon settings (secrets redacted) (Runtime › Settings) |
 | `/events [type-filter…] [--agent] [--loop] [--all]` |  | Every agent’s live umbilical events (tail -f), e.g. /events tool. -turn.delta --agent (Runtime › Events) |

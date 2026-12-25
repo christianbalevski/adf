@@ -22,8 +22,9 @@ vi.mock('node:dns/promises', async (importOriginal) => {
 import { checkConnectTarget, checkFetchTarget, embeddedIPv4s, envProxyEnabled, envProxyFor, isCloudMetadataIp } from '../../../src/main/utils/ssrf-guard'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import { egressFetch, pinnedFetch } from '../../../src/main/utils/guarded-fetch'
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { WsConnectionManager, type WsManagerDelegate } from '../../../src/main/services/ws-connection-manager'
-import { WsConnectTool } from '../../../src/main/tools/built-in/ws-connect.tool'
+import { WsConnectTool, type WsConnectFn } from '../../../src/main/tools/built-in/ws-connect.tool'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 
 const servers: Array<{ close(cb: () => void): void }> = []
@@ -41,7 +42,7 @@ async function httpServer(): Promise<{ port: number; hits: string[] }> {
   return { port: (s.address() as { port: number }).port, hits }
 }
 
-const workspace = { insertLog: () => {} } as unknown as AdfWorkspace
+const workspace = { insertLog: () => {}, getAgentConfig: () => ({ id: 'agent-1' }) } as unknown as AdfWorkspace
 
 describe('NAT64 local-use 64:ff9b:1::/48 and Teredo 2001::/32', () => {
   it('after: classified as the IPv4 address they carry', async () => {
@@ -189,7 +190,7 @@ describe('sys_fetch: the connection uses the addresses the guard checked', () =>
   it('after: a name only the checked lookup knows is reached, with its Host header', async () => {
     const { port, hits } = await httpServer()
     dnsScript.set('pinned.adf-test.invalid', ['127.0.0.1'])
-    const r = await new SysFetchTool().execute({ url: `http://pinned.adf-test.invalid:${port}/x`, method: 'GET', timeout_ms: 10000 }, workspace)
+    const r = await new SysFetchTool(new AgentNetworks()).execute({ url: `http://pinned.adf-test.invalid:${port}/x`, method: 'GET', timeout_ms: 10000 }, workspace)
     expect(r.isError).toBe(false)
     expect(JSON.parse(r.content)).toMatchObject({ status: 200, body: 'reached' })
     expect(hits).toEqual(['/x'])
@@ -200,7 +201,7 @@ describe('sys_fetch: the connection uses the addresses the guard checked', () =>
     process.env.ADF_DAEMON_PORT = String(port)
     // The tool's check sees a public address; every later answer is loopback on the daemon port.
     dnsScript.set('rebind.adf-test.invalid', ['93.184.216.34', '127.0.0.1'])
-    const r = await new SysFetchTool().execute({ url: `http://rebind.adf-test.invalid:${port}/runtime`, method: 'GET', timeout_ms: 10000 }, workspace)
+    const r = await new SysFetchTool(new AgentNetworks()).execute({ url: `http://rebind.adf-test.invalid:${port}/runtime`, method: 'GET', timeout_ms: 10000 }, workspace)
     expect(r.isError).toBe(true)
     expect(JSON.parse(r.content).error).toMatch(/daemon control API/)
     expect(hits).toEqual([])
@@ -294,8 +295,8 @@ describe('pinnedFetch keeps fetch semantics', () => {
   }, 20000)
 })
 
-function wsManager(security?: { allow_local_fetch?: boolean }): WsConnectionManager {
-  const ws = security ? ({ getAgentConfig: () => ({ id: 'agent-1', security }), insertLog: () => {} } as unknown as AdfWorkspace) : null
+function wsManager(security?: { allow_local_fetch?: boolean }, networks = new AgentNetworks()): WsConnectionManager {
+  const ws = { getAgentConfig: () => ({ id: 'agent-1', security }), insertLog: () => {} } as unknown as AdfWorkspace
   const delegate = {
     getAgentDid: () => null,
     getPrivateKey: () => null,
@@ -307,7 +308,7 @@ function wsManager(security?: { allow_local_fetch?: boolean }): WsConnectionMana
     getToolConfig: () => null,
     requiresSignature: () => false,
   } satisfies WsManagerDelegate
-  return new WsConnectionManager(delegate)
+  return new WsConnectionManager(delegate, networks)
 }
 
 async function wsServer(): Promise<{ port: number; connections: number[] }> {
@@ -320,6 +321,28 @@ async function wsServer(): Promise<{ port: number; connections: number[] }> {
 }
 
 describe('ws_connect: the socket uses the addresses the guard checked', () => {
+  it('checks names before DNS and blocks a private answer at the WSS socket despite allow_local_fetch', async () => {
+    const networks = new AgentNetworks(() => ({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.events.example.org'] } } }))
+    const mgr = wsManager({ allow_local_fetch: true }, networks)
+    const connect = vi.fn(async ({ url, guard }: Parameters<WsConnectFn>[0]) =>
+      mgr.connectOutbound('agent-1.adf', { id: 'feed', url: url!, enabled: true, auto_reconnect: false }, undefined, guard))
+    const tool = new WsConnectTool(connect, networks, () => ({ allow_local_fetch: true }) as never)
+    try {
+      const answers = ['93.184.216.34', '127.0.0.1']
+      dnsScript.set('events.example.org', answers)
+      dnsScript.set('api.events.example.org', answers)
+      expect((await tool.execute({ url: 'wss://events.example.org' }, workspace)).isError).toBe(true)
+      expect(answers).toHaveLength(2)
+      expect(connect).not.toHaveBeenCalled()
+      const result = await tool.execute({ url: 'wss://api.events.example.org/feed' }, workspace)
+      expect(result.isError).toBe(true)
+      expect(result.content).toMatch(/not public/)
+      expect(connect).toHaveBeenCalledTimes(1)
+    } finally {
+      mgr.unregisterAgent('agent-1.adf')
+    }
+  })
+
   it('after: a name only the checked lookup knows is reached', async () => {
     const { port, connections } = await wsServer()
     dnsScript.set('pinned.adf-test.invalid', ['127.0.0.1'])
@@ -347,7 +370,7 @@ describe('ws_connect: the socket uses the addresses the guard checked', () => {
 
   it('the tool hands its policy to the connection with the ad-hoc URL, not with a stored id', async () => {
     const calls: Array<Record<string, unknown>> = []
-    const tool = new WsConnectTool(async (opts) => { calls.push(opts); return { connection_id: 'c1' } }, () => ({ allow_local_fetch: true }) as never)
+    const tool = new WsConnectTool(async (opts) => { calls.push(opts); return { connection_id: 'c1' } }, new AgentNetworks(), () => ({ allow_local_fetch: true }) as never)
     await tool.execute({ url: 'ws://127.0.0.1:9999/' }, workspace)
     await tool.execute({ id: 'stored' }, workspace)
     expect(calls[0].guard).toEqual({ allowLocal: true, daemonPort: Number(process.env.ADF_DAEMON_PORT) || 7385 })

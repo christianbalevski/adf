@@ -232,12 +232,12 @@ describe('workdir', () => {
 
     it('also for targets= and host=off', async () => {
       const r = withDefault('host', 'id-box', logs)
-      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('from box / logs (docker-box--logs) to shared')
+      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('from box / logs (docker-box--logs) to the shared container')
       await expect(r.run('agent', 'a1', 'targets=docker-box')).rejects.toThrow('from box / logs (docker-box--logs) to box (docker-box)')
       await r.run('agent', 'a1', 'targets=docker-box', '--yes')
       expect(r.state.config.compute?.default_target).toBe('id-box')
       const host = runtime({ config: { compute: { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' } } })
-      await expect(host.run('agent', 'a1', 'host=off')).rejects.toThrow('from host to shared')
+      await expect(host.run('agent', 'a1', 'host=off')).rejects.toThrow('from the host to the shared container')
       await host.run('agent', 'a1', 'host=off', '--yes')
       expect(host.state.config.compute).toMatchObject({ allowed_targets: ['shared'], default_target: 'shared', host_access: false })
     })

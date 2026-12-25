@@ -32,6 +32,7 @@ import type {
 } from '@shared/types/adf-v02.types'
 import { AdfDatabase, type AdfOpenOptions, type DbWriteOutcome, type LoopEntryRow, type StatementAnalysis } from './adf-database'
 import type { DbReadOptions, DbReadOutcome } from './db-reader'
+import { refuseOwnerFile } from './network-file'
 import { SkillIndexer, skillsRegistryRefusal, type SkillIndexResult, type SkillIndexRunResult } from './skill-indexer'
 import { existsAlready, fileRevision, staleRevision, staleRevisionMessage } from '../runtime/resource-revisions'
 import { FILE_BATCH_MAX_BYTES, FILE_BATCH_MAX_FILES } from '../../shared/utils/file-batch'
@@ -2139,6 +2140,7 @@ export class AdfWorkspace {
 
   /** A new file gets `protection` (default: defaultProtection); an existing one keeps its own. */
   private writeStoredFile(path: string, content: Buffer, mimeType: string | undefined, protection?: FileProtectionLevel): void {
+    refuseOwnerFile(path)
     // getFileMeta reads past the BLOB; created-vs-modified alone is a SELECT 1.
     const meta = this.fileChangeMeta(path)
     const existed = this.onFileChangeCallback ? meta !== null : this.db.fileExists(path)
@@ -2208,6 +2210,7 @@ export class AdfWorkspace {
         plan.push({ file, existed: !!meta, previous: this.diffBase(file.path, meta, file.mimeType ?? null) })
       }
       for (const { file } of plan) {
+        refuseOwnerFile(file.path)
         this.db.writeFile(file.path, file.content, file.mimeType ?? this.getMimeType(file.path), defaultProtection(file.path))
       }
       return plan
@@ -2257,6 +2260,7 @@ export class AdfWorkspace {
    * "not found" — check getFileProtection first and fail plainly.
    */
   deleteFile(relativePath: string, opts?: { force?: boolean }): boolean {
+    refuseOwnerFile(relativePath)
     const audit = this.getAuditConfig()
     const metadata = this.fileChangeMeta(relativePath)
     if (audit.files) {
@@ -2332,6 +2336,7 @@ export class AdfWorkspace {
   }
 
   renameInternalFile(oldPath: string, newPath: string): boolean {
+    refuseOwnerFile(oldPath, newPath)
     const metadata = this.fileChangeMeta(oldPath)
     const previous = this.diffBase(oldPath, metadata)
     // The rename and the references that follow it commit together.
@@ -2358,6 +2363,7 @@ export class AdfWorkspace {
       content: this.diffBase(file.path, file),
       metadata: this.onFileChangeCallback ? { ...file, mime_type: file.mime_type ?? null } : null
     }))
+    refuseOwnerFile(...moved.flatMap(file => [file.path, file.newPath]))
     const count = this.db.transaction(() => {
       const changed = this.db.renameFolder(from, to)
       if (changed > 0) {
@@ -2501,6 +2507,7 @@ export class AdfWorkspace {
   }
 
   setFileProtection(path: string, protection: FileProtectionLevel): boolean {
+    refuseOwnerFile(path)
     return this.db.setFileProtection(path, protection)
   }
 

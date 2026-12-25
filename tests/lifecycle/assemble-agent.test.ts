@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
@@ -78,7 +79,7 @@ function makeFixture<P extends AgentProfileName>(
     ...options.createOptions,
   })
   const provider = new MockLLMProvider({ tokensPerResponse: 4 })
-  const agent = assembleAgent({
+  const agent = assembleAgent({ networks: new AgentNetworks(),
     profile,
     workspace,
     config: workspace.getAgentConfig(),
@@ -120,7 +121,7 @@ function makeLoadFixture(mutate?: (workspace: AdfWorkspace) => void) {
 
 function assembleFrom(workspace: AdfWorkspace, config = workspace.getAgentConfig()) {
   const provider = new MockLLMProvider({ tokensPerResponse: 4 })
-  const agent = assembleAgent({
+  const agent = assembleAgent({ networks: new AgentNetworks(),
     profile: 'headlessLive',
     workspace,
     config,
@@ -630,7 +631,7 @@ describe('canonical assembled-agent lifecycle', () => {
     })
     tempDirs.push(dir)
 
-    expect(() => assembleAgent({
+    expect(() => assembleAgent({ networks: new AgentNetworks(),
       profile: 'headlessLive',
       workspace,
       config: workspace.getAgentConfig(),

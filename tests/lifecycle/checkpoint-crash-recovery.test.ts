@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -102,7 +103,7 @@ describe('assembled-agent crash checkpoint recovery', () => {
 
       const workspace = AdfWorkspace.open(filePath)
       const provider = new MockLLMProvider()
-      const agent = await new AgentRuntimeBuilder().build({
+      const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
         workspace,
         filePath,
         config: workspace.getAgentConfig(),

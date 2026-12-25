@@ -9,6 +9,7 @@
  * protection field — they are never human-overridable.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect } from 'vitest'
 import { FsDeleteTool } from '../../../src/main/tools/built-in/fs-delete.tool'
 import { FsWriteTool } from '../../../src/main/tools/built-in/fs-write.tool'
@@ -199,7 +200,7 @@ function configWorkspace(config: AgentConfig, logs: LogEntry[] = []): AdfWorkspa
 describe('sys_update_config protection denials', () => {
   it('locked_fields denial carries config_lock protection', async () => {
     const config = makeConfig({ locked_fields: ['description'] })
-    const result = await new SysUpdateConfigTool().execute({ path: 'description', value: 'x' }, configWorkspace(config))
+    const result = await new SysUpdateConfigTool(new AgentNetworks()).execute({ path: 'description', value: 'x' }, configWorkspace(config))
     expect(result.isError).toBe(true)
     expect(result.protection).toEqual({ kind: 'config_lock', target: 'description', level: 'locked_fields', description: 'Set "description" to "x" — changing a locked setting' })
   })
@@ -207,7 +208,7 @@ describe('sys_update_config protection denials', () => {
   it('locked: true item denial carries config_lock protection', async () => {
     const config = makeConfig()
     config.tools = config.tools.map(t => t.name === 'fs_read' ? { ...t, locked: true } : t)
-    const result = await new SysUpdateConfigTool().execute({ path: 'tools.fs_read.enabled', value: false }, configWorkspace(config))
+    const result = await new SysUpdateConfigTool(new AgentNetworks()).execute({ path: 'tools.fs_read.enabled', value: false }, configWorkspace(config))
     expect(result.isError).toBe(true)
     expect(result.protection?.kind).toBe('config_lock')
     expect(result.protection?.level).toBe('locked')
@@ -215,7 +216,7 @@ describe('sys_update_config protection denials', () => {
 
   it('_protection_override bypasses locked_fields', async () => {
     const config = makeConfig({ locked_fields: ['description'] })
-    const result = await new SysUpdateConfigTool().execute(
+    const result = await new SysUpdateConfigTool(new AgentNetworks()).execute(
       { path: 'description', value: 'new', _protection_override: true }, configWorkspace(config)
     )
     expect(result.isError).toBe(false)
@@ -226,7 +227,7 @@ describe('sys_update_config protection denials', () => {
     const config = makeConfig()
     const idx = config.tools.findIndex(t => t.name === 'fs_read')
     config.tools[idx] = { ...config.tools[idx], locked: true }
-    const result = await new SysUpdateConfigTool().execute(
+    const result = await new SysUpdateConfigTool(new AgentNetworks()).execute(
       { path: 'tools', action: 'remove', index: idx, _protection_override: true }, configWorkspace(config)
     )
     expect(result.isError).toBe(false)
@@ -235,7 +236,7 @@ describe('sys_update_config protection denials', () => {
 
   it('_protection_override does NOT bypass DENIED_PATHS', async () => {
     const config = makeConfig()
-    const result = await new SysUpdateConfigTool().execute(
+    const result = await new SysUpdateConfigTool(new AgentNetworks()).execute(
       { path: 'id', value: 'new-id', _protection_override: true }, configWorkspace(config)
     )
     expect(result.isError).toBe(true)
@@ -244,7 +245,7 @@ describe('sys_update_config protection denials', () => {
 
   it('_protection_override does NOT bypass lock self-protection', async () => {
     const config = makeConfig()
-    const result = await new SysUpdateConfigTool().execute(
+    const result = await new SysUpdateConfigTool(new AgentNetworks()).execute(
       { path: 'tools.fs_read.locked', value: false, _protection_override: true }, configWorkspace(config)
     )
     expect(result.isError).toBe(true)
@@ -287,14 +288,14 @@ describe('ProtectionDenial.description (human-facing title)', () => {
 
   it('sys_update_config describes a locked_fields change', async () => {
     const config = makeConfig({ locked_fields: ['description'] })
-    const r = await new SysUpdateConfigTool().execute({ path: 'description', value: 'x' }, configWorkspace(config))
+    const r = await new SysUpdateConfigTool(new AgentNetworks()).execute({ path: 'description', value: 'x' }, configWorkspace(config))
     expect(r.protection?.description).toBe('Set "description" to "x" — changing a locked setting')
   })
 
   it('sys_update_config names the concrete toggle for a locked tool enable', async () => {
     const config = makeConfig()
     config.tools = config.tools.map(t => t.name === 'fs_delete' ? { ...t, locked: true } : t)
-    const r = await new SysUpdateConfigTool().execute({ path: 'tools.fs_delete.enabled', value: true }, configWorkspace(config))
+    const r = await new SysUpdateConfigTool(new AgentNetworks()).execute({ path: 'tools.fs_delete.enabled', value: true }, configWorkspace(config))
     expect(r.protection?.description).toBe('Enable tools.fs_delete — changing a locked setting')
   })
 })
@@ -367,7 +368,7 @@ describe('protection-bypass audit + visible marker', () => {
   it('override of a locked config field audits + marks the result', async () => {
     const config = makeConfig({ locked_fields: ['description'] })
     const logs: LogEntry[] = []
-    const r = await new SysUpdateConfigTool().execute(
+    const r = await new SysUpdateConfigTool(new AgentNetworks()).execute(
       { path: 'description', value: 'new', _protection_override: true }, configWorkspace(config, logs)
     )
     expect(r.isError).toBe(false)

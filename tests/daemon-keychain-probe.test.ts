@@ -5,6 +5,7 @@
  * put secrets in that file are refused, and refresh() probes again. The probe
  * is injected: the real OS keychain is never touched.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -64,7 +65,7 @@ function scripted(answers: Array<() => KeychainProbe>) {
 function makeDaemon(deps: KeychainProbeDeps) {
   const settings = new FileSettingsStore(settingsPath)
   const identity = new DaemonIdentity({ settings, settingsPath, encKey: ensureDaemonEncKey(h.userDataDir), keychainProbe: deps })
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, security: { localProof: PROOF } })
   servers.push(server)
   return { identity, server }

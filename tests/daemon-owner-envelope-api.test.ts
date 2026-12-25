@@ -4,6 +4,7 @@
 // the owner identity service. The daemon identity is a stand-in exposing the
 // public surface the routes use (isReady, service). No response carries a
 // key, a password or a private key.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -52,7 +53,7 @@ afterEach(async () => {
 })
 
 function setup(ready = true) {
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const identity = { isReady: () => ready, service: settings.getOwnerIdentity() }
   const server = createDaemonHttpApi(runtime, { identity: identity as never })
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id) })

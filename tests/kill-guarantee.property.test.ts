@@ -10,6 +10,7 @@
 // The runtime refuses a mid-Kill load at entry and again at registration, so
 // removing one guard alone changes no outcome; removing both fails the pinned
 // cases.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -39,7 +40,7 @@ const fifo = () => fc.schedulerFor(Array.from({ length: 500 }, (_, i) => i + 1))
 
 function seed(dir: string, n: number): { filePath: string; id: string } {
   const filePath = join(dir, `agent-${n}.adf`)
-  createHeadlessAgent({ filePath, name: `agent-${n}`, provider: new MockLLMProvider(), createOptions: { handle: `agent-${n}`, start_in_state: 'hibernate' } }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: `agent-${n}`, provider: new MockLLMProvider(), createOptions: { handle: `agent-${n}`, start_in_state: 'hibernate' } }).dispose()
   const ws = AdfWorkspace.open(filePath)
   const config = ws.getAgentConfig()
   ws.setAgentConfig({ ...config, autostart: true })
@@ -56,7 +57,7 @@ async function scenario(sched: fc.Scheduler, ops: Op[]): Promise<void> {
   const settings = { get: (key: string) => (key === 'reviewedAgents' ? reviewed : undefined), set: () => {} }
   // Leases and asynchronous filesystem scans have their own integration
   // tests. Here the scheduler controls when each scan and load can proceed.
-  const runtime = new RuntimeService({ settings, agentLeases: null, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, agentLeases: null, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const scan = runtime.scanAdfFilesAsync.bind(runtime)
   vi.spyOn(runtime, 'scanAdfFilesAsync').mockImplementation(async (dirs, maxDepth) => {
     await sched.schedule(Promise.resolve(), 'autostart scan')

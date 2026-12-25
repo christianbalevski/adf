@@ -28,6 +28,11 @@ describe('summarizeOverride', () => {
     expect(s.badges).toEqual(['Model: claude-other', 'Own params', 'Delay: 500 ms'])
   })
 
+  it('another address is an override, not "Same as app"', () => {
+    const s = summarizeOverride(file({ providerConfig: { defaultModel: 'claude-app' }, otherAddress: 'https://elsewhere.example/v1' }), app)
+    expect(s).toEqual({ isOverride: true, badges: ['Sends to: https://elsewhere.example/v1'] })
+  })
+
   it('ignores blank param rows and an empty model', () => {
     const s = summarizeOverride(file({ providerConfig: { defaultModel: '', params: [{ key: '', value: '' }] } }), app)
     expect(s.isOverride).toBe(false)

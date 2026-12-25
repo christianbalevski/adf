@@ -1,3 +1,7 @@
+import { AgentNetworks } from '../../services/agent-network'
+import { ownedFileRefusal, writeNetworkFile } from '../../adf/network-file'
+import { NETWORK_FILE, type NetworkRule } from '../../../shared/utils/agent-network'
+import { NETWORK_FILE_SITES, intersectNetwork, readNetworkFile } from '../../services/network-rules'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import { dirname, join, resolve, isAbsolute } from 'path'
@@ -344,11 +348,23 @@ const InputSchema = z.object({
   }).optional().describe('Metadata overrides. created_at and updated_at are always auto-set.')
 })
 
+/** A child keeps its own copy of its parent's limit, narrowed by its template's. */
+function childNetwork(parent: NetworkRule | undefined, template: TemplateData | null): NetworkRule | undefined {
+  const file = template?.files.find(f => f.path === NETWORK_FILE)
+  const rule = intersectNetwork(parent, readNetworkFile(file?.content.toString() ?? null))
+  if (rule?.mode === 'allowlist' && rule.domains.length > NETWORK_FILE_SITES) {
+    throw new Error('The network limits of this agent and the template allow too many sites together. Use fewer sites in one of them.')
+  }
+  return rule
+}
+
 /**
  * Create a new ADF file.
  * This tool should require approval since it creates files on disk.
  */
 export class CreateAdfTool implements Tool {
+  constructor(private readonly networks: AgentNetworks) {}
+
   readonly name = 'sys_create_adf'
   readonly description =
     'Create a new agent (.adf file) with full configuration. Required: name. ' +
@@ -435,10 +451,21 @@ export class CreateAdfTool implements Tool {
       const defaultProvider = this.getDefaultProvider?.()
       options = applyDefaultProviderToOptions(options, defaultProvider)
 
+      // Resolve limits before creating a file. A failed copy must never leave
+      // a child on disk without its parent's restriction.
+      if (files?.some(file => file.child_path === NETWORK_FILE)) return { content: ownedFileRefusal(NETWORK_FILE, 'write')!, isError: true }
+      const { id } = workspace.getAgentConfig()
+      const network = childNetwork(this.networks.forCopy(id, workspace.readFile(NETWORK_FILE)), templateData)
+      // What the owner's template connects stays; the agent adds no way out.
+      const own = template ? templateData : null
+      const refusal = this.networks.childRefusal(id, [configOverrides, own?.config ?? {}], own?.identityRows.map(row => row.purpose) ?? [])
+      if (refusal) return { content: refusal, isError: true }
+
       // Create the new ADF
       const newWorkspace = AdfWorkspace.create(newPath, options)
 
       try {
+        if (network) writeNetworkFile(newWorkspace.getDatabase(), network)
         // D1: provision identity — envelopes, sealed keys, stamps, attestations
         ensureWorkspaceIdentity(newWorkspace)
         // Set parent lineage — use DID if available, fall back to config ID

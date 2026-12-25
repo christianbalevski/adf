@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, afterAll } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
@@ -13,7 +14,7 @@ import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 const MAX_BODY_BYTES = 25 * 1024 * 1024
 
 function mockWorkspace(): AdfWorkspace {
-  return { insertLog: () => {} } as unknown as AdfWorkspace
+  return { getAgentConfig: () => ({ id: 'agent-1' }), insertLog: () => {} } as unknown as AdfWorkspace
 }
 
 const servers: Server[] = []
@@ -43,7 +44,7 @@ describe('sys_fetch body streaming', () => {
     })
     const port = await listen(server)
 
-    const r = await new SysFetchTool().execute(
+    const r = await new SysFetchTool(new AgentNetworks()).execute(
       { url: `http://127.0.0.1:${port}/`, method: 'GET', timeout_ms: 30000 },
       mockWorkspace()
     )
@@ -66,7 +67,7 @@ describe('sys_fetch body streaming', () => {
     })
     const port = await listen(server)
 
-    const r = await new SysFetchTool().execute(
+    const r = await new SysFetchTool(new AgentNetworks()).execute(
       { url: `http://127.0.0.1:${port}/`, method: 'GET', timeout_ms: 5000 },
       mockWorkspace()
     )
@@ -81,7 +82,7 @@ describe('sys_fetch body streaming', () => {
     })
     const port = await listen(server)
 
-    const r = await new SysFetchTool().execute(
+    const r = await new SysFetchTool(new AgentNetworks()).execute(
       { url: `http://127.0.0.1:${port}/`, method: 'GET', timeout_ms: 5000 },
       mockWorkspace()
     )
@@ -97,7 +98,7 @@ describe('sys_fetch body streaming', () => {
     })
     const port = await listen(server)
 
-    const r = await new SysFetchTool().execute(
+    const r = await new SysFetchTool(new AgentNetworks()).execute(
       { url: `http://127.0.0.1:${port}/`, method: 'HEAD', timeout_ms: 5000 },
       mockWorkspace()
     )

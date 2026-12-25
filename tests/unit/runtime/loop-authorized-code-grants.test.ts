@@ -8,6 +8,7 @@
  * cannot reach it through the bypass.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { withAuthorization } from '../../../src/main/runtime/authorization-context'
@@ -42,7 +43,7 @@ function setup() {
   } as unknown as AgentConfig
   const loop: LoopConfig = { name: 'reflector', enabled: true, tools: ['fs_read', 'db_execute'] } as LoopConfig
 
-  const host = new AdfCallHandler({
+  const host = new AdfCallHandler({ networks: new AgentNetworks(),
     toolRegistry: registry as never,
     workspace: workspace as never,
     config: hostConfig,

@@ -12,6 +12,7 @@
  * and `ask` forms (surfaced only — an answer is a filled-in form).
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 import { AskAnswerError, type AskAnswer, type AskQuestion } from '../../../src/shared/utils/ask-form'
@@ -51,7 +52,7 @@ function makeExecutor(options: { filePath?: string; name?: string; loop?: string
     limits: {},
     ...(options.loop ? { metadata: { loop_name: options.loop } } : {}),
   } as unknown as AgentConfig
-  const executor = new AgentExecutor(config, {} as never, { get: () => undefined, executeTool: vi.fn() } as never, session)
+  const executor = new AgentExecutor(config, {} as never, { get: () => undefined, executeTool: vi.fn() } as never, session, undefined, undefined, undefined, undefined, new AgentNetworks())
   const events: AgentExecutionEvent[] = []
   executor.on('event', (e: AgentExecutionEvent) => events.push(e))
   return { executor, events, tasks }

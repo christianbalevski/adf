@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -37,7 +38,7 @@ function fixture(options: { inject?: boolean; resultTokens?: number } = {}) {
   let handler: AdfCallHandler
   const bind = () => {
     session = new AgentSession(workspace)
-    handler = new AdfCallHandler({ workspace, config, toolRegistry: registry, provider: {} as never })
+    handler = new AdfCallHandler({ networks: new AgentNetworks(), workspace, config, toolRegistry: registry, provider: {} as never })
     handler.attachSession(session)
   }
   bind()

@@ -17,6 +17,7 @@
  *
  * No process is spawned: the fake podman answers every call.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('child_process', async (orig) => {
@@ -62,7 +63,7 @@ function machine(opts: { recheckMs: number; staleOnce: number; stalePid?: number
         return { alive: true, reason: 'pid running, heartbeat fresh' }
       },
     })
-    const svc = new PodmanService({ computeUsers: users })
+    const svc = new PodmanService({ networks: new AgentNetworks(), computeUsers: users })
     installFakePodman(svc, podman)
     ;(svc as unknown as { ensureContainerRunning: (b: string, name: string) => Promise<void> }).ensureContainerRunning =
       async (_b, name) => { if (!podman.containers.has(name)) podman.add({ name }); podman.containers.get(name)!.running = true }

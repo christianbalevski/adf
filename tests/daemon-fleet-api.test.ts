@@ -3,6 +3,7 @@
 // (services/mesh-status.ts, agent-vitals, fleet-burn, adapter-status,
 // recent-tools, peer-fetch) returns for the same daemon state. The compute
 // service is a fake; no PodmanService is constructed.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -37,7 +38,7 @@ afterEach(async () => {
 function seedAgent(dir: string, n: number): { filePath: string; agentId: string } {
   const handle = `agent-${n}`
   const filePath = join(dir, `${handle}.adf`)
-  const seeded = createHeadlessAgent({ filePath, name: handle, provider: new MockLLMProvider(), createOptions: { handle } })
+  const seeded = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: handle, provider: new MockLLMProvider(), createOptions: { handle } })
   const agentId = randomUUID()
   seeded.workspace.setAgentConfig({ ...seeded.workspace.getAgentConfig(), id: agentId })
   seeded.dispose()
@@ -58,7 +59,7 @@ function setup(opts: Partial<DaemonHttpApiOptions> = {}, settingsData: Record<st
   const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-fleet-'))
   const data: Record<string, unknown> = { trackedDirectories: [], maxDirectoryScanDepth: 0, ...settingsData }
   const settings = { get: (key: string) => data[key], set: (key: string, value: unknown) => { data[key] = value } }
-  const runtime = new RuntimeService({ settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, ...opts })
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id) })

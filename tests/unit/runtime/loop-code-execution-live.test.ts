@@ -4,6 +4,7 @@
  * config-change reconcile — not just the next derive.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -49,9 +50,9 @@ beforeEach(async () => {
   ws = AdfWorkspace.create(join(rootDir, 'agent.adf'), { name: 'agent-1' })
   live = ws.getAgentConfig()
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
-  const handler = new AdfCallHandler({ toolRegistry: registry, workspace: ws, config: live, provider })
-  pool = new LoopPool({
+  registerBuiltInTools(registry, new AgentNetworks())
+  const handler = new AdfCallHandler({ networks: new AgentNetworks(), toolRegistry: registry, workspace: ws, config: live, provider })
+  pool = new LoopPool({ networks: new AgentNetworks(),
     workspace: ws,
     registry,
     getProvider: () => provider,

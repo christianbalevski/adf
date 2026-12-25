@@ -4,6 +4,7 @@
  * `inter_agent_message` push: the full message to the session focused on the
  * recipient, a stub to the others.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -55,11 +56,11 @@ async function waitFor(predicate: () => boolean, timeoutMs = 8000): Promise<void
 
 async function buildAgent(dir: string, name: string, provider: LLMProvider, patch: Partial<AgentConfig>) {
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name } }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name } }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), ...patch })
   const config = workspace.getAgentConfig()
-  const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider, restoreLoop: true })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider, restoreLoop: true })
   return { filePath, workspace, config, agent }
 }
 
@@ -72,7 +73,7 @@ afterEach(async () => {
 describe('mesh: incoming messages for every registered agent', () => {
   it('a daemon-registered recipient raises agent_incoming; the focused session gets the message, the others a stub', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-incoming-'))
-    const mesh = new MeshManager([dir])
+    const mesh = new MeshManager([dir], new AgentNetworks())
     mesh.enableMesh()
     const noInbox = { on_inbox: { enabled: false, targets: [] } } as unknown as AgentConfig['triggers']
     const a1 = await buildAgent(dir, 'agent-1', new MessagingProvider('agent-2', 'hello from agent-1'), { triggers: noInbox })

@@ -999,11 +999,17 @@ export function createDaemonHttpApi(
     const containers = await opts.computeService.listContainers()
     if (request.query.inventory !== '1') return { containers }
     const loaded = runtime.listLiveAgents()
-    const agents = new Map(loaded.map(a => [a.agentId, computeAgent(a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath)]))
+    const listed = (id: string, config: AgentConfig, filePath: string | null) => computeAgent(config, filePath, runtime.networks.peek(id, null),
+      runtime.getAgentIdentityPurposes(id, 'provider:').purposes.length > 0, opts.settingsStore?.get('providers'))
+    const agents = new Map(loaded.map(a => [a.agentId, listed(a.agentId, a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath)]))
     for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
-      if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath))
+      if (!agents.has(a.id)) agents.set(a.id, listed(a.id, runtime.getAgentConfig(a.id).config, a.filePath))
     }
-    return { containers, ...await includeTrackedAgents([...agents.values()], runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath), opts.settingsStore), policy: activePolicy() }
+    const locked = runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath)
+    const tracked = await includeTrackedAgents([...agents.values()], locked, opts.settingsStore, runtime.networks)
+    // What applies after a restart.
+    for (const agent of tracked.agents) agent.savedNetwork = runtime.networks.saved(agent.id)
+    return { containers, ...tracked, policy: activePolicy() }
   })
 
   server.post('/compute/start', async (request, reply) => {
@@ -2534,7 +2540,7 @@ export function createDaemonHttpApi(
   // Studio's FILE_CHECK_REVIEW / FILE_REVIEW_ACCEPT (review-ops.ts): the
   // summary with identity scenario, provider usability and willRelocate;
   // accept with claim, model override, auto-locked fields and provisioning.
-  const reviewDeps = { settings: opts.settingsStore ?? runtime.getSettingsStore(), identity: opts.identity }
+  const reviewDeps = { networks: runtime.networks, settings: opts.settingsStore ?? runtime.getSettingsStore(), identity: opts.identity }
 
   server.get<{ Querystring: ReviewQuery }>('/agents/review', async (request, reply) => {
     const filePath = request.query.filePath

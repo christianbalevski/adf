@@ -1,3 +1,5 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
+import { NETWORK_FILE } from '../src/shared/utils/agent-network'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { Readable } from 'node:stream'
@@ -67,7 +69,7 @@ function tempDir(prefix: string): string {
 /** An agent file on disk; returns its id. */
 function seedAgent(dir: string, name: string, opts: { autostart?: boolean } = {}): { id: string; filePath: string } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -97,7 +99,7 @@ const withProof = { 'x-adf-local-proof': PROOF }
 
 function setup(initial: Record<string, unknown> = {}, opts: { runtime?: RuntimeService; rawFileBodyLimit?: number; identity?: unknown } = {}) {
   const settings = memorySettings(initial)
-  const runtime = opts.runtime ?? new RuntimeService({
+  const runtime = opts.runtime ?? new RuntimeService({ networks: new AgentNetworks(),
     settings: settings.store,
     providerFactory: () => new MockLLMProvider({ tokensPerResponse: 40 }),
   })
@@ -317,6 +319,24 @@ describe('daemon file routes: path → id, delete, rename, clone', () => {
     await during(renamed, () => server.inject({ method: 'DELETE', url: `/files?path=${q(renamed)}` }))
     expect(readdirSync(root).sort()).toEqual(['agent-1_clone.adf', 'agent-2_clone.adf'])
   })
+})
+
+describe('daemon file routes: the clone of an agent with a network limit', () => {
+  it.each([[{ mode: 'offline' }, { mode: 'offline' }], [{ mode: 'unlimited' }, { mode: 'allowlist', domains: ['a.org'] }]])(
+    'gets the limit in force, narrowed by %j saved since the start', async (now, expected) => {
+      const root = tempDir('adf-files-')
+      const a = seedAgent(root, 'agent-1')
+      const settings: Record<string, unknown> = { networks: { [a.id]: { mode: 'allowlist', domains: ['a.org'] } } }
+      const runtime = new RuntimeService({ networks: new AgentNetworks(() => settings), providerFactory: () => new MockLLMProvider() })
+      const { server } = setup({ trackedDirectories: [root] }, { runtime })
+      await server.ready()
+      setWorkspaceIdentityHooks({ ensureIdentity: ws => { ws.generateIdentityKeys(null) }, unlockEnvelopes: () => {} })
+      settings.networks = { [a.id]: now }
+      const res = await server.inject({ method: 'POST', url: '/files/clone', payload: { path: a.filePath, selectedTables: ['adf_config', 'adf_meta'] } })
+      expect(res.statusCode).toBe(201)
+      const clone = AdfWorkspace.open(res.json().filePath)
+      try { expect(JSON.parse(clone.readFile(NETWORK_FILE) ?? 'null')).toEqual(expected) } finally { clone.close() }
+    })
 })
 
 describe('daemon file routes: snapshots, export, save-as, import', () => {
@@ -671,7 +691,7 @@ describe('daemon file routes: raw internal files', () => {
     const leaseDir = join(root, 'leases')
     const own = new AgentLeaseRegistry({ dir: leaseDir, kind: 'daemon', settingsPath: join(root, 'own.json') })
     const other = new AgentLeaseRegistry({ dir: leaseDir, kind: 'studio-embedded', settingsPath: join(root, 'other.json') })
-    const runtime = new RuntimeService({ agentLeases: own, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), agentLeases: own, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
     const { server } = setup({}, { runtime })
     await runtime.openDocument(filePath, { holder: '00000000-0000-4000-8000-000000000001' })
     const acquire = own.acquire.bind(own)
@@ -701,7 +721,7 @@ describe('daemon file routes: raw internal files', () => {
     const leaseDir = join(root, 'leases')
     const own = new AgentLeaseRegistry({ dir: leaseDir, kind: 'daemon', settingsPath: join(root, 'own.json') })
     const other = new AgentLeaseRegistry({ dir: leaseDir, kind: 'studio-embedded', settingsPath: join(root, 'other.json') })
-    const runtime = new RuntimeService({ agentLeases: own, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), agentLeases: own, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
     const { server } = setup({}, { runtime })
     const holder = '00000000-0000-4000-8000-000000000001'
     let entered!: () => void
@@ -948,7 +968,7 @@ describe('accept-relocate (AgentFileOps.relocate)', () => {
     const a = seedAgent(stranded, 'agent-1')
     const inTracked = seedAgent(tracked, 'agent-2')
     const settings = memorySettings({ trackedDirectories: [tracked] })
-    const runtime = new RuntimeService({ settings: settings.store, providerFactory: () => new MockLLMProvider() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), settings: settings.store, providerFactory: () => new MockLLMProvider() })
     runtimes.push(runtime)
     const changes: string[][] = []
     const watcher = new TrackedDirWatcher({ runtime, settings: settings.store, watch: false, onTrackedDirectoriesChanged: d => changes.push(d) })
@@ -1115,7 +1135,7 @@ describe('daemon file routes: rename keeps the mesh registration', () => {
     const a = seedAgent(root, 'agent-1')
     const { server, runtime } = setup({ trackedDirectories: [root] })
     // The daemon's own wiring (daemon/index.ts): register on load, unregister on unload.
-    const mesh = new MeshManager([root])
+    const mesh = new MeshManager([root], new AgentNetworks())
     mesh.enableMesh()
     runtime.on('agent-loaded', e => {
       if (!e.filePath) return

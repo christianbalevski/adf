@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createHeadlessAgent, MockLLMProvider, type HeadlessAgent } from '../../../src/main/runtime/headless'
@@ -21,7 +22,7 @@ describe('assembleAgent startup unread sweep', () => {
   })
 
   function makeAgent(triggers?: CreateAgentOptions['triggers']) {
-    const agent = createHeadlessAgent({
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(),
       name: 'sweep-test',
       provider: new MockLLMProvider(),
       profile: 'benchmark',

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,7 +26,7 @@ function makeWorkspace(name: string, restricted: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), `adf-silent-turn-${name}-`))
   cleanupDirs.push(dir)
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -135,7 +136,7 @@ async function run(
 ) {
   const { filePath, workspace } = makeWorkspace('agent', owner.restricted)
   const provider = new ScriptedProvider(script)
-  const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
   if (beforeCall) provider.beforeCall = index => beforeCall(index, agent.executor)
   answerAs(agent.executor, owner)
   try {

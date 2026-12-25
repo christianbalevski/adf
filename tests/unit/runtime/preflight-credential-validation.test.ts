@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -59,7 +60,7 @@ class ValidKeyProvider implements LLMProvider {
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-preflight-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -97,7 +98,7 @@ describe('AgentExecutor — preflight credential validation', () => {
       }
     })
 
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),
@@ -145,7 +146,7 @@ describe('AgentExecutor — preflight credential validation', () => {
     const { filePath, workspace } = makeWorkspace('valid-key-cached')
     const provider = new ValidKeyProvider()
 
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),
@@ -184,7 +185,7 @@ describe('AgentExecutor — preflight credential validation', () => {
     const { filePath, workspace } = makeWorkspace('rotate-key')
     const firstProvider = new ValidKeyProvider()
 
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),

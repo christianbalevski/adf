@@ -10,11 +10,13 @@ import * as computeTargetsNs from '../../../shared/utils/compute-targets'
 import { cjs } from '../interop'
 import * as reviewMcpNs from '../../../shared/utils/review-mcp'
 import * as reviewTextNs from '../../../shared/utils/review-text'
+import * as agentNetworkNs from '../../../shared/utils/agent-network'
 import type { Line, Segment } from '../views/inspect/format'
 
 const { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } = cjs(computePolicyNs)
 const { activeTargetIds } = cjs(computeTargetsNs)
 const { HOST_BINDING_OFF, hostCommands, mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
+const { summarizeNetwork } = cjs(agentNetworkNs)
 const { cleanText, shownList, shownProse, shownSummary, shownText } = cjs(reviewTextNs)
 
 // The wire types of the /templates routes live with the shared daemon client.
@@ -184,6 +186,7 @@ export function detailLines(detail: TemplateDetail, width: number, instructionLi
   if (mcp.length) lines.push(row('mcp', shownList(mcp.map(s => s.name)).join(', ')))
   const compute = computeGrants(config)
   lines.push(row('compute', compute.join(', ') || 'no target', compute.some(grant => grant.startsWith('host')) ? 'warn' : undefined))
+  lines.push(row('network', summarizeNetwork(detail.contents.network)))
   if (config.autostart) lines.push(row('autostart', 'yes'))
   if (t) lines.push(row('file', cleanText(t.filePath), 'dim'))
   lines.push([])
@@ -276,6 +279,7 @@ export function reviewLines(raw: AgentConfigSummary, width: number): Line[] {
   }
   const ws = summary.network.wsConnections
   const net: Array<[string, string, boolean]> = [
+    ['Limit', summary.network.limit ? summarizeNetwork(summary.network.limit) : '', false],
     ['WebSocket', ws.length ? `${ws.length} outbound: ${ws.map(c => c.did ?? c.url).join(', ')}` : '', ws.length > 0],
     ['Channels', summary.network.adapters.join(', '), summary.network.adapters.length > 0],
     ['Serving', summary.network.serving ? `${summary.network.serving.routeCount} API route${summary.network.serving.routeCount > 1 ? 's' : ''}` : '', false],
