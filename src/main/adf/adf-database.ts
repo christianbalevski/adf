@@ -30,7 +30,7 @@ import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
 import { previewRows } from './db-preview'
 import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, maxCopyBytes, memoryNote, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
-import { runsInPlace, UNKNOWN, type Opcode, type Size } from './statement-cost'
+import { MAX_ROWS, runsInPlace, UNKNOWN, type Opcode, type Size } from './statement-cost'
 import { WalMark } from './wal-mark'
 import type {
   AdfProviderConfig,
@@ -5282,15 +5282,36 @@ export class AdfDatabase {
       const fires = new Set(program.filter((op) => op.opcode === 'Init').map((op) => op.p4))
       const involved = schema.filter((row) => !row.tbl_name.startsWith('adf_') && (row.type === 'trigger' ? fires.has(`-- TRIGGER ${row.name}`)
         : row.type === 'view' || reads.has(row.tbl_name.toLowerCase()) || writes.has(row.tbl_name.toLowerCase())))
-      const fileBytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
-      return runsInPlace(program, {
-        text: [sql, ...involved.map((row) => row.sql ?? '')].join('\n'),
-        params: params ?? [],
-        fileBytes,
-        table: (rootPage) => {
-          const name = rootPage === 1 ? 'sqlite_master' : schema.find((row) => row.rootpage === rootPage)!.tbl_name
-          return { ...this.tableSize(name, fileBytes), ofSqlite: name.startsWith('sqlite_') }
-        },
+      const named = [sql, ...involved.map((row) => row.sql ?? '')].join('\n').toLowerCase()
+      const virtual = schema.filter((row) => row.type === 'table' && row.rootpage === 0 && named.includes(row.name.toLowerCase()))
+      const pages = this.db.pragma('page_count', { simple: true }) as number
+      const file = { rows: pages, bytes: pages * (this.db.pragma('page_size', { simple: true }) as number) }
+      const rows = new Map<string, number>()
+      const bytes = new Map<string, number>()
+      // First with the size of the file for that of each table: adding up the rows takes time, and often it makes no difference.
+      return [false, true].some((addUp) => {
+        const size = (name: string): Size => {
+          if (!rows.has(name)) rows.set(name, this.maxRows(name))
+          const most = rows.get(name)!
+          if (!addUp || most > MAX_ROWS) return { rows: most, bytes: file.bytes }
+          if (!bytes.has(name)) bytes.set(name, this.tableBytes(name, most))
+          return { rows: most, bytes: bytes.get(name)! }
+        }
+        return runsInPlace(program, {
+          text: [sql, ...[...involved, ...virtual].map((row) => row.sql ?? '')].join('\n'),
+          params: params ?? [],
+          table: (rootPage) => {
+            const name = rootPage === 1 ? 'sqlite_master' : schema.find((row) => row.rootpage === rootPage)!.tbl_name
+            return { ...size(name), ofSqlite: name.startsWith('sqlite_') }
+          },
+          virtualTables: () => {
+            if (virtual.length === 0) return file // dbstat has a row for each page, and a pragma fewer.
+            // Where they keep their rows, and what the DDL names: the text of an FTS table can be in another one.
+            const stores = schema.filter((row) => row.type === 'table' && row.rootpage && virtual.some((v) =>
+              row.name.toLowerCase().startsWith(`${v.name.toLowerCase()}_`) || v.sql!.toLowerCase().includes(row.name.toLowerCase()))).map((row) => size(row.name))
+            return { rows: Math.max(0, ...stores.map((s) => s.rows)), bytes: Math.min(file.bytes, stores.reduce((sum, s) => sum + s.bytes, 0)) }
+          },
+        })
       })
     } catch (err) {
       console.warn('[AdfDatabase] Could not tell how long a statement takes:', err)
@@ -5298,24 +5319,27 @@ export class AdfDatabase {
     }
   }
 
-  /** Upper bounds that take no time to find: exact for a small table, otherwise from what its rowids span and the size of the file. */
-  private tableSize(table: string, fileBytes: number): Size {
+  /** An upper bound that takes no time to find: exact for a small table, otherwise what its rowids span. */
+  private maxRows(table: string): number {
     const name = `"${table.replace(/"/g, '""')}"`
     const small = 20_000
     const rows = this.db.prepare(`SELECT count(*) FROM (SELECT 1 FROM ${name} LIMIT ${small + 1})`).pluck().get() as number
-    const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name)
-    if (rows <= small) {
-      // octet_length() of a stored value reads its size, not the value. Of a row, the file also stores a header.
-      const sums = columns.map((c) => `sum(octet_length("${c.replace(/"/g, '""')}"))`).join(', ')
-      const bytes = this.db.prepare(`SELECT ${sums} FROM ${name}`).raw().get() as Array<number | null>
-      return { rows, bytes: bytes.reduce<number>((total, n) => total + (n ?? 0), rows * (16 + 9 * columns.length)) }
-    }
-    if (columns.some((c) => c.toLowerCase() === '_rowid_')) return { rows: UNKNOWN.rows, bytes: fileBytes }
+    if (rows <= small) return rows
+    const columns = this.db.pragma(`table_info(${name})`) as Array<{ name: string }>
+    if (columns.some((c) => c.name.toLowerCase() === '_rowid_')) return UNKNOWN.rows
     try {
-      return { rows: this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number, bytes: fileBytes }
+      return this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number
     } catch {
-      return { rows: UNKNOWN.rows, bytes: fileBytes } // WITHOUT ROWID
+      return UNKNOWN.rows // WITHOUT ROWID
     }
+  }
+
+  /** Reads the size of each value, which octet_length() does without loading it. Of a row, the file also stores a header. */
+  private tableBytes(table: string, rows: number): number {
+    const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`
+    const columns = this.db.pragma(`table_info(${quote(table)})`) as Array<{ name: string }>
+    const sums = this.db.prepare(`SELECT ${columns.map((c) => `sum(octet_length(${quote(c.name)}))`).join(', ')} FROM ${quote(table)}`).raw().get() as Array<number | null>
+    return sums.reduce<number>((total, n) => total + (n ?? 0), rows * (16 + 9 * columns.length))
   }
 
   /**
