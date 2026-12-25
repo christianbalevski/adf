@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { afterAll, describe, it, expect, vi } from 'vitest'
 import { tmpdir } from 'os'
 import { dirname, join } from 'node:path'
@@ -50,7 +51,7 @@ afterAll(() => {
 describe.runIf(RUN_BENCH)('runtime stress harness', () => {
   it('sanity: one agent, one manual turn', async () => {
     const provider = new MockLLMProvider({ latencyMs: 0, tokensPerResponse: 20 })
-    const agent = createHeadlessAgent({ name: 'sanity', provider })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), name: 'sanity', provider })
     const dispatch = createDispatch(
       createEvent({
         type: 'chat',

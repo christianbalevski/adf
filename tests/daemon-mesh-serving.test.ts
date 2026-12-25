@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,13 +11,13 @@ describe('daemon mesh serving', () => {
   it('registers a headless runtime agent as servable by handle', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-mesh-serving-'))
     const filePath = join(dir, 'agent-1.adf')
-    const agent = createHeadlessAgent({
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'agent-1',
       provider: new MockLLMProvider(),
       createOptions: { handle: 'agent-1' },
     })
-    const meshManager = new MeshManager([dir])
+    const meshManager = new MeshManager([dir], new AgentNetworks())
     meshManager.enableMesh()
 
     try {

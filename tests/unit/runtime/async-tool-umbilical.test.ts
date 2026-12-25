@@ -9,6 +9,7 @@
  *   - exactly one terminal tool.completed(id=X) at REAL completion — never before.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -94,7 +95,7 @@ describe('async+restricted tool umbilical correlation', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-async-umbilical-'))
     cleanupDirs.push(dir)
     const filePath = join(dir, 'agent-1.adf')
-    const created = createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() })
     created.dispose()
     const workspace = AdfWorkspace.open(filePath)
 
@@ -107,7 +108,7 @@ describe('async+restricted tool umbilical correlation', () => {
     workspace.setAgentConfig(config)
     const agentId = workspace.getAgentConfig().id
 
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),

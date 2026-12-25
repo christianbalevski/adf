@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -58,14 +59,14 @@ class ScriptedProvider implements LLMProvider {
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-whole-reply-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   return { filePath, workspace: AdfWorkspace.open(filePath) }
 }
 
 async function buildAgent(name: string, provider: LLMProvider, recovery = false) {
   const { filePath, workspace } = makeWorkspace(name)
   const config = workspace.getAgentConfig()
-  const agent = await new AgentRuntimeBuilder().build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
     workspace,
     filePath,
     config: recovery

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { prewarmSharedContainer } from '../src/main/daemon/shared-container-prewarm'
 import { PodmanService } from '../src/main/services/podman.service'
@@ -12,7 +13,7 @@ import { FakePodman, installFakePodman } from './unit/services/fake-podman'
 afterEach(() => { vi.restoreAllMocks() })
 
 function setup(fake: FakePodman) {
-  const service = new PodmanService()
+  const service = new PodmanService({ networks: new AgentNetworks() })
   installFakePodman(service, fake)
   const ensureRunning = vi.spyOn(service, 'ensureRunning').mockResolvedValue()
   vi.spyOn(console, 'log').mockImplementation(() => {})

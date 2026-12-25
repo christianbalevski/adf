@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
@@ -11,7 +12,7 @@ const malformed: ContentBlock[] = [
 
 describe('provider tool-call validation', () => {
   it('checks only appended tool blocks and discards old IDs after a session reset', async () => {
-    const agent = createHeadlessAgent({ name: 'agent-1', provider: new MockLLMProvider(), profile: 'benchmark' })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), name: 'agent-1', provider: new MockLLMProvider(), profile: 'benchmark' })
     const initialContent = vi.fn(() => 'hello')
     const original: LLMMessage = { role: 'user', get content() { return initialContent() } }
     const result: LLMMessage = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'joined', content: 'done' }] }
@@ -42,7 +43,7 @@ describe('provider tool-call validation', () => {
   it.each(malformed)('rejects a tool call missing its id or name before execution: %j', async (block) => {
     const provider = new MockLLMProvider()
     vi.spyOn(provider, 'createMessage').mockResolvedValue({ id: 'reply-1', content: [block], stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 1 } })
-    const agent = createHeadlessAgent({ name: 'agent-1', provider, profile: 'benchmark', registerTools() {} })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), name: 'agent-1', provider, profile: 'benchmark', registerTools() {} })
     const execute = vi.spyOn(agent.registry, 'executeTool')
     const events: AgentExecutionEvent[] = []
     agent.executor.on('event', (event: AgentExecutionEvent) => events.push(event))

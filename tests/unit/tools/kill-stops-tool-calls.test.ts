@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, afterAll, afterEach } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { existsSync, unlinkSync } from 'node:fs'
@@ -66,8 +67,8 @@ describe('Kill stops tool calls in flight', () => {
   it('aborts a hanging sys_fetch made with no turn or task signal (a trigger lambda), and the stop is complete', async () => {
     const url = await hangingServer()
     const registry = new ToolRegistry()
-    registry.register(new SysFetchTool())
-    const ws = { insertLog: () => {} } as unknown as AdfWorkspace
+    registry.register(new SysFetchTool(new AgentNetworks()))
+    const ws = { getAgentConfig: () => ({ id: 'agent-1' }), insertLog: () => {} } as unknown as AdfWorkspace
     const started = Date.now()
     const call = registry.executeTool('sys_fetch', { url, timeout_ms: 60_000 }, ws)
     await tick(100)
@@ -83,8 +84,8 @@ describe('Kill stops tool calls in flight', () => {
   it('a turn interrupt aborts a hanging sys_fetch through the call signal', async () => {
     const url = await hangingServer()
     const registry = new ToolRegistry()
-    registry.register(new SysFetchTool())
-    const ws = { insertLog: () => {} } as unknown as AdfWorkspace
+    registry.register(new SysFetchTool(new AgentNetworks()))
+    const ws = { getAgentConfig: () => ({ id: 'agent-1' }), insertLog: () => {} } as unknown as AdfWorkspace
     const turn = new AbortController()
     const call = registry.executeTool('sys_fetch', { url, timeout_ms: 60_000 }, ws, { signal: turn.signal })
     await tick(100)

@@ -10,6 +10,7 @@
  *
  * No daemon process: createDaemonHttpApi with a spy for the bounded shutdown.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -50,7 +51,7 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-function daemon(startedBy: DaemonStartedBy, runtime = new RuntimeService({ enforceReviewGate: false })) {
+function daemon(startedBy: DaemonStartedBy, runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })) {
   const requestShutdown = vi.fn()
   const server = createDaemonHttpApi(runtime, { routes: { startedBy }, requestShutdown, security: { token: TOKEN } })
   servers.push(server)
@@ -86,7 +87,7 @@ describe('POST /client/sessions/:id/quit (§8.3 quit behaviour)', () => {
 
   it('shutdown ownership behind a proxy requires local proof, and proxy headers cannot grant it', async () => {
     const proof = 'local-proof-for-shutdown-ownership-0123456789'
-    const runtime = new RuntimeService({ agentLeases: null, enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), agentLeases: null, enforceReviewGate: false })
     const server = createDaemonHttpApi(runtime, { routes: { startedBy: 'studio' }, security: { token: TOKEN, behindProxy: true, localProof: proof } })
     servers.push(server)
     const create = (headers: Record<string, string>, exitDaemonWhenClosed = true) => server.inject({ method: 'POST', url: '/client/sessions', headers: { ...auth, ...headers }, payload: { client: 'studio', version: '1.0.0', exitDaemonWhenClosed } })
@@ -128,7 +129,7 @@ describe('POST /client/sessions/:id/quit (§8.3 quit behaviour)', () => {
   })
 
   it('the terminal app ending the last session gets its answer before the held stop closes the server', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     let server!: ReturnType<typeof createDaemonHttpApi>
     let stopped = false
     // The real shutdown closes this server: the DELETE that triggers it must still be answered.
@@ -236,7 +237,7 @@ describe('POST /client/reload-credentials', () => {
       const { mkdirSync } = await import('node:fs')
       mkdirSync(join(dir, 'chatgpt-subscription'), { recursive: true })
       writeFileSync(join(dir, 'chatgpt-subscription', 'auth.daemon.json'), encryptCredential(JSON.stringify({ access_token: 'a', refresh_token: 'r', expires_at: 1, account_id: 'acct-1' })))
-      const runtime = new RuntimeService({ enforceReviewGate: false })
+      const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
       const hook = vi.spyOn(runtime, 'reloadCredentials')
       const d = daemon('studio', runtime)
       const res = await d.server.inject({ method: 'POST', url: '/client/reload-credentials', headers: auth })

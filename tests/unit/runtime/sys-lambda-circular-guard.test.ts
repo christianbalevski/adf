@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
@@ -12,7 +13,7 @@ function makeHandler(lambdas: Record<string, Lambda>): AdfCallHandler {
       content: JSON.stringify(await lambdas[source.split(':')[1]]()),
     }),
   }
-  return new AdfCallHandler({
+  return new AdfCallHandler({ networks: new AgentNetworks(),
     toolRegistry: { get: () => tool } as never,
     workspace: { getFilePath: () => 'agent.adf', readFile: () => 'x', isFileAuthorized: () => false, insertLog: () => {} } as never,
     config: { id: 'agent', name: 'agent', tools: [] } as unknown as AgentConfig,

@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import WebSocket from 'ws'
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { PodmanService, isolatedContainerName } from '../../src/main/services/podman.service'
 import { runMcpAuthPreflight } from '../../src/main/services/mcp-auth-preflight'
 import { PodmanStdioTransport } from '../../src/main/services/podman-stdio-transport'
@@ -79,7 +80,7 @@ async function smoke() {
   process.env.ADF_LEASE_DIR = dir
   process.env.ADF_FIRECRACKER_AGENTS = id
   process.env.ADF_COMPUTE_WARM = '0'
-  const service = new PodmanService()
+  const service = new PodmanService({ networks: new AgentNetworks() })
   let update: string | undefined
   const name = isolatedContainerName('smoke', id)
   const run = async (command: string) => {
@@ -89,7 +90,7 @@ async function smoke() {
   }
 
   try {
-    const online = vmNetwork() === 'public'
+    const online = vmNetwork(undefined) === 'public'
     await service.ensureIsolatedRunning('smoke', id, online ? ['six'] : [], undefined, false)
     console.log(await run('uname -a'))
     // getent ahostsv4 ignores loopback-only machines (AI_ADDRCONFIG).
@@ -227,7 +228,7 @@ async function smoke() {
     assert.equal(await run('cat late'), 'saved')
     console.log('The disk moved to an updated image')
     if (process.env.ADF_SMOKE_DEX) await run('test -s home/token.json && test "$(stat -c %a home/token.json)" = 600')
-    console.log(vmMonitor(), 'smoke passed', vmNetwork())
+    console.log(vmMonitor(), 'smoke passed', vmNetwork(undefined))
   } finally {
     service.beginShutdown()
     await service.pendingStarts()

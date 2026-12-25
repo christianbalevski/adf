@@ -54,7 +54,7 @@ describe('Edits that move where an agent’s commands run', () => {
   it('names the agent, the old and the new default', () => {
     const next = allowOnly(onBox, ['host', 'shared'], world())!
     expect(next.default_target).toBe('shared')
-    expect(reviewEdit(agent(onBox), next, world())).toEqual({ ask: 'This changes where commands run when they name no target:\n  "Ada": from "Box" (docker-box) to shared', moves: true })
+    expect(reviewEdit(agent(onBox), next, world())).toEqual({ ask: 'This changes where commands run when they name no target:\n  "Ada": from "Box" (docker-box) to the shared container', moves: true })
   })
 
   it('never falls back to the host, under either of its names', () => {
@@ -77,7 +77,7 @@ describe('Edits that move where an agent’s commands run', () => {
 
   it('asks when an edit stops the agent following the runtime’s default, and not when nothing moves', () => {
     expect(reviewEdit(agent(undefined), allowOnly(undefined, ['shared', 'box'], world())!, world())).toEqual({
-      ask: 'This changes compute settings of:\n  "Ada": may now also use "Box" (docker-box), stays on shared for commands that name no target, and no longer follows the runtime’s default', moves: false,
+      ask: 'This changes compute settings of:\n  "Ada": may now also use "Box" (docker-box), stays on the shared container for commands that name no target, and no longer follows the runtime’s default', moves: false,
     })
     expect(reviewEdit(agent(onBox), allowOnly(onBox, ['box', 'shared'], world())!, world())).toEqual({})
   })

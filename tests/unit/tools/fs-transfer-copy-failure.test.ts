@@ -2,6 +2,7 @@
  * A failed `podman cp` must reach the agent. exec0 never rejects, so the copy
  * functions once ignored its exit code and fs_transfer reported success.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { writeFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { FsTransferTool } from '../../../src/main/tools/built-in/fs-transfer.tool'
@@ -14,7 +15,7 @@ const result = (code = 0, stderr = '', timedOut = false): Result => ({ stdout: '
 /** The real copy functions over a scripted podman. */
 class ScriptedPodman extends PodmanService {
   readonly calls: string[][] = []
-  constructor(private readonly answer: (args: string[]) => Result) { super() }
+  constructor(private readonly answer: (args: string[]) => Result) { super({ networks: new AgentNetworks() }) }
   override async findPodman(): Promise<string> { return 'podman' }
   protected override async exec0(_cmd: string, args: string[]): Promise<Result> {
     this.calls.push(args)

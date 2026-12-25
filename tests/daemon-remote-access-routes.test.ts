@@ -13,6 +13,7 @@
  * the "private address" 192.168.77.10 is bound on 127.0.0.1 through the
  * service's bindAddress seam, on its own port.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingMessage } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -175,7 +176,7 @@ async function harness(opts: { allowed?: boolean; osCategory?: 'private' | 'publ
     ...(opts.alias ? { runtimeAlias: { get: () => opts.alias!.value, set: (name: string) => { opts.alias!.value = name } } } : {}),
   })
   const requestShutdown = vi.fn()
-  server = createDaemonHttpApi(opts.runtime ?? new RuntimeService({ enforceReviewGate: false }), {
+  server = createDaemonHttpApi(opts.runtime ?? new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
     routes: { remoteAccess: service, startedBy: opts.startedBy ?? 'studio', ...(opts.computeTransfer && { computeTransfer: opts.computeTransfer }) },
     security: { token: TOKEN, localProof: PROOF },
     eventBus: new DaemonEventBus(100),
@@ -319,7 +320,7 @@ describe('tokens on the remote listener (§4.4)', () => {
 
   it('a compute file copy takes the same callers as the other compute writes', async () => {
     const { MockLLMProvider } = await import('../src/main/runtime/headless')
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const agent = runtime.createAgent({ name: 'research', provider: new MockLLMProvider() })
     const computeTransfer = vi.fn<ComputeTransfer>(async () => ({ content: '{"dest_path":"a.md"}', isError: false }))
     const h = await harness({ runtime, computeTransfer })

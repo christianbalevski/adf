@@ -6,8 +6,8 @@ import type { ProviderConfig, ProviderCredentialFileInfo } from '../../../shared
  * Studio puts an unchanged, key-less copy of the default provider into every
  * agent it creates. At runtime that copy borrows the app key and carries the
  * same fields, so it is not an override in any sense the user cares about.
- * An override is a copy with its own key, or with a model, params, or delay
- * that differ from the app values.
+ * An override is a copy with its own key, or with an address, a model, params,
+ * or a delay that differ from the app values.
  */
 export interface OverrideSummary {
   /** True when the copy changes anything a user would call an override. */
@@ -48,6 +48,7 @@ export function summarizeOverride(file: ProviderCredentialFileInfo, app: Provide
   const badges: string[] = []
   const copy = file.providerConfig
   if (file.hasCredentials) badges.push('Own key')
+  if (file.otherAddress) badges.push(`Sends to: ${file.otherAddress}`)
   if (copy) {
     const model = norm(copy.defaultModel)
     if (model && model !== norm(app.defaultModel)) badges.push(`Model: ${model}`)

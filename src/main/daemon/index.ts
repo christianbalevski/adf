@@ -11,6 +11,7 @@ import { CodeSandboxService } from '../runtime/code-sandbox'
 import { MeshManager } from '../runtime/mesh-manager'
 import { createProvider, resolveAgentProviderConfig } from '../providers/provider-factory'
 import { seedMandatoryReasoningModels, setMandatoryReasoningPersister } from '../providers/ai-sdk-provider'
+import { AgentNetworks } from '../services/agent-network'
 import { createComputeService } from '../services/compute-service-factory'
 import { setManagedBrowserEnsurer } from '../services/managed-browser-hook'
 import { SandboxPackagesService } from '../services/sandbox-packages.service'
@@ -60,6 +61,7 @@ import { wireRuntimeToMesh } from './runtime-mesh-wiring'
 import { processAgentLeases } from '../runtime/agent-lease'
 import { createBootEnvelopeSweep } from './boot-envelope-sweep'
 import { sweepMcpSignIns } from './mcp-sign-in-sweep'
+import { trackedLimits } from '../services/compute-inventory'
 import { prewarmSharedContainer } from './shared-container-prewarm'
 import { testSeamsAllowed } from '../utils/test-seams'
 import { sweepStaleSnapshots } from './file-ops'
@@ -247,7 +249,9 @@ codeSandboxService.setUserPackages(sandboxPackagesService.getBasePath(), () =>
 const sandboxStdlibService = new SandboxStdlibService()
 // ADF_COMPUTE=fake (test seam, never in a packaged app): no podman/wsl at all.
 loadComputePolicy(settings.get('compute'))
-const podmanService = createComputeService()
+// The agents' network limits, as saved now. A change takes a restart.
+const networks = new AgentNetworks(() => settings.get('compute'), () => trackedLimits(settings))
+const podmanService = createComputeService({ networks })
 // Container MCP servers that attach over CDP ask for the managed browser before spawning.
 setManagedBrowserEnsurer((containerName) => podmanService.ensureManagedBrowserUp(containerName))
 podmanService.setSettingsAccessor(() => readComputeSettings(settings.get('compute')))
@@ -262,8 +266,8 @@ const uvxPackageResolver = new UvxPackageResolver(uvManager)
 uvxPackageResolver.repairManifest().catch((err) =>
   console.warn('[UvxPackageResolver] Manifest repair failed:', err)
 )
-const meshManager = new MeshManager(trackedDirs)
-const wsConnectionManager = new WsConnectionManager(meshManager.createWsDelegate())
+const meshManager = new MeshManager(trackedDirs, networks)
+const wsConnectionManager = new WsConnectionManager(meshManager.createWsDelegate(), networks)
 meshManager.setWsConnectionManager(wsConnectionManager)
 // /ping advertises the runtime DID + delegation the daemon signs with (Studio's
 // only when adopted), not whatever the shared settings file holds.
@@ -318,6 +322,7 @@ function discoveryRuntimeDid(): string | undefined {
 }
 const agentRuntimeBuilder = new AgentRuntimeBuilder({
   settings,
+  networks,
   codeSandboxService,
   sandboxPackagesService,
   podmanService,
@@ -338,6 +343,7 @@ const agentRuntimeBuilder = new AgentRuntimeBuilder({
 })
 const runtime = new RuntimeService({
   settings,
+  networks,
   // The agent's own providers[] entry (base URL,
   // params, per-agent key) wins; the daemon's settings supply the rest.
   providerFactory: (config, _filePath, context) => createProvider(
@@ -670,7 +676,11 @@ withSource('system:daemon', () => {
       })
 
       // Deferred and fire-and-forget, so it never competes with boot.
-      setTimeout(() => { void prewarmSharedContainer(podmanService) }, 5_000).unref?.()
+      setTimeout(() => {
+        void podmanService.stopOutdatedLimits()
+          .catch(err => console.warn('[Compute] Could not check for containers of older network limits:', err instanceof Error ? err.message : err))
+          .then(() => prewarmSharedContainer(podmanService))
+      }, 5_000).unref?.()
 
       const maxDepth = (settings.get('maxDirectoryScanDepth') as number | undefined) ?? 5
       ensureMeshServer()

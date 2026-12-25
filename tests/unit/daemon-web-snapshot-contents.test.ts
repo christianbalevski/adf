@@ -1,4 +1,5 @@
 /** GET /web/snapshot against a real daemon: `contents` reaches GET /files/snapshot, and its answer reaches the browser. */
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +16,7 @@ it('passes contents through and forwards X-ADF-Share-Contents; an unknown value 
   const db = AdfDatabase.create(filePath, { name: 'agent-1' })
   db.appendLoopEntry('main', 'user', [{ type: 'text', text: 'MARK-HISTORY' }])
   db.close()
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
   const sessions = new ClientSessionRegistry({ log: () => {}, documents: runtimeDocumentHost(runtime), resolveAgentId: (id) => runtime.getAgentOrDocument(id)?.id ?? null })
   let port = 0
   const token = 't'.repeat(43)

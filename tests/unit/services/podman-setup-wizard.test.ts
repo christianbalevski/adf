@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -126,7 +127,7 @@ describe('machineSize', () => {
 describe('PodmanService.setup', () => {
   it('initializes the machine with the configured size', async () => {
     execSucceeds()
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     service.setSettingsAccessor(() => ({ ...DEFAULT_COMPUTE_SETTINGS, machineCpus: 1, machineMemoryMb: 1024 }))
 
     const result = await service.setup('machine_init')
@@ -149,7 +150,7 @@ describe('PodmanService.setup', () => {
       const err = Object.assign(new Error('spawn /opt/homebrew/bin/brew ENOENT'), { code: 'ENOENT' })
       cb(err, '', '')
     })
-    const result = await new PodmanService().setup('install', '/opt/homebrew/bin/brew install podman')
+    const result = await new PodmanService({ networks: new AgentNetworks() }).setup('install', '/opt/homebrew/bin/brew install podman')
     expect(result).toEqual({ success: false, error: '`/opt/homebrew/bin/brew` was not found' })
   })
 
@@ -158,7 +159,7 @@ describe('PodmanService.setup', () => {
       available: false, binPath: null, prerequisites: [],
       installMethods: [{ command: '/opt/homebrew/bin/brew install podman', label: 'Install via Homebrew', autoRunnable: true }],
     })
-    const result = await new PodmanService().setup('install', '/bin/sh -c touch /tmp/pwned')
+    const result = await new PodmanService({ networks: new AgentNetworks() }).setup('install', '/bin/sh -c touch /tmp/pwned')
     expect(result).toEqual({ success: false, error: 'Install command is not one this runtime can run automatically' })
     expect(execFileMock).not.toHaveBeenCalled()
   })
@@ -166,7 +167,7 @@ describe('PodmanService.setup', () => {
   it('starts the machine, treating a capitalised "already running" as success', async () => {
     execFileMock.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: ExecCallback) =>
       cb(Object.assign(new Error('exit 125')), '', 'Error: Machine "podman-machine-default" Already Running'))
-    const result = await new PodmanService().setup('machine_start')
+    const result = await new PodmanService({ networks: new AgentNetworks() }).setup('machine_start')
     expect(result.success).toBe(true)
     expect(execFileMock).toHaveBeenCalledWith('/opt/podman/bin/podman', ['machine', 'start'], expect.anything(), expect.any(Function))
   })
@@ -174,18 +175,18 @@ describe('PodmanService.setup', () => {
   it('explains a machine failure with empty stderr from the exec error, once', async () => {
     execFileMock.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: ExecCallback) =>
       cb(Object.assign(new Error('spawn /opt/podman/bin/podman ENOENT'), { code: 'ENOENT' }), '', ''))
-    const init = await new PodmanService().setup('machine_init')
+    const init = await new PodmanService({ networks: new AgentNetworks() }).setup('machine_init')
     expect(init.error).toBe('podman machine init failed: `/opt/podman/bin/podman` was not found')
 
     execFileMock.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: ExecCallback) =>
       cb(Object.assign(new Error(''), { code: 1 as never }), '', ''))
-    const start = await new PodmanService().setup('machine_start')
+    const start = await new PodmanService({ networks: new AgentNetworks() }).setup('machine_start')
     expect(start.error).toBe('podman machine start failed')
   })
 
   it('rejects an unknown step before probing for Podman', async () => {
     execSucceeds()
-    const result = await new PodmanService().setup('bogus' as never)
+    const result = await new PodmanService({ networks: new AgentNetworks() }).setup('bogus' as never)
     expect(result).toEqual({ success: false, error: 'Unknown step: bogus' })
     expect(availabilityMock).not.toHaveBeenCalled()
     expect(execFileMock).not.toHaveBeenCalled()

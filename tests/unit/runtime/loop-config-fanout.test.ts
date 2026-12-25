@@ -19,6 +19,7 @@
  * These tests are about those four, not about the fan-out's happy path.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -55,8 +56,8 @@ beforeEach(() => {
   workspace.setAgentConfig(initial)
 
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
-  agent = assembleAgent({
+  registerBuiltInTools(registry, new AgentNetworks())
+  agent = assembleAgent({ networks: new AgentNetworks(),
     profile: 'headlessLive',
     workspace,
     config: workspace.getAgentConfig(),

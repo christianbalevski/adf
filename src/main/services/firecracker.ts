@@ -1,3 +1,5 @@
+import type { NetworkRule } from '../../shared/utils/agent-network'
+import { carriedDisk, NETWORK_RULE_LABEL, readNetworkRuleKey } from './container-network'
 import { activePolicy } from './compute-policy'
 import { usesVm } from '../../shared/utils/compute-policy'
 import { createHash, randomUUID } from 'node:crypto'
@@ -29,7 +31,9 @@ export function vmMonitor(): 'firecracker' | 'jailer' | 'qemu' {
   return mode
 }
 
-export function vmNetwork(): 'public' | 'none' {
+/** An agent with a limit has no network. Its allowed sites go through the relay (network-relay.ts). */
+export function vmNetwork(rule: NetworkRule | undefined): 'public' | 'none' {
+  if (rule) return 'none'
   const mode = activePolicy().vmNetwork
   if (mode !== 'none' && mode !== 'public') throw new Error('Use public or none for ADF_FIRECRACKER_NETWORK.')
   return mode
@@ -79,24 +83,25 @@ async function containerExists(run: Run, name: string): Promise<boolean> {
   throw new Error('Could not check ' + name + '. Check Podman and retry. ' + result.stderr)
 }
 
-/** Whether this name has no environment yet, not even one whose upgrade was
- * interrupted. Only then may it be given a new disk. */
+/** Whether this name has no environment yet, not even one whose upgrade or
+ * change of network limit was interrupted. Only then may it be given a new disk. */
 export async function isNewEnvironment(run: Run, name: string): Promise<boolean> {
   if (await containerExists(run, name)) return false
-  return !isFirecracker(name) || !await containerExists(run, previousVm(name))
+  return isFirecracker(name) ? !await containerExists(run, previousVm(name)) : !await carriedDisk(run, name)
 }
 
-interface VmState { status: string; image: string; policy: string; disk: string; spare: string }
+interface VmState { status: string; image: string; policy: string; disk: string; spare: string; rule: string }
 
 async function inspectVm(run: Run, name: string): Promise<VmState | null> {
   if (!await containerExists(run, name)) return null
   const info = await run(['container', 'inspect', name, '--format', [
     '{{.State.Status}}', '{{.Image}}', '{{index .Config.Labels "io.adf.backend"}} {{index .Config.Labels "io.adf.network"}}',
     `{{range .Mounts}}{{if eq .Destination "${diskPath}"}}{{.Name}}{{end}}{{end}}`, '{{index .Config.Labels "io.adf.spare"}}',
+    `{{index .Config.Labels "${NETWORK_RULE_LABEL}"}}`,
   ].join('|')])
   if (info.code) throw new Error('Could not inspect ' + name + '. ' + info.stderr)
-  const [status, image, policy, disk, spare] = info.stdout.trim().split('|')
-  return { status, image: image.replace(/^sha256:/, ''), policy, disk, spare }
+  const [status, image, policy, disk, spare, rule] = info.stdout.trim().split('|')
+  return { status, image: image.replace(/^sha256:/, ''), policy, disk, spare, rule: readNetworkRuleKey(rule) }
 }
 
 /** Also waits for a stop that is already in progress. */
@@ -144,10 +149,14 @@ async function checkVmImage(run: Run): Promise<void> {
   if (disk !== 'volume') throw new Error('This VM image predates separate disks. Build a new one with scripts/firecracker/build.mjs.')
 }
 
-interface VmOptions { labels: string[]; memory: string[]; limitMb: number }
+interface VmOptions {
+  labels: string[]; memory: string[]; limitMb: number
+  network: 'public' | 'none'
+  /** networkRuleKey of the agent's limit. */
+  rule: string
+}
 
-async function createVm(run: Run, name: string, { labels, memory, limitMb }: VmOptions, existingDisk?: string): Promise<void> {
-  const network = vmNetwork()
+async function createVm(run: Run, name: string, { labels, memory, limitMb, network, rule }: VmOptions, existingDisk?: string): Promise<void> {
   const monitor = vmMonitor()
   let appArmor = false
   if (monitor === 'jailer') {
@@ -180,7 +189,7 @@ async function createVm(run: Run, name: string, { labels, memory, limitMb }: VmO
     `--mount=type=volume,source=${disk},destination=${diskPath}`, `--stop-timeout=${vmStopSeconds}`,
     '--cap-drop=all', '--cap-add=SETUID', '--cap-add=SETGID', ...setup,
     '--cpus=2', '--pids-limit=256', '--env', `ADF_VM_RAM=${ram}`, '--env', `ADF_VM_NETWORK=${network}`,
-    '--label', `io.adf.network=${network}`,
+    '--label', `io.adf.network=${network}`, ...(rule === 'none' ? [] : ['--label', `${NETWORK_RULE_LABEL}=${rule}`]),
     '--security-opt=no-new-privileges', '--log-driver=none', ...memory, ...labels,
     '--label', `io.adf.backend=${monitor}`, firecrackerImage(),
   ], 120_000)
@@ -193,24 +202,24 @@ async function createVm(run: Run, name: string, { labels, memory, limitMb }: VmO
   }
 }
 
-function verifyVm(vm: VmState | null, image = firecrackerImage()): asserts vm is VmState {
-  if (vm?.image !== image || vm.policy !== [vmMonitor(), vmNetwork()].join(' ')) {
+function verifyVm(vm: VmState | null, network: string, image = firecrackerImage()): asserts vm is VmState {
+  if (vm?.image !== image || vm.policy !== [vmMonitor(), network].join(' ')) {
     throw new Error('Cannot verify the VM supervisor image, monitor or network policy. Check the engine, network mode and image ID before reusing this disk.')
   }
 }
 
-async function resumeVm(run: Run, name: string, vm: VmState): Promise<void> {
-  verifyVm(vm)
+async function resumeVm(run: Run, name: string, vm: VmState, network: VmOptions['network']): Promise<void> {
+  verifyVm(vm, network)
   if (vm.status === 'stopping') await stopVm(run, name)
   if (vm.status !== 'running') {
     const result = await run(['start', name], 120_000)
     if (result.code) throw new Error(result.stderr || 'Virtual machine could not start. Check engine access.')
   }
-  await readyVm(run, name)
+  await readyVm(run, name, network)
 }
 
-/** Create, start or reuse an agent's VM. A new supervisor image takes over
- * the existing disk. Returns the spare record a replaced VM leaves behind.
+/** Create, start or reuse an agent's VM. A new supervisor image, or another
+ * network limit, gets a new container that takes over the existing disk. Returns the spare record a replaced VM leaves behind.
  *
  * An upgrade keeps the old container, renamed, until the new one has booted
  * the disk. Podman therefore always knows which disk is the agent's, and the
@@ -222,23 +231,25 @@ export async function ensureVm(run: Run, name: string, options: VmOptions & {
 }): Promise<string | undefined> {
   let current = await inspectVm(run, name)
   let previous = await inspectVm(run, previousVm(name))
-  if (!previous && (!current || current.image === firecrackerImage())) {
+  const upToDate = (vm: VmState) => vm.image === firecrackerImage() && vm.rule === options.rule
+  if (!previous && (!current || upToDate(current))) {
     if (current) {
       if (current.status !== 'running') options.onBoot('Booting virtual machine')
-      return resumeVm(run, name, current).then(() => undefined)
+      return resumeVm(run, name, current, options.network).then(() => undefined)
     }
     options.onBoot('Booting virtual machine')
     await checkVmImage(run)
     await createVm(run, name, options)
-    await readyVm(run, name)
+    await readyVm(run, name, options.network)
     return
   }
 
   const old = previous ?? current!
-  // Only the image may differ. Monitor and network are the owner's policy.
-  verifyVm(old, old.image)
-  if (!old.disk) throw new Error('This VM keeps its disk inside its container and cannot be upgraded. Restore the original ADF_FIRECRACKER_IMAGE and export its data first.')
-  if (await options.shared()) throw new Error('Another ADF runtime uses this VM. Stop it there before changing ADF_FIRECRACKER_IMAGE.')
+  // Only the image or the agent's network limit may differ. Monitor and network are the owner's policy.
+  const limited = old.rule !== options.rule
+  verifyVm(old, limited ? old.policy.split(' ')[1] : options.network, old.image)
+  if (!old.disk) throw new Error(limited ? 'This VM keeps its disk inside its container, so it cannot get another network limit. Undo the change, restart the runtime and export its data first.' : 'This VM keeps its disk inside its container and cannot be upgraded. Restore the original ADF_FIRECRACKER_IMAGE and export its data first.')
+  if (await options.shared()) throw new Error('Another ADF runtime uses this VM. Stop it there before changing ' + (limited ? 'its network limit.' : 'ADF_FIRECRACKER_IMAGE.'))
   await checkVmImage(run)
   options.onBoot('Upgrading virtual machine')
   // Two monitors must never open one disk.
@@ -253,14 +264,15 @@ export async function ensureVm(run: Run, name: string, options: VmOptions & {
     current = null
   }
   try {
-    if (current?.image === firecrackerImage()) await resumeVm(run, name, current)
+    if (current && upToDate(current)) await resumeVm(run, name, current, options.network)
     else {
       await removeReplacement(run, name)
       await createVm(run, name, options, previous.disk)
-      await readyVm(run, name)
+      await readyVm(run, name, options.network)
     }
   } catch (error) {
     await restoreVm(run, name)
+    if (limited) throw new Error(`The VM could not start with its new network limit. Its disk is kept. ${error instanceof Error ? error.message : error}`)
     throw new Error(`The new VM image could not boot this agent's disk. The previous VM and its disk are kept. To use them, set ADF_FIRECRACKER_IMAGE to ${previous.image}. ${error instanceof Error ? error.message : error}`)
   }
   const removed = await run(['rm', previousVm(name)])
@@ -283,8 +295,8 @@ async function restoreVm(run: Run, name: string): Promise<void> {
   if (renamed.code) throw new Error('Could not undo the VM upgrade. Its disk is kept. Retry the start. ' + renamed.stderr)
 }
 
-export async function readyVm(run: Run, name: string): Promise<void> {
-  verifyVm(await inspectVm(run, name))
+export async function readyVm(run: Run, name: string, network: VmOptions['network']): Promise<void> {
+  verifyVm(await inspectVm(run, name), network)
   const ready = await run(['exec', name, ...vmClient, 'ready'], 125_000)
   if (ready.code || ready.stdout.trim() !== 'ready') {
     throw new Error(`${vmMonitor()} guest unavailable. Check engine permissions, kernel and guest image. ${ready.stderr.slice(-300)}`)

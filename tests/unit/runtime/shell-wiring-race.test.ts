@@ -11,6 +11,7 @@
  * become flat errors with no human override, or worse if a future
  * refactor keys any bypass off the callback's absence).
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -34,10 +35,10 @@ function makeWorkspace(name: string): AdfWorkspace {
 describe('shell singleton wiring across lifecycles', () => {
   it('late teardown of an old lifecycle must not strip the new lifecycle\'s protection wiring', async () => {
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
+    registerBuiltInTools(registry, new AgentNetworks())
 
     const ws1 = makeWorkspace('lifecycle-one')
-    const agent1 = assembleAgent({
+    const agent1 = assembleAgent({ networks: new AgentNetworks(),
       profile: 'headlessLive',
       workspace: ws1,
       config: ws1.getAgentConfig(),
@@ -52,7 +53,7 @@ describe('shell singleton wiring across lifecycles', () => {
     // Second lifecycle adopts the same registry (and thus the same ShellTool)
     // and re-wires it to its own executor.
     const ws2 = makeWorkspace('lifecycle-two')
-    const agent2 = assembleAgent({
+    const agent2 = assembleAgent({ networks: new AgentNetworks(),
       profile: 'headlessLive',
       workspace: ws2,
       config: ws2.getAgentConfig(),

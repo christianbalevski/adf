@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect } from 'vitest'
 import { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 import { DEFAULT_DYNAMIC_PROMPTS, DEFAULT_TOOL_PROMPTS } from '../../../src/shared/constants/adf-defaults'
@@ -10,7 +11,7 @@ import { DEFAULT_DYNAMIC_PROMPTS, DEFAULT_TOOL_PROMPTS } from '../../../src/shar
  */
 function makeExecutor(toolPrompts: Record<string, string> = {}) {
   const stub = {} as never
-  return new AgentExecutor({ tools: [] } as never, stub, stub, stub, '', toolPrompts)
+  return new AgentExecutor({ tools: [] } as never, stub, stub, stub, '', toolPrompts, undefined, undefined, new AgentNetworks())
 }
 
 function dyn(executor: AgentExecutor, key: string, vars?: Record<string, string>): string {
@@ -54,7 +55,7 @@ describe('dynamic instruction templates', () => {
       { tools: [], messaging: { receive: true } } as never,
       stub,
       { get: () => undefined } as never,
-      stub,
+      stub, undefined, undefined, undefined, undefined, new AgentNetworks(),
     )
     executor.setMeshContext(() => roster)
     const build = (executor as unknown as {
@@ -85,7 +86,7 @@ describe('dynamic instruction templates', () => {
     const config = { autonomous: true, tools: [declaration] }
     let registered = true
     const registry = { get: () => registered ? {} : undefined, clearCache: () => {} }
-    const executor = new AgentExecutor(config as never, {} as never, registry as never, {} as never)
+    const executor = new AgentExecutor(config as never, {} as never, registry as never, {} as never, undefined, undefined, undefined, undefined, new AgentNetworks())
     const internals = executor as unknown as {
       buildDynamicInstructions(chat: number, threshold: number): string | undefined
       autonomousSuffix(): string

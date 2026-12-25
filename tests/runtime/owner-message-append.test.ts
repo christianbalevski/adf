@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,7 +27,7 @@ function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'adf-owner-append-'))
   dirs.push(dir)
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
   const leases = join(dir, 'leases')
   const own = new AgentLeaseRegistry({ dir: leases, kind: 'daemon', settingsPath: join(dir, 'own.json') })
   const other = new AgentLeaseRegistry({ dir: leases, kind: 'studio-embedded', settingsPath: join(dir, 'other.json') })

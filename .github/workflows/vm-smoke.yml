@@ -6,6 +6,20 @@ on:
       - .github/workflows/vm-smoke.yml
       - scripts/firecracker/**
       - src/main/services/firecracker.ts
+      - src/main/services/agent-network.ts
+      - src/main/services/network-rules.ts
+      - src/main/services/network-relay.ts
+      - src/main/services/network-guest.ts
+      - src/main/services/container-*.ts
+      - src/main/services/tls-server-name.ts
+      - src/main/services/ws-connection-manager.ts
+      - src/main/utils/ssrf-guard.ts
+      - src/main/utils/guarded-fetch.ts
+      - src/main/runtime/mesh-manager.ts
+      - src/main/services/podman-image.ts
+      - src/main/services/isolated-compute.ts
+      - src/shared/utils/agent-network.ts
+      - src/renderer/components/settings/AgentNetworkEditor.tsx
       - src/main/services/compute-*.ts
       - src/main/services/external-execution.service.ts
       - src/main/services/podman.service.ts
@@ -72,6 +86,8 @@ jobs:
           $env:ADF_FIRECRACKER_VMM = 'qemu'
           npx tsx scripts/firecracker/targets.ts --vm
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx tsx scripts/firecracker/network.ts --vm
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npx tsx scripts/firecracker/smoke.ts
 
   linux-vm:
@@ -112,16 +128,39 @@ jobs:
           sudo -n "$(command -v node)" scripts/firecracker/build.mjs "${args[@]}"
           image=$(sudo -n podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
           sudo -n CI=true ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/targets.ts --vm
+          sudo -n ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" ADF_FIRECRACKER_NETWORK=public "$(command -v node)" --import tsx scripts/firecracker/network.ts --vm
           online=()
           if [[ "${{ inputs.live_oauth }}" == true ]]; then
             online=(ADF_FIRECRACKER_NETWORK=public ADF_SMOKE_LIVE_OAUTH=1)
           fi
           sudo -n ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "${online[@]}" "$(command -v node)" --import tsx scripts/firecracker/smoke.ts
+
+  # Keep rootless crun state separate from the rootful KVM engine.
+  linux-podman:
+    if: ${{ !inputs.live_oauth }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '^22.23.4'
+      - run: npm ci --ignore-scripts
+      - name: Prepare the runner user bus for rootless build scopes
+        run: |
+          uid=$(id -u)
+          sudo -n loginctl enable-linger "$uid"
+          sudo -n systemctl start "user@$uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          systemctl --user start dbus.socket
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          podman info --format '{{.Host.CgroupManager}}'
       - name: Drive Studio against a real rootless Podman container
-        if: ${{ !cancelled() && matrix.monitor == 'firecracker' }}
         run: |
           node node_modules/electron/install.js
           npm run build
-          # Keep rootless crun state separate from the rootful VM engine.
-          export XDG_RUNTIME_DIR="$(mktemp -d)"
           xvfb-run -a node scripts/firecracker/studio.mjs
+      - name: Test allowed sites in a rootless Podman workspace
+        run: node --import tsx scripts/firecracker/network.ts

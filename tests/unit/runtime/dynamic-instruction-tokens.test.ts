@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
@@ -15,7 +16,7 @@ afterEach(() => { while (agents.length) agents.pop()!.dispose(); vi.restoreAllMo
 function fixture(providerId = 'audit-openai') {
   const provider = new MockLLMProvider({ latencyMs: 0 })
   Object.assign(provider, { providerId })
-  const agent = createHeadlessAgent({ name: 'tokens', provider, profile: 'benchmark' })
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(), name: 'tokens', provider, profile: 'benchmark' })
   agents.push(agent)
   agent.executor.getContextBreakdown() // Warm the independent system/tool caches.
   return { agent, provider, executor: agent.executor as unknown as ContextAccess & Pick<AgentExecutor, 'getContextBreakdown' | 'resetContextState' | 'updateProvider'> }
@@ -74,7 +75,7 @@ describe('dynamic instruction token memo', () => {
 describe('cold preflight', () => {
   it('sends the full request before measuring schemas and prices the same snapshot on demand', async () => {
     const provider = new MockLLMProvider()
-    const agent = createHeadlessAgent({ provider, profile: 'benchmark' })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), provider, profile: 'benchmark' })
     agents.push(agent)
     const counter = getTokenCounterService()
     const price = vi.spyOn(counter, 'countToolSchemaTokens')
@@ -95,7 +96,7 @@ describe('cold preflight', () => {
   })
 
   it('uses exact overhead at the threshold even with many multibyte dynamic instructions', () => {
-    const agent = createHeadlessAgent({ provider: new MockLLMProvider(), profile: 'benchmark' })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), provider: new MockLLMProvider(), profile: 'benchmark' })
     agents.push(agent)
     const executor = agent.executor as unknown as ContextAccess
     const hint = '𐀀 '.repeat(20000)
@@ -111,7 +112,7 @@ describe('cold preflight', () => {
 
   it('keeps the bound off tokenizers that normalize text before counting', () => {
     const provider = Object.assign(new MockLLMProvider(), { providerId: 'anthropic' })
-    const agent = createHeadlessAgent({ provider, profile: 'benchmark' })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), provider, profile: 'benchmark' })
     agents.push(agent)
     const price = vi.spyOn(getTokenCounterService(), 'countToolSchemaTokens')
     const executor = agent.executor as unknown as ContextAccess

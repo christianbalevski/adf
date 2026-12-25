@@ -5,6 +5,7 @@
  * listener (the private address bound on 127.0.0.1 through the test seam).
  * The client keeps its token in the user-only file (ADF_KEYCHAIN=0).
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -134,7 +135,7 @@ async function host(opts: { allowed?: boolean; platform?: NodeJS.Platform; gatew
     wrongCodeDelayMs: 0,
     log: () => {},
   })
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
     routes: { remoteAccess: service },
     security: { token: TOKEN, localProof: PROOF },
   })

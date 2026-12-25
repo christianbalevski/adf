@@ -11,6 +11,7 @@
  *   sends well-formed history;
  * - Off (immediate) starts no further tool and kills the agent's shells.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -110,7 +111,7 @@ const TOOL_NAMES = ['test_shell', 'test_stubborn', 'test_count', 'test_gated']
 async function buildAgent(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-interrupt-${name}-`))
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const base = workspace.getAgentConfig()
   const config = {
@@ -121,7 +122,7 @@ async function buildAgent(name: string) {
     ],
   }
   const provider = new ScriptedProvider()
-  const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider })
   const owner = config.id
   const shell = { result: null as { code: number; stderr: string } | null, sawAbort: false }
   let counted = 0

@@ -10,7 +10,7 @@ function runtime(...others: string[][]) {
   const state = { config: config('a1', 'researcher', ['shared', 'id-box', 'id-box#logs:/var/log']), copies: [] as unknown[] }
   const rest = others.map((ids, i) => config('b' + i, 'other-' + i, ids))
   const run = (...args: string[]) => runCompute(args, async (method, path, body) => {
-    if (path.startsWith('/compute/containers')) return { containers: [], agents: [state.config, ...rest].map(c => computeAgent(c)) }
+    if (path.startsWith('/compute/containers')) return { containers: [], agents: [state.config, ...rest].map(c => computeAgent(c, null, {}, false)) }
     if (path === '/settings/compute') return { value: { executionTargets: [target('box'), target('web')] } }
     if (path.startsWith('/compute/exec-log')) return { path }
     if (path.endsWith('/transfer')) { state.copies.push(body); return { transfer: {} } }
@@ -37,7 +37,7 @@ describe('a working directory by its full name', () => {
     expect(state.config.compute?.default_target).toBe('id-box#logs:/var/log')
     await expect(run('agent', 'a1', 'default=logs')).rejects.toThrow('Unknown target logs')
     await expect(run('workdir', 'a1', 'remove', 'log')).rejects.toThrow('Registered: docker-box--logs')
-    await expect(run('workdir', 'a1', 'remove', 'docker-box--logs')).rejects.toThrow('researcher: from box / logs (docker-box--logs) to shared')
+    await expect(run('workdir', 'a1', 'remove', 'docker-box--logs')).rejects.toThrow('researcher: from box / logs (docker-box--logs) to the shared container')
     await run('workdir', 'a1', 'remove', 'docker-box--logs', '--yes')
     expect(state.config.compute?.allowed_targets).toEqual(['shared', 'id-box'])
   })

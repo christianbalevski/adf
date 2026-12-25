@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { withAuthorization } from '../../../src/main/runtime/authorization-context'
@@ -12,7 +13,7 @@ import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 describe('AdfCallHandler code-call gate with duplicate tool declarations', () => {
   function handlerFor(tools: AgentConfig['tools']) {
     const executed: string[] = []
-    const handler = new AdfCallHandler({
+    const handler = new AdfCallHandler({ networks: new AgentNetworks(),
       toolRegistry: {
         get: () => ({}),
         executeTool: async (name: string) => { executed.push(name); return { content: 'FULL', isError: false } },

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -59,7 +60,7 @@ function chatDispatch(text: string) {
 function makeWorkspace(name: string): { filePath: string; workspace: AdfWorkspace } {
   const dir = mkdtempSync(join(tmpdir(), `adf-bare-prompt-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   return { filePath, workspace: AdfWorkspace.open(filePath) }
 }
 
@@ -73,7 +74,7 @@ async function promptFor(
   const config = { ...workspace.getAgentConfig(), ...overrides }
   workspace.setAgentConfig(config)
   const provider = new RecordingProvider()
-  const agent = await new AgentRuntimeBuilder({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
     basePrompt: 'BASE PROMPT MARKER. You are an agent.',
     toolPrompts: {
       _skills: DEFAULT_TOOL_PROMPTS._skills,
@@ -138,7 +139,7 @@ describe('bare_prompt', () => {
 
   it('reads omitted prompt files only on the first breakdown of a prompt snapshot', async () => {
     const provider = new RecordingProvider()
-    const agent = createHeadlessAgent({
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(),
       provider,
       profile: 'benchmark',
       basePrompt: 'Optional manual: {{manual.md}}',
@@ -203,7 +204,7 @@ describe('bare_prompt', () => {
     const config = { ...workspace.getAgentConfig(), instructions: 'ONLY MY WORDS.' }
     workspace.setAgentConfig(config)
     const provider = new RecordingProvider()
-    const agent = await new AgentRuntimeBuilder({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       basePrompt: 'BASE PROMPT MARKER.',
       toolPrompts: { _skills: DEFAULT_TOOL_PROMPTS._skills },
     }).build({ workspace, filePath, config, provider })
@@ -228,7 +229,7 @@ describe('bare_prompt', () => {
     const { filePath, workspace } = makeWorkspace('blank')
     const config = workspace.getAgentConfig()
     const provider = new RecordingProvider()
-    const agent = await new AgentRuntimeBuilder({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       basePrompt: 'BASE PROMPT MARKER.',
       // Blanking a section in Settings must remove it cleanly rather than
       // leaving an empty block between two `---` separators.

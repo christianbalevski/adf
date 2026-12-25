@@ -3,6 +3,7 @@
  * That row must not fire on_logs again: with no real async work in between,
  * the two chase each other in microtasks and the process hangs.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,7 +29,7 @@ afterEach(() => {
 
 async function build(target: Record<string, unknown>, patch: Record<string, unknown> = {}) {
   const filePath = join(mkdtempSync(join(tmpdir(), 'adf-on-logs-own-')), 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   workspace.setAgentConfig({
     ...workspace.getAgentConfig(),
@@ -48,7 +49,7 @@ async function build(target: Record<string, unknown>, patch: Record<string, unkn
 
   const sandbox = new CodeSandboxService()
   sandboxes.push(sandbox)
-  const agent = await new AgentRuntimeBuilder({ codeSandboxService: sandbox, podmanService: null }).build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService: sandbox, podmanService: null }).build({
     workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(),
   })
   return { agent, workspace, rows, count: (row: string) => rows.filter(r => r === row).length }

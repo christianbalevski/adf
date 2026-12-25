@@ -5,15 +5,16 @@ import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compu
 import { availableTargets } from '../../../src/main/tools/built-in/compute-target'
 import { POLICY_DEFAULTS, withWorkspace } from '../../../src/shared/utils/compute-policy'
 import { digestCovers } from '../../../src/shared/utils/mcp-host-approval'
+import { applyNetworkEdit, enteredNetwork } from '../../../src/main/services/network-rules'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 import type { AgentConfig, ComputeConfig } from '../../../src/shared/types/adf-v02.types'
-import type { ComputeAppSettings, ExecutionTarget } from '../../../src/shared/types/compute.types'
+import type { ComputeAgent, ComputeAppSettings, ExecutionTarget } from '../../../src/shared/types/compute.types'
 
 const agents = [{ id: 'agent-id-1', name: 'researcher', workspace: 'adf-mcp', targets: ['shared'], locked: false, host: false, closed: true }]
 const containers = [{ id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }]
 const endpoint = (name: string): ExecutionTarget => ({ id: 'id-' + name, name, engine: 'docker', kind: 'local-container', containerRef: name, workdir: '/w' })
 
-function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeConfig) {
+function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeConfig, inventory: Partial<ComputeAgent>[] = agents) {
   const state = {
     settings: { hostApproved: [], executionTargets: [], ...settings } as unknown as ComputeAppSettings,
     config: { id: 'x', name: 'x', compute } as AgentConfig,
@@ -25,13 +26,14 @@ function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeCo
     restart: (): unknown => ({ location: 'host' }),
   }
   const request = async (method: string, path: string, body?: unknown): Promise<unknown> => {
-    if (path.startsWith('/compute/containers')) return { containers, agents, policy: POLICY_DEFAULTS }
+    if (path.startsWith('/compute/containers')) return { containers, agents: inventory, policy: POLICY_DEFAULTS }
+    if (path === '/compute/network/check') return enteredNetwork(body)
     if (path === '/compute/execution-targets/test') { state.onProbe(); return { success: true, containerId: 'a'.repeat(64) } }
     if (path === '/settings/compute') {
       if (method === 'GET') return { value: structuredClone(state.settings) }
       const { value } = body as { value: Record<string, unknown> }
       state.settingsWrites.push(value)
-      state.settings = (state.older ? { ...state.settings, ...value } : mergeSettingsValue(state.settings, 'compute', value)) as ComputeAppSettings
+      state.settings = (state.older ? { ...state.settings, ...value } : mergeSettingsValue(state.settings, 'compute', applyNetworkEdit(state.settings, value))) as ComputeAppSettings
       return { value: structuredClone(state.settings) }
     }
     if (path === '/agents/x/mcp/servers/files/restart') return state.restart()
@@ -42,6 +44,69 @@ function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeCo
   const commands = () => availableTargets(buildComputeCapabilities(state.config, { podmanService: {} as never, computeSettings: {}, runtimeHostAllowed: true }))
   return { state, commands, run: (...args: string[]) => runCompute(args, request) }
 }
+
+describe('network changes to command defaults', () => {
+  const agent = agents[0]
+  it('previews isolation before writing an individual rule', async () => {
+    const r = runtime()
+    await expect(r.run('network', agent.id, 'offline')).rejects.toThrow(/researcher: from the shared container to the private workspace[\s\S]*--yes/)
+    expect(r.state.settingsWrites).toEqual([])
+    await r.run('network', agent.id, 'offline', '--yes')
+    expect(r.state.settingsWrites).toEqual([{ networkEdit: { agentId: agent.id, rule: { mode: 'offline' } } }])
+  })
+
+  it.each([
+    [['allowlist', 'a.org', 'b.org'], 'commas: allowlist a.org,b.org'], [['allowlist'], 'Name the allowed sites'],
+    [['sites', 'a.org'], 'Unknown limit sites. Use unlimited, allowlist, offline or inherit.'], [['none'], 'Unknown limit none'], [['offline', 'a.org'], 'Only allowlist takes sites'],
+    [['allowlist', 'https://a.org'], '"https://a.org" is not a site'], [['allowlist', '*.github.io'], 'sites of many owners'],
+  ])('%j names the mistake', async (args, error) => {
+    const r = runtime()
+    // Before it asks for --yes.
+    await expect(r.run('network', agent.id, ...args)).rejects.toThrow(error)
+    expect(r.state.settings.networks).toBeUndefined()
+  })
+
+  it('lifts a limit that the agent’s file carries, and says what that allows', async () => {
+    const limit = { mode: 'allowlist' as const, domains: ['a.org'] }
+    const r = runtime({}, undefined, [{ ...agent, templateNetwork: limit, activeNetwork: limit }])
+    expect(await r.run('network', agent.id)).toMatchObject({ network: 'Allowed sites: a.org', fromAgentFile: 'Allowed sites: a.org', restartRequired: false })
+    await expect(r.run('network', agent.id, 'unlimited')).rejects.toThrow(/researcher will have no network limit. This opens any address[\s\S]*--yes/)
+    await expect(r.run('network', agent.id, 'allowlist', 'a.org,b.org')).rejects.toThrow(/researcher will be able to open b.org\./)
+    await r.run('network', agent.id, 'unlimited', '--yes')
+    expect(r.state.settings.networks).toEqual({ [agent.id]: { mode: 'unlimited' } })
+  })
+
+  it('offers no host approval for a server of an agent with a limit', async () => {
+    const r = runtime({}, undefined, [{ ...agent, id: 'x', activeNetwork: { mode: 'offline' } }])
+    r.state.config.mcp = { servers: [{ name: 'files', transport: 'stdio', command: 'files' }] } as never
+    await expect(r.run('approve', 'x', 'files')).rejects.toThrow(/network limit \(Offline\).*never run on the host/)
+  })
+
+  it('answers that the agent’s own provider keeps working, and names every site only for one agent', async () => {
+    const domains = Array.from({ length: 30 }, (_, i) => i + '.org')
+    const own = runtime({}, undefined, [{ ...agent, ownModelSetup: true }])
+    expect(await own.run('network', agent.id, 'offline', '--yes')).toMatchObject({ note: expect.stringContaining('they keep working') })
+    expect(await own.run('network', agent.id)).not.toHaveProperty('note')
+    expect(await runtime().run('network', agent.id, 'offline', '--yes')).not.toHaveProperty('note')
+    await expect(runtime().run('network', agent.id, 'allowlist', domains.join())).rejects.toThrow(/9\.org and 20 more\./)
+    const limited = runtime({}, undefined, [{ ...agent, activeNetwork: { mode: 'allowlist', domains } }])
+    expect(await limited.run('network', agent.id)).toMatchObject({ network: 'Allowed sites: ' + domains.join(', ') })
+  })
+
+  it('requires both flags to restore a host default', async () => {
+    const rule = { mode: 'offline' } as const
+    const r = runtime({ networks: { [agent.id]: rule }, hostAccessEnabled: true }, undefined, [
+      { ...agent, targets: ['isolated'], activeNetwork: rule, savedNetwork: rule,
+        compute: { enabled: false, allowed_targets: ['host'], default_target: 'host', host_access: true } },
+    ])
+    const args = ['network', agent.id, 'inherit']
+    await expect(r.run(...args, '--yes')).rejects.toThrow(/researcher: from the private workspace to the host[\s\S]*--restore-host --yes/)
+    await expect(r.run(...args, '--restore-host')).rejects.toThrow(/--yes/)
+    expect(r.state.settingsWrites).toEqual([])
+    await r.run(...args, '--restore-host', '--yes')
+    expect(r.state.settingsWrites).toEqual([{ networkEdit: { agentId: agent.id, rule: { mode: 'inherit' } } }])
+  })
+})
 
 describe('host access through an agent edit', () => {
   // host_access without a host target: approved for MCP servers, not for commands.
@@ -177,6 +242,22 @@ describe('add', () => {
 })
 
 describe('list and agents', () => {
+  const restricted = { ...agents[0], closed: false, targets: ['isolated'], activeNetwork: { mode: 'offline' } }
+  const request = async (_method: string, path: string) => path === '/settings/compute'
+    ? { value: { executionTargets: [endpoint('box')] } }
+    : { containers, agents: [restricted, { ...agents[0], id: 'other', targets: ['id-box'] }] }
+
+  it('refuses assignments and workdir edits while network limits force private compute', async () => {
+    for (const args of [['agent', restricted.id, 'host=on'], ['agent', restricted.id, 'targets=shared'], ['workdir', restricted.id, 'add', 'docker-box', 'logs', '/logs']]) {
+      await expect(runCompute([...args, '--yes'], request)).rejects.toThrow('private workspace only')
+    }
+  })
+
+  it('finds and displays both active network labels and target aliases', async () => {
+    expect(formatCompute(await runCompute(['agents', 'offline'], request))).toContain('Offline  isolated')
+    expect(formatCompute(await runCompute(['agents', 'docker-box'], request))).toContain('other  running  adf-mcp  docker-box')
+  })
+
   it('filters by either --state form', async () => {
     const r = runtime()
     for (const args of [['--state', 'running'], ['--state=running'], ['mcp', '--state', 'all']]) {

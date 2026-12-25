@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -78,7 +79,7 @@ async function startAgent(
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-hot-reload-'))
   const filePath = join(dir, 'hot.adf')
-  createHeadlessAgent({ filePath, name: 'hot', provider, createOptions: { tools } }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'hot', provider, createOptions: { tools } }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.tools = tools
@@ -90,7 +91,7 @@ async function startAgent(
   const sandbox = extra.sandbox ?? new CodeSandboxService()
   // Construction only stores the service; nothing here installs anything.
   const sandboxPackagesService = {} as SandboxPackagesService
-  const agent = await new AgentRuntimeBuilder({ codeSandboxService: sandbox, sandboxPackagesService }).build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService: sandbox, sandboxPackagesService }).build({
     workspace, filePath, config, provider,
   })
   cleanups.push(async () => {

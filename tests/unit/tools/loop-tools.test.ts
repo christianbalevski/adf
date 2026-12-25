@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { SetTimerTool } from '../../../src/main/tools/built-in/sys-set-timer.tool'
 import { LoopSendTool, LOOP_SEND_MAX_CHARS } from '../../../src/main/tools/built-in/loop-send.tool'
@@ -413,16 +414,16 @@ describe('LoopConfigSchema', () => {
 // ===========================================================================
 
 describe('loop_manage', () => {
-  const poollessTool = new LoopManageTool(() => null)
+  const poollessTool = new LoopManageTool(() => null, new AgentNetworks())
 
   it('offers no `list` action — that is loop_list, an ordinary tool main holds', () => {
-    const schema = new LoopManageTool(() => null).toProviderFormat()
+    const schema = new LoopManageTool(() => null, new AgentNetworks()).toProviderFormat()
       .input_schema as { properties: { action: { enum: string[] } } }
     expect(schema.properties.action.enum).toEqual(['create', 'get', 'update', 'delete'])
   })
 
   function make(pool: LoopPoolApi): LoopManageTool {
-    return new LoopManageTool(() => pool)
+    return new LoopManageTool(() => pool, new AgentNetworks())
   }
 
   describe('called from a side loop', () => {

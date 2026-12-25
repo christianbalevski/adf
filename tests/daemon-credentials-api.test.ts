@@ -3,6 +3,7 @@
 // i.e. the shared scan (services/credential-list-files.ts) over the loaded
 // agents and tracked directories. Metadata only: a stored secret never
 // appears in any response.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,7 +45,7 @@ function setup() {
   const appProvider: ProviderConfig = { id: 'anthropic', type: 'anthropic', name: 'Anthropic', baseUrl: '', apiKey: APP_KEY }
   const data: Record<string, unknown> = { trackedDirectories: [tracked], providers: [appProvider] }
   const settings = { get: (key: string) => data[key] }
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings })
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id) })
@@ -54,7 +55,7 @@ function setup() {
 
 describe('credential list-files routes', () => {
   it('match the shared scan over loaded agents and tracked dirs, never carrying a value', async () => {
-    const { tracked, outside, runtime, server } = setup()
+    const { tracked, outside, runtime, server, data } = setup()
     const loadedPath = agentFile(outside, 'agent-1', (ws) => {
       ws.setIdentity('mcp:acme:API_KEY', SECRET)
       ws.setIdentity('adapter:telegram:BOT_TOKEN', SECRET)
@@ -82,6 +83,11 @@ describe('credential list-files routes', () => {
     const providers = await server.inject({ method: 'GET', url: '/credentials/providers/files?providerId=anthropic' })
     expect(providers.json()).toEqual(JSON.parse(JSON.stringify(await listProviderCredentialFiles('anthropic', sources))))
     expect(providers.json().files[0]).toMatchObject({ fileName: 'agent-2.adf', hasCredentials: true, populatedKeys: ['apiKey'], providerConfig: { defaultModel: 'm-1' } })
+
+    expect(providers.json().files[0].otherAddress).toBeUndefined()
+    data.providers = [{ id: 'anthropic', type: 'openai-compatible', name: 'Other', baseUrl: 'http://127.0.0.1:1/v1', apiKey: '' }]
+    const moved = await server.inject({ method: 'GET', url: '/credentials/providers/files?providerId=anthropic' })
+    expect(moved.json().files[0].otherAddress).toBe('anthropic')
 
     for (const res of [mcp, adapters, providers]) expect(res.body).not.toContain(SECRET)
 

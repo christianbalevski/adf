@@ -1,4 +1,5 @@
 /** GET and PUT /host-bindings, and `adf host-bindings` on top of them. */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -27,10 +28,10 @@ function setup(opts: Partial<DaemonHttpApiOptions> = {}) {
   const settingsPath = join(dir, 'settings.json')
   const settings = new FileSettingsStore(settingsPath)
   settings.set('trackedDirectories', [dir])
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings, enforceReviewGate: false,
     providerFactory: () => new MockLLMProvider(),
-    agentRuntimeBuilder: new AgentRuntimeBuilder({ codeSandboxService: new CodeSandboxService(), settings }),
+    agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService: new CodeSandboxService(), settings }),
   })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, security: { token: TOKEN }, ...opts } as DaemonHttpApiOptions)
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }); await server.close() })
@@ -45,7 +46,7 @@ function setup(opts: Partial<DaemonHttpApiOptions> = {}) {
     const filePath = join(dir, `${path}.adf`)
     mkdirSync(dirname(filePath), { recursive: true })
     const name = path.split('/').at(-1)!
-    createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     workspace.setAgentConfig({ ...workspace.getAgentConfig(), stream_bind: { host_process_bind: true }, stream_bindings: bindings, ...patch })
     const { id } = workspace.getAgentConfig()

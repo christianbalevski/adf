@@ -8,6 +8,7 @@ import { ToolRegistry, currentToolSignal } from '../tools/tool-registry'
 import { SendMessageTool } from '../tools/built-in/msg-send.tool'
 import { AgentDiscoverTool, type DirectoryEntry as AgentDiscoverEntry } from '../tools/built-in/agent-discover.tool'
 import { InboxCheckTool, InboxReadTool, InboxUpdateTool, WsConnectTool, WsDisconnectTool, WsConnectionsTool, WsSendTool, ChatInfoTool } from '../tools/built-in'
+import { AgentNetworks } from '../services/agent-network'
 import { deriveHandle } from '../utils/handle'
 import { applyConfigSection } from './config-apply'
 import { canonicalizePath, containsPath } from '../utils/tracked-paths'
@@ -183,7 +184,7 @@ export class MeshManager extends EventEmitter {
   private mdnsService: MdnsService | null = null
   private directoryFetchCache: DirectoryFetchCache | null = null
 
-  constructor(trackedDirectories: string[] = []) {
+  constructor(trackedDirectories: string[], private readonly networks: AgentNetworks) {
     super()
     this.messageBus = new MessageBus()
     this.trackedDirectories = trackedDirectories
@@ -424,10 +425,8 @@ export class MeshManager extends EventEmitter {
       timestamp: Date.now()
     })
 
-    // Start outbound WS connections
-    if (this.wsConnectionManager && config.ws_connections?.length) {
-      this.wsConnectionManager.registerAgent(filePath, config.ws_connections)
-    }
+    // Ad hoc connections also need per-agent state for retries and ID lookup.
+    this.wsConnectionManager?.registerAgent(filePath, config.ws_connections ?? [])
 
     console.log(`[Mesh] Registered ${basename(filePath, '.adf')}`)
   }
@@ -1248,7 +1247,7 @@ export class MeshManager extends EventEmitter {
     // WebSocket delivery
     if (egressCtx.transport.method === 'ws' && egressCtx.transport.connection_id && this.wsConnectionManager) {
       try {
-        const result = await this.wsConnectionManager.send(egressCtx.transport.connection_id, JSON.stringify(message))
+        const result = await this.wsConnectionManager.send(egressCtx.transport.connection_id, JSON.stringify(message), fromFilePath)
         if (result.success) {
           // WS delivery has no HTTP status — bind SQL NULL, never `undefined`
           // (better-sqlite3 throws on undefined bind values).
@@ -1263,9 +1262,10 @@ export class MeshManager extends EventEmitter {
       egressCtx.transport.method = 'http'
     }
 
-    // HTTP delivery for remote agents — POST full ALF message
+    // HTTP delivery for remote agents — POST full ALF message. The sender's
+    // network limit applies here, where the message leaves this runtime.
     try {
-      const response = await fetch(address, {
+      const response = await this.networks.fetchFor(senderConfig.id)(address, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(message),
@@ -2135,14 +2135,15 @@ export class MeshManager extends EventEmitter {
 
             return result
           },
+          this.networks,
           // Live security config for the SSRF/egress guard on ad-hoc ws URLs.
-          () => this.registeredAgents.get(fp)?.workspace.getAgentConfig().security
+          () => this.registeredAgents.get(fp)?.workspace.getAgentConfig().security,
         ))
       }
       {
         toolRegistry.register(new WsDisconnectTool(
           async (connId, configId) => {
-            if (connId) { wsm.disconnect(connId); return { success: true } }
+            if (connId) return wsm.disconnect(connId, fp) ? { success: true } : { success: false, error: 'Connection not found' }
             if (configId) {
               const closed = wsm.disconnectByConfigId(fp, configId)
               if (closed === 0) {
@@ -2161,7 +2162,7 @@ export class MeshManager extends EventEmitter {
       }
       {
         toolRegistry.register(new WsSendTool(
-          async (connId, data) => wsm.send(connId, data)
+          async (connId, data) => wsm.send(connId, data, fp)
         ))
       }
     }

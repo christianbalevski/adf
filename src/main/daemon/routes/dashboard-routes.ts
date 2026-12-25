@@ -88,7 +88,7 @@ export function registerDashboardRoutes(server: FastifyInstance, ctx: DaemonRout
   server.get('/runtime/tools/descriptions', async () => {
     if (!builtIns) {
       builtIns = new ToolRegistry()
-      registerBuiltInTools(builtIns)
+      registerBuiltInTools(builtIns, ctx.runtime.networks)
     }
     // Stub instances only: their schemas are read, they never execute.
     schemaSandbox ??= gapDeps(ctx).codeSandboxService ?? new CodeSandboxService()

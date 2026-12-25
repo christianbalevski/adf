@@ -29,6 +29,8 @@ import { nanoid } from 'nanoid'
 import { AdfWorkspace } from './adf-workspace'
 import { ADF_LATEST_SCHEMA_VERSION } from './adf-database'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
+import { NETWORK_FILE, type NetworkRule } from '../../shared/utils/agent-network'
+import { writeNetworkFile } from './network-file'
 import type { KeySlotRecord } from '../crypto/envelope-crypto'
 import {
   appendAdfAttestation,
@@ -273,6 +275,8 @@ export function applyCloneFixup(workspace: AdfWorkspace, opts: CloneFixupOptions
 export interface CloneAdfDeps {
   keys: CloneOwnerKeys
   provisionFreshIdentity: CloneFixupOptions['provisionFreshIdentity']
+  /** The network limit of the source, from its ID and the text of its NETWORK_FILE. */
+  network: (id: string, file: string | null) => NetworkRule | undefined
   /** Runs once the final .adf is in place (fleet refresh / directory tracking). */
   onCreated?: (filePath: string) => void
 }
@@ -338,6 +342,7 @@ export function cloneAdfFile(sourcePath: string, selectedTables: string[], deps:
     // The copy is still byte-identical: read the SOURCE's lineage reference
     // (DID, else config.id) before any table is cleared.
     const source = snapshotCloneSource(workspace)
+    const network = deps.network(workspace.getAgentConfig().id, workspace.readFile(NETWORK_FILE))
     const selectedSet = new Set(selectedTables)
     clearUnselectedTables(workspace, selectedSet)
     // adf_meta deselected: the copy was opened (so migrated to this build's
@@ -357,6 +362,8 @@ export function cloneAdfFile(sourcePath: string, selectedTables: string[], deps:
     config.name = newName
     config.id = nanoid(12)
     workspace.setAgentConfig(config)
+    // Settings know the source by its old id, so the clone carries the limit itself.
+    writeNetworkFile(workspace.getDatabase(), network)
 
     fixup = applyCloneFixup(workspace, {
       selectedTables: selectedSet,

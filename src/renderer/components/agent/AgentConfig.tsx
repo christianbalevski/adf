@@ -779,6 +779,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
   const [privateDefault, setPrivateDefault] = useState(false)
   const isolatedWorkspace = privateWorkspace(local?.compute, { workspace: privateDefault ? 'private' : 'shared' })
   const [runtimeHostEnabled, setRuntimeHostEnabled] = useState(false)
+  /** A network limit keeps its MCP servers in the private workspace: there is no location to choose or approve. */
+  const [networkLimited, setNetworkLimited] = useState(false)
   const [runtimeMcpOnHost, setRuntimeMcpOnHost] = useState(false)
   // The runtime's host approvals: shown in each MCP server's Runs on, changed only by a confirmed Allow.
   const [runtimeHostApproved, setRuntimeHostApproved] = useState<string[]>([])
@@ -2835,13 +2837,14 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               template={!!template}
               onChange={(compute) => save({ ...local, compute })}
               onHostPermission={setRuntimeHostEnabled}
+              onNetworkLimit={setNetworkLimited}
               onEnableCommands={() => save({ ...local, tools: local.tools.map((tool) => tool.name === 'compute_exec' ? { ...tool, enabled: true, visible: true } : tool) })}
               onSettings={() => { requestSettingsRuntime(openRuntime); useAppStore.getState().openSettingsAt('compute') }}
             />
 
             {/* Per-server Runs on: the agent's choice AND the runtime's approval (mcp-host-placement.ts).
                 Clicking a location changes only this agent's config; Allow is the one way to the runtime's. */}
-            {(local.mcp?.servers ?? []).length > 0 && (() => {
+            {!networkLimited && (local.mcp?.servers ?? []).length > 0 && (() => {
               const runtimeApproval: RuntimeHostApproval = { isolatedWorkspace, hostAccessEnabled: runtimeHostEnabled, hostApproved: runtimeHostApproved, hostApprovedSources: runtimeHostApprovedSources, hostApprovedCommands: runtimeHostApprovedCommands, mcpOnHost: runtimeMcpOnHost }
               const choices: McpLocation[] = [...(isolatedWorkspace ? ['Isolated' as const] : []), 'Shared', 'Host']
               const allowHost = async (server: NonNullable<typeof local.mcp>['servers'][number]) => {

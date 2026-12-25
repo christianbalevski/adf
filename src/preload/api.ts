@@ -1,3 +1,4 @@
+import type { NetworkRule } from '../shared/utils/agent-network'
 import type { OwnerCommandResult } from '../shared/types/owner-command.types'
 import type { AskAnswer } from '../shared/utils/ask-form'
 import type { QueueHandoverEntry, AppUpdateState, AppUpdateCheckResult, SpellcheckDownloadResult, FileOperationResult, AgentStatusResult, AgentExecutionEvent, AppSettings, TrackedDirEntry, MeshStatusResult, MeshEvent, MeshDebugInfo, FleetPendingInteraction, NotificationsSnapshot, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, FleetBurnResult, BackgroundAgentStatus, RendererBackgroundAgentEvent, TokenUsageData, ContextBreakdown, McpServerStatusEvent, McpCredentialFileInfo, McpRegistrationTestResult, McpRegistryGetResult, AdapterStatusEvent, AdapterCredentialFileInfo, ProviderCredentialFileInfo, AgentProviderKeySource, AgentConfigSummary, DashboardQuickStats, DashboardProviderTests, DashboardContainers, DashboardAgentStats, AgentRegistryGetResult, AgentRegistryBringHomeResult,
@@ -253,6 +254,8 @@ export interface AdfApi {
   computeSetup: (args: { step: 'install' | 'machine_init' | 'machine_start' | 'check'; installCommand?: string }) => Promise<ComputeSetupResult>
   computeContainerDetail: (args: { name: string; tab?: import('../shared/types/compute.types').ComputeTabName }) => Promise<Record<string, unknown>>
   computeExecLog: (args: { name?: string }) => Promise<{ entries: unknown[] }>
+  /** Rejects with the reason when the owner may not enter this limit. */
+  computeCheckNetwork: (rule: NetworkRule) => Promise<unknown>
   computeTestExecutionTarget: (target: ExecutionTarget) => Promise<ExecutionTargetProbeResult>
   onBrowserSession: (callback: (event: BrowserSessionEvent) => void) => () => void
   getBrowserSessionInfo: (args: { agentName: string; agentId: string }) => Promise<BrowserSessionInfo>

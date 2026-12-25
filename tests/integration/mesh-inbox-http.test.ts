@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -26,7 +27,7 @@ import type { AlfMessage, SecurityConfig, Visibility } from '../../src/shared/ty
 async function standUp(handle: string, port: number, opts: { blockList?: string[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), `adf-inbox-http-${handle}-`))
   const filePath = join(dir, `${handle}.adf`)
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name: handle,
     provider: new MockLLMProvider(),
@@ -41,7 +42,7 @@ async function standUp(handle: string, port: number, opts: { blockList?: string[
     }
   })
   const did = agent.workspace.getDid()!
-  const mesh = new MeshManager([dir])
+  const mesh = new MeshManager([dir], new AgentNetworks())
   mesh.enableMesh()
   mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
 

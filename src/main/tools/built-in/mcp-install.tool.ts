@@ -1,4 +1,5 @@
 import { shouldIsolate } from '../../services/container-routing'
+import type { AgentNetworks } from '../../services/agent-network'
 /**
  * mcp_install — Install an MCP server package or attach a custom server.
  *
@@ -95,6 +96,7 @@ export class McpInstallTool implements Tool {
   readonly category = 'system' as const
 
   constructor(
+    private readonly networks: AgentNetworks,
     private onServerInstalled?: (name: string, options?: { auth?: boolean; authArgs?: string[]; authPort?: number }) => Promise<McpConnectOutcome | void> | McpConnectOutcome | void,
     /** Settings registrations for attach mode; absent = attach unavailable in this runtime. */
     private getRegistrations?: () => McpServerRegistration[],
@@ -465,7 +467,7 @@ export class McpInstallTool implements Tool {
     const isHttpServer = serverConfig.transport === 'http'
     const wantsHost = attachReg ? serverConfig.run_location === 'host' : !!host
     const location = outcome?.location
-      ?? (isHttpServer ? 'remote http' : wantsHost ? 'host' : (shouldIsolate(config) ? 'isolated container' : 'shared container'))
+      ?? (isHttpServer ? 'remote http' : wantsHost ? 'host' : (shouldIsolate(config, this.networks.get(config.id)) ? 'isolated container' : 'shared container'))
     if (connectionError) {
       return {
         content: JSON.stringify({

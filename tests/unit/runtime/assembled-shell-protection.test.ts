@@ -9,6 +9,7 @@
  * must surface as a `tool_approval_request` executor event; denial must leave
  * the file intact; nothing may auto-approve.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -109,8 +110,8 @@ function makeAgent(script: LLMResponse[], decision: 'deny' | 'approve' | 'none')
     ],
   })
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
-  const agent = assembleAgent({
+  registerBuiltInTools(registry, new AgentNetworks())
+  const agent = assembleAgent({ networks: new AgentNetworks(),
     profile: 'headlessLive',
     workspace,
     config: workspace.getAgentConfig(),

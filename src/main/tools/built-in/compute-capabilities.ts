@@ -1,3 +1,4 @@
+import type { NetworkRule } from '../../../shared/utils/agent-network'
 import { shouldIsolate } from '../../services/container-routing'
 /**
  * Live compute capabilities for compute_exec and fs_transfer.
@@ -20,20 +21,25 @@ export interface ComputeCapabilityInputs {
   /** The runtime's `compute` settings (execution targets, host access). */
   computeSettings: unknown
   runtimeHostAllowed: boolean
+  /** The agent's network limit: only its own workspace is left then. */
+  network?: NetworkRule
   /** Host OS/shell note; only called when host access is allowed. */
   describeHost?: () => string
 }
 
 export function buildComputeCapabilities(config: AgentConfig, inputs: ComputeCapabilityInputs): ComputeCapabilities {
-  const hostAllowed = !!config.compute?.host_access && inputs.runtimeHostAllowed
+  const { network } = inputs
+  const isolated = shouldIsolate(config, network)
+  const hostAllowed = !network && !!config.compute?.host_access && inputs.runtimeHostAllowed
   return {
-    hasIsolated: !!(shouldIsolate(config) && inputs.podmanService),
-    hasShared: !!inputs.podmanService,
+    hasIsolated: !!(isolated && inputs.podmanService),
+    hasShared: !network && !!inputs.podmanService,
     hasHost: hostAllowed,
-    ...resolveAgentComputeTargetSelection(inputs.computeSettings, config.compute),
-    legacyTarget: !config.compute?.allowed_targets && !!config.compute?.target,
+    ...(network ? { network, allowedTargets: ['isolated'], defaultTarget: 'isolated', externalTargets: {} }
+      : resolveAgentComputeTargetSelection(inputs.computeSettings, config.compute)),
+    legacyTarget: !network && !config.compute?.allowed_targets && !!config.compute?.target,
     computeExec: computeExecDeclaration(config),
-    isolatedContainerName: shouldIsolate(config) ? isolatedContainerName(config.name, config.id) : undefined,
+    isolatedContainerName: isolated ? isolatedContainerName(config.name, config.id) : undefined,
     agentName: config.name,
     pipPackages: config.compute?.packages?.pip,
     browserDisplay: config.compute?.browser !== false,
@@ -98,7 +104,7 @@ export function withIsolatedCompute<T>(
     if (phase === 'failed' || phase === 'starting' || phase === 'provisioning') {
       throw new Error(describe(phase, detail) ?? detail)
     }
-    if (phase !== 'ready' || !podman.isPrepared(name, pipPackages, display)) {
+    if (phase !== 'ready' || !podman.isPrepared(name, agentId, pipPackages, display)) {
       try {
         await podman.ensureIsolatedRunning(agentName, agentId, pipPackages, agentFilePath, display)
       } catch (err) {

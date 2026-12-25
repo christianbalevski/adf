@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // No real podman: exec0 is replaced by the fake, and these catch anything else.
@@ -39,7 +40,7 @@ const computeUsers: ComputeUsers = {
 }
 
 function setup(containerMemoryMb: unknown = 4096, controllers: string[] | null = ['cpu', 'memory', 'pids']) {
-  const service = new PodmanService({ computeUsers })
+  const service = new PodmanService({ networks: new AgentNetworks(), computeUsers })
   const fake = installFakePodman(service)
   fake.controllers = controllers ?? undefined
   const settings = { ...DEFAULT_COMPUTE_SETTINGS, containerMemoryMb } as never as Parameters<PodmanService['setSettingsAccessor']>[0] extends () => infer S ? S : never

@@ -1,3 +1,5 @@
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
+import { NETWORK_FILE_MAX_CHARS } from '../services/network-rules'
 /**
  * ADF Database Layer
  *
@@ -115,6 +117,10 @@ export type AdfBootStatusResult =
       status: AdfBootStatus
       /** Full parsed agent config from the same readonly peek. */
       config: AgentConfig
+      /** The text of the file's network limit. */
+      networkFile: string | null
+      /** The file holds a sign-in of its own for a model provider. */
+      providerKey: boolean
       error?: undefined
     }
   | { status: null; config?: undefined; error: string }
@@ -2962,6 +2968,9 @@ export class AdfDatabase {
           .prepare("SELECT 1 FROM adf_identity WHERE encryption_algo != 'plain' AND encryption_algo NOT LIKE 'env:%' LIMIT 1")
           .get()
 
+        // Bounded for a file from elsewhere. Longer than the limit reads as broken, here and at the start.
+        const file = db.prepare('SELECT substr(content,1,?) AS content FROM adf_files WHERE path=?')
+          .get(NETWORK_FILE_MAX_CHARS + 1, NETWORK_FILE) as { content: Buffer } | undefined
         return {
           status: {
             autostart: config.autostart ?? false,
@@ -2969,6 +2978,8 @@ export class AdfDatabase {
             agentName: config.name,
             hasEncryptedIdentity: hasEncrypted
           },
+          networkFile: file ? file.content.toString() : null,
+          providerKey: !!db.prepare("SELECT 1 FROM adf_identity WHERE purpose LIKE 'provider:%' LIMIT 1").get(),
           // Full parsed config from the same readonly open, so boot-path callers
           // (autostart scan, review gate) don't need a second AdfWorkspace.open.
           config

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,7 +29,7 @@ describe('podman machine commands on Windows (stray NUL file)', () => {
   })
 
   it.runIf(process.platform === 'win32')('exec0 passes that cwd to the podman process', async () => {
-    const svc = new PodmanService()
+    const svc = new PodmanService({ networks: new AgentNetworks() })
     await (svc as unknown as { exec0: (c: string, a: string[]) => Promise<unknown> }).exec0('/fake/podman', ['machine', 'ssh', 'date +%s'])
     await (svc as unknown as { exec0: (c: string, a: string[]) => Promise<unknown> }).exec0('/fake/podman', ['ps'])
     expect((execFile.mock.calls[0][2] as { cwd?: string }).cwd).toBe(join(tmpdir(), 'adf-podman-machine'))

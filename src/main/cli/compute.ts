@@ -1,3 +1,4 @@
+import { NETWORK_FILE, NETWORK_LIMIT_NOTE, describeNetwork, effectiveNetwork, networkGain, networkLabel, networkSites, summarizeNetwork, type NetworkEdit, type NetworkRule } from '../../shared/utils/agent-network'
 import { randomUUID } from 'node:crypto'
 import type { AgentConfig, ToolDeclaration } from '../../shared/types/adf-v02.types'
 import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type BrowserSessionInfo, type ComputeAgent, type ComputeAppSettings, type ComputeInventory, type ComputePolicy, type ComputeSetupResult, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
@@ -10,7 +11,7 @@ import { environmentRows, environmentSearch, matchesInventory } from '../../shar
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
 import { UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
 import { printable } from '../services/peer-text'
-import { defaultChanges, describeDefaultChanges, hostRefusal, settingsChanges, standingDefault, uncheckedAgents, type ComputeWorld, type DefaultChange } from '../../shared/utils/compute-defaults'
+import { defaultChanges, describeDefaultChanges, hostRefusal, movesToHost, networkChange, settingsChanges, standingDefault, uncheckedAgents, type ComputeWorld, type DefaultChange } from '../../shared/utils/compute-defaults'
 import { parseTransfer } from './compute-paths'
 
 const INVENTORY_STATES = ['all', 'running', 'stopped', 'failed', 'absent', 'unknown']
@@ -29,7 +30,7 @@ const TOOL_STATES = {
 const TRANSFER_TIMEOUT_MS = 30 * 60_000
 
 /** First words of /compute, for the terminal app's completion and usage line. */
-export const COMPUTE_COMMANDS = ['help', 'list', 'agents', 'status', 'show', 'cp', 'agent', 'workdir', 'tools', 'desktop', 'settings', 'approve', 'targets', 'add', 'edit', 'test', 'forget', 'setup', 'start', 'stop', 'restart', 'rebuild', 'remove']
+export const COMPUTE_COMMANDS = ['help', 'list', 'agents', 'status', 'show', 'cp', 'agent', 'workdir', 'tools', 'desktop', 'settings', 'network', 'approve', 'targets', 'add', 'edit', 'test', 'forget', 'setup', 'start', 'stop', 'restart', 'rebuild', 'remove']
 
 export const COMPUTE_HELP = [
   'adf compute [list|agents] [search] [--state ' + INVENTORY_STATES.join('|') + ']',
@@ -47,6 +48,13 @@ export const COMPUTE_HELP = [
   '  vmImage=ID vmNetwork=none|public vmAgents=ID,... containerAgents=ID,...',
   '  maxStarts=2 maxRunning=0 idleMinutes=15 warm=0 (restart runtime after policy changes)',
   '  machineCpus machineMemoryMb containerMemoryMb containerImage containerPackages hostAccessEnabled mcpOnHost revoke=SERVER,...',
+  'adf compute network ID [unlimited|allowlist SITE,...|offline|inherit] [--yes]  (the agent’s network limit)',
+  'adf compute network --template ID [unlimited|allowlist SITE,...|offline] [--yes]  (the limit its new agents start with)',
+  '  unlimited: No limit. allowlist: Allowed sites, HTTPS and WSS on port 443. example.org is one site, *.example.org its subdomains.',
+  '  offline: Offline. inherit: From the agent file, the limit that the file carries.',
+  '  With a limit, commands run in the agent’s private workspace only. Restart the runtime to apply a change.',
+  '  ' + NETWORK_LIMIT_NOTE,
+  '  If lifting a limit makes the host the default again, add --restore-host.',
   'adf compute approve AGENT_ID SERVER [DIGEST --yes]  (show what an agent’s MCP server runs, then approve exactly that for the host, and reconnect it)',
   'adf compute targets | test ALIAS | forget ALIAS --yes',
   'adf compute add NAME docker|podman CONTAINER /cwd [CONTEXT] [--follow-name]',
@@ -91,6 +99,18 @@ function fields(args: string[]): Record<string, string> {
 function whole(key: string, value: string): number {
   if (!/^\d+$/.test(value.trim())) throw new Error(key + ' must be a whole number.')
   return Number(value)
+}
+/** The change that adf compute network was given. The runtime checks the sites. */
+function networkEdit([word, sites, ...extra]: string[]): NetworkEdit {
+  const mode = word.toLowerCase()
+  if (mode === 'allowlist') {
+    if (extra.length) throw new Error('Separate the sites with commas: allowlist ' + [sites, ...extra].map(s => s.replace(/,$/, '')).join(','))
+    if (!sites) throw new Error('Name the allowed sites: allowlist example.org,*.example.org')
+    return { mode, domains: networkSites(sites) }
+  }
+  if (mode !== 'unlimited' && mode !== 'offline' && mode !== 'inherit') throw new Error('Unknown limit ' + word + '. Use unlimited, allowlist, offline or inherit.')
+  if (sites) throw new Error('Only allowlist takes sites.')
+  return { mode }
 }
 /** Take --state VALUE or --state=VALUE out of the search words. */
 function inventoryFilter(args: string[]): { query: string; state: string } {
@@ -175,19 +195,22 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   const settings = async () => (await call<{ value: ComputeAppSettings }>('GET', '/settings/compute')).value
   // The runtime merges a partial policy into the stored one, so send only what was named.
   type Patch = Partial<Omit<ComputeAppSettings, 'policy'>> & { policy?: Partial<ComputePolicy>; hostApprovals?: Record<string, HostApprovalChange> }
-  async function save(value: Patch, opts: { base?: ComputeAppSettings; host?: boolean; hint?: string } = {}) {
-    const base = opts.base ?? current
+  async function save(value: Patch, opts: { base?: ComputeAppSettings; found?: ComputeInventory; host?: boolean; hint?: string } = {}) {
     let changes: DefaultChange[] = []
-    if (value.executionTargets || value.policy || value.hostAccessEnabled !== undefined) {
-      const result = settingsChanges(base, value, await inventory())
+    if (value.networkEdit || value.executionTargets || value.policy || value.hostAccessEnabled !== undefined) {
+      const result = settingsChanges(opts.base ?? current, value, opts.found ?? await inventory())
       if (result.unchecked) ask(result.unchecked)
       changes = result.changes
+      if (value.networkEdit && !opts.host && changes.some(movesToHost)) {
+        throw new Error(describeDefaultChanges(changes, shown) + '\nTo restore the host default after restart, repeat with --restore-host --yes.')
+      }
     }
     approve(changes, { host: opts.host, hint: opts.hint ?? 'To keep an agent where it is, set its own target with adf compute agent AGENT default=ALIAS.' })
     const saved = await call<{ value?: unknown }>('PUT', '/settings/compute', { value })
     const problem = hostApprovalsNotSaved(value, saved?.value)
     if (problem) throw new Error(problem)
   }
+  if (op === 'network') return network()
   const current = await settings()
   const targets = current.executionTargets ?? []
   const aliases = resolveExecutionTargetAliases(targets)
@@ -236,6 +259,8 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     const { config } = await call<{ config: AgentConfig }>('GET', '/agents/' + encodeURIComponent(name) + '/config')
     const server = config.mcp?.servers?.find(s => s.name === serverName)
     if (!server || server.transport !== 'stdio') throw new Error('This agent has no local MCP server named ' + serverName + '.')
+    const limit = (await inventory()).agents?.find(a => a.id === config.id)?.activeNetwork
+    if (limit) throw new Error(shown(config.name) + ' has a network limit (' + networkLabel(limit) + '), so its MCP servers never run on the host. There is nothing to approve.')
     const approvals = { ...current, hostAccessEnabled: current.hostAccessEnabled === true, hostApproved: current.hostApproved ?? [] }
     const program = { server: serverName, runs: describeHostCommand(server) }
     if (!digest) {
@@ -295,7 +320,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     return (fleet.agents ?? []).map(a => {
       const names = targetNames(a.targets)
       return { ...a, targetNames: a.targets.map(t => names.get(t) ?? t), state: rows.find(r => r.name === a.workspace)?.state ?? 'absent' }
-    }).filter(a => matches([a.name, a.id, a.workspace, ...a.targets, ...a.targetNames].join(' '), a.state))
+    }).filter(a => matches([a.name, a.id, a.workspace, networkLabel(a.activeNetwork), ...a.targets, ...a.targetNames].join(' '), a.state))
   }
   if (op === 'show' && name) {
     const named = rows.filter(r => r.name === name)
@@ -334,6 +359,51 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   throw new Error(COMPUTE_HELP)
 
   /** The command is the runtime's own offer. Podman's setup refuses any other. */
+  /** adf compute network: one agent's limit, or the one new agents of a template start with. */
+  async function network() {
+    const template = name === '--template'
+    const restoreHost = args.includes('--restore-host')
+    const [id, ...change] = (template ? rest : args).filter(arg => arg !== '--restore-host')
+    if (!id || id.startsWith('--')) throw new Error('Choose an agent or template ID. See adf compute help.')
+    const edit = change.length ? networkEdit(change) : undefined
+    if (restoreHost && (template || !edit || !['unlimited', 'inherit'].includes(edit.mode))) {
+      throw new Error('Use --restore-host only with adf compute network ID unlimited or inherit.')
+    }
+    if (edit?.mode === 'allowlist') await call('POST', '/compute/network/check', edit)
+    if (template) {
+      const path = '/templates/' + encodeURIComponent(id)
+      const read = async () => (await call<{ contents: { network?: NetworkRule } }>('GET', path)).contents.network
+      if (edit?.mode === 'inherit') throw new Error('A template has its own limit. Use unlimited, allowlist or offline.')
+      if (edit) {
+        const [before, after] = [await read(), effectiveNetwork(edit)]
+        confirm(networkGain('New agents of ' + shown(id), before, after) || 'New agents of ' + shown(id) + ' will start with: ' + summarizeNetwork(after) + '.')
+        if (after) await call('PUT', path + '/files', { path: NETWORK_FILE, content: JSON.stringify(after) })
+        else if (before) await call('DELETE', path + '/files?path=' + encodeURIComponent(NETWORK_FILE))
+      }
+      return { template: id, network: describeNetwork(await read()), appliesTo: 'New agents' }
+    }
+    const find = async () => {
+      const found = await inventory()
+      const agent = found.agents?.find(a => a.id === id)
+      if (!agent) throw new Error('Choose an agent ID from adf compute agents.')
+      return { found, agent }
+    }
+    let { found, agent } = await find()
+    let note = ''
+    if (edit) {
+      const base = await settings()
+      const { after, gain, note: kept } = networkChange(agent, edit, base, shown)
+      note = kept
+      ask(gain || 'After the runtime restarts, the network limit of ' + shown(agent.name) + ' will be: ' + summarizeNetwork(after) + '.')
+      await save({ networkEdit: { agentId: id, rule: edit } }, { base, found, host: restoreHost, hint: 'The new default takes effect after the runtime restarts.' })
+      ;({ found, agent } = await find())
+    }
+    const next = effectiveNetwork(agent.savedNetwork, agent.templateNetwork)
+    return { id, network: describeNetwork(agent.activeNetwork), afterRestart: describeNetwork(next),
+      ...(agent.templateNetwork && { fromAgentFile: describeNetwork(agent.templateNetwork) }),
+      restartRequired: describeNetwork(next) !== describeNetwork(agent.activeNetwork), ...(note && { note }) }
+  }
+
   async function setup(step: string) {
     if (rest.length || !SETUP_STEPS.includes(step)) throw new Error('Use adf compute setup ' + SETUP_STEPS.join('|') + '.')
     const run = (body: object) => call<ComputeSetupResult>('POST', '/compute/setup', body)
@@ -532,6 +602,10 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   }
 
   async function editAgent(id: string, changes: Record<string, string>, editTargets?: (ids: string[]) => string[]) {
+    const restricted = fleet.agents?.find(a => a.id === id && a.activeNetwork)
+    if (restricted && (editTargets || ['workspace', 'targets', 'default', 'host'].some(key => changes[key] !== undefined))) {
+      throw new Error(shown(restricted.name) + ' has a network limit (' + networkLabel(restricted.activeNetwork) + '), so its commands run in its private workspace only. Change the limit first: adf compute network ' + shown(id))
+    }
     const { config, write } = await agentConfig(id)
     const editing = !!editTargets || Object.keys(changes).length > 0
     for (const k of Object.keys(changes)) {
@@ -592,7 +666,9 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     if ((c.host_access && !original?.host_access) || (routesHost(c) && !routesHost(original))) ask()
     if (editing) await write({ ...config, compute: c }, changes.default === undefined ? undefined : c.default_target)
     const shared = editing ? [] : rows.filter(r => r.assigned.length > 1 && r.assigned.some(a => a.id === config.id))
-    return { id: config.id, compute: c, access: config.locked_fields?.includes('compute') ? 'locked' : 'self-managed',
+    return { id: config.id, compute: c,
+      ...(restricted && { activeNetwork: restricted.activeNetwork, activeTargets: restricted.targets }),
+      access: config.locked_fields?.includes('compute') ? 'locked' : 'self-managed',
       ...(shared.length && { alsoUsedBy: Object.fromEntries(shared.map(r => [shown(r.name), r.assigned.filter(a => a.id !== config.id).map(a => a.name)])) }) }
   }
 }
@@ -616,6 +692,7 @@ export function formatCompute(result: unknown): string {
   if (Array.isArray(result) && result.length && result.every(row => row?.state)) {
     // Agents are addressed by ID, environments by name.
     return result.map(row => [row.name, ...(row.kind ? [] : [row.id]), row.state, row.kind ?? row.workspace, ...(row.network ? [row.network.label] : []),
+      ...(row.activeNetwork ? [networkLabel(row.activeNetwork)] : []),
       list(row.assigned?.map((a: { name: string }) => a.name) ?? row.targetNames ?? row.targets),
       ...(row.users?.length ? ['also used by ' + list(row.users)] : [])].map(shown).join('  ')).join('\n')
   }

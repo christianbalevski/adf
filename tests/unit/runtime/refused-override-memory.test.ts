@@ -4,6 +4,7 @@
  * task itself starts, nor after a timer, another agent's message or another
  * loop's. Through a built agent: call, question, refusal, follow-up.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -46,7 +47,7 @@ afterEach(() => dispose())
 async function build(input: Record<string, unknown>) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-refused-'))
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.tools = [...config.tools.filter((t) => t.name !== 'fs_delete'), // A restricted tool takes _async.
@@ -55,8 +56,8 @@ async function build(input: Record<string, unknown>) {
   workspace.setAgentConfig(config)
   const provider = new Insists(input)
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
-  const agent = assembleAgent({ profile: 'headlessLive', workspace, config: workspace.getAgentConfig(), provider, registry })
+  registerBuiltInTools(registry, new AgentNetworks())
+  const agent = assembleAgent({ networks: new AgentNetworks(), profile: 'headlessLive', workspace, config: workspace.getAgentConfig(), provider, registry })
   await agent.start()
   dispose = async () => {
     await agent.disposeAsync()
@@ -175,8 +176,8 @@ describe('the owner writes', () => {
     workspace.setAgentConfig(config)
     const provider = new Scripted()
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
-    const agent = assembleAgent({ profile: 'headlessLive', workspace, config, provider, registry, adfCallHandler: new AdfCallHandler({ toolRegistry: registry, workspace, config, provider }) })
+    registerBuiltInTools(registry, new AgentNetworks())
+    const agent = assembleAgent({ networks: new AgentNetworks(), profile: 'headlessLive', workspace, config, provider, registry, adfCallHandler: new AdfCallHandler({ networks: new AgentNetworks(), toolRegistry: registry, workspace, config, provider }) })
     await agent.start()
     await agent.loopPool.createLoop({ name: 'reflector', goal: 'Notice things.', enabled: true, tools: ['fs_write', 'ask'] })
     dispose = async () => {

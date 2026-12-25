@@ -4,6 +4,7 @@
 // credentials put it in `error`, as 'auth'. Every failure shape the
 // classifier reads (status, code, error name, cause chain, message) runs
 // through a real turn, with auto_retry on and off.
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { createHeadlessAgent } from '../../../src/main/runtime/headless'
 import type { LLMProvider } from '../../../src/main/providers/provider.interface'
@@ -44,7 +45,7 @@ function chat(text: string) {
 
 describe('error state semantics', () => {
   it.each(cases)('$label (auto_retry $autoRetry) → $kind', async ({ label, kind, build, autoRetry }) => {
-    const agent = createHeadlessAgent({ provider: new FailingProvider(build), createOptions: { start_in_state: 'idle' } })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), provider: new FailingProvider(build), createOptions: { start_in_state: 'idle' } })
     try {
       const config = agent.workspace.getAgentConfig()
       agent.workspace.setAgentConfig({ ...config, recovery: { ...(config.recovery ?? {}), auto_retry: autoRetry } })

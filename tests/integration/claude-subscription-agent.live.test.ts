@@ -4,6 +4,7 @@
  *
  *   ADF_CLAUDE_LIVE=1 npx vitest run tests/integration/claude-subscription-agent.live.test.ts
  */
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { describe, it, expect, afterAll, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -51,12 +52,12 @@ describe.skipIf(!live)('claude-subscription agent (live)', () => {
   it('runs ADF tools from a Claude-driven turn and keeps one session across turns', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-claude-live-'))
     const filePath = join(dir, 'claude-agent.adf')
-    createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     const config = workspace.getAgentConfig()
     const { provider, calls } = recording(createClaudeSubscriptionProvider({ providerId: 'claude', displayName: 'Claude', modelId: model }))
     const starts = vi.spyOn(ClaudeCodeSession, 'start')
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider })
 
     try {
       await agent.executor.executeTurn(chatDispatch(
@@ -82,13 +83,13 @@ describe.skipIf(!live)('claude-subscription agent (live)', () => {
   it('delivers a chat sent mid-turn at the next step, on the same session', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-claude-live-'))
     const filePath = join(dir, 'claude-agent.adf')
-    createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     const config = workspace.getAgentConfig()
     const inner = createClaudeSubscriptionProvider({ providerId: 'claude', displayName: 'Claude', modelId: model })
     let sent = false
     const starts = vi.spyOn(ClaudeCodeSession, 'start')
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider: {
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider: {
       ...recording(inner).provider,
       createMessage: async (o) => {
         const r = await inner.createMessage(o)

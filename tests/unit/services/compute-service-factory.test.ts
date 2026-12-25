@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 
 // The fake compute service must never start a process.
@@ -22,17 +23,17 @@ describe('createComputeService (ADF_COMPUTE=fake seam)', () => {
   })
 
   it('builds the real service by default', () => {
-    const svc = createComputeService({ env: {} })
+    const svc = createComputeService({ networks: new AgentNetworks(), env: {} })
     expect(svc).toBeInstanceOf(PodmanService)
     expect(svc).not.toBeInstanceOf(FakeComputeService)
   })
 
   it('builds the fake with ADF_COMPUTE=fake and ADF_TEST_SEAMS=1 in an unpackaged process', () => {
-    expect(createComputeService({ env: { ADF_COMPUTE: 'fake', ADF_TEST_SEAMS: '1' } })).toBeInstanceOf(FakeComputeService)
+    expect(createComputeService({ networks: new AgentNetworks(), env: { ADF_COMPUTE: 'fake', ADF_TEST_SEAMS: '1' } })).toBeInstanceOf(FakeComputeService)
   })
 
   it('ignores ADF_COMPUTE=fake without ADF_TEST_SEAMS=1', () => {
-    expect(createComputeService({ env: { ADF_COMPUTE: 'fake' } })).not.toBeInstanceOf(FakeComputeService)
+    expect(createComputeService({ networks: new AgentNetworks(), env: { ADF_COMPUTE: 'fake' } })).not.toBeInstanceOf(FakeComputeService)
     expect(warnings).toEqual(['[Compute] Ignoring ADF_COMPUTE=fake: ADF_TEST_SEAMS=1 is not set; using Podman'])
   })
 
@@ -40,7 +41,7 @@ describe('createComputeService (ADF_COMPUTE=fake seam)', () => {
     const execPath = process.execPath
     process.execPath = '/opt/ADF Studio/ADF Studio'
     try {
-      expect(createComputeService({ env: { ADF_COMPUTE: 'fake', ADF_TEST_SEAMS: '1' } })).not.toBeInstanceOf(FakeComputeService)
+      expect(createComputeService({ networks: new AgentNetworks(), env: { ADF_COMPUTE: 'fake', ADF_TEST_SEAMS: '1' } })).not.toBeInstanceOf(FakeComputeService)
     } finally {
       process.execPath = execPath
     }
@@ -48,7 +49,7 @@ describe('createComputeService (ADF_COMPUTE=fake seam)', () => {
   })
 
   it('warns about an unknown ADF_COMPUTE value', () => {
-    expect(createComputeService({ env: { ADF_COMPUTE: 'mock', ADF_TEST_SEAMS: '1' } })).not.toBeInstanceOf(FakeComputeService)
+    expect(createComputeService({ networks: new AgentNetworks(), env: { ADF_COMPUTE: 'mock', ADF_TEST_SEAMS: '1' } })).not.toBeInstanceOf(FakeComputeService)
     expect(warnings[0]).toContain('ADF_COMPUTE=mock')
   })
 })
@@ -56,7 +57,7 @@ describe('createComputeService (ADF_COMPUTE=fake seam)', () => {
 describe('FakeComputeService', () => {
   it('never runs podman or wsl, on any lifecycle path', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const svc = new FakeComputeService()
+    const svc = new FakeComputeService({ networks: new AgentNetworks() })
     expect(await svc.findPodman()).toBeNull()
     await expect(svc.ensureRunning()).rejects.toThrow(/not installed/)
     await expect(svc.ensureIsolatedRunning('agent-1', '0b6a3c58-1111-4a40-9c55-3f0e0c3d1111')).rejects.toThrow()

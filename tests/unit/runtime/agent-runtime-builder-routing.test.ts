@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
@@ -13,7 +14,7 @@ import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf
  */
 
 function builderWithCompute(compute: unknown): AgentRuntimeBuilder {
-  return new AgentRuntimeBuilder({
+  return new AgentRuntimeBuilder({ networks: new AgentNetworks(),
     settings: { get: (key: string) => (key === 'compute' ? compute : undefined) },
   })
 }
@@ -85,7 +86,7 @@ describe('AgentRuntimeBuilder.getComputeRoutingSettings — host-approval squat 
   })
 
   it('defaults sanely with no compute settings at all', () => {
-    const settings = routingSettings(new AgentRuntimeBuilder())
+    const settings = routingSettings(new AgentRuntimeBuilder({ networks: new AgentNetworks() }))
     expect(settings).toEqual({ hostAccessEnabled: false, hostApproved: [] })
   })
 })

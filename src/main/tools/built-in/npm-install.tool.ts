@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../services/agent-network'
 import { CODE_EXECUTION_DEFAULTS } from '../../../shared/types/adf-v02.types'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
@@ -43,7 +44,8 @@ export class NpmInstallTool implements Tool {
 
   constructor(
     private packagesService: SandboxPackagesService,
-    private onPackageInstalled?: (name: string, version: string) => void
+    private readonly networks: AgentNetworks,
+    private onPackageInstalled?: (name: string, version: string) => void,
   ) {}
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
@@ -51,6 +53,8 @@ export class NpmInstallTool implements Tool {
 
     // Check package count limit
     const config = workspace.getAgentConfig()
+    const refusal = this.networks.refusal(config.id, 'hostPackages')
+    if (refusal) return { isError: true, content: refusal }
     const currentPackages = config.code_execution?.packages ?? []
     if (currentPackages.length >= MAX_PACKAGES) {
       return {

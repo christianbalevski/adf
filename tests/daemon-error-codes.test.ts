@@ -2,6 +2,7 @@
  * Error bodies carry a machine-readable `code`, and the specific refusals
  * answer with their own status + code instead of a generic 500.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -53,7 +54,7 @@ function memorySettings(initial: Record<string, unknown> = {}) {
 }
 
 function setup(settings = memorySettings()) {
-  const runtime = new RuntimeService({ enforceReviewGate: false, settings, providerFactory: () => new MockLLMProvider({ tokensPerResponse: 10 }) })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, settings, providerFactory: () => new MockLLMProvider({ tokensPerResponse: 10 }) })
   runtimes.push(runtime)
   const ref = runtime.createAgent({ name: 'agent-1', provider: new MockLLMProvider({ tokensPerResponse: 10 }) })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, security: { token: TOKEN } })
@@ -119,7 +120,7 @@ describe('daemon error codes', () => {
     const { server, auth } = setup(settings)
     for (const sub of ['a', 'b']) {
       mkdirSync(join(dir, sub))
-      createHeadlessAgent({ filePath: join(dir, sub, 'twin.adf'), name: 'twin', provider: new MockLLMProvider(), createOptions: { handle: 'twin' } }).dispose()
+      createHeadlessAgent({ networks: new AgentNetworks(), filePath: join(dir, sub, 'twin.adf'), name: 'twin', provider: new MockLLMProvider(), createOptions: { handle: 'twin' } }).dispose()
     }
     const res = await server.inject({ method: 'POST', url: '/agents/twin/start', headers: auth })
     expect(res.statusCode).toBe(409)

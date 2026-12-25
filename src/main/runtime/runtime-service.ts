@@ -1,3 +1,5 @@
+import { AgentNetworks } from '../services/agent-network'
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
 import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import { EventEmitter } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -179,6 +181,7 @@ export type RuntimeProviderFactory = (
 
 export interface RuntimeServiceOptions {
   settings?: RuntimeSettingsStore
+  networks: AgentNetworks
   providerFactory?: RuntimeProviderFactory
   /**
    * Fallback prompts. Each start reads `globalSystemPrompt`, `toolPrompts`
@@ -219,6 +222,7 @@ interface StartProviderPreflight {
 }
 
 interface PendingRuntimeLoad {
+  agentId?: string
   done: Promise<RuntimeAgentRef>
   providerPreflight?: StartProviderPreflight
 }
@@ -439,7 +443,7 @@ export interface RuntimeLoadedAgent {
   derivedKey: Buffer | null
 }
 
-export interface RuntimeCreateAgentOptions extends CreateHeadlessAgentOptions {
+export interface RuntimeCreateAgentOptions extends Omit<CreateHeadlessAgentOptions, 'networks'> {
   id?: string
 }
 
@@ -851,6 +855,7 @@ const IDLE_SWEEP_INTERVAL_MS = 60_000
 const IDLE_MEMORY_THRESHOLD_MS = 5 * 60_000
 
 export class RuntimeService extends EventEmitter {
+  readonly networks: AgentNetworks
   private readonly settings?: RuntimeSettingsStore
   private readonly providerFactory?: RuntimeProviderFactory
   private readonly basePrompt: string
@@ -892,9 +897,10 @@ export class RuntimeService extends EventEmitter {
   private readonly documentHoldTtlMs: number
   private childTemplatePath: (() => string | undefined) | null = null
 
-  constructor(opts: RuntimeServiceOptions = {}) {
+  constructor(opts: RuntimeServiceOptions) {
     super()
     this.settings = opts.settings
+    this.networks = opts.networks
     this.providerFactory = opts.providerFactory
     this.basePrompt = opts.basePrompt ?? ''
     this.toolPrompts = opts.toolPrompts ?? {}
@@ -1046,10 +1052,15 @@ export class RuntimeService extends EventEmitter {
       const fileConfig = workspace.getAgentConfig() as AgentConfig
       progress.agentId = fileConfig.id
       this.assertNoDuplicateId(fileConfig.id, canonicalPath)
+      // Reserve the ID before yielding to the lease, provider or builder. The
+      // existing load slot is removed on both success and failure.
+      const slot = this.inFlightLoads.get(canonicalPath)
+      if (slot) slot.agentId = fileConfig.id
       if (lease?.ok) {
         const idLease = await this.agentLeases?.noteAgentId(canonicalPath, fileConfig.id)
         if (idLease && !idLease.ok) throw new RuntimeLoopError(idLease.message, 409, AGENT_LEASED_CODE, { holder: idLease.record.holder })
       }
+      this.networks.bind(fileConfig.id, workspace.readFile(NETWORK_FILE))
       // Opened read-only while another runtime ran it: this start holds the
       // lease now, so the open steps it skipped run first (the name they
       // adopt from the file is the one this start reports).
@@ -1224,6 +1235,14 @@ export class RuntimeService extends EventEmitter {
         { agentId, filePath, loadedFilePath: loaded.filePath },
       )
     }
+    for (const [path, pending] of this.inFlightLoads) {
+      if (path !== filePath && pending.agentId === agentId) {
+        throw new RuntimeLoopError(
+          `${filePath ?? 'This agent'} has the same agent id (${agentId}) as ${path}, which is starting. Wait for that start to finish or clone the file.`,
+          409, DUPLICATE_AGENT_ID_CODE, { agentId, filePath, loadedFilePath: path },
+        )
+      }
+    }
     const open = filePath ? this.documents.withId(agentId, filePath) : undefined
     if (open) {
       throw new RuntimeLoopError(
@@ -1262,6 +1281,7 @@ export class RuntimeService extends EventEmitter {
     const prompts = this.currentPrompts()
     const agent = createHeadlessAgent({
       ...opts,
+      networks: this.networks,
       basePrompt: opts.basePrompt ?? prompts.basePrompt,
       toolPrompts: opts.toolPrompts ?? prompts.toolPrompts,
       compactionPrompt: opts.compactionPrompt ?? prompts.compactionPrompt,
@@ -1886,7 +1906,8 @@ export class RuntimeService extends EventEmitter {
       sharePasswordSet: (workspace.readEnvelopeSlots('credentials') ?? []).some((slot) => slot.type === 'password'),
       filePasswordProtected: workspace.isPasswordProtected(),
       ownerKeyAvailable: owner?.hasOwnerKey?.() ?? false,
-    }), this.settings && { compute: this.settings.get('compute'), mcpServers: this.settings.get('mcpServers') })
+    }), this.settings && { compute: this.settings.get('compute'), mcpServers: this.settings.get('mcpServers'),
+      network: this.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active })
   }
 
   getReviewInfo(filePath: string): RuntimeReviewInfo {
@@ -2076,6 +2097,7 @@ export class RuntimeService extends EventEmitter {
       } else {
         ({ config: fresh, nameChangedFrom } = this.runDocumentOpenSteps(workspace, canonicalPath))
       }
+      this.networks.bind(fresh.id, workspace.readFile(NETWORK_FILE))
       const doc: OpenDocument = {
         agentId: fresh.id,
         filePath: canonicalPath,
@@ -4782,6 +4804,7 @@ export class RuntimeService extends EventEmitter {
     }
 
     return createHeadlessAgentFromWorkspace(workspace, {
+      networks: this.networks,
       provider,
       ...prompts,
       restoreLoop: true,

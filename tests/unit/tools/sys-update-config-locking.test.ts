@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, afterEach, beforeEach } from 'vitest'
 import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
@@ -39,7 +40,7 @@ describe('sys_update_config (path-based)', () => {
   let tool: SysUpdateConfigTool
 
   beforeEach(() => {
-    tool = new SysUpdateConfigTool()
+    tool = new SysUpdateConfigTool(new AgentNetworks())
   })
 
   // =========================================================================
@@ -1176,7 +1177,7 @@ describe('owner grants and self-managed compute', () => {
   const server = (id: string, name = id): ExecutionTarget => ({ id, name, engine: 'ssh', kind: 'remote-server', connection: id, workdir: '/srv' })
   /** The tool on a runtime whose owner registered these endpoints. */
   const toolWith = (...endpoints: Array<string | ExecutionTarget>) => {
-    const tool = new SysUpdateConfigTool()
+    const tool = new SysUpdateConfigTool(new AgentNetworks())
     tool.registeredEndpoints = () => endpoints.map(e => typeof e === 'string' ? server(e) : e)
     return tool
   }
@@ -1255,7 +1256,7 @@ describe('owner grants and self-managed compute', () => {
 
     it('grants nothing external on a runtime that reports no endpoints', async () => {
       const config = makeConfig({ compute: { enabled: true, allowed_targets: ['isolated'] } })
-      const result = await new SysUpdateConfigTool().execute({ path: 'compute.allowed_targets', action: 'append', value: 'web', _protection_override: true }, mockWorkspace(config))
+      const result = await new SysUpdateConfigTool(new AgentNetworks()).execute({ path: 'compute.allowed_targets', action: 'append', value: 'web', _protection_override: true }, mockWorkspace(config))
       expect(result.isError).toBe(true)
       expect(config.compute?.allowed_targets).toEqual(['isolated'])
     })
@@ -1293,7 +1294,7 @@ describe('owner grants and self-managed compute', () => {
   })
   it('allows registrations within an assigned connection only while compute is unlocked', async () => {
     const config = makeConfig({ compute: { enabled: true, allowed_targets: ['isolated', 'lab'] } })
-    const tool = new SysUpdateConfigTool()
+    const tool = new SysUpdateConfigTool(new AgentNetworks())
     const op = { path: 'compute.allowed_targets', action: 'append', value: 'lab#reports:/data' }
     expect((await tool.execute(op, mockWorkspace(config))).isError).toBe(false)
     config.locked_fields = ['compute']
@@ -1313,7 +1314,7 @@ describe('owner grants and self-managed compute', () => {
   describe('a built-in target the owner left out', () => {
     const change = (compute: object, input: Record<string, unknown>, locked: string[] = []) => {
       const config = makeConfig({ compute: structuredClone(compute) as AgentConfig['compute'], locked_fields: locked })
-      const execute = (more: object = {}) => new SysUpdateConfigTool().execute(structuredClone({ ...input, ...more }), mockWorkspace(config))
+      const execute = (more: object = {}) => new SysUpdateConfigTool(new AgentNetworks()).execute(structuredClone({ ...input, ...more }), mockWorkspace(config))
       return { config, execute }
     }
     const append = (value: string) => ({ path: 'compute.allowed_targets', action: 'append', value })
@@ -1392,10 +1393,10 @@ describe('owner grants and self-managed compute', () => {
     ])('needs the owner when %s stops an agent inheriting it', async (path, value) => {
       loadComputePolicy({ policy: { workspace: 'private' } })
       const config = makeConfig({ compute: { enabled: false } })
-      const result = await new SysUpdateConfigTool().execute({ path, value }, mockWorkspace(config))
+      const result = await new SysUpdateConfigTool(new AgentNetworks()).execute({ path, value }, mockWorkspace(config))
       expect(result.protection?.target).toBe('compute.enabled')
       expect(contained(config)).toBe(true)
-      const approved = await new SysUpdateConfigTool().execute({ path, value, _protection_override: result.protection?.request }, mockWorkspace(config))
+      const approved = await new SysUpdateConfigTool(new AgentNetworks()).execute({ path, value, _protection_override: result.protection?.request }, mockWorkspace(config))
       expect(approved.isError).toBe(false)
       expect(contained(config)).toBe(false)
     })
@@ -1403,10 +1404,10 @@ describe('owner grants and self-managed compute', () => {
     it('needs the owner to turn explicit isolation off, not on', async () => {
       const config = makeConfig({ compute: { enabled: true } })
       const off = { path: 'compute.enabled', value: false }
-      expect((await new SysUpdateConfigTool().execute(off, mockWorkspace(config))).protection?.target).toBe('compute.enabled')
+      expect((await new SysUpdateConfigTool(new AgentNetworks()).execute(off, mockWorkspace(config))).protection?.target).toBe('compute.enabled')
       expect(config.compute?.enabled).toBe(true)
       const shared = makeConfig({ compute: { enabled: false } })
-      expect((await new SysUpdateConfigTool().execute({ ...off, value: true }, mockWorkspace(shared))).isError).toBe(false)
+      expect((await new SysUpdateConfigTool(new AgentNetworks()).execute({ ...off, value: true }, mockWorkspace(shared))).isError).toBe(false)
     })
   })
 })
@@ -1425,7 +1426,7 @@ describe('prototype keys', () => {
   ])('refuses $path ($action) and leaves every other object alone', async (input) => {
     const config = makeConfig({ compute: { enabled: false } })
     const before = JSON.stringify(config)
-    const result = await new SysUpdateConfigTool().execute(input, mockWorkspace(config))
+    const result = await new SysUpdateConfigTool(new AgentNetworks()).execute(input, mockWorkspace(config))
     expect(result.content).toContain('cannot be used in a configuration path or value')
     expect(({} as Record<string, unknown>).host_access).toBeUndefined()
     expect(({} as Record<string, unknown>)._authorized).toBeUndefined()

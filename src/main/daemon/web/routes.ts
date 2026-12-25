@@ -338,7 +338,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
 
   server.get('/studio', async (_request, reply) => reply.redirect('/studio/'))
   server.get('/studio/*', async (request, reply) => {
-    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; media-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+    reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; media-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
     if (!root) return reject(reply, 503, 'Browser Studio has not been built. Run npm run build:web and restart the daemon.', 'web_build_missing')
     const path = (request.params as { '*': string })['*'] || 'index.html'
     if (path.includes('\0') || path.includes('\\') || path.split('/').includes('..')) return reject(reply, 404, 'Not found.', 'not_found')

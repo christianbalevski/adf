@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -66,7 +67,7 @@ describe('compaction input received by the provider', () => {
   it('sends original role/seq provenance for the beginning and recent evidence after clipping', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-compact-transcript-'))
     const filePath = join(dir, 'agent.adf')
-    createHeadlessAgent({ filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     const goal = 'Keep investigating unexplained results after every completed batch.'
     const latest = 'Latest control: the anomaly reproduced. 🧪'
@@ -76,7 +77,7 @@ describe('compaction input received by the provider', () => {
     const provider = new RecordingCompactor()
     const config = workspace.getAgentConfig()
     config.context = { ...config.context, compact_threshold: 50_000 }
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider })
     try {
       expect(await agent.executor.compactNow('test: preserve both ends')).toEqual({ success: true })
       expect(provider.requests).toHaveLength(1)
@@ -97,14 +98,14 @@ describe('compaction input received by the provider', () => {
   it('records the compaction prompt text, instructions and summarized seq range in the input log', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-compact-record-'))
     const filePath = join(dir, 'agent.adf')
-    createHeadlessAgent({ filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     const firstSeq = workspace.appendToLoop('user', [{ type: 'text', text: 'Track the anomaly across batches.' }])
     workspace.appendToLoop('assistant', [{ type: 'text', text: 'Batch 1 reproduced it.' }])
     const lastSummarizedSeq = workspace.appendToLoop('user', [{ type: 'text', text: 'Run the control.' }])
     const preservedSeq = workspace.appendToLoop('assistant', [{ type: 'text', text: 'Control queued.' }])
     const provider = new RecordingCompactor()
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
     const executor = agent.executor as unknown as {
       restoreSessionFromLoop: () => boolean
       forceCompact: (reason: string, opts?: { instructions?: string; preserveCount?: number }) => Promise<number>

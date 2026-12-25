@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { McpInstallTool } from '../../../src/main/tools/built-in/mcp-install.tool'
 
@@ -9,7 +10,7 @@ describe('McpInstallTool', () => {
       setAgentConfig: vi.fn(),
       setIdentity: vi.fn(),
     }
-    const tool = new McpInstallTool(vi.fn().mockResolvedValue({ toolsDiscovered: 21 }))
+    const tool = new McpInstallTool(new AgentNetworks(), vi.fn().mockResolvedValue({ toolsDiscovered: 21 }))
 
     const result = await tool.execute({ package: '@playwright/mcp', type: 'npm' }, workspace as any)
     const content = JSON.parse(result.content)
@@ -22,6 +23,16 @@ describe('McpInstallTool', () => {
     expect(config.compute).toEqual(expect.objectContaining({ enabled: true, browser: true }))
   })
 
+  it('names the private workspace for an agent whose network limit moves its servers there', async () => {
+    const install = async (networks: AgentNetworks) => {
+      const config: any = { id: 'a', mcp: { servers: [] }, compute: { enabled: false } }
+      const workspace = { getAgentConfig: () => config, setAgentConfig: vi.fn(), setIdentity: vi.fn() }
+      return (await new McpInstallTool(networks, vi.fn().mockResolvedValue({ toolsDiscovered: 1 })).execute({ package: '@x/files', type: 'npm' }, workspace as any)).content
+    }
+    expect(await install(new AgentNetworks(() => ({ networks: { a: { mode: 'offline' } } })))).toContain('isolated container')
+    expect(await install(new AgentNetworks())).toContain('shared container')
+  })
+
   it('refuses env credentials when the credentials envelope is locked (never plaintext)', async () => {
     const config: any = { mcp: { servers: [] } }
     const workspace = {
@@ -31,7 +42,7 @@ describe('McpInstallTool', () => {
       getEnvelopeState: vi.fn(() => 'locked'),
     }
     const connect = vi.fn().mockResolvedValue({ toolsDiscovered: 3 })
-    const tool = new McpInstallTool(connect)
+    const tool = new McpInstallTool(new AgentNetworks(), connect)
 
     const result = await tool.execute({
       package: '@x/gh', type: 'npm', name: 'gh',
@@ -55,7 +66,7 @@ describe('McpInstallTool', () => {
       setIdentity: vi.fn(),
       getEnvelopeState: vi.fn(() => 'absent'),
     }
-    const tool = new McpInstallTool(vi.fn().mockResolvedValue({ toolsDiscovered: 1 }))
+    const tool = new McpInstallTool(new AgentNetworks(), vi.fn().mockResolvedValue({ toolsDiscovered: 1 }))
 
     const result = await tool.execute({
       package: '@x/gh', type: 'npm', name: 'gh',
@@ -76,7 +87,7 @@ describe('McpInstallTool', () => {
       setAgentConfig: vi.fn(),
       setIdentity: vi.fn(),
     }
-    const tool = new McpInstallTool(vi.fn().mockRejectedValue(
+    const tool = new McpInstallTool(new AgentNetworks(), vi.fn().mockRejectedValue(
       new Error('MCP container for "puppeteer" is not ready: container state improper'),
     ))
 
@@ -124,7 +135,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
   it('attaches a visible registration by package instead of installing', async () => {
     const { config, workspace } = ws()
     const connect = vi.fn().mockResolvedValue({ toolsDiscovered: 7, location: 'shared container' })
-    const tool = new McpInstallTool(connect, regs)
+    const tool = new McpInstallTool(new AgentNetworks(), connect, regs)
 
     const result = await tool.execute({ package: '@x/gh', type: 'npm' }, workspace as any)
     const content = JSON.parse(result.content)
@@ -142,7 +153,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
   it('attaches by name, carries run_location host and the registration auth flow', async () => {
     const { config, workspace } = ws()
     const connect = vi.fn().mockResolvedValue({ toolsDiscovered: 3, location: 'host' })
-    const tool = new McpInstallTool(connect, regs)
+    const tool = new McpInstallTool(new AgentNetworks(), connect, regs)
 
     const result = await tool.execute({ package: '@piotr/other-drive', type: 'npm', name: 'drive' }, workspace as any)
     const content = JSON.parse(result.content)
@@ -161,7 +172,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
   it('refuses an invisible registration with a plain error instead of duplicating it', async () => {
     const { config, workspace } = ws()
     const connect = vi.fn()
-    const tool = new McpInstallTool(connect, regs)
+    const tool = new McpInstallTool(new AgentNetworks(), connect, regs)
 
     const result = await tool.execute({ package: '@x/fs', type: 'npm' }, workspace as any)
     const content = JSON.parse(result.content)
@@ -175,7 +186,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
   it('still installs fresh when no registration matches', async () => {
     const { config, workspace } = ws()
     const connect = vi.fn().mockResolvedValue({ toolsDiscovered: 2 })
-    const tool = new McpInstallTool(connect, regs)
+    const tool = new McpInstallTool(new AgentNetworks(), connect, regs)
 
     const result = await tool.execute({ package: '@brand/new-mcp', type: 'npm' }, workspace as any)
     const content = JSON.parse(result.content)
@@ -188,7 +199,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
   it('reports already_installed when the registration is attached twice', async () => {
     const { config, workspace } = ws()
     config.mcp.servers.push({ name: 'github' })
-    const tool = new McpInstallTool(vi.fn(), regs)
+    const tool = new McpInstallTool(new AgentNetworks(), vi.fn(), regs)
 
     const result = await tool.execute({ package: '@x/gh', type: 'npm' }, workspace as any)
     const content = JSON.parse(result.content)
@@ -199,7 +210,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
     const { config, workspace } = ws()
     config.mcp.servers.push({ name: 'gh', npm_package: '@x/gh' })
     ;(workspace as any).getEnvelopeState = vi.fn(() => 'unlocked')
-    const tool = new McpInstallTool(vi.fn())
+    const tool = new McpInstallTool(new AgentNetworks(), vi.fn())
 
     const result = await tool.execute({
       package: '@x/gh', type: 'npm', name: 'gh', env: { GH_TOKEN: 'tok' },
@@ -218,7 +229,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
     })
     ;(workspace as any).setIdentitySealed = vi.fn()
     const connect = vi.fn()
-    const tool = new McpInstallTool(connect)
+    const tool = new McpInstallTool(new AgentNetworks(), connect)
 
     const result = await tool.execute({
       package: '@x/gcal', type: 'npm', name: 'gcal',
@@ -247,7 +258,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
     const { config, workspace } = ws()
     config.mcp.servers.push({ name: 'gcal', npm_package: '@x/gcal' })
     const connect = vi.fn().mockResolvedValue({ toolsDiscovered: 7 })
-    const tool = new McpInstallTool(connect)
+    const tool = new McpInstallTool(new AgentNetworks(), connect)
 
     const result = await tool.execute({
       package: '@x/gcal', type: 'npm', name: 'gcal', auth: true, auth_args: ['auth'],
@@ -265,7 +276,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
     const { config, workspace } = ws()
     config.mcp.servers.push({ name: 'gcal', npm_package: '@x/gcal' })
     const connect = vi.fn().mockRejectedValue(new Error('Interactive MCP authorization timed out after 300s'))
-    const tool = new McpInstallTool(connect)
+    const tool = new McpInstallTool(new AgentNetworks(), connect)
 
     const result = await tool.execute({
       package: '@x/gcal', type: 'npm', name: 'gcal', auth: true,
@@ -285,7 +296,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
     const { config, workspace } = ws()
     ;(workspace as any).setIdentitySealed = vi.fn()
     const connect = vi.fn().mockRejectedValue(new Error('auth timed out'))
-    const tool = new McpInstallTool(connect)
+    const tool = new McpInstallTool(new AgentNetworks(), connect)
 
     const result = await tool.execute({
       package: '@x/gcal', type: 'npm', name: 'gcal', auth: true,
@@ -306,7 +317,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
     const { config, workspace } = ws()
     config.mcp.servers.push({ name: 'gh', npm_package: '@x/gh' })
     ;(workspace as any).getEnvelopeState = vi.fn(() => 'locked')
-    const tool = new McpInstallTool(vi.fn())
+    const tool = new McpInstallTool(new AgentNetworks(), vi.fn())
 
     const result = await tool.execute({
       package: '@x/gh', type: 'npm', name: 'gh', env: { GH_TOKEN: 'tok' },
@@ -342,7 +353,7 @@ describe('McpInstallTool: one package, several named copies', () => {
 
   it('attaches the registration the name picks', async () => {
     const { config, workspace } = ws()
-    const tool = new McpInstallTool(vi.fn().mockResolvedValue({ toolsDiscovered: 4 }), gmailRegs)
+    const tool = new McpInstallTool(new AgentNetworks(), vi.fn().mockResolvedValue({ toolsDiscovered: 4 }), gmailRegs)
     const content = JSON.parse((await tool.execute({ package: '@x/gmail', type: 'npm', name: 'gmail-work' }, workspace as any)).content)
     expect(content).toEqual(expect.objectContaining({ success: true, attached_existing: true, name: 'gmail-work' }))
     expect(config.mcp.servers.map((s: any) => s.name)).toEqual(['gmail-work'])
@@ -351,7 +362,7 @@ describe('McpInstallTool: one package, several named copies', () => {
   it('without a name, refuses to guess between two registrations of one package and lists them', async () => {
     const { config, workspace } = ws()
     const connect = vi.fn()
-    const tool = new McpInstallTool(connect, gmailRegs)
+    const tool = new McpInstallTool(new AgentNetworks(), connect, gmailRegs)
     const result = await tool.execute({ package: '@x/gmail', type: 'npm' }, workspace as any)
     expect(result.isError).toBe(true)
     expect(JSON.parse(result.content).error).toMatch(/more than once: "gmail", "gmail-work".*Pass name/s)
@@ -361,7 +372,7 @@ describe('McpInstallTool: one package, several named copies', () => {
 
   it('a new name installs the agent\'s own copy, with credentials stored under that name', async () => {
     const { config, workspace } = ws()
-    const tool = new McpInstallTool(vi.fn().mockResolvedValue({ toolsDiscovered: 4 }), gmailRegs)
+    const tool = new McpInstallTool(new AgentNetworks(), vi.fn().mockResolvedValue({ toolsDiscovered: 4 }), gmailRegs)
     const content = JSON.parse((await tool.execute({
       package: '@x/gmail', type: 'npm', name: 'gmail-mine', host: false,
       env: { API_KEY: 'k' },
@@ -376,7 +387,7 @@ describe('McpInstallTool: one package, several named copies', () => {
 
   it('refuses credential files for a server whose credentials the app stores', async () => {
     const { workspace } = ws()
-    const tool = new McpInstallTool(vi.fn(), gmailRegs)
+    const tool = new McpInstallTool(new AgentNetworks(), vi.fn(), gmailRegs)
     const result = await tool.execute({
       package: '@x/gmail', type: 'npm', name: 'gmail',
       credential_files: [{ path: '~/.gmail-mcp/credentials.json', content: 'tokens' }],
@@ -391,7 +402,7 @@ describe('McpInstallTool: one package, several named copies', () => {
       const { config, workspace } = ws()
       if (installed) config.mcp = { servers: [{ name: 'gmail', transport: 'stdio', npm_package: '@x/gmail' }] }
       const onInstalled = vi.fn()
-      const result = await new McpInstallTool(onInstalled, gmailRegs).execute({ package: '@x/gmail', type: 'npm', name: 'gmail', auth: true }, workspace as any)
+      const result = await new McpInstallTool(new AgentNetworks(), onInstalled, gmailRegs).execute({ package: '@x/gmail', type: 'npm', name: 'gmail', auth: true }, workspace as any)
       expect(result.isError).toBe(true)
       expect(JSON.parse(result.content).error).toMatch(/cannot sign it in/)
       expect(onInstalled).not.toHaveBeenCalled()
@@ -401,7 +412,7 @@ describe('McpInstallTool: one package, several named copies', () => {
   it('refuses a new name that cannot name a folder, before anything is stored', async () => {
     for (const name of ['Gmail', 'gmail.work', 'con']) {
       const { workspace } = ws()
-      const result = await new McpInstallTool(vi.fn(), gmailRegs).execute({ package: '@x/gmail', type: 'npm', name, env: { API_KEY: 'k' } }, workspace as any)
+      const result = await new McpInstallTool(new AgentNetworks(), vi.fn(), gmailRegs).execute({ package: '@x/gmail', type: 'npm', name, env: { API_KEY: 'k' } }, workspace as any)
       expect(result.isError).toBe(true)
       expect(JSON.parse(result.content).error).toMatch(/Server name/)
       expect(workspace.setIdentity).not.toHaveBeenCalled()

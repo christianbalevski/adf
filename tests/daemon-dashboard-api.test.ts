@@ -3,6 +3,7 @@
 // (services/dashboard-stats.ts, provider-checks.ts, tool-descriptions.ts) for
 // the same settings and files. Provider checks honour providerChecksEnabled:
 // with it off, no request leaves the daemon unless the caller forces a Test.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -35,7 +36,7 @@ function setup(settingsData: Record<string, unknown> = {}) {
   const data: Record<string, unknown> = { trackedDirectories: [dir], ...settingsData }
   const settings = { get: (key: string) => data[key] }
   const sandboxPackages = { getInstalledPackages: () => [{ name: 'lodash', version: '4.17.21', installedAt: 1, size_mb: 1 }] }
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), { settingsStore: settings, sandboxPackageService: sandboxPackages as never })
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { settingsStore: settings, sandboxPackageService: sandboxPackages as never })
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   cleanups.push(() => server.close())
   return { dir, data, settings, server }
@@ -102,7 +103,7 @@ describe('tool catalog and token usage', () => {
     const res = await server.inject({ method: 'GET', url: '/runtime/tools/descriptions' })
     expect(res.statusCode).toBe(200)
     const builtIns = new ToolRegistry()
-    registerBuiltInTools(builtIns)
+    registerBuiltInTools(builtIns, new AgentNetworks())
     const reference = buildToolDescriptions([builtIns], { codeSandboxService: new CodeSandboxService(), sandboxPackagesService: new SandboxPackagesService() })
     expect(res.json()).toEqual(JSON.parse(JSON.stringify(reference)))
     expect(res.json()).toHaveProperty('sys_code')

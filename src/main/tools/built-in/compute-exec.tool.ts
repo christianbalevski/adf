@@ -74,7 +74,7 @@ export class ComputeExecTool implements Tool {
     const targets = availableTargets(capabilities)
     const showDisplay = capabilities.hasIsolated && !!capabilities.browserDisplay
     const ceiling = this.ceiling
-    const key = JSON.stringify([targets, capabilities.defaultTarget, showDisplay, capabilities.hostInfo, ceiling])
+    const key = JSON.stringify([targets, capabilities.defaultTarget, showDisplay, capabilities.hostInfo, ceiling, capabilities.network])
     if (this.presented?.key === key) return this.presented
 
     const schemaTargets = (targets.length > 0 ? targets : ['shared']) as [string, ...string[]]
@@ -94,12 +94,15 @@ export class ComputeExecTool implements Tool {
     const displayNote = showDisplay
       ? ' Your isolated container has a visible display at DISPLAY=:99 that the user can watch and interact with — launch browsers with headless:false (and --no-sandbox) to show them something. You set its size with `xrandr --fb 1440x900`; the user\'s view scales to fit.'
       : ''
+    const network = capabilities.network
+    const networkNote = !network ? '' : network.mode === 'offline' ? ' This workspace is offline.'
+      : ` HTTPS and secure WebSockets (wss) on port 443 are limited to ${network.domains.join(', ')}. Wildcards cover subdomains only. Direct connections and custom ports are blocked.`
     const registration = targets.some(t => capabilities.externalTargets?.[t])
       ? ' To register a working directory on an assigned endpoint, use sys_update_config to append ID#alias:/absolute/path to compute.allowed_targets. You then call it ENDPOINT--alias, with the name the endpoint has here. Get its base ID from sys_get_config. New endpoints require the owner.'
       : ''
     this.presented = {
       key,
-      description: `${BASE_DESCRIPTION}${targetNote}${registration}${displayNote}${capabilities.hostInfo ? ` ${capabilities.hostInfo}` : ''}`,
+      description: `${BASE_DESCRIPTION}${targetNote}${networkNote}${registration}${displayNote}${capabilities.hostInfo ? ` ${capabilities.hostInfo}` : ''}`,
       inputSchema: z.object(shape),
     }
     return this.presented

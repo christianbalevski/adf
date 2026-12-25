@@ -4,6 +4,7 @@
  * answer, review summary and accept parity, TEMPLATE_CHECK_REVIEW parity,
  * MODELS_LIST for a file, discovery `force`.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -77,7 +78,7 @@ function makeDaemon(opts: { discovered?: (args?: { force?: boolean }) => unknown
   const settings = new FileSettingsStore(settingsPath)
   const identity = new DaemonIdentity({ settings, settingsPath, encKey: ensureDaemonEncKey(h.userDataDir), backend: fakeKeychain() })
   setWorkspaceIdentityHooks(identity.workspaceHooks())
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime })
   const server = createDaemonHttpApi(runtime, {
     settingsStore: settings,
@@ -163,7 +164,7 @@ describe('POST /agents/create without load (FILE_CREATE, FILE_CREATE_QUICK, MESH
 describe('review parity (FILE_CHECK_REVIEW, FILE_REVIEW_ACCEPT, TEMPLATE_CHECK_REVIEW)', () => {
   function foreignAgent(dir: string, name: string) {
     const filePath = join(dir, `${name}.adf`)
-    const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name } })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name } })
     const id = created.workspace.getAgentConfig().id
     created.dispose()
     return { filePath: realpathSync.native(filePath), id }
@@ -243,7 +244,7 @@ describe('MODELS_LIST for a file, discovery force', () => {
     const dir = join(root, 'agents')
     mkdirSync(dir)
     const filePath = join(dir, 'agent-1.adf')
-    const created = createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() })
     created.workspace.setAgentConfig({
       ...created.workspace.getAgentConfig(),
       providers: [{ id: 'own', type: 'chatgpt-subscription', name: 'Own' } as never],

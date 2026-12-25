@@ -5,6 +5,7 @@
  * that nobody can answer, and the card can say why it ended.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 import { approvalHub } from '../../../src/main/runtime/approval-hub'
@@ -29,7 +30,7 @@ function makeExecutor() {
     triggers: {},
     limits: {},
   } as unknown as AgentConfig
-  const executor = new AgentExecutor(config, {} as never, { get: () => undefined, executeTool: vi.fn() } as never, session)
+  const executor = new AgentExecutor(config, {} as never, { get: () => undefined, executeTool: vi.fn() } as never, session, undefined, undefined, undefined, undefined, new AgentNetworks())
   const events: AgentExecutionEvent[] = []
   executor.on('event', (e: AgentExecutionEvent) => events.push(e))
   const resolved = () => events

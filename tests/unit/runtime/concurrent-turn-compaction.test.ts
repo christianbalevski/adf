@@ -14,6 +14,7 @@
  *     (LoopCompactionSupersededError) and forceCompact resyncs the session
  *     instead of committing over the winner.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -111,7 +112,7 @@ function messageText(message: { content: unknown }): string {
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-doublecompact-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() })
   created.dispose()
   return { filePath, workspace: AdfWorkspace.open(filePath) }
 }
@@ -151,7 +152,7 @@ function loopTexts(workspace: AdfWorkspace): string[] {
 async function buildAgent(name: string, provider: LLMProvider) {
   const { filePath, workspace } = makeWorkspace(name)
   const baseConfig = workspace.getAgentConfig()
-  const agent = await new AgentRuntimeBuilder().build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
     workspace,
     filePath,
     config: { ...baseConfig, context: { ...baseConfig.context, compact_threshold: 200_000 } },

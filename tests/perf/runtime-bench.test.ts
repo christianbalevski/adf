@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { describe, it, expect, vi, afterAll } from 'vitest'
 import { performance } from 'perf_hooks'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
@@ -85,7 +86,7 @@ describe.skipIf(!RUN)('runtime bench', () => {
     const ws = workspace('hook')
     ws.writeFile('lib/hook.js', 'export function main({ request }) { return request }')
     const config: AgentConfig = { ...ws.getAgentConfig(), pre_llm_hook: { source: 'lib/hook.js:main' } }
-    const handler = new AdfCallHandler({ toolRegistry: new ToolRegistry(), workspace: ws, config, provider: {} as LLMProvider })
+    const handler = new AdfCallHandler({ networks: new AgentNetworks(), toolRegistry: new ToolRegistry(), workspace: ws, config, provider: {} as LLMProvider })
     const runner = new PreLlmHookRunner(ws, sandbox, handler, config.id)
     const messages = history(512 * 1024)
     const request = (): PreLlmHookRequest => ({ system: 'system', messages, tools: [], options: {} })
@@ -120,7 +121,7 @@ describe.skipIf(!RUN)('runtime bench', () => {
     const helpers = Array.from({ length: 400 }, (_, i) => `function helper${i}(x) { return x + ${i} }`).join('\n')
     ws.writeFile('lib/tap.js', `${helpers}\nexport async function onEvent(event) { return event.seq }`)
     const config = ws.getAgentConfig()
-    const handler = new AdfCallHandler({ toolRegistry: new ToolRegistry(), workspace: ws, config, provider: {} as LLMProvider })
+    const handler = new AdfCallHandler({ networks: new AgentNetworks(), toolRegistry: new ToolRegistry(), workspace: ws, config, provider: {} as LLMProvider })
     const bus = new UmbilicalBus(config.id)
     const taps = new TapManager(config.id, ws, bus, sandbox, handler)
     await taps.register([{

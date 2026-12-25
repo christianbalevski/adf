@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
@@ -23,7 +24,7 @@ describe('AgentExecutor tool result limit', () => {
     } as unknown as AgentConfig
     // Registered = declared here, as the runtime builders register declared tools.
     const registry = { executeTool: () => {}, get: (name: string) => unregistered.includes(name) ? undefined : tools.find(t => t.name === name) }
-    return new AgentExecutor(config, {} as never, registry as never, session)
+    return new AgentExecutor(config, {} as never, registry as never, session, undefined, undefined, undefined, undefined, new AgentNetworks())
   }
 
   type Internals = {

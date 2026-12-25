@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -59,7 +60,7 @@ function chatDispatch(text: string) {
 function makeWorkspace(name: string): { filePath: string; workspace: AdfWorkspace } {
   const dir = mkdtempSync(join(tmpdir(), `adf-skills-prompt-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   return { filePath, workspace: AdfWorkspace.open(filePath) }
 }
 
@@ -74,7 +75,7 @@ describe('{{skills-registry.json}} across a session reset', () => {
     expect(workspace.readFile(SKILLS_REGISTRY_PATH)).toContain('alpha')
 
     const provider = new RecordingProvider()
-    const agent = await new AgentRuntimeBuilder({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       basePrompt: 'You are an agent.',
       // Exactly the shape that matters: the placeholder is in a CONDITIONAL
       // TOOL prompt, which the snapshot scan used not to look at.

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,7 +18,7 @@ const servers: ReturnType<typeof createDaemonHttpApi>[] = []
 afterEach(async () => { for (const server of servers.splice(0)) await server.close(); vi.restoreAllMocks() })
 
 function setup() {
-  const runtime = new RuntimeService({ agentLeases: null, enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), agentLeases: null, enforceReviewGate: false })
   const known = vi.spyOn(runtime, 'getAgentOrDocument').mockReturnValue({} as never)
   const running = vi.spyOn(runtime, 'getAgent').mockReturnValue({} as never)
   const result = { id: 'command-1', name: 'echo', loop: 'main', status: 'ok' as const, authorized: false, result: 'hi', durationMs: 1, deferred: false, seq: 4 }

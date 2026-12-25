@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import React from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { App } from '../../src/main/tui/app/App'
@@ -99,6 +100,12 @@ describe('templates model', () => {
     const render = (s: Parameters<typeof reviewLines>[0]) => reviewLines(s, 200).map(l => l.map(x => x.text).join(''))
     expect(render(summary)).toEqual(expect.arrayContaining(['Compute', '  shared: Container shared with other agents', '! docker-build: External target set up on this computer', '  "gone": Not usable', '! "reports": A folder', '    folder in the file: "/w: \\"approved" (shortened, 900 characters)', '! MCP       gh (host), db (container, asks for host)']))
     expect(render(summary).join('\n')).not.toContain('Host Access')
+    const limited = { ...summary, network: { ...summary.network, limit: { mode: 'allowlist' as const, domains: ['a.org', 'b.org'] } } }
+    expect(render(limited).join('\n')).toMatch(/Limit +Allowed sites: a.org, b.org/)
+    expect(folderReviewLines({ summary: limited } as unknown as Parameters<typeof folderReviewLines>[0])).toContain('Network limit: Allowed sites: a.org, b.org')
+    limited.network.limit.domains = Array.from({ length: 1024 }, (_, i) => i + '.org')
+    expect(render(limited).join('\n').replace(/\s+/g, ' ')).toContain('9.org and 1014 more')
+    expect(folderReviewLines({ summary: limited } as unknown as Parameters<typeof folderReviewLines>[0]).join('\n')).toContain('9.org and 1014 more')
     expect(render({ ...summary, computeTargets: [] })).toContain('  No compute target')
     const hidden = { ...summary, name: 'agent\u202e1', description: 'a\u001b[2Jb', tools: [{ name: 'sys_code\u200b', enabled: true, notable: true }], mcpServers: [{ name: 'git\u200bhub' }, { name: 'git\u2060hub' }] }
     const folder = folderReviewLines({ summary: hidden } as unknown as Parameters<typeof folderReviewLines>[0])
@@ -134,10 +141,10 @@ describe('templates model', () => {
     const detail: TemplateDetail = {
       template: { id: 'research', name: 'Research', filePath: '/t/research.adf', templateDescription: 'Reads papers.', warning: 'Fetches the web.', reviewed: true, modifiedAt: 0, hasHistory: false },
       isDefault: false, defaultId: 'standard',
-      contents: { config: { name: 'Research', instructions: 'Be brief.', model: { provider: 'anthropic', model_id: 'claude' }, tools: [{ name: 'fs_read', enabled: true }] } as never, files: { readme: '# R', mind: '', soul: '' }, extra: [{ path: 'a.csv', size: 2048, mime: 'text/csv' }] },
+      contents: { network: { mode: 'allowlist', domains: ['a.org'] }, config: { name: 'Research', instructions: 'Be brief.', model: { provider: 'anthropic', model_id: 'claude' }, tools: [{ name: 'fs_read', enabled: true }] } as never, files: { readme: '# R', mind: '', soul: '' }, extra: [{ path: 'a.csv', size: 2048, mime: 'text/csv' }] },
     }
     const text = detailLines(detail, 80).map(l => l.map(s => s.text).join('')).join('\n')
-    for (const want of ['Reads papers.', '! Fetches the web.', 'anthropic / claude', '1 on / 1: fs_read', 'Be brief.', 'README.md', 'mind.md     empty', 'a.csv', '2.0 KB', 'except its identity and history']) expect(text).toContain(want)
+    for (const want of ['Reads papers.', '! Fetches the web.', 'anthropic / claude', 'network     Allowed sites: a.org', '1 on / 1: fs_read', 'Be brief.', 'README.md', 'mind.md     empty', 'a.csv', '2.0 KB', 'except its identity and history']) expect(text).toContain(want)
   })
 
   it('/templates is a builtin with no name conflicts', () => {
@@ -224,7 +231,7 @@ describe('/templates', () => {
     const settingsPath = join(dir, 'adf-settings.json')
     const settings = new FileSettingsStore(settingsPath)
     const identity = new DaemonIdentity({ settings, settingsPath, encKey: ensureDaemonEncKey(dir), backend: new KeychainSecretBackend(Entry) })
-    const runtime = new RuntimeService({ settings, agentLeases: null })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, agentLeases: null })
     const daemon = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory: new DaemonAgentFactory({ settings, identity, runtime }) })
     try {
       const real = await daemon.inject({ method: 'GET', url: '/templates/shared-find/review' })
