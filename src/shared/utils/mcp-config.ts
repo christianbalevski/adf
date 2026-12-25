@@ -430,10 +430,10 @@ export function reconcileHostApprovedRegistrations(
  * The server a tool name (`mcp_<server>_<tool>`) belongs to. Names can prefix
  * each other (`mcp_git_hub_x` fits `git` and `git_hub`): the longest owns it.
  */
-export function mcpToolServer(toolName: string, servers: readonly { name: string }[]): string | undefined {
-  let owner: string | undefined
-  for (const { name } of servers) {
-    if (toolName.startsWith(`mcp_${name}_`) && name.length > (owner?.length ?? -1)) owner = name
+export function mcpToolServer<S extends { name: string }>(toolName: string, servers: readonly S[]): S | undefined {
+  let owner: S | undefined
+  for (const server of servers) {
+    if (toolName.startsWith(`mcp_${server.name}_`) && server.name.length > (owner?.name.length ?? -1)) owner = server
   }
   return owner
 }

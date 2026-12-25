@@ -3,6 +3,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
+import { toolIsRestricted } from '../../../shared/utils/tool-declarations'
 import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 import type { ToolRegistry } from '../tool-registry'
 
@@ -176,7 +177,7 @@ export function buildToolDiscovery(config: AgentConfig, registry: ToolRegistry |
     const existing = entries.get(name)
     const enabled = decl?.enabled ?? false
     const visible = decl?.visible ?? false
-    const restricted = decl?.restricted ?? false
+    const restricted = toolIsRestricted(name, config)
     const locked = decl?.locked ?? false
     entries.set(name, {
       name,

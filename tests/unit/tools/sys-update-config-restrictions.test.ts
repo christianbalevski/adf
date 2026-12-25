@@ -2,6 +2,7 @@ import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import { AGENT_DEFAULTS, DEFAULT_TOOLS } from '../../../src/shared/types/adf-v02.types'
+import { toolIsRestricted } from '../../../src/shared/utils/tool-declarations'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 
@@ -77,9 +78,22 @@ describe('restricted tools', () => {
     expect((await h.run({ path: 'tools', action: 'remove', index: h.index('fs_read') })).isError).toBe(false)
   })
 
-  it('the tools of a server that is gone can be removed', async () => {
-    const h = setup({ mcp: { servers: [] } })
-    expect((await h.run({ path: 'tools', action: 'remove', index: h.index('mcp_box_run') })).isError).toBe(false)
+  it('a restricted tool stays declared when its server is gone', async () => {
+    const h = setup({ mcp: { servers: [], new_tools_restricted: false } })
+    expect((await h.run({ path: 'tools', action: 'remove', index: h.index('mcp_box_run') })).isError).toBe(true)
+    h.unchanged()
+  })
+
+  it('an MCP tool the agent declares itself starts as a discovered one would', async () => {
+    const value = { name: 'mcp_open_new', enabled: true, visible: true }
+    const h = setup()
+    expect((await h.run({ path: 'tools', action: 'append', value: { ...value, restricted: false } })).isError).toBe(true)
+    h.unchanged()
+    expect((await h.run({ path: 'tools', action: 'append', value })).isError).toBe(false)
+    expect(h.decl('mcp_open_new')?.restricted).toBe(true)
+    const open = setup({ mcp: { servers: [], new_tools_restricted: false } })
+    expect((await open.run({ path: 'tools', action: 'append', value })).isError).toBe(false)
+    expect(open.decl('mcp_open_new')).not.toHaveProperty('restricted')
   })
 
   it('an approved override of a lock keeps the flag, and may remove the item it names', async () => {
@@ -117,6 +131,37 @@ describe('restricted MCP servers', () => {
     }
     h.unchanged()
     expect((await h.run({ path: 'mcp.servers', action: 'remove', index: 1 })).isError).toBe(false)
+  })
+})
+
+describe('tools of restricted MCP servers', () => {
+  // The tool declares nothing itself: only its server restricts it.
+  const tools = [...DEFAULT_TOOLS, { name: 'mcp_box_two_run', enabled: true, visible: true }]
+  const wider = { name: 'box_two', transport: 'stdio', command: 'z' }
+
+  it.each<[string, Record<string, unknown>]>([
+    ['an added', { path: 'mcp.servers', action: 'append', value: wider }],
+    ['a renamed', { path: 'mcp.servers.open.name', value: 'box_two' }],
+  ])('%s server that takes over a tool is restricted too', async (_name, input) => {
+    const h = setup({ tools })
+    const r = await h.run(input)
+    expect(r).toMatchObject({ isError: false, content: expect.stringContaining('Kept mcp.servers.box_two.restricted') })
+    expect(h.config.mcp!.servers.find(s => s.name === 'box_two')?.restricted).toBe(true)
+    expect(toolIsRestricted('mcp_box_two_run', h.config)).toBe(true)
+  })
+
+  it('refuses one that says it is not', async () => {
+    const h = setup({ tools })
+    expect(await h.run({ path: 'mcp.servers', action: 'append', value: { ...wider, restricted: false } }))
+      .toMatchObject({ isError: true, content: expect.stringContaining('mcp.servers.box_two.restricted') })
+    h.unchanged()
+  })
+
+  it('when the owner approves removing a locked server, its tools stay restricted', async () => {
+    const h = setup({ tools, mcp: { servers: [{ name: 'box', transport: 'stdio', command: 'x', restricted: true, locked: true }] } })
+    expect((await h.run({ path: 'mcp.servers', action: 'remove', index: 0, _protection_override: true })).isError).toBe(false)
+    expect(h.config.mcp!.servers).toEqual([])
+    expect(h.decl('mcp_box_two_run')?.restricted).toBe(true)
   })
 })
 

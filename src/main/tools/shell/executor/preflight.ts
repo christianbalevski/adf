@@ -17,7 +17,7 @@
  */
 
 import type { AgentConfig, ToolDeclaration } from '@shared/types/adf-v02.types'
-import { dedupeToolDeclarations, mcpServerIsRestricted } from '../../../../shared/utils/tool-declarations'
+import { dedupeToolDeclarations, toolIsRestricted } from '../../../../shared/utils/tool-declarations'
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import type { ShellNode, PipelineNode, CommandNode } from '../parser/ast'
 import type { CommandGrant, CommandResult, ShellGate } from '../commands/types'
@@ -114,22 +114,18 @@ export function evaluateToolNames(toolNames: string[], config: AgentConfig): Com
   const intercepted: string[] = []
   for (const toolName of toolNames) {
     const decl = findDeclaration(toolName, config)
-    // Server-level MCP restriction applies REGARDLESS of a per-tool
-    // declaration: synced MCP tools get enabled declarations, so checking this
-    // only when `!decl` (as before) let a restricted server's tools run
-    // ungated once discovered.
-    const serverRestricted = mcpServerIsRestricted(toolName, config)
+    const restricted = toolIsRestricted(toolName, config)
     // Observation is independent of the permission outcome: the direct
     // tool-call path notifies on_tool_call observers for restricted tools too
     // (after approval) and on denial. Only tools that never run go unreported,
     // which falls out of notifying post-execution.
     if (matchesToolCallTrigger(toolName, config)) intercepted.push(toolName)
     if (!decl) {
-      if (serverRestricted) approvalRequired.push(toolName)
+      if (restricted) approvalRequired.push(toolName)
       continue
     }
     if (!decl.enabled) { disabled.push(toolName); continue }
-    if (decl.restricted || serverRestricted) approvalRequired.push(toolName)
+    if (restricted) approvalRequired.push(toolName)
   }
   return {
     disabled: [...new Set(disabled)],

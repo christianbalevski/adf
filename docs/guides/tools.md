@@ -991,7 +991,7 @@ Code execution methods can be individually restricted via `code_execution.restri
 
 #### MCP Servers
 
-MCP server tools use the same `restricted` flag. When an MCP tool has `restricted: true`, LLM loop calls require approval while authorized code can call freely.
+MCP server tools use the same `restricted` flag. When an MCP tool has `restricted: true`, LLM loop calls require approval while authorized code can call freely. `restricted: true` on an entry of `mcp.servers` restricts every tool of that server, whatever the tool's own declaration says.
 
 ## Tool Locking
 

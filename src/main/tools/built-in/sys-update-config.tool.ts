@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { isDeepStrictEqual } from 'node:util'
 import { resolveExecutionTargetAliases, targetRegistration } from '../../../shared/utils/compute-targets'
 import { describeEndpoint, quoted, quotedShort } from '../../../shared/utils/compute-target'
 import type { ExecutionTarget } from '../../../shared/types/compute.types'
@@ -8,14 +7,14 @@ import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
 import { activePolicy } from '../../services/compute-policy'
 import { AgentNetworks } from '../../services/agent-network'
 import { parseLambdaRef } from '../../../shared/utils/agent-commands'
-import { dedupeToolDeclarations, mcpServerIsRestricted, mcpServerOf } from '../../../shared/utils/tool-declarations'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
-import { UPDATABLE_STATES, RESERVED_AGENT_PATH_SEGMENTS, DEFAULT_TOOLS, CODE_EXECUTION_DEFAULTS } from '../../../shared/types/adf-v02.types'
-import type { AgentConfig, ComputeConfig, ToolDeclaration } from '../../../shared/types/adf-v02.types'
+import { UPDATABLE_STATES, RESERVED_AGENT_PATH_SEGMENTS } from '../../../shared/types/adf-v02.types'
+import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
+import { declarationKey, keepRestrictions, lostLock, restrictedOnceDeclared } from './config-restrictions'
 import { currentSourceOrUnknown } from '../../runtime/execution-context'
 import { AgentConfigSchema } from '../../adf/adf-schema'
 import { selectsProvider } from '../../providers/provider-selection'
@@ -95,14 +94,6 @@ function expectsNumber(path: string): boolean {
 const DECLARATION_ARRAYS = new Set([
   'commands', 'tools', 'serving.api', 'ws_connections', 'stream_bindings', 'umbilical_taps', 'mcp.servers'
 ])
-
-function declarationKey(value: unknown): string | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const obj = value as Record<string, unknown>
-  if (typeof obj.name === 'string' && obj.name) return obj.name
-  if (typeof obj.id === 'string' && obj.id) return obj.id
-  return null
-}
 
 /** The targets a config opens. A built-in one may still be off, but the agent can turn compute on itself. */
 function reachableTargets(c: ComputeConfig | undefined): string[] {
@@ -192,106 +183,6 @@ function describeTargets(granted: Array<{ id: string; endpoint?: Endpoint }>): s
     ...new Set(granted.flatMap(({ endpoint }) => endpoint ? [describePlace(endpoint)] : [])),
   ]
   return `Grant access to compute target${names.length > 1 ? 's' : ''} ${names.join(', ')}`
-}
-
-/** Restriction baseline for a tool: current declaration, else the built-in default. */
-function effectiveToolRestrictions(config: AgentConfig, name: string): { restricted: boolean; locked: boolean } {
-  const decl = config.tools?.find((t) => t.name === name) as ToolDeclaration | undefined
-  const fallback = DEFAULT_TOOLS.find((t) => t.name === name)
-  return {
-    restricted: decl?.restricted ?? (mcpServerIsRestricted(name, config) || (fallback?.restricted ?? false)),
-    locked: decl?.locked ?? false
-  }
-}
-
-/**
- * `restricted` and `restricted_methods` belong to the owner, whatever path a
- * write takes to them. Compares the effective settings before and after a
- * change: a flag the new value leaves out is put back into `after`; a change
- * that clears one, or drops the entry that carries it, returns an error.
- * `removed` allows the entry to go: the owner approved that removal by name.
- */
-function keepRestrictions(before: AgentConfig, after: AgentConfig, removed: boolean): { error?: string; kept: string[] } {
-  const kept: string[] = []
-  const lost = (field: string) => ({ error: `This change would remove '${field}', which only the owner can change.`, kept })
-
-  const declared = dedupeToolDeclarations(before.tools ?? []).deduped
-  const now = dedupeToolDeclarations(after.tools ?? []).deduped
-  for (const tool of declared) {
-    if (tool.restricted !== true || now.some((t) => t.name === tool.name)) continue
-    // The tools of a server that is gone have nothing left to restrict.
-    const orphan = tool.name.startsWith('mcp_') && !mcpServerOf(tool.name, after)
-    if (!removed && !orphan) return lost(`tools.${tool.name}.restricted`)
-  }
-  for (const tool of now) {
-    const old = declared.find((t) => t.name === tool.name)
-    // An owner who cleared the flag on a declared tool may have left it out.
-    const was = old ? old.restricted === true : effectiveToolRestrictions(before, tool.name).restricted
-    if (!was || tool.restricted === true) continue
-    if (tool.restricted === false) return lost(`tools.${tool.name}.restricted`)
-    const i = after.tools.findIndex((t) => t.name === tool.name)
-    after.tools[i] = { ...after.tools[i], restricted: true }
-    kept.push(`tools.${tool.name}.restricted`)
-  }
-
-  for (const server of before.mcp?.servers ?? []) {
-    if (server.restricted !== true) continue
-    const servers = after.mcp?.servers ?? []
-    const i = servers.findIndex((s) => s.name === server.name)
-    if (i === -1) {
-      if (removed) continue
-      return lost(`mcp.servers.${server.name}.restricted`)
-    }
-    if (servers[i].restricted === true) continue
-    if (servers[i].restricted === false) return lost(`mcp.servers.${server.name}.restricted`)
-    servers[i] = { ...servers[i], restricted: true }
-    kept.push(`mcp.servers.${server.name}.restricted`)
-  }
-
-  const methods = before.code_execution?.restricted_methods
-  if (methods && !after.code_execution?.restricted_methods) {
-    after.code_execution = { ...after.code_execution, restricted_methods: methods } as AgentConfig['code_execution']
-    kept.push('code_execution.restricted_methods')
-  }
-  const held = after.code_execution?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
-  if ((methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []).some((m) => !held.includes(m))) {
-    return lost('code_execution.restricted_methods')
-  }
-  return { kept }
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value != null && typeof value === 'object'
-}
-
-const withoutLock = (value: Record<string, unknown>) => ({ ...value, locked: undefined })
-
-/**
- * The path of a `locked: true` item that `after` no longer holds unchanged, or
- * null. The per-element checks see only the element a path names; this also
- * covers an item inside a replaced parent. A copy that differs only in the
- * missing flag gets the flag back.
- */
-function lostLock(before: unknown, after: unknown, path: string[] = []): string | null {
-  if (!isObject(before)) return null
-  if (before.locked === true && !Array.isArray(before)) {
-    return isObject(after) && isDeepStrictEqual(withoutLock(before), withoutLock(after))
-      ? ((after.locked = true), null) : path.join('.')
-  }
-  const used = new Set<unknown>()
-  for (const [key, item] of Object.entries(before)) {
-    let next = isObject(after) ? after[key] : undefined
-    if (Array.isArray(before) && Array.isArray(after) && isObject(item)) {
-      const name = declarationKey(item)
-      next = item.locked === true
-        ? after.find((el) => !used.has(el) && isObject(el) && isDeepStrictEqual(withoutLock(item), withoutLock(el)))
-        : name ? after.find((el) => declarationKey(el) === name) : next
-      used.add(next)
-    }
-    const lost = lostLock(item, next, [...path, declarationKey(item) ?? key])
-    if (lost) return lost
-  }
-  return null
 }
 
 function cloneConfig(config: AgentConfig): AgentConfig {
@@ -852,9 +743,8 @@ export class SysUpdateConfigTool implements Tool {
    *
    *  1. An appended (or newly set) declaration may not reuse the `name`/`id` of
    *     an existing element in that array — duplicates are always shadowing.
-   *  2. A declaration may not carry `restricted: false` / `locked: false` when
-   *     the tool's effective declaration (current config, else DEFAULT_TOOLS)
-   *     has that flag true.
+   *  2. A declaration may not carry `restricted: false` for a tool that is
+   *     restricted, or would be once declared (restrictedOnceDeclared).
    */
   private checkDeclarationIntegrity(
     config: AgentConfig,
@@ -899,20 +789,8 @@ export class SysUpdateConfigTool implements Tool {
       seen.add(key)
 
       const decl = entry as Record<string, unknown>
-      if (normalized === 'tools') {
-        const effective = effectiveToolRestrictions(config, key)
-        if (effective.restricted && decl.restricted === false) {
-          return `Cannot declare '${key}' with restricted: false — it is a restricted tool.`
-        }
-        if (effective.locked && decl.locked === false) {
-          return `Cannot declare '${key}' with locked: false — it is locked.`
-        }
-      } else {
-        // Routes/connections/taps: never let a write clear an existing lock.
-        const current = siblings.find((el) => declarationKey(el) === key) as Record<string, unknown> | undefined
-        if (current?.locked === true && decl.locked === false) {
-          return `Cannot declare '${key}' with locked: false — it is locked.`
-        }
+      if (normalized === 'tools' && decl.restricted === false && restrictedOnceDeclared(key, config)) {
+        return `Cannot declare '${key}' with restricted: false — it is a restricted tool.`
       }
     }
     return null
