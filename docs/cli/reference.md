@@ -37,7 +37,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf auth login <chatgpt\|grok\|claude>` | Sign in to a subscription provider [--relay\|--loopback] chooses where the ChatGPT OAuth callback is served; defaults to relay when --url points at a remote daemon. claude signs in through Claude Code on the daemon host (ADF stores no Claude credentials) |
 | `adf auth logout <chatgpt\|grok\|claude>` | Clear a subscription provider's tokens (claude: signs Claude Code out on that host) |
 | `adf settings` | Show sanitized daemon runtime settings |
-| `adf compute [help]` | Environments, agents, file copies, targets, tools, policy and lifecycle |
+| `adf compute [help]` | Environments, agents, network limits, file copies, targets, tools, policy and lifecycle |
 | `adf host-bindings [agent] [--show-env]` | List stream bindings that run a program on this computer |
 | `adf host-bindings on\|off <agent> <binding> [<revision> --yes]` | Allow or stop one; on shows it first, with the command that allows it |
 | `adf network` | Show mesh and WebSocket diagnostics |

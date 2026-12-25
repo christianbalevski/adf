@@ -82,7 +82,7 @@ async function smoke(dir: string) {
     // Owner policy must override even a valid, live external assignment.
     assert.equal((await cli('network', id, 'offline', '--yes')).restartRequired, true)
     reload()
-    assert.equal((await cli('network', id)).active.mode, 'offline')
+    assert.equal((await cli('network', id)).network, 'Offline')
     for (const blocked of [target.alias, 'shared', 'host']) {
       assert.ok((await tool.execute({ command: 'true', target: blocked }, workspace)).isError)
     }

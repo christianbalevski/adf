@@ -172,32 +172,32 @@ Stream bindings that run a program on this computer have their own switch, indep
 
 ### Network limits for agents and templates
 
-In **Settings → Compute → Agents**, select **Network** beside an agent. Choose **Offline** or **Allowed sites**. Save and restart the runtime. The active and pending settings are shown separately. **Use defaults** clears the runtime override.
+An agent has **No limit**, **Allowed sites** or **Offline**. In Studio, open **Settings → Compute → Agents** and select **Network** beside the agent. For the agents that a template makes, use **Network limit** in **Settings → Agent templates**. A change applies after the runtime restarts, and Studio shows the limit now and after the restart. The agent's files stay.
 
-In **Settings → Agent templates**, open a template and save **Network access** once. Every new agent gets a protected copy in `adf/network-policy.json` inside the ADF filesystem. This works with the existing format. Older runtimes that predate this feature will ignore the file. Changing the template leaves existing agents alone. A runtime owner can narrow the copied limit. Two allowlists permit only their intersection. Offline wins. A child created through `sys_create_adf` also inherits the parent's effective restriction.
-
-    adf compute network --template researcher allowlist example.org,api.example.org --yes
-    adf compute network --template researcher
-    adf compute network AGENT_ID offline --yes
-    adf compute network AGENT_ID allowlist api.example.org --yes
-    adf compute network AGENT_ID inherit --yes
     adf compute network AGENT_ID
-
-Run the command without `--yes` to preview a change. Clearing the last restriction restores the agent’s saved compute targets after a restart. If its default would return to this computer, Studio asks you to confirm that target. In the CLI, use `adf compute network AGENT_ID inherit --restore-host --yes` only if you intend to restore that default. A template limit still applies when you clear a runtime override.
-
-In the terminal UI, use `/compute network` with the same arguments. The Compute page shows the network for each environment. A restricted agent can copy files between its ADF filesystem and its private workspace. Host, shared and external transfer targets are unavailable.
-
-Restricted agents use a private Podman container or managed VM (Firecracker, jailer or QEMU). This overrides public VM networking and excludes the shared MCP container, host, external targets, host MCP sign-in, HTTP MCP and stream bindings. Locally available stdio MCP programs can run inside the private workspace. A new combination of agent and policy selects a separate disk, without an unrestricted warm spare or shared npm cache. Keep files in ADF to carry them across switches. Switching back can reconnect a previous disk.
-
-**Allowed sites** permits HTTPS and secure WebSockets (`wss://`) on port 443. Enter up to 100 public names or patterns. `*.example.org` permits `api.example.org` and `one.api.example.org`. Add `example.org` separately for the site itself. A wildcard must be the entire first label and cannot be placed on a public or private suffix such as `*.com` or `*.github.io`. Allow the names used for redirects, assets, registries and downloads. For example, pip usually needs both `pypi.org` and `files.pythonhosted.org`.
-
     adf compute network AGENT_ID allowlist 'example.org,*.example.org' --yes
+    adf compute network AGENT_ID offline --yes
+    adf compute network AGENT_ID unlimited --yes
+    adf compute network AGENT_ID inherit --yes
+    adf compute network --template researcher allowlist example.org --yes
 
-**Certificate pinning.** The private workspace has no direct internet route. Its local DNS answers approved names with a loopback address. ADF reads the visible TLS server name (SNI), checks the rule, resolves that name on the runtime and connects only to public addresses. The client negotiates TLS directly with the destination, sees the original certificate and performs verification. ADF installs no new certificates and cannot read the encrypted requests or WebSocket frames on that connection. Runtime tools such as `sys_fetch` and `ws_connect` are themselves clients and apply the same domain rules to their URLs.
+The terminal app takes the same commands as `/compute network`. Without `--yes` a command only says what the agent will be able to do.
 
-**What the limit covers.** This is a connection limit. ADF cannot inspect an encrypted Host header, restrict URL paths or police what an approved proxy or shared service forwards. A shared endpoint may serve multiple origins, including through connection reuse or encrypted server names. Use exact names and trusted services for sensitive work, or choose Offline. Clients need a visible, approved server name and must reach the guest listener. Custom DNS, plain HTTP, `ws://`, UDP (including HTTP/3) and nonstandard ports are unsupported.
+**Which limit applies.** A template puts its limit into each new agent's file (`adf/network-policy.json`). A later change of the template does not reach existing agents. A limit that you set for one agent replaces the one in its file, also a stricter or a broken one. **No limit** (`unlimited`) lifts it, and **From template** (`inherit`) goes back to it. Only the owner can do this: the agent cannot change the file or the setting. A file or setting that cannot be read counts as Offline.
 
-These limits cover compute execution and supported network tools. Model requests, messaging and separately configured runtime integrations have their own permissions. Review those before handling sensitive data. Keep every runtime that opens a restricted agent up to date.
+- An agent made with `sys_create_adf` keeps a copy of its parent's limit at that time, narrowed by its template's. Later changes of the parent do not reach it. Studio shows such a copy as **From template** too.
+- A clone keeps the limit that you saved for the source, whichever tables you select.
+- On another computer, only the limit in the file applies, and the owner there can lift it. A limit that you set for one agent is saved in this runtime's settings and does not travel with an exported file. Versions of ADF from before network limits ignore both.
+
+**What a limit does.** Commands and local MCP servers run in the agent's private Podman container or VM, which has no other network. The shared container, the host, external targets, MCP servers at a URL or on this computer, MCP sign-in, host packages and stream bindings are off. `sys_fetch`, WebSocket connections and messages to agents of other runtimes obey the same list. Agents of the same runtime can still message each other. The agent cannot change its own channels, or choose channels and model providers for an agent it makes. The container or VM is made anew when the limit changes, with the same disk.
+
+**Allowed sites** opens HTTPS and secure WebSockets on port 443 for up to 100 names. `*.example.org` covers all its subdomains but not `example.org`, which you add separately. A wildcard covers the sites of one owner only: `*.github.io` is refused, and `*.amazonaws.com` does not reach `bucket.s3.amazonaws.com`. Add the names used for redirects and downloads too. For example, pip needs `pypi.org` and `files.pythonhosted.org`.
+
+ADF checks the server name at the start of each TLS connection and passes the encrypted traffic on, so certificates and certificate pinning work as usual. It cannot see what is sent or restrict a path. Plain HTTP, UDP, other ports and custom DNS do not work.
+
+**What a limit does not stop.** Messages through the channels that you connected, requests to your model providers, and visitors of pages that the agent serves. If many customers share an allowed site, data can reach any of them. Use exact names or Offline for sensitive work.
+
+If lifting a limit makes this computer the agent's default again, Studio asks for that separately, and the CLI needs `--restore-host`.
 
 ### External containers, servers and VMs
 

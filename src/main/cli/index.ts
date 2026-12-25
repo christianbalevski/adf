@@ -1740,7 +1740,7 @@ Commands:
                                   Clear a subscription provider's tokens
                                   (claude: signs Claude Code out on that host)
   settings                       Show sanitized daemon runtime settings
-  compute [help]                 Environments, agents, file copies, targets, tools, policy and lifecycle
+  compute [help]                 Environments, agents, network limits, file copies, targets, tools, policy and lifecycle
   host-bindings [agent] [--show-env]
                                   List stream bindings that run a program on this computer
   host-bindings on|off <agent> <binding> [<revision> --yes]
