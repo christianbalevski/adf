@@ -427,8 +427,8 @@ describe('claude-subscription reason logs', () => {
     const log = infoLines()
     const prov = provider()
     await oneTurn(prov, prompt, 1)
-    // A session never continued goes after a minute; the next call reaps it.
-    await advance(61_000)
+    // An idle chat goes after ten minutes; the next call reaps it.
+    await advance(601_000)
     await oneTurn(prov, [{ role: 'user', content: 'unrelated' }], 2)
     expect(log.closed()).toEqual([`[ClaudeSubscription] Claude Code session closed: idle timeout (was idle)`])
     expect(sdk.processes[0].closed).toBe(true)
