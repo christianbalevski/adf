@@ -7,6 +7,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -19,6 +21,7 @@ import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { PodmanStdioTransport } from '../../../src/main/services/podman-stdio-transport'
 import { McpClientManager, type McpConnectOptions } from '../../../src/main/services/mcp-client-manager'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
+import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
 
 // Each case starts and stops real processes.
 vi.setConfig({ testTimeout: 40_000 })
@@ -187,6 +190,38 @@ describe('a local server whose tools are known', () => {
     expect(before.tools?.some(tool => tool.name === 'mcp_one_who')).toBe(true)
     expect(JSON.stringify(after.tools)).toBe(JSON.stringify(before.tools))
     expect(JSON.stringify(after.system)).toBe(JSON.stringify(before.system))
+  })
+
+  it('of a server that needs approval as a whole: the owner is asked before the server starts', async () => {
+    const file = await agentFile(['git_hub'])
+    await file.known()
+    file.change(config => { config.mcp!.servers[0].restricted = true })
+    const env = await file.load(ON_HOST, {}, { autostart: true })
+    expect(env.workspace.getAgentConfig().tools.find(t => t.name === 'mcp_git_hub_who')?.restricted).toBeFalsy()
+    let turns = 0
+    const usage = { input_tokens: 1, output_tokens: 1 }
+    vi.spyOn(env.provider, 'createMessage').mockImplementation(async () => ++turns % 2
+      ? { id: `m${turns}`, content: [{ type: 'tool_use', id: `c${turns}`, name: 'mcp_git_hub_who', input: { b: 'x' } }], stop_reason: 'tool_use', usage }
+      : { id: `m${turns}`, content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage })
+    const startsWhenAsked: string[][] = []
+    let approve = false
+    env.agent.executor.on('event', (event: AgentExecutionEvent) => {
+      if (event.type !== 'tool_approval_request') return
+      startsWhenAsked.push(file.starts())
+      const { requestId } = event.payload as { requestId: string }
+      queueMicrotask(() => env.agent.executor.resolveApproval(requestId, approve))
+    })
+    const chat = () => env.agent.dispatch(createDispatch(
+      createEvent({ type: 'chat', source: 'test', data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: 'hi' }], created_at: Date.now() } } }),
+      { scope: 'agent' },
+    ))
+    await chat()
+    expect(startsWhenAsked).toEqual([[]])
+    expect(file.starts()).toEqual([])
+    approve = true
+    await chat()
+    expect(startsWhenAsked).toEqual([[], []])
+    expect(file.starts()).toEqual(['git_hub'])
   })
 
   it('an interrupt ends the wait at once; the start goes on for the next call', async () => {
@@ -409,7 +444,6 @@ describe('a local server whose tools are known', () => {
   })
 })
 
-// The server of this block is set up in Settings and approved for the host.
 describe('every start uses what is set at that moment', () => {
   type Setup = { settings: Settings; networks: AgentNetworks; file: Awaited<ReturnType<typeof agentFile>>; id: string }
   type Env = Awaited<ReturnType<Setup['file']['load']>>
@@ -553,6 +587,37 @@ describe('every start uses what is set at that moment', () => {
   })
 })
 
+describe('what a start refuses', () => {
+  it.each(['--from ./tools who', 'C:\\tools\\who', './who'])('a Python package that could not be installed (%s), at load and at a restart', async (pkg) => {
+    const file = await agentFile(['one'], { command: undefined, args: [], pypi_package: pkg, source: `uvx:${pkg}` })
+    const env = await file.load(ON_HOST, { podmanService: noPodman })
+    expect(env.state()).toMatchObject({ status: 'error', error: expect.stringContaining(`Invalid Python package name "${pkg}"`) })
+    await expect(mcpConnectorFor(env.manager)!('one')).rejects.toThrow('Invalid Python package name')
+  })
+
+  it('a remote server that moved: tried once at load and once at a restart, with nothing sent to the new address', async () => {
+    const hits: string[] = []
+    const listen = async (name: string, answer: (res: ServerResponse) => void) => {
+      const server = createServer((_req, res) => { hits.push(name); answer(res) })
+      await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+      cleanups.push(() => { server.closeAllConnections(); server.close() })
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`
+    }
+    const other = await listen('other', res => { res.writeHead(404).end() })
+    const url = await listen('first', res => { res.writeHead(307, { location: other }).end() })
+    const file = await agentFile(['far'], { transport: 'http', command: undefined, args: undefined, url, source: 'custom' })
+    const env = await file.load()
+    await waitFor(() => env.state()?.status === 'error')
+    expect(env.state()?.error).toContain('This MCP server has moved to')
+    await new Promise(resolve => setTimeout(resolve, 2500))
+    expect(hits).toEqual(['first'])
+    expect((await mcpConnectorFor(env.manager)!('far')).error).toContain('This MCP server has moved to')
+    await new Promise(resolve => setTimeout(resolve, 2500))
+    expect(hits).toEqual(['first', 'first'])
+  })
+})
+
+// The server of this block is set up in Settings and approved for the host.
 describe('a server that still starts at load', () => {
   it('of an agent with a network limit: a refusal shows at load, not at the first call', async () => {
     const file = await agentFile(['one'])

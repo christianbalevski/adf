@@ -28,6 +28,7 @@ import { hostSafeEnv } from '../../shared/utils/mcp-host-env'
 import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { materializeCredentialFiles, containerCredentialTarget } from '../services/mcp-credential-files'
 import { inheritableEnv } from '../utils/child-env'
+import { assertPypiSpec } from '../utils/pypi-spec'
 import { mcpContainerHomeEnv, mcpHostHomeEnv, mcpServerContainerHome, mcpServerCredentials, mcpServerHostHome } from '../services/mcp-server-home'
 
 /**
@@ -193,6 +194,8 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
       connCfg.env = { ...connCfg.env, ...resolvedEnv }
     }
 
+    // uv fetches a package that is not installed at the start: only one that could be installed.
+    if (connCfg.transport !== 'http' && connCfg.pypi_package && !installs.uvxResolver?.getInstalled(connCfg.pypi_package)) assertPypiSpec(connCfg.pypi_package)
     let uvBinPath: string | undefined
     if (connCfg.transport !== 'http' && !(willContainerize && podman) && (connCfg.pypi_package || connCfg.command === 'uvx')) {
       try { uvBinPath = await uvManager?.ensureUv() } catch { /* uv not available */ }
