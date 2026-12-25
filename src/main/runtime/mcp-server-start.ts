@@ -45,6 +45,8 @@ export interface McpConnectOpts {
   backgroundRetry?: boolean
   /** A restart: end the old process or start before this one is prepared. */
   endFirst?: boolean
+  /** Nobody asked for this start (a load, a call, a retry): only a server that is set up starts, see isRoutableMcpServer. */
+  onlySetUp?: boolean
 }
 
 /** Where a server runs, as an install or restart reports it. */
@@ -116,18 +118,20 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
 
   // What a server is now, asked before each start whatever its cause: its
   // entry in the agent's config, its registration in Settings, the network
-  // limit and the place it runs in. Throws when it may not start at all.
+  // limit and the place it runs in. Throws when it may not start at all, with
+  // `onlySetUp` also when it is neither registered in Settings nor has a source.
   // SECURITY: for a Settings-registered server, the executable identity
   // (command/args/package/source/run_location/timeout/headers/...) comes
   // from the registration, never the agent-writable .adf copy — see
   // pinServerConfigToRegistration. The Settings "Runs on" toggle therefore
   // also governs Settings-managed servers even when the attach-time .adf
   // snapshot predates a location change.
-  const resolveServer = (serverName: string, agentConfig: AgentConfig) => {
+  const resolveServer = (serverName: string, agentConfig: AgentConfig, onlySetUp: boolean) => {
     const entry = agentConfig.mcp?.servers?.find(s => s.name === serverName)
     if (!entry) throw new Error(`Server "${serverName}" not found.`)
     const registrations = mcpRegistrations(settings)
-    if (!isRoutableMcpServer(entry, registrations)) throw new Error(`"${serverName}" is no longer set up in ADF Studio → Settings → MCP servers.`)
+    const setUp = isRoutableMcpServer(entry, registrations)
+    if (onlySetUp && !setUp) throw new Error(`"${serverName}" is no longer set up in ADF Studio → Settings → MCP servers.`)
     const registration = registrations.find(r => r.name === serverName)
     // A copy: what was checked is what starts, whatever happens to the config meanwhile.
     const cfg = structuredClone(registration
@@ -136,7 +140,7 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     const refusal = !podman || cfg.transport !== 'stdio' || cfg.run_location || cfg.host_requested
       ? network.refusal() : null
     if (refusal) throw new Error(refusal)
-    return { entry, registration, cfg, placement: placeServer(structuredClone(cfg), registration, agentConfig) }
+    return { entry, registration, setUp, cfg, placement: placeServer(structuredClone(cfg), registration, agentConfig) }
   }
   // A server that ran in this load moves only with a restart: nobody asked for its other starts there.
   const movedFrom = (place: McpLocation, serverName: string, { location, hostDenied }: ReturnType<typeof placeServer>): string | null => {
@@ -150,11 +154,11 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
   const setupOf = ({ entry, registration }: Pick<ReturnType<typeof resolveServer>, 'entry' | 'registration'>): string =>
     JSON.stringify([mcpConnectionHash(entry, registration, installs), registration && { ...registration, lastVerifiedAt: undefined, description: undefined, repo: undefined }])
   // Right before a host process starts: may the server, and the command checked for it, still run there?
-  const hostStartProblem = (checked: McpServerConfig, registration: McpServerRegistration | undefined) => (): string | null => {
+  const hostStartProblem = ({ cfg, registration, setUp }: Pick<ReturnType<typeof resolveServer>, 'cfg' | 'registration' | 'setUp'>) => (): string | null => {
     const agentNow = workspace.getAgentConfig()
     try {
-      return movedFrom('host', checked.name, resolveServer(checked.name, agentNow).placement)
-        ?? movedFrom('host', checked.name, placeServer(checked, registration, agentNow))
+      return movedFrom('host', cfg.name, resolveServer(cfg.name, agentNow, setUp).placement)
+        ?? movedFrom('host', cfg.name, placeServer(cfg, registration, agentNow))
     } catch (err) {
       return err instanceof Error ? err.message : String(err)
     }
@@ -171,15 +175,15 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     signInSignal: AbortSignal,
     place?: McpLocation,
   ) => {
-    const resolved = resolveServer(serverName, agentConfig)
+    const resolved = resolveServer(serverName, agentConfig, connectOpts.onlySetUp === true)
     const setup = setupOf(resolved)
-    const { entry, registration, cfg: connCfg, placement } = resolved
+    const { entry, registration, setUp, cfg: connCfg, placement } = resolved
     const { willContainerize, isolated, location, hostDenied } = placement
     if (entry.transport !== 'http') startedWith.set(serverName, mcpConnectionHash(entry, registration, installs))
     manager.setHostDenied(serverName, hostDenied ?? null)
     const moved = place && movedFrom(place, serverName, placement)
     if (moved) throw new Error(moved)
-    const checked = structuredClone(connCfg)
+    const checked = { cfg: structuredClone(connCfg), registration, setUp }
     if (connCfg.env) connCfg.env = placement.agentEnv(connCfg.env, true)
     // Whose credentials it uses decides where they live (mcp-server-home.ts).
     const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, agentConfig.id, credentials)
@@ -275,7 +279,7 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
       })
       if (spawn.command) connCfg.command = spawn.command
       if (spawn.args) connCfg.args = spawn.args
-      transportOptions = { hostStartProblem: hostStartProblem(checked, registration), byApproval: placement.byApproval }
+      transportOptions = { hostStartProblem: hostStartProblem(checked), byApproval: placement.byApproval }
       // Windows would look for a bare name in the working folder first.
       if (placement.byApproval && connCfg.command) connCfg.command = resolveWindowsCommandPath(connCfg.command)
       if (placement.byApproval && startsPackageRunner(connCfg.command ?? '', connCfg.args)) {
@@ -299,15 +303,16 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
       signal,
       backgroundRetry: connectOpts.backgroundRetry,
       checkCurrent: () => {
-        if (setupOf(resolveServer(serverName, workspace.getAgentConfig())) !== setup) throw new Error(`"${serverName}" was edited while it was starting`)
+        if (setupOf(resolveServer(serverName, workspace.getAgentConfig(), setUp)) !== setup) throw new Error(`"${serverName}" was edited while it was starting`)
       },
-      again: startAgain(serverName, location, signal),
+      // One that was started without being set up starts again without it.
+      again: startAgain(serverName, location, setUp, signal),
       ...(registration ? {} : { signInMessage: `Authorization required — turn on the tool mcp_restart in this agent's settings (Tools), then ask the agent to restart "${serverName}". You are then asked to sign in.` }),
     }
     return { config: connCfg, options, location, hostDenied, oauthReadiness, appEnvKeys, agentEnvKeys }
   }
-  const startAgain = (serverName: string, place: McpLocation | undefined, signal: AbortSignal): NonNullable<McpConnectOptions['again']> => async (attempt) => {
-    const now = await prepareServer(workspace.getAgentConfig(), serverName, { interactive: false, backgroundRetry: true }, signal, signal, place)
+  const startAgain = (serverName: string, place: McpLocation | undefined, onlySetUp: boolean, signal: AbortSignal): NonNullable<McpConnectOptions['again']> => async (attempt) => {
+    const now = await prepareServer(workspace.getAgentConfig(), serverName, { interactive: false, backgroundRetry: true, onlySetUp }, signal, signal, place)
     return now && attempt(now.config, now.options)
   }
 

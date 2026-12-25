@@ -869,7 +869,7 @@ export class AgentRuntimeBuilder {
           // sys_update_config). A daemon config write to an idle or off agent
           // must not leave it in awaiting_approval with no turn to resume.
           const interactive = getAssembled()?.executor.isTurnActive() ?? false
-          const result = await connectOneServer(nextConfig, name, 'Attached', { interactive, deferSignIn: !interactive })
+          const result = await connectOneServer(nextConfig, name, 'Attached', { interactive, deferSignIn: !interactive, onlySetUp: true })
           if (signal.aborted) return
           if (result.toolsDiscovered > 0) {
             console.log(`[AgentRuntimeBuilder][MCP] Reconcile: connected "${name}" — ${result.toolsDiscovered} tools now available to agent`)
@@ -925,7 +925,7 @@ export class AgentRuntimeBuilder {
             const fresh = workspace.getAgentConfig()
             if (!fresh.mcp?.servers?.some(s => s.name === name)) continue
             try {
-              await connectOneServer(fresh, name, 'Sign-in with next turn', { interactive: true, outsideTurn: true })
+              await connectOneServer(fresh, name, 'Sign-in with next turn', { interactive: true, outsideTurn: true, onlySetUp: true })
             } catch (err) {
               console.error(`[AgentRuntimeBuilder][MCP] Deferred sign-in failed for "${name}":`, err instanceof Error ? err.message : err)
             }
@@ -961,7 +961,8 @@ export class AgentRuntimeBuilder {
       if (installOptions?.auth && serverCfg.transport !== 'http') {
         // SECURITY: pin the executable identity to the Settings registration
         // (if any) so a tampered .adf command/args can't run under auth.
-        const { registration: authReg, cfg: pinned, placement } = resolveServer(serverName, freshConfig)
+        const resolved = resolveServer(serverName, freshConfig, false)
+        const { registration: authReg, cfg: pinned, placement } = resolved
         const { willContainerize, isolated } = placement
         // The approval covers the server's own arguments, not ones an agent adds.
         if (placement.byApproval && installOptions.authArgs?.length && JSON.stringify(installOptions.authArgs) !== JSON.stringify(authReg?.authArgs)) {
@@ -1015,7 +1016,7 @@ export class AgentRuntimeBuilder {
           : (!willContainerize ? { kind: 'host', home: mcpServerHostHome(cfg, owner) } : null)
         if (credTarget) await materializeCredentialFiles(credFiles, cfg, credTarget)
         if (signal.aborted) return stopped
-        const problem = placement.location === 'host' ? hostStartProblem(pinned, authReg)() : null
+        const problem = placement.location === 'host' ? hostStartProblem(resolved)() : null
         if (problem) throw new Error(problem)
         await this.mcpAuthPreflight(authCfg, { authArgs: installOptions.authArgs, resolvedEnv, uvBinPath, container, authPort: installOptions.authPort })
         if (signal.aborted) return stopped
@@ -1071,7 +1072,7 @@ export class AgentRuntimeBuilder {
           try {
             const current = getAssembled() ? workspace.getAgentConfig() : config
             // Don't hold a start slot during retry backoff.
-            await connectOneServer(current, server.name, reason, { interactive: false, backgroundRetry: queued }, pending)
+            await connectOneServer(current, server.name, reason, { interactive: false, backgroundRetry: queued, onlySetUp: true }, pending)
           } catch (err) {
             if (pending.signal.aborted) return
             console.error(`[AgentRuntimeBuilder][MCP] connect failed for "${server.name}":`, err)
@@ -1091,13 +1092,13 @@ export class AgentRuntimeBuilder {
       const readWith = toolsReadWith()
       const holdUntilCalled = (server: McpServerConfig): boolean => {
         try {
-          const { registration, cfg, placement } = resolveServer(server.name, config)
+          const { registration, cfg, placement } = resolveServer(server.name, config, true)
           if (readWith[server.name] !== mcpConnectionHash(server, registration, installs)) return false
           if (cfg.transport !== 'stdio' || placement.willContainerize) return false
           if (!storedMcpToolsAreCurrent(config, server)) return false
           registerMcpTools(server.name, server.available_tools!, registry, manager)
           // It has not run yet: the first call starts it where a load would now.
-          const again = startAgain(server.name, undefined, signal)
+          const again = startAgain(server.name, undefined, true, signal)
           manager.holdUntilCalled(cfg, {
             signal,
             // First calls take their turn like the servers of a load.

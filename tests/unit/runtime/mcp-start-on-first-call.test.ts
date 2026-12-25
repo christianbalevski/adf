@@ -17,6 +17,7 @@ import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-bui
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { mcpConnectorFor } from '../../../src/main/runtime/mcp-connectors'
+import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { PodmanStdioTransport } from '../../../src/main/services/podman-stdio-transport'
 import { McpClientManager, type McpConnectOptions } from '../../../src/main/services/mcp-client-manager'
@@ -455,8 +456,8 @@ describe('every start uses what is set at that moment', () => {
     return server.transport.close()
   }
 
-  const CHANGES: Record<string, { apply: (setup: Setup, env?: Env) => void; label?: string; reason?: RegExp; asked?: RegExp }> = {
-    'the server deleted in Settings': { apply: ({ settings }) => { settings.mcpServers = [] }, reason: /no longer set up/ },
+  const CHANGES: Record<string, { apply: (setup: Setup, env?: Env) => void; label?: string; reason?: RegExp; asked?: RegExp; restarted?: RegExp }> = {
+    'the server deleted in Settings': { apply: ({ settings }) => { settings.mcpServers = [] }, reason: /no longer set up/, restarted: /runs in a container/ },
     'the server moved to the container': {
       apply: ({ settings, file }) => { settings.mcpServers = [registration(file, 'old', 'shared')] },
       reason: /shared container, not host/, asked: /runs in a container/,
@@ -487,8 +488,8 @@ describe('every start uses what is set at that moment', () => {
       reason: /not found/,
     },
   }
-  /** What makes the server start after the change; resolves with what was said about it. `asked`: a start that may move it. */
-  const CAUSES: Record<string, { asked?: boolean; start: (setup: Setup, change: (env?: Env) => void) => Promise<{ env: Env; said: string }> }> = {
+  /** What makes the server start after the change; resolves with what was said about it. `asked`: a start that may move it; `restart`: somebody asked for this server. */
+  const CAUSES: Record<string, { asked?: boolean; restart?: boolean; start: (setup: Setup, change: (env?: Env) => void) => Promise<{ env: Env; said: string }> }> = {
     'a load': { asked: true, start: async (setup, change) => {
       change()
       const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
@@ -516,14 +517,14 @@ describe('every start uses what is set at that moment', () => {
       await env.manager.settled('one')
       return { env, said: env.state()?.error ?? '' }
     } },
-    'the owner\'s restart': { asked: true, start: async (setup, change) => {
+    'the owner\'s restart': { asked: true, restart: true, start: async (setup, change) => {
       const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
       await env.call()
       change(env)
       const said = await mcpConnectorFor(env.manager)!('one').then(outcome => outcome.error ?? '', (err: Error) => err.message)
       return { env, said }
     } },
-    'a restart during a start': { asked: true, start: async (setup, change) => {
+    'a restart during a start': { asked: true, restart: true, start: async (setup, change) => {
       const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
       setup.file.behave({ delayMs: 1000 })
       const call = env.call()
@@ -578,12 +579,65 @@ describe('every start uses what is set at that moment', () => {
     let id = ''
     file.change(config => { id = config.id })
     const setup: Setup = { settings, networks: new AgentNetworks(), file, id }
-    const { apply, label, reason, asked } = CHANGES[change]
+    const { apply, label, reason, asked, restarted } = CHANGES[change]
     let before: string[] = []
     const { env, said } = await CAUSES[cause].start(setup, (env) => { before = file.starts(); apply(setup, env) })
     expect(file.starts().slice(before.length)).toEqual(label ? [label] : [])
     if (label) expect((await env.call()).content).toBe(label)
-    else expect(said).toMatch(CAUSES[cause].asked && asked || reason!)
+    else expect(said).toMatch(CAUSES[cause].restart && restarted || CAUSES[cause].asked && asked || reason!)
+  })
+})
+
+describe('a server that is neither in Settings nor has a source', () => {
+  const crash = async (env: Awaited<ReturnType<Awaited<ReturnType<typeof agentFile>>['load']>>, restarts: number) => {
+    const server = (env.manager as unknown as { servers: Map<string, { restartCount: number; transport: { close(): Promise<void> } }> }).servers.get('one')!
+    server.restartCount = restarts
+    await server.transport.close()
+  }
+  const restartedBy: Record<string, (env: Awaited<ReturnType<Awaited<ReturnType<typeof agentFile>>['load']>>) => Promise<unknown>> = {
+    'the owner': env => mcpConnectorFor(env.manager)!('one'),
+    'the agent': env => env.agent.registry.get('mcp_restart')!.execute({ name: 'one' }, env.workspace),
+  }
+
+  it.each(Object.keys(restartedBy))('starts when %s restarts it, then also by itself and for a call, but not at a load', async (who) => {
+    const file = await agentFile(['one'], { source: undefined })
+    const env = await file.load()
+    expect(file.starts()).toEqual([])
+    await restartedBy[who](env)
+    expect((await env.call()).content).toBe('one')
+    await crash(env, 0)
+    await env.manager.settled('one')
+    expect(env.state()).toMatchObject({ status: 'connected' })
+    await crash(env, 3)
+    await waitFor(() => !!env.state()?.error?.includes('after 3 restarts'))
+    expect((await env.call()).content).toBe('one')
+    expect(file.starts()).toEqual(['one', 'one', 'one'])
+    await env.unload()
+    await file.load()
+    expect(file.starts()).toHaveLength(3)
+  })
+
+  it('once deleted in Settings, a restart runs it on the host only by an approval of its own, while that holds', async () => {
+    const file = await agentFile(['one'], { source: undefined, run_location: 'host' })
+    const compute: Record<string, unknown> = { hostAccessEnabled: true, hostApproved: ['one'] }
+    const settings: Settings = { compute, mcpServers: [{ id: 'one', name: 'one', type: 'custom', command: process.execPath, args: [file.script, 'registered'], runLocation: 'host' }] }
+    const env = await file.load(settings, { podmanService: noPodman })
+    const restart = () => mcpConnectorFor(env.manager)!('one').then(outcome => outcome.error ?? '', (err: Error) => err.message)
+    settings.mcpServers = []
+    expect(await restart()).toMatch(/runs in a container/)
+    expect(env.state()?.hostDenied).toMatch(/does not cover what this server runs now/)
+    expect(file.starts()).toEqual(['registered'])
+
+    const { id, mcp } = env.workspace.getAgentConfig()
+    compute.hostApprovedCommands = { one: { [id]: hostApprovalDigest(mcp!.servers[0]) } }
+    expect(await restart()).toBe('')
+    expect(file.starts()).toEqual(['registered', 'one'])
+
+    compute.hostApproved = []
+    await crash(env, 0)
+    await env.manager.settled('one')
+    expect(env.state()?.error).toMatch(/not host-approved/)
+    expect(file.starts()).toEqual(['registered', 'one'])
   })
 })
 
