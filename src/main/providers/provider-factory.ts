@@ -243,7 +243,13 @@ export function createProvider(
     throw new ProviderNotFoundError(providerKey)
   }
 
-  const provider = buildProvider(config, providerKey, cfg)
+  let provider: LLMProvider
+  try {
+    provider = buildProvider(config, providerKey, cfg)
+  } catch (error) {
+    // The name may be in the app's settings only: modelNotInEffect shows it.
+    throw error instanceof Error ? Object.assign(error, { providerName: cfg.name }) : error
+  }
   // Hosts fill a key-less agent copy with the app key before handing it over,
   // so an agent key equal to the app key counts as borrowed from the app.
   const appKey = settings.getProvider(providerKey)?.apiKey

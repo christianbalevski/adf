@@ -29,11 +29,11 @@ afterEach(async () => {
   await mock.close()
 })
 
-async function mount(columns = 140) {
-  ui = renderTui(<App store={store} theme={createTheme({ mono: true })} />, { columns, rows: 40 })
+async function mount(columns = 140, rows = 40, ready = 'every 1h') {
+  ui = renderTui(<App store={store} theme={createTheme({ mono: true })} />, { columns, rows })
   await store.start()
   store.actions.selectAgent(AGENT_1_ID)
-  await ui.waitFor(f => f.includes('Loops of agent-1') && f.includes('every 1h'))
+  await ui.waitFor(f => f.includes('Loops of agent-1') && f.includes(ready))
   return ui
 }
 
@@ -86,6 +86,21 @@ describe('loops manager', () => {
     expect(frame.replace(/[\s│]+/g, ' ')).toContain(`${text} Fix the provider with /provider, then /model retry.`)
     expect(frame.split('mock-large')).toHaveLength(2)
   })
+
+  for (const rows of [24, 40]) {
+    it(`80x${rows}, only main: the help, the whole sentence and the detail rows, none over another`, async () => {
+      agent1().loops = []
+      const text = 'The saved model mock-large (Mock) is not in use: no key. Requests still go to mock-model (Mock).'
+      const read = DaemonClient.prototype.config
+      vi.spyOn(DaemonClient.prototype, 'config').mockImplementation(async function (this: DaemonClient, id) {
+        return { ...await read.call(this, id), modelNotInEffect: [{ loop: 'main', text, fix: 'retry', inUse: { provider: 'mock', model_id: 'mock-model' } }] }
+      })
+      const tui = await mount(80, rows, 'is not in use')
+      const pane = (await tui.waitFor('goal')).split('\n').map(line => line.split('│')[1] ?? '').join(' ').replace(/\s+/g, ' ')
+      expect(pane).toContain('a researcher you hand questions to, a critic, a reflector.')
+      expect(pane).toContain(`${text} Fix the provider with /provider, then /model retry. goal `)
+    })
+  }
 
   it('creates a loop from the consolidator template with a daily schedule in one confirmed action', async () => {
     const tui = await mount()

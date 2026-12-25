@@ -77,7 +77,7 @@ export function parseModelArg(arg: string, providers: ProviderChoice[]): { provi
 export function currentModel(state: TuiState, agentId: string, loop: string): { provider?: string; model?: string; inherited: boolean } {
   const agent = state.agents[agentId]
   const own = loop === MAIN_LOOP ? undefined : agent?.loops?.find(l => l.info.name === loop)?.info.config?.model
-  const m = own ?? agent?.config?.model
+  const m = notInEffect(agent, loop)?.inUse ?? own ?? agent?.config?.model
   return { provider: m?.provider, model: m?.model_id, inherited: loop !== MAIN_LOOP && !own }
 }
 
@@ -207,7 +207,7 @@ export function ModelOverlay({ overlay, close, width }: OverlayProps) {
     return (
       <Modal title={`Model ${theme.glyph.sep} ${label(store.getState(), agentId, loop)}`} width={dialogWidth} hints={[{ keys: 'up down', label: 'move' }, { keys: 'enter', label: 'choose' }, { keys: 'esc', label: 'cancel' }]}>
         <Text color={theme.color.muted} wrap="truncate-end">now {now} {theme.glyph.sep} pick a provider</Text>
-        <NotInEffectLine state={notInEffect(store.getState().agents[agentId], loop)} />
+        <NotInEffectLine state={notInEffect(store.getState().agents[agentId], loop)} width={inner} />
         {error ? <Text color={theme.color.error} wrap="wrap">Providers: {error}</Text> : null}
         {!providers && !error ? <Text color={theme.color.dim}>Loading providers…</Text> : (
           <List

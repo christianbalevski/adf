@@ -93,9 +93,13 @@ describe('/model', () => {
     expect(frame).not.toContain('now runs')
     expect(frame.split('\n').at(-1)).toContain('mock-model')
     for (const toast of store.getState().toasts) store.actions.dismissToast(toast.id)
+    await slash(tui, '/model')
+    // The picker, too, names the model in use as the current one.
+    await tui.waitFor(f => f.includes('now mock/mock-model · pick a provider') && f.includes('is not in use: no key.'))
+    await tui.press(KEY.esc)
     await slash(tui, '/config')
     frame = await tui.waitFor(f => f.includes('e edit in $EDITOR') && f.includes(modelNotInEffect[0].text.slice(0, 60)))
-    expect(frame).toContain('/model retry')
+    expect(frame.split('\n').map(line => line.split('│')[1] ?? '').join(' ').replace(/\s+/g, ' ')).toContain(`${modelNotInEffect[0].text} Fix the provider with /provider, then /model retry.`)
   })
 
   it('no argument opens the picker: provider (access shown, current marked), then model with type-to-filter', async () => {

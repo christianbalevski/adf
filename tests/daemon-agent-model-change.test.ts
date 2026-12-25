@@ -188,12 +188,12 @@ describe('daemon: model changes on a running agent', () => {
     expect(res.json().error).toBe('The changed model settings are not in use: no API key. Requests still go to model-old (Anthropic).')
   })
 
-  it('a provider that does not exist: named as the agent\'s config has it, or by its id, and another has to be chosen', async () => {
+  it('a provider that does not exist: named as the agent\'s config has it, or not at all, and another has to be chosen', async () => {
     const { runtime, ref, server } = await daemon()
     const { config } = runtime.getAgentConfig(ref.id)
     const put = async (extra: Partial<AgentConfig>) => (await server.inject({ method: 'PUT', url: `/agents/${ref.id}/config`, payload: { ...config, ...extra } })).json().modelNotInEffect
     expect(await put({ model: { ...config.model, provider: 'custom:gone', model_id: 'beta-2' } })).toEqual([{
-      ...BROKEN, fix: 'provider', text: 'The saved model beta-2 (custom:gone) is not in use: the provider does not exist. Requests still go to model-old (Anthropic).',
+      ...BROKEN, fix: 'provider', text: 'The saved model beta-2 is not in use: the provider does not exist. Requests still go to model-old (Anthropic).',
     }])
     const providers = [{ id: 'custom:gone', type: 'openai-compatible', name: 'Beta', baseUrl: 'http://127.0.0.1:9' }] as AgentConfig['providers']
     expect((await put({ providers, model: { ...config.model, provider: 'custom:gone', model_id: '' } }))[0].text).toMatch(/^The saved model default \(Beta\) is not in use: /)
@@ -344,7 +344,7 @@ describe('daemon: a loop with its own model that cannot be built', () => {
     const { runtime, ref } = await daemon(c => { c.loops = [innerLoop({ model })] })
     const said = () => runtime.getAgentConfig(ref.id).modelNotInEffect
     const save = (loops: unknown[]) => runtime.setAgentConfig(ref.id, { ...runtime.getAgentConfig(ref.id).config, loops: loops as never })
-    const DOWN = [{ loop: 'inner', fix: 'provider', text: 'The saved model loop-model (custom:gone) of loop inner is not in use: the provider does not exist. The loop does not run.' }]
+    const DOWN = [{ loop: 'inner', fix: 'provider', text: 'The saved model loop-model of loop inner is not in use: the provider does not exist. The loop does not run.' }]
     expect(runtime.getLoadedAgent(ref.id)!.agent.loopPool.getRuntime('inner')).toBeUndefined()
     expect(said()).toEqual(DOWN)
     await save([innerLoop({ model: { ...model, provider: 'anthropic' } })])

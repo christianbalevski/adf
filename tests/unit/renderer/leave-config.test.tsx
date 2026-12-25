@@ -330,6 +330,33 @@ describe('a saved model that is not in effect', () => {
     expect(tryAgain()).toBeUndefined()
   })
 
+  it('no Try again next to "Not saved … Retry", a change by another client included: the refused edit stays', async () => {
+    await shown()
+    refusal = 'disk full'
+    await save('typed.example:3')
+    await vi.waitFor(() => expect(shell.text()).toContain('Not saved: disk full'), 3000)
+    expect(tryAgain()).toBeUndefined()
+    stored = { ...stored, description: 'theirs' }
+    await frame({ revision: ++revision, modelNotInEffect: STATE })
+    expect(shell.text()).toContain(SENTENCE)
+    expect(tryAgain()).toBeUndefined()
+    refusal = null
+    ;(node((n) => n.type === 'button' && n.children.some((c) => c.text === 'Retry')).props.onClick as () => void)()
+    await settle()
+    expect(writes.at(-1)![1].stream_bind!.tcp_allowlist).toEqual([{ host: 'typed.example', port: 3 }])
+  })
+
+  it('no Try again while a save runs', async () => {
+    await shown()
+    let answer = () => {}
+    held = new Promise((r) => { answer = r })
+    await save('typed.example:3')
+    await vi.waitFor(() => expect(shell.text()).toContain('Saving'), 3000)
+    expect(tryAgain()).toBeUndefined()
+    answer()
+    await vi.waitFor(() => expect(tryAgain()).toBeDefined(), 3000)
+  })
+
   it('a provider that does not exist: choose one again, where the loop\'s model is set; no Try again', async () => {
     notInEffect = [{ ...STATE[0], fix: 'provider' }, { loop: 'inner', text: 'Loop.', fix: 'provider' }]
     await shown()

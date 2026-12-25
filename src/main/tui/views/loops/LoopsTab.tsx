@@ -30,6 +30,7 @@ export interface TabProps {
 }
 
 const DETAIL_ROWS = 9
+const NO_LOOPS_HELP = "Loops are this agent's parallel chat threads, each with its own history. Press n to add an inner loop: a memory consolidator on a daily timer, a researcher you hand questions to, a critic, a reflector."
 
 export function LoopsTab({ agentId, width, height, focused, setView, tabKeys }: TabProps) {
   const theme = useTheme()
@@ -61,9 +62,11 @@ export function LoopsTab({ agentId, width, height, focused, setView, tabKeys }: 
   const config = agent?.config
   const label = agent?.summary.handle || agent?.summary.name || agentId
   const inner = Math.max(0, items.length - 1)
-  const detailRows = Math.min(DETAIL_ROWS, Math.max(0, height - 8))
-  const listRows = Math.max(1, height - 3 - detailRows - (loops && inner === 0 ? 3 : 0) - (agent?.loopsError ? 1 : 0))
   const w = width
+  const help = loops && inner === 0 ? wrapText(NO_LOOPS_HELP, w) : []
+  const fixedRows = 3 + help.length + (agent?.loopsError ? 1 : 0)
+  const detailRows = Math.min(DETAIL_ROWS, Math.max(0, height - Math.max(8, fixedRows + 1)))
+  const listRows = Math.max(1, height - fixedRows - detailRows)
 
   const flags = (l: LoopState) => {
     const src = l.info.isMain ? { autonomous: config?.autonomous, autostart: config?.autostart } : l.info.config ?? {}
@@ -155,9 +158,7 @@ export function LoopsTab({ agentId, width, height, focused, setView, tabKeys }: 
           )
         }}
       />
-      {loops && inner === 0 ? (
-        <Text color={theme.color.muted} wrap="wrap">Loops are this agent's parallel chat threads, each with its own history. Press n to add an inner loop: a memory consolidator on a daily timer, a researcher you hand questions to, a critic, a reflector.</Text>
-      ) : null}
+      {help.length > 0 ? <Text color={theme.color.muted} wrap="truncate-end">{help.join('\n')}</Text> : null}
       {current && detailRows > 2 ? <LoopDetail loop={current} agentId={agentId} width={w} rows={detailRows} now={now} lastAt={last.data?.[current.info.name]} timers={timers.data ?? []} /> : null}
     </Box>
   )
@@ -187,8 +188,8 @@ function LoopDetail({ loop, agentId, width, rows, now, lastAt, timers }: { loop:
   ]
   return (
     <Box flexDirection="column" width={width} height={rows} borderStyle={theme.ascii ? 'classic' : 'single'} borderColor={theme.color.border} borderLeft={false} borderRight={false} borderBottom={false}>
-      <NotInEffectLine state={failed} />
-      {lines.slice(0, rows - 1 - (failed ? wrapText(notInEffectText(failed), width).length : 0)).map(([k, v, color]) => (
+      <NotInEffectLine state={failed} width={width} rows={rows - 1} />
+      {lines.slice(0, Math.max(0, rows - 1 - (failed ? wrapText(notInEffectText(failed), width).length : 0))).map(([k, v, color]) => (
         <Text key={k} wrap="truncate-end">
           <Text color={theme.color.muted}>{k.padEnd(13)}</Text>
           <Text color={color ?? theme.color.text}>{truncate(v, Math.max(1, width - 13))}</Text>

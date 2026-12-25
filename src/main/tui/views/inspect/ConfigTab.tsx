@@ -8,7 +8,8 @@ import { notInEffectText } from '../../state/model'
 import type { AgentConfig } from '../../api/types'
 import type { TuiActions } from '../../state/store'
 import { LinesView } from './LinesView'
-import { hardWrap, plain, valueLines } from './format'
+import { plain, valueLines } from './format'
+import { wrapText } from '../../ui/text'
 import { useInspectState } from './state'
 import { editText, editorLabel, type EditResult } from '../../util/editor'
 import { changedKeysBetween, checkConfigText } from './config-edit'
@@ -139,7 +140,7 @@ export function ConfigTab({ agentId, label, width, height, focused }: { agentId:
         {busy ? `  ${theme.glyph.sep} editing in ${editorLabel()}…` : ''}
       </Text>
       <LinesView
-        lines={config ? [...hardWrap(failed.map(f => plain(notInEffectText(f), 'warn')), width), ...valueLines(config, inspect.json)] : []}
+        lines={config ? [...failed.flatMap(f => wrapText(notInEffectText(f), width)).map(line => plain(line, 'warn')), ...valueLines(config, inspect.json)] : []}
         width={width}
         height={Math.max(1, height - 2)}
         active={focused && !busy}

@@ -35,10 +35,11 @@ export function modelNotInEffect(loop: string, config: AgentConfig, error: unkno
   const { provider, model_id } = config.model
   const inUse = current ? { provider: current.providerId ?? current.name, model_id: current.modelId } : undefined
   const same = inUse?.provider === provider
-  const name = config.providers?.find(p => p.id === provider)?.name || (same && current?.name) || provider
+  const name = config.providers?.find(p => p.id === provider)?.name || (error as { providerName?: string } | undefined)?.providerName ||
+    (same && current?.name) || (provider.startsWith('custom:') ? '' : provider)
   const missing = error instanceof ProviderNotFoundError
   const reason = missing ? 'the provider does not exist' : (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').replace(/\.$/, '')
-  const what = same && (!model_id || model_id === inUse?.model_id) ? 'changed model settings' : `saved model ${model_id || 'default'} (${name})`
+  const what = same && (!model_id || model_id === inUse?.model_id) ? 'changed model settings' : `saved model ${model_id || 'default'}${name && ` (${name})`}`
   return {
     loop,
     text: `The ${what}${loop === MAIN_LOOP ? '' : ` of loop ${loop}`} ${what.startsWith('saved') ? 'is' : 'are'} not in use: ${reason}. ` +

@@ -242,6 +242,16 @@ describe('a failed build result with keys set', () => {
   })
 })
 
+describe('a provider that exists but cannot be built', () => {
+  it('is named as the app\'s settings name it, by the real provider factory', async () => {
+    const broken = { id: 'custom:ddd333', type: 'openai-compatible', name: 'Delta', baseUrl: 'http://127.0.0.1:9/v1', params: 7 }
+    hostFactory = (c) => createProvider(c, { getProvider: (id: string) => (id === broken.id ? broken as never : undefined) })
+    const { ownerSave } = await startAgent()
+    const failed = ownerSave(c => { c.model = { provider: broken.id, model_id: 'gamma-2' } as never })
+    expect(failed).toMatchObject({ fix: 'retry', text: expect.stringMatching(/^The saved model gamma-2 \(Delta\) is not in use: .* is not iterable\. /) })
+  })
+})
+
 describe('a model change that needs owner approval', () => {
   it('changes neither the config nor the provider until approved, then applies at once', async () => {
     const { agent, workspace, events, turn } = await startAgent(c => { c.locked_fields = [...(c.locked_fields ?? []), 'model'] })
