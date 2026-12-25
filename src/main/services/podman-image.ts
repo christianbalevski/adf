@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { CARRIED_DISKS } from './container-network'
 
 type Run = (args: string[], timeout?: number) => Promise<{ code: number; stdout: string; stderr: string }>
 
@@ -92,6 +93,8 @@ export class PodmanImages {
     if (!Array.isArray(rows)) return
     for (const row of rows as { Id?: string; Names?: string[] | null; Labels?: Record<string, string> | null }[]) {
       const id = imageId(row.Id)
+      // An agent's disk is made from such an image and has its label.
+      if (row.Names?.some(name => name.startsWith(CARRIED_DISKS))) continue
       const builtAt = row.Labels?.[BUILT_AT_LABEL]
       if (!id || id === current || builtAt === undefined) continue
       if (!row.Names?.length || expired(builtAt)) await run(['image', 'rm', id])

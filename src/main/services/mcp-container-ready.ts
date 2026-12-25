@@ -1,4 +1,3 @@
-import { agentNetwork } from './agent-network'
 /**
  * Getting an MCP server's container ready, and saying plainly why it can't be.
  *
@@ -65,14 +64,13 @@ export async function prepareMcpContainer(
 
 /** All three runtimes use the same start path for connect and sign-in.
  * Placement has already been decided, including a per-server shared pin. */
-export async function prepareAgentMcpContainer(
+export function prepareAgentMcpContainer(
   podman: Pick<PodmanService, 'findPodman' | 'ensureIsolatedRunning' | 'ensureRunning'>,
   serverName: string,
   isolated: boolean,
   config: AgentConfig,
   filePath: string,
 ): Promise<string> {
-  if (!isolated && agentNetwork(config.id)) throw new Error('Network policy blocks shared MCP.')
   return prepareMcpContainer(podman, serverName, () => isolated
     ? podman.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip, filePath, config.compute?.browser !== false)
     : podman.ensureRunning())

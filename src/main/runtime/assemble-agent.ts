@@ -21,6 +21,7 @@ import type { SystemScopeHandler } from './system-scope-handler'
 import type { AdfCallHandler } from './adf-call-handler'
 import { PreLlmHookRunner } from './pre-llm-hook'
 import type { AgentProfileName } from './agent-capability-profiles'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import { AGENT_PROFILES, profileHasAsyncTeardown } from './agent-capability-profiles'
 import { AgentExecutor, timerTriggerText } from './agent-executor'
 import type { TaskCompletedFn } from './task-run'
@@ -149,6 +150,8 @@ export interface AssembleAgentOptions<P extends AgentProfileName> {
    * agent actually runs with (see effective-runtime.ts).
    */
   effectiveRuntime?: EffectiveRuntimeSources
+  /** The agent's network limit. It lasts until the runtime restarts. */
+  network?: NetworkRule
 }
 
 export interface AssembledAgentBase<P extends AgentProfileName> {
@@ -340,6 +343,7 @@ export function assembleAgent<P extends AgentProfileName>(
     options.toolPrompts ?? {},
     options.compactionPrompt,
     preLlmHookRunner,
+    options.network,
   )
   if (options.basePromptSource) executor.setBasePromptSource(options.basePromptSource)
   // context.compaction_model reuses the model_invoke factory (any configured provider).
@@ -365,6 +369,7 @@ export function assembleAgent<P extends AgentProfileName>(
     recordEffectiveRuntime(workspace, () => buildEffectiveRuntime({
       host: profile,
       config: snapshotConfig,
+      network: options.network,
       provider: mainProvider(),
       basePrompt: executor.getBasePrompt(),
       toolPrompts: options.toolPrompts ?? {},
@@ -746,6 +751,7 @@ export function assembleAgent<P extends AgentProfileName>(
     basePromptSource: options.basePromptSource,
     toolPrompts: options.toolPrompts ?? {},
     compactionPrompt: options.compactionPrompt,
+    network: options.network,
     adfCallHandler,
     codeSandboxService,
     mcpManager,

@@ -8,6 +8,7 @@ import { currentToolSignal, outsideToolCall, stripInternalToolFlags } from '../t
 import type { ApprovalSubject } from '../tools/tool.interface'
 import { RECOVERY_DEFAULTS, type AgentConfig, type LoopTokenUsage, type ModelConfig, type TaskApprovalMeta } from '../../shared/types/adf-v02.types'
 import type { AgentSession } from './agent-session'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import { projectMessageMedia, type MediaOmissions } from './message-media-projection'
 import { MEDIA_KINDS, effectiveMediaSupport, mediaOmissionReason, mediaRefusals, unsupportedMediaInput, type MediaKind, type MediaSupport } from '../providers/media-capabilities'
 import type { LoopMedia } from '../../shared/types/media.types'
@@ -900,6 +901,7 @@ export class AgentExecutor extends EventEmitter {
     toolPrompts: Record<string, string> = {},
     compactionPrompt: string = DEFAULT_COMPACTION_PROMPT,
     private readonly preLlmHookRunner: PreLlmHookRunner | null = null,
+    private readonly network?: NetworkRule,
   ) {
     super()
     this.config = config
@@ -6537,6 +6539,7 @@ export class AgentExecutor extends EventEmitter {
       toolPrompts: this.toolPrompts,
       enabledTools,
       shellEnabled: enabledTools.has('adf_shell'),
+      network: this.network,
     })
     const assembledSections = includeBase ? fullSections : ''
 
@@ -6562,7 +6565,7 @@ export class AgentExecutor extends EventEmitter {
         tools: enabledToolNames,
         autonomous: this.config.autonomous,
         idle_reminder: this.config.context?.dynamic_instructions?.idle_reminder !== false,
-        compute_browser: shouldIsolate(this.config) && this.config.compute?.browser !== false,
+        compute_browser: shouldIsolate(this.config, this.network) && this.config.compute?.browser !== false,
         // Loop roster + loop_manage drive the '## Your Loops' section below.
         // `undefined` for the loop-less majority, so JSON.stringify drops the
         // key entirely and their hash is unchanged from before loops existed.

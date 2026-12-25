@@ -11,7 +11,7 @@ import { Worker } from 'node:worker_threads'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FileSettingsStore } from '../../../src/main/daemon/file-settings-store'
 import { HostApprovalRequiredError, StreamBindingManager } from '../../../src/main/runtime/stream-binding-manager'
-import { loadNetworks } from '../../../src/main/services/agent-network'
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { hostBindingContext } from '../../../src/main/services/host-binding-files'
 import { HOST_BINDING_GRANTS_KEY, HostBindingGrants, type HostBindingSettings } from '../../../src/main/services/host-binding-grants'
 import {
@@ -64,7 +64,7 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch
 const ended = (pid: number) => vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000, interval: 20 })
 
 function start(declarations: StreamBindingDeclaration[], opts: {
-  settings?: HostBindingSettings; agentId?: string; filePath?: string; config?: StreamBindConfig; ws?: WsConnectionConfig[]
+  settings?: HostBindingSettings; agentId?: string; filePath?: string; config?: StreamBindConfig; ws?: WsConnectionConfig[]; networks?: AgentNetworks
 } = {}) {
   const settings = opts.settings ?? new FileSettingsStore(join(dir, 'settings.json'))
   const who = { agentId: opts.agentId ?? 'agent-1', filePath: opts.filePath ?? join(dir, 'agent.adf') }
@@ -72,7 +72,7 @@ function start(declarations: StreamBindingDeclaration[], opts: {
   const logs: string[] = []
   const workspace = { getAgentConfig: () => config, insertLog: (_l: string, _o: string, event: string, _t: unknown, message: string) => { logs.push(`${event}: ${message}`) } }
   const grants = HostBindingGrants.for(settings)
-  const manager = new StreamBindingManager(who.agentId, 'agent', who.filePath, config.stream_bind, null, null, workspace as never, grants.gate(who))
+  const manager = new StreamBindingManager(who.agentId, 'agent', who.filePath, config.stream_bind, null, null, workspace as never, grants.gate(who), opts.networks)
   managers.push(manager)
   const context = hostBindingContext(who, id => resolveStreamWs(id, null, config.ws_connections))
   const contentOf = (id: string) => {
@@ -90,25 +90,23 @@ function start(declarations: StreamBindingDeclaration[], opts: {
 describe('a declared host binding', () => {
   it('keeps approved bindings and new requests subject to the agent network limit', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    loadNetworks({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.example.org'] } } })
-    try {
+    {
+      const networks = new AgentNetworks({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.example.org'] } } })
       const ws = [{ id: 'out', url: 'wss://api.example.org', enabled: false } as WsConnectionConfig]
       const binding = { ...declared(), b: { kind: 'ws', connection_id: 'out' } } as const
-      const agent = start([binding], { ws })
-      expect(agent.status()).toMatchObject({ last_error: expect.stringContaining('Network policy'), attempts: 0 })
+      const agent = start([binding], { ws, networks })
+      expect(agent.status()).toMatchObject({ last_error: expect.stringContaining('network limit'), attempts: 0 })
       expect(agent.logs.some(l => l.startsWith('binding.waiting_for_owner'))).toBe(false)
       // A retry can race workspace teardown. Keep using the manager's stable identity.
       vi.spyOn(agent.workspace, 'getAgentConfig').mockImplementation(() => { throw new Error('The database connection is not open') })
       agent.allow()
-      expect(agent.status()?.last_error).toContain('Network policy')
-      await expect(agent.manager.bind(declared())).rejects.toThrow('Network policy')
+      expect(agent.status()?.last_error).toContain('network limit')
+      await expect(agent.manager.bind(declared())).rejects.toThrow('network limit')
       const original = agent.contentOf('pipe')
       agent.manager.stopAll()
-      const again = start([{ ...binding, a: declared('pipe', marker('other')).a }], { settings: agent.settings, ws })
+      const again = start([{ ...binding, a: declared('pipe', marker('other')).a }], { settings: agent.settings, ws, networks })
       expect(again.grants.state(again.who, 'pipe', original)).toBe('changed')
       expect(ran() || ran(marker('other'))).toBe(false)
-    } finally {
-      loadNetworks({})
     }
   })
 

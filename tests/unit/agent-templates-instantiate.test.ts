@@ -1,6 +1,6 @@
 import { NETWORK_FILE } from '../../src/shared/utils/agent-network'
 import { AdfWorkspace } from '../../src/main/adf/adf-workspace'
-import { bindNetwork, agentNetwork, loadNetworks } from '../../src/main/services/agent-network'
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { describe, it, expect, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, existsSync } from 'fs'
 import { join } from 'path'
@@ -318,22 +318,24 @@ describe('AgentTemplatesService', () => {
       name: 'child', appProviders: providers, defaultProvider: providers[0] })
     expect(service.removeFile(file)).toEqual({ success: true })
     expect(service.getContents(file.id).contents?.network).toBeUndefined()
-    expect(AdfDatabase.peekBootStatusDetailed(destPath)).toMatchObject({ network })
+    expect(JSON.parse(AdfDatabase.peekBootStatusDetailed(destPath).networkFile!)).toEqual(network)
     const child = AdfWorkspace.open(destPath)
     try {
       const id = child.getAgentConfig().id
       expect(child.getFileProtection(NETWORK_FILE)).toBe('read_only')
-      expect(child.setFileProtection(NETWORK_FILE, 'none')).toBe(false)
-      expect(child.deleteFile(NETWORK_FILE, { force: true })).toBe(false)
-      expect(child.renameInternalFile(NETWORK_FILE, 'moved')).toBe(false)
-      expect(child.renameFolder('adf', 'moved')).toBe(0)
-      expect(() => child.writeFile(NETWORK_FILE, '{}')).toThrow()
-      bindNetwork(id, child)
-      expect(agentNetwork(id)).toEqual(network)
-      loadNetworks({ networks: { [id]: { mode: 'allowlist', domains: ['example.org', 'extra.org'] } } })
-      bindNetwork(id, child)
-      expect(agentNetwork(id)).toEqual({ mode: 'allowlist', domains: ['example.org'] })
-    } finally { child.close(); loadNetworks({}) }
+      child.writeFile('other.json', '{}')
+      for (const change of [
+        () => child.setFileProtection(NETWORK_FILE, 'none'),
+        () => child.deleteFile(NETWORK_FILE, { force: true }),
+        () => child.renameInternalFile(NETWORK_FILE, 'moved'),
+        () => child.renameInternalFile('other.json', NETWORK_FILE),
+        () => child.renameFolder('adf', 'moved'),
+        () => child.writeFile(NETWORK_FILE, '{}'),
+      ]) expect(change).toThrow(/Only the owner/)
+      const networks = new AgentNetworks()
+      networks.bind(id, child.readFile(NETWORK_FILE))
+      expect(networks.get(id)).toEqual(network)
+    } finally { child.close() }
   })
 
   it('saves a template whose instructions are empty', async () => {

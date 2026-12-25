@@ -3,7 +3,7 @@ import net from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { nanoid } from 'nanoid'
-import { agentNetwork } from '../services/agent-network'
+import { AgentNetworks } from '../services/agent-network'
 import type {
   BindingSummary,
   BindOptions,
@@ -202,6 +202,7 @@ export class StreamBindingManager {
     private readonly workspace: AdfWorkspace | null = null,
     /** The owner's switches; without them no declared host process starts. */
     private readonly hostGate: HostBindingGate | null = null,
+    private readonly networks = new AgentNetworks(),
   ) {
     this.hostContext = hostBindingContext({ agentId, filePath: agentFilePath }, id => {
       // A pending grant check can race workspace shutdown. An unreadable
@@ -1245,7 +1246,7 @@ export class StreamBindingManager {
   }
 
   private networkRefusal(): string | null {
-    return agentNetwork(this.agentId) ? 'Network policy blocks stream bindings.' : null
+    return this.networks.refusal(this.agentId, 'streamBindings')
   }
 
   private refusal(a: StreamBindEndpoint, b: StreamBindEndpoint): string | null {

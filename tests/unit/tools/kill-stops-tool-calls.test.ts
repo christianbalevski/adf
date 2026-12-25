@@ -67,7 +67,7 @@ describe('Kill stops tool calls in flight', () => {
     const url = await hangingServer()
     const registry = new ToolRegistry()
     registry.register(new SysFetchTool())
-    const ws = { insertLog: () => {} } as unknown as AdfWorkspace
+    const ws = { getAgentConfig: () => ({ id: 'agent-1' }), insertLog: () => {} } as unknown as AdfWorkspace
     const started = Date.now()
     const call = registry.executeTool('sys_fetch', { url, timeout_ms: 60_000 }, ws)
     await tick(100)
@@ -84,7 +84,7 @@ describe('Kill stops tool calls in flight', () => {
     const url = await hangingServer()
     const registry = new ToolRegistry()
     registry.register(new SysFetchTool())
-    const ws = { insertLog: () => {} } as unknown as AdfWorkspace
+    const ws = { getAgentConfig: () => ({ id: 'agent-1' }), insertLog: () => {} } as unknown as AdfWorkspace
     const turn = new AbortController()
     const call = registry.executeTool('sys_fetch', { url, timeout_ms: 60_000 }, ws, { signal: turn.signal })
     await tick(100)

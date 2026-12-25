@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
-import { loadNetworks } from '../../../src/main/services/agent-network'
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import type { WsConnectionConfig } from '../../../src/shared/types/adf-v02.types'
 
 /**
@@ -169,8 +169,8 @@ describe('WsConnectionManager hardening', () => {
   })
 
   describe('network restrictions', () => {
-    beforeEach(() => loadNetworks({ networks: { 'agent-1': { mode: 'allowlist', domains: ['exact.example.org', '*.events.example.org'] } } }))
-    afterEach(() => loadNetworks({}))
+    const limited = (rule: unknown) => new AgentNetworks({ networks: { 'agent-1': rule } })
+    beforeEach(() => { mgr = new WsConnectionManager(makeDelegate(), limited({ mode: 'allowlist', domains: ['exact.example.org', '*.events.example.org'] })) })
 
     it('uses a direct, verified WSS connection on registration and rechecks policy on reconnect', async () => {
       const url = 'wss://a.b.events.example.org:443/feed'
@@ -183,7 +183,7 @@ describe('WsConnectionManager hardening', () => {
       expect(socket.options).not.toHaveProperty('headers')
       socket.emit('close', 1006, Buffer.alloc(0))
       expect(mgr.getPendingReconnect(AGENT_PATH, entry.id)).toBe(1)
-      loadNetworks({ networks: { 'agent-1': { mode: 'offline' } } })
+      ;(mgr as unknown as { networks: AgentNetworks }).networks.bind('agent-1', '{"mode":"offline"}')
       await vi.advanceTimersByTimeAsync(100)
       expect(h.instances).toHaveLength(1)
     })
@@ -199,7 +199,7 @@ describe('WsConnectionManager hardening', () => {
       for (const url of ['ws://exact.example.org', 'https://exact.example.org', 'wss://exact.example.org:444',
         'wss://events.example.org', 'wss://evil-events.example.org', 'wss://user@exact.example.org', 'wss://127.0.0.1']) {
         const result = await mgr.connectOutbound(AGENT_PATH, config({ url }), undefined, { allowLocal: true })
-        expect(result.error, url).toMatch(/Network policy/)
+        expect(result.error, url).toMatch(/network limit/)
       }
       expect(h.instances).toHaveLength(1)
     })

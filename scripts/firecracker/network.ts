@@ -28,14 +28,12 @@ async function probe(dir: string) {
   process.env.ADF_USER_DATA_DIR = dir
   process.env.ADF_LEASE_DIR = dir
   process.env.ADF_COMPUTE_WARM = '0'
-  const { loadComputePolicy } = await import('../../src/main/services/compute-policy')
+  const { AgentNetworks } = await import('../../src/main/services/agent-network')
   const { PodmanService, isolatedContainerName } = await import('../../src/main/services/podman.service')
-  const service = new PodmanService()
-  try {
-    for (const mode of ['offline', 'allowlist']) {
+  for (const mode of ['offline', 'allowlist']) {
       const id = randomUUID()
       if (process.argv.includes('--vm')) process.env.ADF_FIRECRACKER_AGENTS = id
-      loadComputePolicy({ networks: { [id]: mode === 'offline' ? { mode } : { mode, domains: ['example.com', '*.npmjs.org', 'pypi.org', 'files.pythonhosted.org'] } } })
+      const service = new PodmanService({ networks: new AgentNetworks({ networks: { [id]: mode === 'offline' ? { mode } : { mode, domains: ['example.com', '*.npmjs.org', 'pypi.org', 'files.pythonhosted.org'] } } }) })
       const name = isolatedContainerName('Probe', id)
       console.log(mode, name)
       const run = (cmd: string) => service.execInContainer(name, '/workspace', cmd, 240000)
@@ -84,9 +82,9 @@ async function probe(dir: string) {
         // Preserve the original provisioning error when no container was created.
         if (ready) await service.destroyContainer(name)
         else await service.destroyContainer(name).catch(() => {})
+        service.beginShutdown()
       }
-    }
-  } finally { service.beginShutdown() }
+  }
 }
 
 mkdtemp(join(tmpdir(), 'adf-network-')).then(async dir => {

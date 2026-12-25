@@ -1,4 +1,4 @@
-import { agentNetwork } from './agent-network'
+import { AgentNetworks } from './agent-network'
 /**
  * WebSocket Connection Manager
  *
@@ -216,7 +216,7 @@ export class WsConnectionManager {
   private lambdaSourceCache = new Map<string, { code: string; expiresAt: number }>()
   private delegate: WsManagerDelegate
 
-  constructor(delegate: WsManagerDelegate) {
+  constructor(delegate: WsManagerDelegate, private readonly networks = new AgentNetworks()) {
     this.delegate = delegate
   }
 
@@ -369,9 +369,7 @@ export class WsConnectionManager {
   ): Promise<{ connection_id?: string; error?: string }> {
     let agent: AgentConfig | undefined
     try { agent = this.delegate.getWorkspace(agentFilePath)?.getAgentConfig() } catch { /* unreadable workspace */ }
-    if (!agent?.id) return { error: 'Cannot verify the agent network policy.' }
-    const network = agentNetwork(agent.id)
-    if (network?.mode === 'offline') return { error: 'Network policy blocks outbound WebSockets.' }
+    if (!agent?.id) return { error: 'The agent could not be read, so its network limit is unknown.' }
     let config: WsConnectionConfig
     if (typeof configOrId === 'string') {
       const state = this.agentState.get(agentFilePath)
@@ -381,9 +379,8 @@ export class WsConnectionManager {
     } else {
       config = configOrId
     }
-    // A saved connection, a retry or an ad-hoc guard must never weaken the owner's rule.
-    const pinnedTo: FetchGuardOptions = network ? { allowedDomains: network.domains }
-      : guard ?? { allowLocal: agent.security?.allow_local_fetch === true, daemonPort: daemonGuardPort() }
+    // A saved connection, a retry or an ad-hoc guard never weakens the network limit.
+    const pinnedTo = this.networks.egressGuard(agent.id, guard ?? { allowLocal: agent.security?.allow_local_fetch === true, daemonPort: daemonGuardPort() })
     const literalRefusal = checkLiteralConnectTarget(config.url, pinnedTo)
     if (literalRefusal) {
       this.log(agentFilePath, 'warn', 'ws_connect', config.id, `Outbound connection refused: ${literalRefusal}`)

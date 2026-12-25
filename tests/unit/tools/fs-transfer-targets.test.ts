@@ -7,8 +7,8 @@ import { FsTransferTool, runOwnerFsTransfer, type ExternalCopier } from '../../.
 import { buildComputeCapabilities, describeNotReadyToOwner, liveComputeCapabilities, type ComputeCapabilityInputs } from '../../../src/main/tools/built-in/compute-capabilities'
 import { ownerUnavailableTargetMessage, type ComputeCapabilities } from '../../../src/main/tools/built-in/compute-target'
 import { ComputeExecTool } from '../../../src/main/tools/built-in/compute-exec.tool'
-import { bindRule, loadNetworks, restrictedName } from '../../../src/main/services/agent-network'
-import type { PodmanService } from '../../../src/main/services/podman.service'
+import { AgentNetworks } from '../../../src/main/services/agent-network'
+import { isolatedContainerName, type PodmanService } from '../../../src/main/services/podman.service'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ExecutionTarget } from '../../../src/shared/types/compute.types'
@@ -52,9 +52,10 @@ const workspace = {
   insertLog: (...entry: unknown[]) => { log.push(entry) },
 } as unknown as AdfWorkspace
 
+let networks = new AgentNetworks()
 function makeTool() {
   const inputs = (): ComputeCapabilityInputs => ({
-    podmanService: podman as unknown as PodmanService, computeSettings: { executionTargets: targets }, runtimeHostAllowed: true,
+    podmanService: podman as unknown as PodmanService, computeSettings: { executionTargets: targets }, runtimeHostAllowed: true, network: networks.get(config.id),
   })
   const caps = liveComputeCapabilities(buildComputeCapabilities(config, inputs()), () => config, inputs)
   return new FsTransferTool(podman as unknown as PodmanService, caps, external as unknown as ExternalCopier)
@@ -258,11 +259,11 @@ describe('fs_transfer with file names the local disk cannot hold', () => {
 })
 
 describe('fs_transfer with network limits', () => {
-  afterEach(() => loadNetworks({}))
+  afterEach(() => { networks = new AgentNetworks() })
 
   it.each(['offline', 'allowlist'])('only copies between vfs and the private container under %s', async mode => {
-    if (mode === 'offline') loadNetworks({ networks: { [config.id]: { mode } } })
-    else bindRule(config.id, { mode: 'allowlist', domains: ['example.org'] })
+    if (mode === 'offline') networks = new AgentNetworks({ networks: { [config.id]: { mode } } })
+    else networks.bind(config.id, JSON.stringify({ mode, domains: ['example.org'] }))
     const tool = makeTool()
     expect(shownNames(tool).enum).not.toContain('docker-web')
     for (const target of ['shared', 'host', 'docker-web', 'build-vm']) {
@@ -292,12 +293,12 @@ describe('fs_transfer with network limits', () => {
     expect((await run({ from: 'vfs', to: 'isolated', path: 'a.txt' }, undefined, tool)).isError).toBe(false)
     expect((await run({ from: 'isolated', to: 'vfs', path: 'a.txt' }, undefined, tool)).isError).toBe(false)
     const name = podman.copyToContainer.mock.calls[0][2]
-    expect(restrictedName(name)).toBe(true)
+    expect(name).toBe(isolatedContainerName(config.name, config.id))
     expect(podman.copyFromContainer.mock.calls[0][2]).toBe(name)
   })
 
   it('discards a staged file when a network limit takes effect during the copy', async () => {
-    duringCopy = () => bindRule(config.id, { mode: 'offline' })
+    duringCopy = () => networks.bind(config.id, '{"mode":"offline"}')
     const result = await run({ from: 'build-vm', to: 'vfs', path: 'a.txt' })
     expect(result.content).toContain('Nothing was written.')
     expect(files['a.txt']).toBe('A')

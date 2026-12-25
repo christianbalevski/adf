@@ -22,6 +22,8 @@ export interface FakeContainer {
   /** Named volume holding a VM's disk. */
   disk?: string
   exitCode?: number
+  /** What was written to its own disk. */
+  files?: string[]
 }
 
 interface ExecResult { stdout: string; stderr: string; code: number; timedOut?: boolean }
@@ -37,6 +39,8 @@ export class FakePodman {
   vmMonitor = 'firecracker'
   appArmor = true
   readonly volumes = new Set<string>()
+  /** Tags made by `podman commit`, with the disk and labels they hold. */
+  readonly committed = new Map<string, { files: string[]; labels: Record<string, string> }>()
   /** Images whose guest never becomes ready. */
   readonly brokenImages = new Set<string>()
   readonly containers = new Map<string, FakeContainer>()
@@ -76,6 +80,14 @@ export class FakePodman {
     this.calls.push(args)
     const [cmd, ...rest] = args
     if (cmd === 'container' && rest[0] === 'exists') return this.containers.has(rest[1]) ? ok() : fail('')
+    if (cmd === 'commit') {
+      const c = this.containers.get(rest[0])
+      if (!c || c.running) return fail('fake podman: commit needs a stopped container')
+      this.committed.set(rest[1], { files: [...c.files ?? []], labels: this.labels(c) })
+      return ok('sha256:' + 'c'.repeat(64))
+    }
+    if (cmd === 'image' && rest[0] === 'rm') return this.committed.delete(rest[1]) ? ok() : fail('image not known')
+    if (cmd === 'images') return ok([...this.committed.keys()].some(tag => args.includes('reference=' + tag)) ? 'c'.repeat(12) : '')
     if (cmd === 'rename') {
       const c = this.containers.get(rest[0])
       if (!c || this.containers.has(rest[1])) return fail('rename failed')
@@ -114,9 +126,10 @@ export class FakePodman {
       if (!c) return fail(`no such container ${name}`)
       if (format.includes('io.adf.backend')) {
         const labels = this.labels(c)
-        return ok([c.running ? 'running' : 'exited', c.imageId, labels['io.adf.backend'] + ' ' + labels['io.adf.network'], c.disk ?? '', labels['io.adf.spare'] ?? ''].join('|'))
+        return ok([c.running ? 'running' : 'exited', c.imageId, labels['io.adf.backend'] + ' ' + labels['io.adf.network'], c.disk ?? '', labels['io.adf.spare'] ?? '', labels['io.adf.network-rule'] ?? ''].join('|'))
       }
       if (format.includes('State.ExitCode')) return ok(String(c.exitCode ?? 0))
+      if (format.includes('io.adf.network-rule')) return ok([c.running, this.labels(c)['io.adf.network-rule'] ?? '', this.labels(c)['io.adf.spare'] ?? ''].join('|'))
       if (format.includes('State.Running')) return ok(String(c.running))
       if (format.includes('HostConfig.Memory')) return ok(String(c.memoryBytes ?? 0))
       if (format.includes('io.adf.managed')) return ok(this.labels(c)['io.adf.managed'] ?? '')
@@ -134,7 +147,8 @@ export class FakePodman {
       const labels = Object.fromEntries(args.flatMap((a, i) => a === '--label' ? [args[i + 1].split('=')] : []))
       const disk = args.find(a => a.startsWith('--mount=type=volume'))?.match(/source=([^,]+)/)?.[1]
       if (disk && [...this.containers.values()].some(c => c.running && c.disk === disk)) return fail('fake podman: two VMs on one disk')
-      this.add({ name, labels, disk, imageId: args[args.length - 1], memoryBytes: memory < 0 ? undefined : sizeBytes(args[memory + 1]) })
+      const from = [...this.committed].find(([tag]) => args.includes(tag))?.[1]
+      this.add({ name, labels: { ...from?.labels, ...labels }, files: [...from?.files ?? []], disk, imageId: args[args.length - 1], memoryBytes: memory < 0 ? undefined : sizeBytes(args[memory + 1]) })
       return ok(`${name}-id`)
     }
     if (cmd === 'update') {

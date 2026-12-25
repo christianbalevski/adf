@@ -34,7 +34,6 @@ import {
   type RuntimeServiceOptions,
 } from '../src/main/runtime/runtime-service'
 import { AgentRuntimeBuilder, type BuildAgentRuntimeOptions } from '../src/main/runtime/agent-runtime-builder'
-import { agentNetwork } from '../src/main/services/agent-network'
 import { NETWORK_FILE } from '../src/shared/utils/agent-network'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
@@ -275,7 +274,7 @@ describe('409 duplicate_agent_id', () => {
     })
     await runtime.loadAgent(one.filePath)
     expect(refusal).toMatchObject({ statusCode: 409, code: DUPLICATE_AGENT_ID_CODE })
-    expect(agentNetwork(one.agentId)).toBeUndefined()
+    expect(runtime.networks.get(one.agentId)).toBeUndefined()
   })
 
 

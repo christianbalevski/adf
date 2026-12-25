@@ -89,7 +89,7 @@ async function smoke() {
   }
 
   try {
-    const online = vmNetwork() === 'public'
+    const online = vmNetwork(undefined) === 'public'
     await service.ensureIsolatedRunning('smoke', id, online ? ['six'] : [], undefined, false)
     console.log(await run('uname -a'))
     // getent ahostsv4 ignores loopback-only machines (AI_ADDRCONFIG).
@@ -227,7 +227,7 @@ async function smoke() {
     assert.equal(await run('cat late'), 'saved')
     console.log('The disk moved to an updated image')
     if (process.env.ADF_SMOKE_DEX) await run('test -s home/token.json && test "$(stat -c %a home/token.json)" = 600')
-    console.log(vmMonitor(), 'smoke passed', vmNetwork())
+    console.log(vmMonitor(), 'smoke passed', vmNetwork(undefined))
   } finally {
     service.beginShutdown()
     await service.pendingStarts()

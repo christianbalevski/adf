@@ -1,4 +1,5 @@
-import { bindNetwork } from '../services/agent-network'
+import { AgentNetworks } from '../services/agent-network'
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
 import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import { EventEmitter } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -179,6 +180,8 @@ export type RuntimeProviderFactory = (
 
 export interface RuntimeServiceOptions {
   settings?: RuntimeSettingsStore
+  /** The agents' network limits. Default: the builder's, else from `settings`. */
+  networks?: AgentNetworks
   providerFactory?: RuntimeProviderFactory
   /**
    * Fallback prompts. Each start reads `globalSystemPrompt`, `toolPrompts`
@@ -850,6 +853,7 @@ const IDLE_SWEEP_INTERVAL_MS = 60_000
 const IDLE_MEMORY_THRESHOLD_MS = 5 * 60_000
 
 export class RuntimeService extends EventEmitter {
+  readonly networks: AgentNetworks
   private readonly settings?: RuntimeSettingsStore
   private readonly providerFactory?: RuntimeProviderFactory
   private readonly basePrompt: string
@@ -894,6 +898,7 @@ export class RuntimeService extends EventEmitter {
   constructor(opts: RuntimeServiceOptions = {}) {
     super()
     this.settings = opts.settings
+    this.networks = opts.networks ?? opts.agentRuntimeBuilder?.networks ?? new AgentNetworks(opts.settings?.get('compute'))
     this.providerFactory = opts.providerFactory
     this.basePrompt = opts.basePrompt ?? ''
     this.toolPrompts = opts.toolPrompts ?? {}
@@ -1053,7 +1058,7 @@ export class RuntimeService extends EventEmitter {
         const idLease = await this.agentLeases?.noteAgentId(canonicalPath, fileConfig.id)
         if (idLease && !idLease.ok) throw new RuntimeLoopError(idLease.message, 409, AGENT_LEASED_CODE, { holder: idLease.record.holder })
       }
-      bindNetwork(fileConfig.id, workspace)
+      this.networks.bind(fileConfig.id, workspace.readFile(NETWORK_FILE))
       // Opened read-only while another runtime ran it: this start holds the
       // lease now, so the open steps it skipped run first (the name they
       // adopt from the file is the one this start reports).
@@ -1898,7 +1903,8 @@ export class RuntimeService extends EventEmitter {
       sharePasswordSet: (workspace.readEnvelopeSlots('credentials') ?? []).some((slot) => slot.type === 'password'),
       filePasswordProtected: workspace.isPasswordProtected(),
       ownerKeyAvailable: owner?.hasOwnerKey?.() ?? false,
-    }), this.settings && { compute: this.settings.get('compute'), mcpServers: this.settings.get('mcpServers') })
+    }), this.settings && { compute: this.settings.get('compute'), mcpServers: this.settings.get('mcpServers'),
+      network: this.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active })
   }
 
   getReviewInfo(filePath: string): RuntimeReviewInfo {
@@ -2088,7 +2094,7 @@ export class RuntimeService extends EventEmitter {
       } else {
         ({ config: fresh, nameChangedFrom } = this.runDocumentOpenSteps(workspace, canonicalPath))
       }
-      bindNetwork(fresh.id, workspace)
+      this.networks.bind(fresh.id, workspace.readFile(NETWORK_FILE))
       const doc: OpenDocument = {
         agentId: fresh.id,
         filePath: canonicalPath,

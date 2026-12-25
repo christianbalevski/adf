@@ -1,4 +1,4 @@
-import { agentNetwork } from './agent-network'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import { activePolicy } from './compute-policy'
 import { privateWorkspace } from '../../shared/utils/compute-policy'
 import { approveCommand, hostApprovalMatches, serverSourceIdentity, type HostApprovals } from '../../shared/utils/mcp-host-approval'
@@ -35,6 +35,8 @@ export interface ComputeSettings extends HostApprovals {
   hostAccessEnabled: boolean
   /** The owner accepted running MCP servers on this computer instead of in a container. */
   mcpOnHost?: boolean
+  /** The agent's network limit: everything it starts then stays in its own workspace. */
+  network?: NetworkRule
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -66,7 +68,7 @@ function effectiveRunLocation(serverConfig: McpServerConfig): 'host' | 'shared' 
 
 /** The owner accepted MCP servers on this computer (mcpOnHost), and that reaches this server. */
 function ownerAcceptedHost(serverConfig: McpServerConfig, agentConfig: AgentConfig, settings: ComputeSettings): boolean {
-  return settings.mcpOnHost === true && settings.hostAccessEnabled === true && !shouldIsolate(agentConfig) && effectiveRunLocation(serverConfig) !== 'shared'
+  return settings.mcpOnHost === true && settings.hostAccessEnabled === true && !shouldIsolate(agentConfig, settings.network) && effectiveRunLocation(serverConfig) !== 'shared'
 }
 
 /** On the host, does the server depend on its own approval? Then nothing the approval does not cover may reach its command line. */
@@ -84,7 +86,7 @@ export function shouldContainerize(
   agentConfig: AgentConfig,
   settings: ComputeSettings
 ): boolean {
-  if (agentNetwork(agentConfig.id)) return true
+  if (settings.network) return true
   const location = effectiveRunLocation(serverConfig)
 
   // The owner accepted MCP servers on this computer: every server that isn't
@@ -147,10 +149,11 @@ export function hostDenialReason(
  *
  * A per-server run_location of 'shared' overrides isolation for that server,
  * but this function only checks the agent-level flag. Callers should also
- * check isServerForceShared() for per-server overrides.
+ * check isServerForceShared() for per-server overrides. An agent with a
+ * network limit always gets its own.
  */
-export function shouldIsolate(agentConfig: AgentConfig): boolean {
-  return !!agentNetwork(agentConfig.id) || privateWorkspace(agentConfig.compute, activePolicy())
+export function shouldIsolate(agentConfig: AgentConfig, network: NetworkRule | undefined): boolean {
+  return !!network || privateWorkspace(agentConfig.compute, activePolicy())
 }
 
 /**

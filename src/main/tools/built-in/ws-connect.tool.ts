@@ -4,7 +4,7 @@ import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { SecurityConfig } from '../../../shared/types/adf-v02.types'
-import { agentNetwork } from '../../services/agent-network'
+import { AgentNetworks } from '../../services/agent-network'
 import { checkConnectTarget, type FetchGuardOptions } from '../../utils/ssrf-guard'
 
 const InputSchema = z.object({
@@ -45,7 +45,7 @@ export class WsConnectTool implements Tool {
   private connectFn: WsConnectFn
   private getSecurityConfig?: () => SecurityConfig | undefined
 
-  constructor(connectFn: WsConnectFn, getSecurityConfig?: () => SecurityConfig | undefined) {
+  constructor(connectFn: WsConnectFn, getSecurityConfig?: () => SecurityConfig | undefined, private readonly networks = new AgentNetworks()) {
     this.connectFn = connectFn
     this.getSecurityConfig = getSecurityConfig
   }
@@ -59,15 +59,11 @@ export class WsConnectTool implements Tool {
 
     // Refuse disallowed names before DNS. The manager checks the actual
     // destination again, including configured IDs and automatic reconnects.
-    const id = workspace.getAgentConfig()?.id
-    if (!id) return { content: 'Cannot verify the agent network policy.', isError: true }
-    const network = agentNetwork(id)
-    if (network?.mode === 'offline') return { content: 'Network policy blocks outbound WebSockets.', isError: true }
     let guard: FetchGuardOptions | undefined
     if (parsed.url) {
       const allowLocal = this.getSecurityConfig?.()?.allow_local_fetch === true
       const daemonPort = Number(process.env.ADF_DAEMON_PORT) || 7385
-      guard = network ? { allowedDomains: network.domains } : { allowLocal, daemonPort }
+      guard = this.networks.egressGuard(workspace.getAgentConfig()?.id, { allowLocal, daemonPort })
       const blocked = await checkConnectTarget(parsed.url, guard)
       if (blocked) {
         return { content: blocked, isError: true }

@@ -10,22 +10,6 @@ const { Duplex } = require('node:stream')
 let hosts
 const loopback = '127.0.0.2'
 
-// Clean up the old terminating gateway's guest-only trust entries on upgrade.
-const cert = '/usr/local/share/ca-certificates/adf-sites.crt'
-if (fs.existsSync(cert)) {
-  const { execFileSync } = require('node:child_process')
-  const run = (bin, ...args) => execFileSync(bin, args, { stdio: 'ignore', windowsHide: true })
-  for (const path of ['/root/.pki/nssdb', '/root/.local/share/pki/nssdb']) {
-    if (fs.existsSync(path + '/cert9.db')) {
-      try { run('certutil', '-D', '-d', 'sql:' + path, '-n', 'ADF workspace') } catch {}
-    }
-  }
-  fs.unlinkSync(cert)
-  run('update-ca-certificates', '--fresh')
-  const lines = fs.readFileSync('/etc/hosts', 'utf8').split('\n')
-  fs.writeFileSync('/etc/hosts', lines.filter(l => !l.endsWith('# adf-sites')).join('\n'))
-}
-
 // One ordinary IN question. Approved A records point to the local TLS port,
 // other types return no data, and unlisted names return NXDOMAIN. No recursion,
 // search suffixes, upstream DNS or external interfaces are needed.

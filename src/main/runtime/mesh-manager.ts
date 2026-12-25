@@ -8,6 +8,7 @@ import { ToolRegistry, currentToolSignal } from '../tools/tool-registry'
 import { SendMessageTool } from '../tools/built-in/msg-send.tool'
 import { AgentDiscoverTool, type DirectoryEntry as AgentDiscoverEntry } from '../tools/built-in/agent-discover.tool'
 import { InboxCheckTool, InboxReadTool, InboxUpdateTool, WsConnectTool, WsDisconnectTool, WsConnectionsTool, WsSendTool, ChatInfoTool } from '../tools/built-in'
+import { AgentNetworks } from '../services/agent-network'
 import { deriveHandle } from '../utils/handle'
 import { applyConfigSection } from './config-apply'
 import { canonicalizePath, containsPath } from '../utils/tracked-paths'
@@ -183,7 +184,7 @@ export class MeshManager extends EventEmitter {
   private mdnsService: MdnsService | null = null
   private directoryFetchCache: DirectoryFetchCache | null = null
 
-  constructor(trackedDirectories: string[] = []) {
+  constructor(trackedDirectories: string[] = [], private readonly networks = new AgentNetworks()) {
     super()
     this.messageBus = new MessageBus()
     this.trackedDirectories = trackedDirectories
@@ -2134,7 +2135,8 @@ export class MeshManager extends EventEmitter {
             return result
           },
           // Live security config for the SSRF/egress guard on ad-hoc ws URLs.
-          () => this.registeredAgents.get(fp)?.workspace.getAgentConfig().security
+          () => this.registeredAgents.get(fp)?.workspace.getAgentConfig().security,
+          this.networks,
         ))
       }
       {

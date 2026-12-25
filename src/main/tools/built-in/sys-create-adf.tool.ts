@@ -1,5 +1,6 @@
-import { agentNetwork } from '../../services/agent-network'
-import { NETWORK_FILE, NETWORK_FILE_LIMIT, readNetworkFile, intersectNetwork } from '../../../shared/utils/agent-network'
+import { AgentNetworks } from '../../services/agent-network'
+import { OWNER_FILE_ERROR, writeNetworkFile } from '../../adf/network-file'
+import { NETWORK_FILE, NETWORK_FILE_LIMIT, readNetworkFile, intersectNetwork, type NetworkRule } from '../../../shared/utils/agent-network'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import { dirname, join, resolve, isAbsolute } from 'path'
@@ -350,7 +351,19 @@ const InputSchema = z.object({
  * Create a new ADF file.
  * This tool should require approval since it creates files on disk.
  */
+/** A child keeps its own copy of its parent's limit, narrowed by its template's. */
+function childNetwork(parent: NetworkRule | undefined, template: TemplateData | null): NetworkRule | undefined {
+  const file = template?.files.find(f => f.path === NETWORK_FILE)
+  const rule = intersectNetwork(parent, readNetworkFile(file?.content.toString() ?? null))
+  if (rule?.mode === 'allowlist' && rule.domains.length > NETWORK_FILE_LIMIT) {
+    throw new Error('The network limits of this agent and the template allow too many sites together. Use fewer sites in one of them.')
+  }
+  return rule
+}
+
 export class CreateAdfTool implements Tool {
+  constructor(private readonly networks = new AgentNetworks()) {}
+
   readonly name = 'sys_create_adf'
   readonly description =
     'Create a new agent (.adf file) with full configuration. Required: name. ' +
@@ -439,26 +452,14 @@ export class CreateAdfTool implements Tool {
 
       // Resolve limits before creating a file. A failed copy must never leave
       // a child on disk without its parent's restriction.
-      const templateRule = templateData?.files.find(file => file.path === NETWORK_FILE)
-      let inherited = intersectNetwork(agentNetwork(workspace.getAgentConfig().id), readNetworkFile(templateRule?.content.toString() ?? null))
-      for (const file of files ?? []) {
-        if (file.child_path !== NETWORK_FILE) continue
-        if (templateRule?.protection === 'read_only') return { content: 'Cannot overwrite read-only file in child: ' + NETWORK_FILE, isError: true }
-        const text = workspace.readFile(file.parent_path)
-        if (text === null) return { content: 'File not found in parent: ' + file.parent_path, isError: true }
-        inherited = intersectNetwork(inherited, readNetworkFile(text))
-      }
-      if (inherited?.mode === 'allowlist' && inherited.domains.length > NETWORK_FILE_LIMIT) {
-        return { content: 'The combined child network policy is too large. Reduce the number of allowed domains.', isError: true }
-      }
+      if (files?.some(file => file.child_path === NETWORK_FILE)) return { content: OWNER_FILE_ERROR, isError: true }
+      const network = childNetwork(this.networks.get(workspace.getAgentConfig().id), templateData)
 
       // Create the new ADF
       const newWorkspace = AdfWorkspace.create(newPath, options)
 
       try {
-        if (inherited) {
-          newWorkspace.getDatabase().writeFile(NETWORK_FILE, Buffer.from(JSON.stringify(inherited)), 'application/json', 'read_only')
-        }
+        if (network) writeNetworkFile(newWorkspace.getDatabase(), network)
         // D1: provision identity — envelopes, sealed keys, stamps, attestations
         ensureWorkspaceIdentity(newWorkspace)
         // Set parent lineage — use DID if available, fall back to config ID
@@ -521,7 +522,6 @@ export class CreateAdfTool implements Tool {
           const db = newWorkspace.getDatabase()
 
           for (const { parent_path, child_path } of files) {
-            if (child_path === NETWORK_FILE) continue
             const entry = workspace.getDatabase().readFile(parent_path)
             if (!entry) {
               newWorkspace.close()

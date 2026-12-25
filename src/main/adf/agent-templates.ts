@@ -1,4 +1,5 @@
 import { NETWORK_FILE, parseNetwork, readNetworkFile } from '../../shared/utils/agent-network'
+import { writeNetworkFile } from './network-file'
 /**
  * Agent templates: the `.adf` files in `<userData>/templates`.
  *
@@ -896,12 +897,8 @@ export class AgentTemplatesService {
     try {
       const workspace = AdfWorkspace.open(path)
       try {
-        if (file === NETWORK_FILE) {
-          const rule = parseNetwork(JSON.parse(args.content))
-          const db = workspace.getDatabase()
-          db.writeFile(file, Buffer.from(JSON.stringify(rule)), 'application/json', 'read_only')
-          db.setFileProtection(file, 'read_only')
-        } else workspace.writeFile(file, args.content ?? '')
+        if (file === NETWORK_FILE) writeNetworkFile(workspace.getDatabase(), parseNetwork(JSON.parse(args.content)))
+        else workspace.writeFile(file, args.content ?? '')
       } finally {
         workspace.close()
       }
@@ -972,11 +969,8 @@ export class AgentTemplatesService {
     try {
       const workspace = AdfWorkspace.open(path)
       try {
-        if (file === NETWORK_FILE) {
-          const db = workspace.getDatabase()
-          db.setFileProtection(file, 'none')
-          db.deleteFile(file)
-        } else workspace.deleteFile(file, { force: true })
+        if (file === NETWORK_FILE) writeNetworkFile(workspace.getDatabase(), undefined)
+        else workspace.deleteFile(file, { force: true })
       } finally {
         workspace.close()
       }

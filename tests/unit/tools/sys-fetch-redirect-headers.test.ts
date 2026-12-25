@@ -3,7 +3,7 @@ import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 
-const workspace = { insertLog: () => {} } as unknown as AdfWorkspace
+const workspace = { getAgentConfig: () => ({ id: 'agent-1' }), insertLog: () => {} } as unknown as AdfWorkspace
 
 const servers: Server[] = []
 afterEach(() => { for (const s of servers.splice(0)) s.close() })

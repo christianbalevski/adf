@@ -50,7 +50,7 @@ export function registerComputeAdminRoutes(server: FastifyInstance, ctx: DaemonR
     const service = compute()
     if (!service?.containerPhase || !service.browserReady || !service.getNovncHostPort) return unavailable(reply, 'Compute is not configured on this daemon.')
     const ref = ctx.runtime.getAgent(agentId)
-    const live = ref && { config: ctx.runtime.getAgentConfig(ref.id).config, filePath: ref.filePath }
+    const live = ref && { config: ctx.runtime.getAgentConfig(ref.id).config, filePath: ref.filePath, network: ctx.runtime.networks.get(ref.id) }
     return getComputeBrowserInfo(service as BrowserInfoPodman, { agentName, agentId }, live)
   })
 }

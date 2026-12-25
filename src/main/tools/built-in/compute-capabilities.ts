@@ -1,4 +1,4 @@
-import { agentNetwork } from '../../services/agent-network'
+import type { NetworkRule } from '../../../shared/utils/agent-network'
 import { shouldIsolate } from '../../services/container-routing'
 /**
  * Live compute capabilities for compute_exec and fs_transfer.
@@ -21,22 +21,25 @@ export interface ComputeCapabilityInputs {
   /** The runtime's `compute` settings (execution targets, host access). */
   computeSettings: unknown
   runtimeHostAllowed: boolean
+  /** The agent's network limit: only its own workspace is left then. */
+  network?: NetworkRule
   /** Host OS/shell note; only called when host access is allowed. */
   describeHost?: () => string
 }
 
 export function buildComputeCapabilities(config: AgentConfig, inputs: ComputeCapabilityInputs): ComputeCapabilities {
-  const restricted = agentNetwork(config.id)
-  const hostAllowed = !restricted && !!config.compute?.host_access && inputs.runtimeHostAllowed
+  const { network } = inputs
+  const isolated = shouldIsolate(config, network)
+  const hostAllowed = !network && !!config.compute?.host_access && inputs.runtimeHostAllowed
   return {
-    hasIsolated: !!(shouldIsolate(config) && inputs.podmanService),
-    hasShared: !restricted && !!inputs.podmanService,
+    hasIsolated: !!(isolated && inputs.podmanService),
+    hasShared: !network && !!inputs.podmanService,
     hasHost: hostAllowed,
-    ...(restricted ? { network: restricted, allowedTargets: ['isolated'], defaultTarget: 'isolated', externalTargets: {} }
+    ...(network ? { network, allowedTargets: ['isolated'], defaultTarget: 'isolated', externalTargets: {} }
       : resolveAgentComputeTargetSelection(inputs.computeSettings, config.compute)),
-    legacyTarget: !restricted && !config.compute?.allowed_targets && !!config.compute?.target,
+    legacyTarget: !network && !config.compute?.allowed_targets && !!config.compute?.target,
     computeExec: computeExecDeclaration(config),
-    isolatedContainerName: shouldIsolate(config) ? isolatedContainerName(config.name, config.id) : undefined,
+    isolatedContainerName: isolated ? isolatedContainerName(config.name, config.id) : undefined,
     agentName: config.name,
     pipPackages: config.compute?.packages?.pip,
     browserDisplay: config.compute?.browser !== false,

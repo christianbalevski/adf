@@ -1,4 +1,4 @@
-import { savedNetwork } from '../services/agent-network'
+import { AgentNetworks } from '../services/agent-network'
 import { computeAgent, includeTrackedAgents } from '../services/compute-inventory'
 import { activePolicy } from '../services/compute-policy'
 // Imported, not read from disk: bundles (the npm package) carry it inline.
@@ -976,16 +976,15 @@ export function createDaemonHttpApi(
     const containers = await opts.computeService.listContainers()
     if (request.query.inventory !== '1') return { containers }
     const loaded = runtime.listLiveAgents()
-    const agents = new Map(loaded.map(a => [a.agentId, computeAgent(a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath)]))
+    const agents = new Map(loaded.map(a => [a.agentId, computeAgent(a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath, runtime.networks.peek(a.agentId, null))]))
     for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
-      if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath))
+      if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath, runtime.networks.peek(a.id, null)))
     }
     const locked = runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath)
-    const tracked = await includeTrackedAgents([...agents.values()], locked, opts.settingsStore)
-    const rules = (opts.settingsStore?.get('compute') as { networks?: import('../../shared/utils/agent-network').NetworkRules })?.networks
-    for (const agent of tracked.agents) {
-      if (rules && Object.hasOwn(rules, agent.id)) agent.savedNetwork = savedNetwork(rules[agent.id])
-    }
+    const tracked = await includeTrackedAgents([...agents.values()], locked, opts.settingsStore, runtime.networks)
+    // What applies after a restart.
+    const saved = new AgentNetworks(opts.settingsStore?.get('compute'))
+    for (const agent of tracked.agents) agent.savedNetwork = saved.setting(agent.id)
     return { containers, ...tracked, policy: activePolicy() }
   })
 
@@ -2517,7 +2516,7 @@ export function createDaemonHttpApi(
   // Studio's FILE_CHECK_REVIEW / FILE_REVIEW_ACCEPT (review-ops.ts): the
   // summary with identity scenario, provider usability and willRelocate;
   // accept with claim, model override, auto-locked fields and provisioning.
-  const reviewDeps = { settings: opts.settingsStore ?? runtime.getSettingsStore(), identity: opts.identity }
+  const reviewDeps = { networks: runtime.networks, settings: opts.settingsStore ?? runtime.getSettingsStore(), identity: opts.identity }
 
   server.get<{ Querystring: ReviewQuery }>('/agents/review', async (request, reply) => {
     const filePath = request.query.filePath

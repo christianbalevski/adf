@@ -22,6 +22,7 @@
 
 import type { AgentExecutionEvent, AgentState } from '../../shared/types/ipc.types'
 import type { AgentConfig, LoopConfig, TaskEntry } from '../../shared/types/adf-v02.types'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import { hasLoopGoal } from '../../shared/types/adf-v02.types'
 import type { ContentBlock } from '../../shared/types/provider.types'
 import {
@@ -106,6 +107,7 @@ export interface LoopPoolDeps {
   /** Main's live app system prompt source: loops follow an edit as main does. */
   basePromptSource?: () => unknown
   toolPrompts: Record<string, string>
+  network?: NetworkRule
   compactionPrompt?: string
   /** Main's call handler — the template every loop handler is forked from. */
   adfCallHandler: AdfCallHandler | null
@@ -1327,6 +1329,7 @@ export class LoopPool implements LoopPoolApi {
         this.deps.toolPrompts,
         this.deps.compactionPrompt,
         preLlmHookRunner,
+        this.deps.network,
       )
       if (this.deps.basePromptSource) executor.setBasePromptSource(this.deps.basePromptSource)
       callHandler?.attachSession(session)

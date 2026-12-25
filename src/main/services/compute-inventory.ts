@@ -1,4 +1,4 @@
-import { agentNetwork, bindRule, templateNetwork } from './agent-network'
+import { AgentNetworks } from './agent-network'
 import { listAdfFilesCached } from '../utils/adf-file-scan'
 import { maxDepthOf, peekBootStatusCachedAsync, storedDirs, type TrackedDirsSettings } from '../daemon/tracked-dirs'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
@@ -8,16 +8,16 @@ import { activePolicy } from './compute-policy'
 import { isolatedContainerName } from './podman.service'
 
 /** Project only compute information. Never send credentials or the full config. */
-export function computeAgent(config: AgentConfig, filePath?: string | null): ComputeAgent {
+export function computeAgent(config: AgentConfig, filePath?: string | null, network: ReturnType<AgentNetworks['peek']> = {}): ComputeAgent {
   const policy = activePolicy()
   const c = config.compute
-  const activeNetwork = agentNetwork(config.id)
+  const { active: activeNetwork, inherited: templateNetwork } = network
   const isolated = !!activeNetwork || privateWorkspace(c, policy)
   const targets = activeNetwork ? ['isolated'] : commandTargets(c, policy)
   return {
     id: config.id, name: config.name, filePath, targets,
     workspace: isolated ? isolatedContainerName(config.name, config.id) : 'adf-mcp',
-    ...(activeNetwork && { activeNetwork, templateNetwork: templateNetwork(config.id) }),
+    ...(activeNetwork && { activeNetwork, templateNetwork }),
     defaultTarget: activeNetwork ? 'isolated' : c?.default_target ?? c?.target ?? targets[0],
     locked: !!config.locked_fields?.includes('compute'), host: !activeNetwork && c?.host_access === true,
     compute: { enabled: c?.enabled === true, host_access: c?.host_access, target: c?.target, allowed_targets: c?.allowed_targets, default_target: c?.default_target },
@@ -30,7 +30,7 @@ export function computeAgent(config: AgentConfig, filePath?: string | null): Com
  * `locked` are open files that wait for their password. They and every tracked
  * file that cannot be read are only counted. */
 export async function includeTrackedAgents(
-  open: ComputeAgent[], locked: string[], settings?: TrackedDirsSettings,
+  open: ComputeAgent[], locked: string[], settings?: TrackedDirsSettings, networks = new AgentNetworks(),
 ): Promise<Required<Pick<ComputeInventory, 'agents' | 'uncheckedAgents'>>> {
   const unchecked = new Set(locked)
   if (!settings) return { agents: open, uncheckedAgents: unchecked.size }
@@ -51,8 +51,7 @@ export async function includeTrackedAgents(
         unchecked.add(path)
         continue
       }
-      bindRule(config.id, peek.network)
-      agents.set(config.id, { ...computeAgent(config, path), closed: true })
+      agents.set(config.id, { ...computeAgent(config, path, networks.peek(config.id, peek.networkFile)), closed: true })
     }
   }
   return { agents: [...agents.values()], uncheckedAgents: unchecked.size }

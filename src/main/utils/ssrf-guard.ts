@@ -453,7 +453,7 @@ function applyPolicy(
   // Tier 0 — cloud metadata / credential endpoints: never reachable.
   if ((opts.publicOnly || opts.allowedDomains) && (cls.anyLinkLocal || cls.anyLoopback ||
       cls.anyOwnAddress || cls.anyUnspecified || cls.anyNonLoopbackBlocked)) {
-    return 'Network policy permits public addresses only.'
+    return 'A network limit allows public addresses only.'
   }
   if (cls.anyMetadata) {
     return `Blocked: "${target}" is a link-local / cloud-metadata address, which is never fetchable (even with allow_local_fetch).`
@@ -489,6 +489,8 @@ function applyPolicy(
   return null
 }
 
+const LIMITED = 'The agent\'s network limit does not allow this address. It allows only HTTPS and WSS on port 443 to its allowed sites.'
+
 function blockedByNetwork(url: URL, domains: readonly string[] | undefined, protocol: 'https:' | 'wss:'): boolean {
   return !!domains && (url.protocol !== protocol || !!url.username || !!url.password || !!url.port
     || (protocol === 'wss:' && !!url.hash) || !matchesDomain(url.hostname, domains))
@@ -513,7 +515,7 @@ export async function checkFetchTarget(
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
-  if (blockedByNetwork(url, opts.allowedDomains, 'https:')) return 'Network policy blocks this destination.'
+  if (blockedByNetwork(url, opts.allowedDomains, 'https:')) return LIMITED
   if (!ALLOWED_FETCH_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the sys_fetch guard: only http and https URLs may be fetched (got "${url.protocol}").`
   }
@@ -543,7 +545,7 @@ export function checkLiteralConnectTarget(rawUrl: string, opts: FetchGuardOption
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
-  if (blockedByNetwork(url, opts.allowedDomains, 'wss:')) return 'Network policy blocks this destination.'
+  if (blockedByNetwork(url, opts.allowedDomains, 'wss:')) return LIMITED
   if (!ALLOWED_CONNECT_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the ws_connect guard: only ws, wss, http and https URLs may be connected (got "${url.protocol}").`
   }
@@ -571,7 +573,7 @@ export async function checkConnectTarget(
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
-  if (blockedByNetwork(url, opts.allowedDomains, 'wss:')) return 'Network policy blocks this destination.'
+  if (blockedByNetwork(url, opts.allowedDomains, 'wss:')) return LIMITED
   if (!ALLOWED_CONNECT_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the ws_connect guard: only ws, wss, http and https URLs may be connected (got "${url.protocol}").`
   }

@@ -5,7 +5,7 @@ import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type { SecurityConfig } from '../../../src/shared/types/adf-v02.types'
 
 function mockWorkspace(): AdfWorkspace {
-  return { insertLog: () => {} } as unknown as AdfWorkspace
+  return { getAgentConfig: () => ({ id: 'agent-1' }), insertLog: () => {} } as unknown as AdfWorkspace
 }
 
 /** Attach only the security-config dep; middleware deps are never reached. */

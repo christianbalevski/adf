@@ -9,8 +9,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 import { NETWORK_FILE } from '../../../src/shared/utils/agent-network'
-import { loadNetworks } from '../../../src/main/services/agent-network'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
@@ -57,7 +57,6 @@ async function startAgent(entries: Array<(script: string, agentId: string) => Mc
   const workspace = AdfWorkspace.open(filePath)
   if (offline) {
     workspace.getDatabase().writeFile(NETWORK_FILE, Buffer.from('{"mode":"offline"}'), 'application/json', 'read_only')
-    cleanups.push(() => loadNetworks({}))
   }
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: entries.map(entry => entry(script, workspace.getAgentConfig().id)) }, ...(compute ? { compute } : {}) } as AgentConfig)
   const agent = await new AgentRuntimeBuilder(options as never)
@@ -143,6 +142,8 @@ it('moved from this computer to a container that cannot start: the old process s
 
 it('an offline template blocks shared, host and HTTP servers before connection even with host grants', async () => {
   const ensureRunning = vi.fn()
+  const mcpAuthPreflight = vi.fn()
+  const install = vi.fn()
   const podman = new Proxy({ ensureRunning } as Record<string, unknown>, {
     get: (target, key) => key in target ? target[key as string] : () => undefined,
   })
@@ -156,13 +157,22 @@ it('an offline template blocks shared, host and HTTP servers before connection e
     server('two', 'shared', { run_location: 'shared' }),
     () => ({ name: 'three', transport: 'http', url: 'https://example.org', source: 'manual' }),
   ], {
-    podmanService: podman,
+    podmanService: podman, mcpAuthPreflight, codeSandboxService: new CodeSandboxService(),
+    sandboxPackagesService: { install, getInstalledPackages: () => [] },
     settings: { get: (key: string) => key === 'compute' ? compute : undefined },
   }, { enabled: false, host_access: true }, true)
   for (const name of ['one', 'two', 'three']) {
-    expect(env.manager.getServerState(name)?.error).toContain('Network policy')
+    expect(env.manager.getServerState(name)?.error).toContain('network limit (Offline)')
   }
   expect(ensureRunning).not.toHaveBeenCalled()
+  // Signing in would run a browser and a port on this computer.
+  const signIn = await env.tool('mcp_install').execute({ package: 'some-server', name: 'four', type: 'npm', args: [], auth: true }, env.workspace)
+  expect(signIn.content).toContain('cannot sign in to an MCP server')
+  expect(mcpAuthPreflight).not.toHaveBeenCalled()
+  env.save(c => { c.tools.push({ name: 'npm_install', enabled: true, visible: true } as never) })
+  const npm = await env.tool('npm_install').execute({ name: 'left-pad' }, env.workspace)
+  expect(npm).toMatchObject({ isError: true, content: expect.stringContaining('cannot install packages on this computer') })
+  expect(install).not.toHaveBeenCalled()
 })
 
 it('a server copied from an agent stays in the own container of an isolated agent, and in the shared one of others', async () => {

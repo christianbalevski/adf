@@ -1,12 +1,14 @@
-import { startNetworkRelay } from './network-relay'
-import { agentNetwork, networkSuffix, restrictedName } from './agent-network'
+import { ensureNetworkRelay } from './network-relay'
+import { AgentNetworks } from './agent-network'
+import { carriedDisk, carryDisk, dropCarriedDisk, NETWORK_RULE_LABEL, networkRuleKey, podmanNetworkArgs, readNetworkRuleKey } from './container-network'
 import { activePolicy } from './compute-policy'
 import { startLoopbackTunnel } from './container-loopback'
 /**
  * Shared Podman container lifecycle manager for the ADF compute environment.
  *
  * - One container serves all agents, namespaced via /workspace/{agentId}/
- * - Restricted agents use a separate private workspace with --network=none.
+ * - Always runs with --network=bridge, except the container of an agent with a
+ *   network limit (container-network.ts)
  * - Started on first need, stopped when no agents require it (with delay)
  * - Provides exec(), copyToContainer(), copyFromContainer() for the
  *   MCP transport layer and fs_transfer tool.
@@ -683,8 +685,6 @@ function isHostPortFree(port: number, host: string): Promise<boolean> {
 export function isolatedContainerName(agentName: string, agentId: string): string {
   const vm = firecrackerName(agentId)
   if (vm) return vm
-  const rule = agentNetwork(agentId)
-  if (rule) return 'adf-net-' + networkSuffix(agentId, rule)
   const safe = agentName.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 30)
   const shortId = agentId.slice(0, 8)
   return `adf-${safe || shortId}-${shortId}`
@@ -871,6 +871,7 @@ export function planContainerShutdown(
 export interface PodmanServiceOptions {
   /** Container user registry; defaults to the process-wide one (compute-users.ts). */
   computeUsers?: ComputeUsers
+  networks?: AgentNetworks
 }
 
 export class PodmanService extends EventEmitter {
@@ -942,8 +943,11 @@ export class PodmanService extends EventEmitter {
    *  machine so their shutdown leaves them running. Created on first use. */
   private _computeUsers: ComputeUsers | null
 
+  private readonly networks: AgentNetworks
+
   constructor(opts: PodmanServiceOptions = {}) {
     super()
+    this.networks = opts.networks ?? new AgentNetworks()
     this._computeUsers = opts.computeUsers ?? null
   }
 
@@ -1252,7 +1256,7 @@ export class PodmanService extends EventEmitter {
     const running = await this.execStatus(bin, ['container', 'inspect', name, '--format', '{{.State.Running}}'])
     if (running.code !== 0 || running.stdout.trim() !== 'true') return false
     // A VM's supervisor can outlive its guest.
-    if (isFirecracker(name) && !await readyVm(this.runner(bin), name).then(() => true, () => false)) return false
+    if (isFirecracker(name) && !await readyVm(this.runner(bin), name, vmNetwork(this.record(name).network)).then(() => true, () => false)) return false
     await this.syncMemoryLimit(name)
     return true
   }
@@ -1262,7 +1266,7 @@ export class PodmanService extends EventEmitter {
   }
 
   private async poolRecipe(bin: string, vm: boolean): Promise<string> {
-    if (vm) return JSON.stringify([firecrackerImage(), vmMonitor(), vmNetwork(), this._getSettings().containerMemoryMb])
+    if (vm) return JSON.stringify([firecrackerImage(), vmMonitor(), vmNetwork(undefined), this._getSettings().containerMemoryMb])
     const cfg = this._getSettings()
     const base = cfg.containerImage || DEFAULT_SETTINGS.containerImage
     const image = await this.execStatus(bin, ['image', 'inspect', '--format', '{{.Id}}', base])
@@ -1311,12 +1315,14 @@ export class PodmanService extends EventEmitter {
     if (this._shuttingDown) throw new Error('Compute environment is shutting down')
     const name = isolatedContainerName(agentName, agentId)
     const vm = isFirecracker(name)
+    const network = this.networks.get(agentId)
     if (vm) {
       firecrackerImage()
       vmMonitor()
-      vmNetwork(name)
+      vmNetwork(network)
     }
     const record = this.record(name)
+    record.network = network
     await this.isolated.use(name, async () => {
       // Only a real start takes a place in the queue: an MCP reconnect must
       // not wait for other agents' first-time setups.
@@ -1331,25 +1337,18 @@ export class PodmanService extends EventEmitter {
           // A restart always keeps its original disk: only a confirmed absence
           // can consume a new environment. A rebuild asked for current
           // packages, which a waiting spare may not have.
-          const assignable = !restrictedName(name) && (vm || !record.rebuilding)
+          const assignable = !network && (vm || !record.rebuilding)
             && await isNewEnvironment(this.runner(bin), name).catch(() => false)
           const spare = takeSpare(assignable)
           if (spare) await this.claimSpare(bin, spare, name, owner, assignable)
           await this.ensureContainerRunning(bin, name, owner, vm)
-          if (!vm && !restrictedName(name)) await this.applyPeerFirewall(bin, name)
+          if (!vm && !network) await this.applyPeerFirewall(bin, name)
           await this.syncMemoryLimit(name)
-          const rule = agentNetwork(agentId)
-          if (rule?.mode === 'allowlist' && (!record.run.relay || record.run.relay.signal.aborted)) {
-            const run = record.run
-            run.relay = await startNetworkRelay(bin, name, rule.domains)
-            if (this._shuttingDown || run !== record.run) {
-              run.relay.close()
-              throw new Error('Private workspace stopped during startup.')
-            }
-          }
+          const run = record.run
+          await ensureNetworkRelay(run, network, bin, name, () => !this._shuttingDown && run === record.run)
           await this.ensurePipPackages(bin, name, pipPackages)
           record.run.prepared = JSON.stringify(pipPackages)
-          if (!restrictedName(name) && this.isolated.pool.limit) this.trackStart(this.prewarm(bin, vm))
+          if (!network && this.isolated.pool.limit) this.trackStart(this.prewarm(bin, vm))
         }).catch(err => {
           // A transient image pull or machine failure leaves no setup in
           // flight. Allow the next demand to retry, preserving rebuild errors.
@@ -1507,11 +1506,12 @@ export class PodmanService extends EventEmitter {
       const managed = labels['io.adf.managed'] === 'true'
       const kind = labels['io.adf.kind']
       // Managed containers created before the current isolation feature set.
-      const outdated = managed && !restrictedName(name) && !isFirecracker(name) && labels[PEER_ISOLATION_LABEL] !== PEER_ISOLATION_VERSION
+      const limit = readNetworkRuleKey(labels[NETWORK_RULE_LABEL]).split(':')[0]
+      const outdated = managed && limit === 'none' && !isFirecracker(name) && labels[PEER_ISOLATION_LABEL] !== PEER_ISOLATION_VERSION
       const state = String(row?.State ?? '').trim() || 'unknown'
       return [{
         id: String(row?.Id ?? name).slice(0, 12),
-        ...(restrictedName(name) && { restrictedNetwork: labels['io.adf.restricted'] }),
+        ...(limit !== 'none' && { restrictedNetwork: limit }),
         ...(isFirecracker(name) && { vmMonitor: labels['io.adf.backend'], vmNetwork: labels['io.adf.network'] }),
         name,
         status: String(row?.Status ?? '').trim() || state,
@@ -1720,7 +1720,7 @@ export class PodmanService extends EventEmitter {
         await this.ensureIsolatedRunning(identity.agentName, identity.agentId, [], undefined, false)
         return true
       }
-      if (labels[spareLabel] || restrictedName(name) || isFirecracker(name) || identity?.kind === 'agent' && (agentNetwork(identity.agentId) || firecrackerName(identity.agentId))) {
+      if (labels[spareLabel] || isFirecracker(name) || identity?.kind === 'agent' && (this.networks.get(identity.agentId) || firecrackerName(identity.agentId))) {
         throw new Error('This environment does not match the current compute policy. Restore the original backend before starting it.')
       }
     }
@@ -1744,9 +1744,9 @@ export class PodmanService extends EventEmitter {
     // allowLegacy: containers created before the managed labels existed can
     // only be migrated by removal (ADF recreates a labeled one on next start),
     // so removal must not require the very label they are missing.
-    let token: string | undefined
+    let labels: Record<string, string>
     try {
-      token = (await this.assertManagedContainer(bin, name, { allowLegacy: true }))[spareLabel]
+      labels = await this.assertManagedContainer(bin, name, { allowLegacy: true })
     } catch (err) {
       // A failed-provision row has no container behind it: removing the row
       // is the whole action.
@@ -1754,6 +1754,7 @@ export class PodmanService extends EventEmitter {
         this.record(name).removed()
         this.forgetContainerRunState(name)
         this.setPhase(name, 'absent')
+        await dropCarriedDisk(this.runner(bin), name)
         return true
       }
       throw err
@@ -1766,8 +1767,9 @@ export class PodmanService extends EventEmitter {
     if (result.code === 0) {
       this.record(name).removed()
       await this.computeUsers.release([name])
-      if (token) await removeSpareRecord(token)
+      if (labels[spareLabel]) await removeSpareRecord(labels[spareLabel])
       this.setPhase(name, 'absent')
+      if (labels[NETWORK_RULE_LABEL] && !isFirecracker(name)) await dropCarriedDisk(this.runner(bin), name)
     }
     return result.code === 0
   }
@@ -2081,8 +2083,13 @@ export class PodmanService extends EventEmitter {
   ): Promise<void> {
     const spare = containerName.startsWith(sparePrefix)
     const labels = ['--label', 'io.adf.managed=true', '--label', `io.adf.kind=${identity.kind}`]
-    const rule = identity.kind === 'agent' ? agentNetwork(identity.agentId) : undefined
-    if (rule) labels.push('--label', 'io.adf.restricted=' + rule.mode)
+    const owner = identity.kind === 'agent' && !spare ? identity : undefined
+    const rule = owner && this.networks.get(owner.agentId)
+    const ruleKey = networkRuleKey(owner?.agentId ?? '', rule)
+    const usedElsewhere = async () => {
+      const others = await this.computeUsers.others()
+      return others.unreadable.length > 0 || others.claims.has(containerName)
+    }
     if (spare) labels.push('--label', `${spareLabel}=${containerName}`)
     else if (identity.kind === 'agent') labels.push('--label', `io.adf.agent-id=${identity.agentId}`, '--label', `io.adf.agent-name=${identity.agentName}`)
     if (vm) {
@@ -2091,10 +2098,9 @@ export class PodmanService extends EventEmitter {
         labels,
         memory: containerMemoryArgs(settings),
         limitMb: containerMemoryLimitMb(settings.containerMemoryMb),
-        shared: async () => {
-          const others = await this.computeUsers.others()
-          return others.unreadable.length > 0 || others.claims.has(containerName)
-        },
+        network: vmNetwork(rule),
+        rule: ruleKey,
+        shared: usedElsewhere,
         onBoot: detail => {
           this.clearRunCaches(containerName)
           this.setPhase(containerName, 'provisioning', detail, identity.kind === 'agent' ? identity.agentId : undefined)
@@ -2111,13 +2117,18 @@ export class PodmanService extends EventEmitter {
     // once with a long timeout — falling through to create on a timed-out
     // inspect would fail with "name already in use".
     const agentId = identity.kind === 'agent' ? identity.agentId : undefined
-    const inspectResult = await this.execStatus(bin, ['container', 'inspect', containerName, '--format', '{{.State.Running}}'])
-    if (inspectResult.code === 0) {
-      if (rule) {
-        const check = await this.execStatus(bin, ['container', 'inspect', containerName, '--format', '{{.HostConfig.NetworkMode}} {{len .Mounts}}'])
-        if (check.code || check.stdout.trim() !== 'none 0') throw new Error('Cannot verify private network isolation. Rebuild the workspace.')
-      }
-      if (inspectResult.stdout.trim() === 'true') {
+    const state = ['--format', `{{.State.Running}}|{{index .Config.Labels "${NETWORK_RULE_LABEL}"}}|{{index .Config.Labels "${spareLabel}"}}`]
+    const inspectResult = await this.execStatus(bin, ['container', 'inspect', containerName, ...state])
+    const [running, madeFor, wasSpare] = inspectResult.stdout.trim().split('|')
+    if (inspectResult.code === 0 && owner && readNetworkRuleKey(madeFor) !== ruleKey) {
+      // Made for another limit: it never starts again. Its disk goes on.
+      if (await usedElsewhere()) throw new Error('Another ADF runtime uses this workspace. Stop it there before changing its network limit.')
+      this.setPhase(containerName, 'provisioning', 'Applying the new network limit', agentId)
+      await carryDisk(this.runner(bin), containerName)
+      if (wasSpare && wasSpare !== '<no value>') await removeSpareRecord(wasSpare)
+      record.removed()
+    } else if (inspectResult.code === 0) {
+      if (running === 'true') {
         await this.ensureBrowserCompatibility(bin, containerName, compatibility)
         this.setPhase(containerName, 'ready', undefined, agentId)
         return // Already running
@@ -2170,15 +2181,16 @@ export class PodmanService extends EventEmitter {
       const pkgs = cfg.containerPackages?.length ? cfg.containerPackages : DEFAULT_SETTINGS.containerPackages
       // SME hosts need the compiler before the guest loses internet access.
       const alpine = image.includes('alpine')
+      const carried = owner && await carriedDisk(this.runner(bin), containerName)
       const recipe = environmentRecipe(image, [
         ...pkgs,
         ...(rule && compatibility.maskSme ? ['gcc', alpine ? 'musl-dev' : 'libc6-dev'] : []),
         ...(rule?.mode === 'allowlist' ? ['ca-certificates'] : []),
       ])
       this.setPhase(containerName, 'provisioning', 'Preparing the local environment image', agentId)
-      const prepared = await this.images.prepare((args, timeout) => this.exec0(bin, args, timeout), image, recipe, record.rebuilding)
+      const prepared = carried ?? await this.images.prepare((args, timeout) => this.exec0(bin, args, timeout), image, recipe, record.rebuilding)
         .catch(err => {
-          if (rule) throw new Error('Cannot prepare the restricted workspace image. ' + (err instanceof Error ? err.message : String(err)))
+          if (rule) throw new Error('Cannot prepare the workspace image. ' + (err instanceof Error ? err.message : String(err)))
           // Older or restricted Podman installations may not support local builds.
           console.warn('[Compute] Preparing packages inside the container instead:', err instanceof Error ? err.message : err)
         })
@@ -2189,11 +2201,13 @@ export class PodmanService extends EventEmitter {
       // dead exec-session child would linger as a zombie. Podman injects a
       // reaping init that runs the command below as its child.
       const memoryArgs = await this.hasMemoryController(bin) ? containerMemoryArgs(cfg) : []
-      if (rule && !prepared) throw new Error('Network restrictions require a prepared local image. Check the Podman build and retry.')
+      if (rule && !prepared) throw new Error('An agent with a network limit needs an image prepared in advance. Check the Podman build and retry.')
       const runArgs = ['run', '-d', '--init', '--name', containerName, ...memoryArgs, ...labels,
-        ...(rule ? ['--network=none', '--security-opt=no-new-privileges', '--cap-drop=NET_RAW', '--http-proxy=false'] : [
-          '--network=bridge',
-          // Only unrestricted agents share an npm cache and load the peer firewall.
+        ...(rule || carried ? ['--label', `${NETWORK_RULE_LABEL}=${ruleKey}`] : []),
+        // A carried disk brings the labels of its old container.
+        ...(carried ? ['--label', `${spareLabel}=`] : []),
+        ...podmanNetworkArgs(rule, [
+          // Only agents without a limit share an npm cache and load the peer firewall.
           '-v', `${NPM_CACHE_VOLUME}:${NPM_CACHE_MOUNT}`,
           '-e', `npm_config_cache=${NPM_CACHE_MOUNT}`,
           '--cap-add', 'NET_ADMIN',
@@ -2245,13 +2259,14 @@ export class PodmanService extends EventEmitter {
       }
       if (createResult.code !== 0) {
         record.phase = undefined
-        if (!rule && /already in use/i.test(createResult.stderr)) {
+        if (/already in use/i.test(createResult.stderr)) {
           // The container exists after all — a concurrent creator won the race,
           // or a timed-out inspect hid it. Re-inspect with a long timeout and
           // use the existing container instead of failing the bring-up.
-          const recheck = await this.exec0(bin, ['container', 'inspect', containerName, '--format', '{{.State.Running}}'], LONG_STATUS_TIMEOUT_MS)
-          if (recheck.code === 0) {
-            if (recheck.stdout.trim() !== 'true') {
+          const recheck = await this.exec0(bin, ['container', 'inspect', containerName, ...state], LONG_STATUS_TIMEOUT_MS)
+          const [up, made] = recheck.stdout.trim().split('|')
+          if (recheck.code === 0 && readNetworkRuleKey(made) === ruleKey) {
+            if (up !== 'true') {
               const restart = await this.exec0(bin, ['start', containerName], 30_000)
               if (restart.code !== 0) throw new Error(restart.stderr || `Failed to start ${containerName}`)
               record.endRun()
@@ -2500,7 +2515,7 @@ export class PodmanService extends EventEmitter {
    */
   async getNovncHostPort(containerName: string): Promise<number | null> {
     const record = this.record(containerName)
-    if (isFirecracker(containerName) || restrictedName(containerName)) return record.run.desktopTunnel?.port ?? null
+    if (isFirecracker(containerName) || record.network) return record.run.desktopTunnel?.port ?? null
     if (record.novncPort !== undefined) return record.novncPort
     const bin = await this.findPodman()
     if (!bin) return null
@@ -2519,14 +2534,14 @@ export class PodmanService extends EventEmitter {
    *  noVNC is accepting HTTP requests. All concurrent callers share this
    *  readiness promise, so MCP and the viewer cannot race display startup. */
   private ensureBrowserStack(containerName: string): Promise<void> {
-    const { run } = this.record(containerName)
+    const { run, network } = this.record(containerName)
     if (run.stackStarted) return Promise.resolve()
     if (run.stackStarting) return run.stackStarting
 
-    const vm = isFirecracker(containerName) || restrictedName(containerName)
+    const tunnelled = isFirecracker(containerName) || !!network
     const start = async () => {
-      let hostPort = vm ? null : await this.getNovncHostPort(containerName)
-      if (!vm && hostPort === null) throw new Error('container has no published noVNC port')
+      let hostPort = tunnelled ? null : await this.getNovncHostPort(containerName)
+      if (!tunnelled && hostPort === null) throw new Error('container has no published noVNC port')
       const bin = await this.requirePodman()
       // Self-heal may install the whole desktop on an older container — same budget as provisioning.
       const prep = await this.exec0(bin, containerExec(containerName, ['sh', '-c', BROWSER_STACK_PREP]), 600_000)
@@ -2554,7 +2569,7 @@ export class PodmanService extends EventEmitter {
       }
       const ready = await this.exec0(bin, containerExec(containerName, ['sh', '-c', BROWSER_STACK_READY]), 30_000)
       if (ready.code !== 0) throw new Error(ready.stderr.slice(0, 300) || 'noVNC readiness check failed')
-      if (vm) {
+      if (tunnelled) {
         const tunnel = startLoopbackTunnel({ podmanBin: bin, containerName, hostPort: 0, containerPort: NOVNC_CONTAINER_PORT })
         await tunnel.ready
         if (this._shuttingDown || this.record(containerName).run !== run) {

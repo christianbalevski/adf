@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { performServerHandshake, type ServerHttp2Stream } from 'node:http2'
 import { connect, type Socket } from 'node:net'
-import { matchesDomain } from '../../shared/utils/agent-network'
+import { matchesDomain, type NetworkRule } from '../../shared/utils/agent-network'
 import { clientHelloReader } from './tls-server-name'
 import { Duplex } from 'node:stream'
 import { addressCheck, guardedLookup } from '../utils/guarded-fetch'
@@ -49,7 +49,19 @@ export function forwardSite(stream: ServerHttp2Stream, domains: string[]) {
   }
 }
 
-export async function startNetworkRelay(bin: string, name: string, domains: string[]) {
+export type NetworkRelay = Awaited<ReturnType<typeof startNetworkRelay>>
+
+/** Start the relay of a container whose limit allows sites, unless it runs.
+ * `current` says whether the run it was started for is still the one in use. */
+export async function ensureNetworkRelay(run: { relay?: NetworkRelay }, rule: NetworkRule | undefined, bin: string, name: string, current: () => boolean): Promise<void> {
+  if (rule?.mode !== 'allowlist' || (run.relay && !run.relay.signal.aborted)) return
+  run.relay = await startNetworkRelay(bin, name, rule.domains)
+  if (current()) return
+  run.relay.close()
+  throw new Error('The private workspace stopped while it was starting.')
+}
+
+async function startNetworkRelay(bin: string, name: string, domains: string[]) {
   const child = spawn(bin, containerExec(name, ['node', '-e', networkGuest], { interactive: true }),
     { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
   // Node accepts a pair of Node streams here. The @types/node overload

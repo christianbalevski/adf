@@ -196,35 +196,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     const problem = hostApprovalsNotSaved(value, saved?.value)
     if (problem) throw new Error(problem)
   }
-  if (op === 'network') {
-    const template = name === '--template'
-    const restoreHost = args.includes('--restore-host')
-    const [id, mode, domains, ...extra] = template ? rest : args.filter(arg => arg !== '--restore-host')
-    if (restoreHost && (template || mode !== 'inherit')) throw new Error('Use --restore-host only with adf compute network ID inherit.')
-    if (!id || id.startsWith('--') || extra.length) throw new Error('Choose an agent or template ID. See adf compute help.')
-    const edit = mode ? networkEdit(mode, domains) : undefined
-    if (template) {
-      if (edit) confirm()
-      const path = '/templates/' + encodeURIComponent(id)
-      if (edit?.mode === 'inherit') await call('DELETE', path + '/files?path=' + encodeURIComponent(NETWORK_FILE))
-      else if (edit) await call('PUT', path + '/files', { path: NETWORK_FILE, content: JSON.stringify(edit) })
-      const result = await call<{ contents: { network?: NetworkRule } }>('GET', path)
-      return { template: id, network: result.contents.network ?? 'inherit', appliesTo: 'New agents' }
-    }
-    const found = await inventory()
-    const agent = found.agents?.find(a => a.id === id)
-    if (!agent) throw new Error('Choose an agent ID from adf compute agents.')
-    if (edit) {
-      ask('Change the network for ' + shown(agent.name) + ' to ' + (edit.mode === 'inherit' ? 'inherit' : networkLabel(edit)) + ' after restart.')
-      await save({ networkEdit: { agentId: id, rule: edit } }, {
-        base: await settings(), found, host: restoreHost, hint: 'The new default takes effect after the runtime restarts.',
-      })
-    }
-    const saved = edit ? (edit.mode === 'inherit' ? undefined : edit) : agent.savedNetwork
-    const next = intersectNetwork(agent.templateNetwork, saved)
-    return { id, inherited: agent.templateNetwork, saved: saved ?? 'inherit', active: agent.activeNetwork ?? 'default',
-      afterRestart: next ?? 'default', restartRequired: JSON.stringify(next) !== JSON.stringify(agent.activeNetwork) }
-  }
+  if (op === 'network') return network()
   const current = await settings()
   const targets = current.executionTargets ?? []
   const aliases = resolveExecutionTargetAliases(targets)
@@ -371,6 +343,37 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   throw new Error(COMPUTE_HELP)
 
   /** The command is the runtime's own offer. Podman's setup refuses any other. */
+  /** adf compute network: one agent's limit, or the one new agents of a template start with. */
+  async function network() {
+    const template = name === '--template'
+    const restoreHost = args.includes('--restore-host')
+    const [id, mode, domains, ...extra] = template ? rest : args.filter(arg => arg !== '--restore-host')
+    if (restoreHost && (template || mode !== 'inherit')) throw new Error('Use --restore-host only with adf compute network ID inherit.')
+    if (!id || id.startsWith('--') || extra.length) throw new Error('Choose an agent or template ID. See adf compute help.')
+    const edit = mode ? networkEdit(mode, domains) : undefined
+    if (template) {
+      if (edit) confirm()
+      const path = '/templates/' + encodeURIComponent(id)
+      if (edit?.mode === 'inherit') await call('DELETE', path + '/files?path=' + encodeURIComponent(NETWORK_FILE))
+      else if (edit) await call('PUT', path + '/files', { path: NETWORK_FILE, content: JSON.stringify(edit) })
+      const result = await call<{ contents: { network?: NetworkRule } }>('GET', path)
+      return { template: id, network: result.contents.network ?? 'inherit', appliesTo: 'New agents' }
+    }
+    const found = await inventory()
+    const agent = found.agents?.find(a => a.id === id)
+    if (!agent) throw new Error('Choose an agent ID from adf compute agents.')
+    if (edit) {
+      ask('Change the network for ' + shown(agent.name) + ' to ' + (edit.mode === 'inherit' ? 'inherit' : networkLabel(edit)) + ' after restart.')
+      await save({ networkEdit: { agentId: id, rule: edit } }, {
+        base: await settings(), found, host: restoreHost, hint: 'The new default takes effect after the runtime restarts.',
+      })
+    }
+    const saved = edit ? (edit.mode === 'inherit' ? undefined : edit) : agent.savedNetwork
+    const next = intersectNetwork(agent.templateNetwork, saved)
+    return { id, inherited: agent.templateNetwork, saved: saved ?? 'inherit', active: agent.activeNetwork ?? 'default',
+      afterRestart: next ?? 'default', restartRequired: JSON.stringify(next) !== JSON.stringify(agent.activeNetwork) }
+  }
+
   async function setup(step: string) {
     if (rest.length || !SETUP_STEPS.includes(step)) throw new Error('Use adf compute setup ' + SETUP_STEPS.join('|') + '.')
     const run = (body: object) => call<ComputeSetupResult>('POST', '/compute/setup', body)

@@ -17,6 +17,7 @@ import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities
 import { availableTargets } from '../tools/built-in/compute-target'
 import { computeRoutingSettings, needsHostApproval, shouldContainerize, type ComputeSettings } from './container-routing'
 import type { PodmanService } from './podman.service'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 
 type ReviewedAgentMap = Record<string, string>
 
@@ -151,6 +152,8 @@ export interface ReviewRuntimeSettings {
   compute: unknown
   /** The `mcpServers` setting: the servers the owner registered. */
   mcpServers: unknown
+  /** The agent's network limit. */
+  network?: NetworkRule
 }
 
 interface ReviewedServer { server: McpServerConfig; registered: boolean }
@@ -188,11 +191,11 @@ function serverRunsOn({ server, registered }: ReviewedServer, config: AgentConfi
  * other ways to run something on this computer (MCP servers, stream_bind).
  * Podman is assumed to run: whether it does is not a property of the file.
  */
-function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[]): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
+function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[], network: NetworkRule | undefined): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
   const checked = computeSettings !== undefined
-  const routing = computeRoutingSettings(computeSettings)
+  const routing = { ...computeRoutingSettings(computeSettings), network }
   const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
-    podmanService: {} as PodmanService, computeSettings, runtimeHostAllowed,
+    podmanService: {} as PodmanService, computeSettings, runtimeHostAllowed, network,
   })
   const caps = capabilities(true)
   const granted = new Set(availableTargets(caps))
@@ -286,7 +289,8 @@ export function buildConfigSummary(
 
   // MCP servers
   const computeSettings = settings && (settings.compute ?? {})
-  const routing = settings && computeRoutingSettings(computeSettings)
+  const network = settings?.network
+  const routing = settings && { ...computeRoutingSettings(computeSettings), network }
   const servers = effectiveServers(config, settings?.mcpServers)
   const mcpServers = servers.map((server) => {
     const { server: s, registered } = server
@@ -350,7 +354,7 @@ export function buildConfigSummary(
     description: config.description,
     icon: config.icon,
     identity,
-    ...reviewCompute(config, computeSettings, servers),
+    ...reviewCompute(config, computeSettings, servers, network),
     autostart: config.autostart ?? false,
     tools,
     mcpServers,

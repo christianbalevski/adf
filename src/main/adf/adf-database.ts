@@ -1,4 +1,4 @@
-import { NETWORK_FILE, readNetworkFile, type NetworkRule } from '../../shared/utils/agent-network'
+import { NETWORK_FILE, NETWORK_FILE_MAX_CHARS } from '../../shared/utils/agent-network'
 /**
  * ADF Database Layer
  *
@@ -116,7 +116,8 @@ export type AdfBootStatusResult =
       status: AdfBootStatus
       /** Full parsed agent config from the same readonly peek. */
       config: AgentConfig
-      network?: NetworkRule
+      /** The text of the file's network limit. */
+      networkFile: string | null
       error?: undefined
     }
   | { status: null; config?: undefined; error: string }
@@ -2964,9 +2965,9 @@ export class AdfDatabase {
           .prepare("SELECT 1 FROM adf_identity WHERE encryption_algo != 'plain' AND encryption_algo NOT LIKE 'env:%' LIMIT 1")
           .get()
 
-        // Keep a tracked-directory refresh bounded even for untrusted files.
-        const file = db.prepare('SELECT substr(content,1,32768) AS content FROM adf_files WHERE path=?')
-          .get(NETWORK_FILE) as { content: Buffer } | undefined
+        // Bounded for a file from elsewhere. Longer than the limit reads as broken, here and at the start.
+        const file = db.prepare('SELECT substr(content,1,?) AS content FROM adf_files WHERE path=?')
+          .get(NETWORK_FILE_MAX_CHARS + 1, NETWORK_FILE) as { content: Buffer } | undefined
         return {
           status: {
             autostart: config.autostart ?? false,
@@ -2974,7 +2975,7 @@ export class AdfDatabase {
             agentName: config.name,
             hasEncryptedIdentity: hasEncrypted
           },
-          ...(file && { network: readNetworkFile(file.content.toString()) }),
+          networkFile: file ? file.content.toString() : null,
           // Full parsed config from the same readonly open, so boot-path callers
           // (autostart scan, review gate) don't need a second AdfWorkspace.open.
           config

@@ -197,7 +197,7 @@ export class DaemonAgentFactory {
     const workspace = AdfWorkspace.open(file)
     try {
       const reviewed = isConfigReviewed(this.deps.settings.get('reviewedAgents'), workspace.getAgentConfig())
-      const summary = await reviewSummaryFor(workspace, file, { settings: this.deps.settings, identity: this.deps.identity }, { relocatable: false })
+      const summary = await reviewSummaryFor(workspace, file, { networks: this.deps.runtime.networks, settings: this.deps.settings, identity: this.deps.identity }, { relocatable: false })
       return { needsReview: !reviewed, reviewed, summary }
     } finally {
       try { workspace.close() } catch { /* ignore */ }

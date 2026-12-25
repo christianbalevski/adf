@@ -1,4 +1,5 @@
-import { agentNetwork, bindNetwork } from '../services/agent-network'
+import { AgentNetworks } from '../services/agent-network'
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
 import { AdfCallHandler } from './adf-call-handler'
 import { SystemScopeHandler } from './system-scope-handler'
 import { assembleAgent, type AssembledAgent } from './assemble-agent'
@@ -85,6 +86,8 @@ const MCP_CONNECT_BUDGET_MS = 25_000
 
 export interface AgentRuntimeBuilderOptions {
   settings?: RuntimeSettingsStore
+  /** Absent: a set of its own, from `settings`. */
+  networks?: AgentNetworks
   codeSandboxService?: CodeSandboxService | null
   /** Backs npm_install / npm_uninstall. Absent = those tools are not offered. */
   sandboxPackagesService?: SandboxPackagesService | null
@@ -237,6 +240,7 @@ export class AgentRuntimeBuilder {
   private readonly localStarts = new StartupQueue(6)
   private readonly remoteStarts = new StartupQueue(12)
   private readonly settings?: RuntimeSettingsStore
+  readonly networks: AgentNetworks
   private readonly codeSandboxService: CodeSandboxService | null
   private readonly sandboxPackagesService: SandboxPackagesService | null
   private readonly podmanService: PodmanService | null
@@ -259,6 +263,7 @@ export class AgentRuntimeBuilder {
 
   constructor(opts: AgentRuntimeBuilderOptions = {}) {
     this.settings = opts.settings
+    this.networks = opts.networks ?? new AgentNetworks(opts.settings?.get('compute'))
     this.codeSandboxService = opts.codeSandboxService ?? null
     this.sandboxPackagesService = opts.sandboxPackagesService ?? null
     this.podmanService = opts.podmanService ?? null
@@ -278,7 +283,8 @@ export class AgentRuntimeBuilder {
 
   async build(opts: BuildAgentRuntimeOptions): Promise<AssembledAgent<'daemon'>> {
     const { workspace, filePath, config, provider } = opts
-    bindNetwork(config.id, workspace)
+    this.networks.bind(config.id, workspace.readFile(NETWORK_FILE))
+    const network = this.networks.get(config.id)
     const agentId = filePath ?? config.id
     const label = filePath ?? config.id
     // Every credential read below goes through this cell: an unlock after
@@ -294,7 +300,7 @@ export class AgentRuntimeBuilder {
     if (legacyComputeDecl) legacyComputeDecl.name = 'compute_exec'
 
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
+    registerBuiltInTools(registry, this.networks)
 
     const adfCallHandler = this.createAdfCallHandler({
       workspace,
@@ -397,6 +403,7 @@ export class AgentRuntimeBuilder {
         config,
         provider,
         registry,
+        network,
         ...(this.settings ? { effectiveRuntime: { settings: this.settings } } : {}),
         restoreLoop: opts.restoreLoop,
         basePrompt: opts.prompts ? opts.prompts.basePrompt : this.basePrompt,
@@ -587,7 +594,7 @@ export class AgentRuntimeBuilder {
     }
     const packages = this.sandboxPackagesService
     if (packages) {
-      registry.provideDeclared('npm_install', () => new NpmInstallTool(packages), config.tools)
+      registry.provideDeclared('npm_install', () => new NpmInstallTool(packages, undefined, this.networks), config.tools)
       registry.provideDeclared('npm_uninstall', () => new NpmUninstallTool(), config.tools)
     }
   }
@@ -598,6 +605,7 @@ export class AgentRuntimeBuilder {
       computeSettings: this.settings?.get('compute'),
       runtimeHostAllowed: this.getComputeRoutingSettings().hostAccessEnabled,
       describeHost: describeHostEnv,
+      network: this.networks.get(config.id),
     })
     const caps = buildComputeCapabilities(config, inputs())
     // Live: a compute change the agent makes mid-run applies on its next call.
@@ -618,7 +626,7 @@ export class AgentRuntimeBuilder {
     hasFile: boolean,
   ): StreamBindingManager {
     const hostGate = this.settings && hasFile ? HostBindingGrants.for(this.settings).gate({ agentId, filePath: agentFilePath }) : null
-    const manager = new StreamBindingManager(agentId, config.name, agentFilePath, config.stream_bind, this.wsConnectionManager, this.podmanService, workspace, hostGate)
+    const manager = new StreamBindingManager(agentId, config.name, agentFilePath, config.stream_bind, this.wsConnectionManager, this.podmanService, workspace, hostGate, this.networks)
     registry.register(new StreamBindTool(manager))
     registry.register(new StreamUnbindTool(manager))
     registry.register(new StreamBindingsTool(manager))
@@ -658,6 +666,7 @@ export class AgentRuntimeBuilder {
       initialConnections.get(name)?.abort()
       initialConnections.delete(name)
     }
+    const network = this.networks.get(config.id)
     const lifecycle = new AbortController()
     const { signal } = lifecycle
     // Connects in progress by server, also before the manager holds it (uv,
@@ -696,7 +705,7 @@ export class AgentRuntimeBuilder {
     // registration's, or a copy of the agent file's before its env is
     // resolved: the approval is for that entry).
     const placeServer = (cfg: McpServerConfig, registration: McpServerRegistration | undefined, agentConfig: AgentConfig) => {
-      const routing = (): ComputeSettings => ({ ...this.getComputeRoutingSettings(), ...(registration ? { registeredServers: [cfg.name] } : {}) })
+      const routing = (): ComputeSettings => ({ ...this.getComputeRoutingSettings(), ...(registration ? { registeredServers: [cfg.name] } : {}), network })
       const settings = routing()
       const willContainerize = cfg.transport !== 'http' && shouldContainerize(cfg.name, cfg, agentConfig, settings)
       const onHost = cfg.transport !== 'http' && !(willContainerize && this.podmanService)
@@ -794,12 +803,11 @@ export class AgentRuntimeBuilder {
       // snapshot predates a location change.
       // A copy: what was checked is what starts, whatever happens to the config meanwhile.
       const connCfg = structuredClone(registration
-        ? pinServerConfigToRegistration(serverCfg, registration, shouldIsolate(freshConfig))
+        ? pinServerConfigToRegistration(serverCfg, registration, shouldIsolate(freshConfig, network))
         : serverCfg)
-      if (agentNetwork(freshConfig.id) && (!this.podmanService || connCfg.transport !== 'stdio'
-        || connCfg.run_location || connCfg.host_requested)) {
-        throw new Error('Network policy permits only private workspace stdio MCP servers.')
-      }
+      const refusal = !this.podmanService || connCfg.transport !== 'stdio' || connCfg.run_location || connCfg.host_requested
+        ? this.networks.refusal(config.id, 'remoteMcp') : null
+      if (refusal) throw new Error(refusal)
       const placement = placeServer(structuredClone(connCfg), registration, freshConfig)
       const { willContainerize } = placement
       manager.setHostDenied(serverName, connCfg.transport !== 'http' && placement.hostDenied || null)
@@ -848,7 +856,7 @@ export class AgentRuntimeBuilder {
         // never the agent-writable serverCfg — so a tampered .adf command/args
         // can't reach the container spawn.
         const containerCmd = resolveContainerCommand(connCfg)
-        const isolated = shouldIsolate(freshConfig) && !isServerForceShared(connCfg)
+        const isolated = shouldIsolate(freshConfig, network) && !isServerForceShared(connCfg)
         location = isolated ? 'isolated container' : 'shared container'
         // Why a host-preferring server runs in a container (mcp_install /
         // mcp_restart report it to the agent).
@@ -899,7 +907,6 @@ export class AgentRuntimeBuilder {
         }
       }
 
-      if (!connectOptions && agentNetwork(freshConfig.id)) throw new Error('Network policy requires private MCP transport.')
       if (!connectOptions && connCfg.transport !== 'http') {
         // Host credential materialization ONLY when routing actually chose
         // host — a container-intended server (e.g. builder constructed
@@ -1117,7 +1124,8 @@ export class AgentRuntimeBuilder {
       const freshConfig = workspace.getAgentConfig()
       const serverCfg = freshConfig.mcp?.servers?.find(s => s.name === serverName)
       if (!serverCfg) return
-      if (installOptions?.auth && agentNetwork(freshConfig.id)) throw new Error('Network policy blocks host MCP authentication.')
+      const refusal = installOptions?.auth ? this.networks.refusal(config.id, 'mcpSignIn') : null
+      if (refusal) throw new Error(refusal)
       // Interactive OAuth preflight before the real connect. The headless
       // default opens the auth URL best-effort, logs it, and waits for the
       // auth subcommand to exit — failing plainly with the URL on timeout.
@@ -1125,7 +1133,7 @@ export class AgentRuntimeBuilder {
         // SECURITY: pin the executable identity to the Settings registration
         // (if any) so a tampered .adf command/args can't run under auth.
         const authReg = this.getMcpRegistrations().find(r => r.name === serverName)
-        const pinned = structuredClone(authReg ? pinServerConfigToRegistration(serverCfg, authReg, shouldIsolate(freshConfig)) : serverCfg)
+        const pinned = structuredClone(authReg ? pinServerConfigToRegistration(serverCfg, authReg, shouldIsolate(freshConfig, network)) : serverCfg)
         const placement = placeServer(pinned, authReg, freshConfig)
         const { willContainerize } = placement
         // The approval covers the server's own arguments, not ones an agent adds.
@@ -1145,7 +1153,7 @@ export class AgentRuntimeBuilder {
         // server will run. ensure* failures propagate — fail plainly.
         let container: import('../services/mcp-auth-preflight').ContainerAuthTarget | undefined
         if (this.podmanService && willContainerize) {
-          const isolated = shouldIsolate(freshConfig) && !isServerForceShared(cfg)
+          const isolated = shouldIsolate(freshConfig, network) && !isServerForceShared(cfg)
           const podman = this.podmanService
           const podmanBin = await prepareAgentMcpContainer(podman, cfg.name, isolated, freshConfig, filePathOrId).catch((err: unknown) => {
             if (signal.aborted) return undefined
@@ -1189,7 +1197,7 @@ export class AgentRuntimeBuilder {
         if (credTarget && credCapture) await writeBackCredentialFiles(credCapture, cfg, credTarget, new Date().toISOString(), (m) => { console.log(m); try { workspace.insertLog('info', 'mcp', 'credential_writeback', cfg.name, m.slice(0, 500)) } catch { /* non-fatal */ } })
       }
       return connectOneServer(freshConfig, serverName, 'Hot-load', { interactive: true })
-    }, () => this.getMcpRegistrations()))
+    }, () => this.getMcpRegistrations(), network))
     registry.register(new McpRestartTool(async (serverName) => {
       return connectCurrent(serverName, 'Agent reconnect', { interactive: true })
     }))

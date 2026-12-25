@@ -2,16 +2,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { expandsNetwork, intersectNetwork, matchesDomain, parseNetwork, readNetworkFile } from '../../../src/shared/utils/agent-network'
 import { checkConnectTarget, checkFetchTarget, checkLiteralConnectTarget } from '../../../src/main/utils/ssrf-guard'
 import { addressCheck } from '../../../src/main/utils/guarded-fetch'
-import { loadNetworks } from '../../../src/main/services/agent-network'
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 
 const lookup = vi.hoisted(() => vi.fn(async (_host: string) => [{ address: '8.8.8.8', family: 4 }]))
 vi.mock('node:dns/promises', () => ({ lookup }))
-afterEach(() => {
-  lookup.mockClear()
-  loadNetworks({})
-})
+afterEach(() => { lookup.mockClear() })
 
 const allow = (...domains: string[]) => parseNetwork({ mode: 'allowlist', domains })
 const guard = { allowedDomains: ['*.example.org'], allowLocal: true, allowLinkLocal: true }
@@ -55,12 +52,12 @@ it('intersects patterns symmetrically without granting an apex or widening narro
 
 it('checks HTTPS and WSS names before DNS, then checks public addresses again on connect', async () => {
   for (const url of ['https://example.org', 'https://foo.example.org.evil.org', 'http://a.example.org', 'https://a.example.org:8443']) {
-    expect(await checkFetchTarget(url, guard)).toMatch(/Network policy/)
+    expect(await checkFetchTarget(url, guard)).toMatch(/network limit/)
   }
   for (const url of ['ws://a.example.org', 'https://a.example.org', 'wss://user@a.example.org', 'wss://a.example.org:8443',
     'wss://a.example.org/#fragment', 'wss://example.org', 'wss://a..example.org']) {
-    expect(checkLiteralConnectTarget(url, guard)).toMatch(/Network policy/)
-    expect(await checkConnectTarget(url, guard)).toMatch(/Network policy/)
+    expect(checkLiteralConnectTarget(url, guard)).toMatch(/network limit/)
+    expect(await checkConnectTarget(url, guard)).toMatch(/network limit/)
   }
   expect(lookup).not.toHaveBeenCalled()
   expect(await checkFetchTarget('https://a.b.example.org', guard)).toBeNull()
@@ -71,10 +68,9 @@ it('checks HTTPS and WSS names before DNS, then checks public addresses again on
 })
 
 it('rejects mixed public and private answers in sys_fetch even on a matching subdomain', async () => {
-  loadNetworks({ networks: { a: allow('*.example.org') } })
   lookup.mockResolvedValueOnce([{ address: '8.8.8.8', family: 4 }, { address: '10.0.0.1', family: 4 }])
   const workspace = { getAgentConfig: () => ({ id: 'a' }) } as AdfWorkspace
-  const result = await new SysFetchTool().execute({ url: 'https://public.example.org' }, workspace)
+  const result = await new SysFetchTool(new AgentNetworks({ networks: { a: allow('*.example.org') } })).execute({ url: 'https://public.example.org' }, workspace)
   expect(lookup).toHaveBeenCalledOnce()
   expect(result.isError).toBe(true)
   expect(result.content).toMatch(/public addresses/)

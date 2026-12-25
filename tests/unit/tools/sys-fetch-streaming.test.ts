@@ -13,7 +13,7 @@ import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 const MAX_BODY_BYTES = 25 * 1024 * 1024
 
 function mockWorkspace(): AdfWorkspace {
-  return { insertLog: () => {} } as unknown as AdfWorkspace
+  return { getAgentConfig: () => ({ id: 'agent-1' }), insertLog: () => {} } as unknown as AdfWorkspace
 }
 
 const servers: Server[] = []

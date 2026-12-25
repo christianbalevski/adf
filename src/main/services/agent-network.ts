@@ -1,46 +1,75 @@
-import { createHash } from 'node:crypto'
-import { intersectNetwork, NETWORK_FILE, parseNetwork, readNetworkFile, type NetworkRule } from '../../shared/utils/agent-network'
+import type { FetchGuardOptions } from '../utils/ssrf-guard'
+import { intersectNetwork, networkLabel, parseNetwork, readNetworkFile, type NetworkRule } from '../../shared/utils/agent-network'
 
-const owner = new Map<string, NetworkRule>()
-const inherited = new Map<string, NetworkRule>()
-let invalid = false
+/** What a network limit takes away, whichever sites it allows. Completes "This agent has a network limit, so it cannot …". */
+const REFUSED = {
+  hostPackages: 'install packages on this computer',
+  remoteMcp: 'use MCP servers at a URL, on this computer or in the shared container. Local programs run in its own workspace',
+  mcpSignIn: 'sign in to an MCP server on this computer',
+  streamBindings: 'open stream bindings',
+} as const
 
-// Like other compute placement decisions these are fixed at runtime startup.
-// Never repair a broken restriction by silently giving the agent network access.
-export function savedNetwork(value: unknown): NetworkRule {
+/** A saved rule. A broken one never means no limit. */
+function savedNetwork(value: unknown): NetworkRule {
   try { return parseNetwork(value) } catch { return { mode: 'offline' } }
 }
 
-export function loadNetworks(compute: unknown) {
-  owner.clear()
-  inherited.clear()
-  const rules = (compute as { networks?: unknown } | null)?.networks
-  invalid = rules !== undefined && (!rules || typeof rules !== 'object' || Array.isArray(rules))
-  if (!invalid && rules) {
-    for (const [id, rule] of Object.entries(rules)) owner.set(id, savedNetwork(rule))
+/**
+ * The network limits of this runtime's agents: the owner's settings as they
+ * were at startup, and the rule each loaded agent file carries. One object is
+ * made at startup and passed to everything that opens a connection or starts
+ * a program for an agent. Everything else asks it; nothing else keeps a rule.
+ */
+export class AgentNetworks {
+  private readonly saved = new Map<string, NetworkRule>()
+  private readonly files = new Map<string, NetworkRule>()
+  private readonly unreadable: boolean
+
+  /** `compute` is the runtime's compute settings. */
+  constructor(compute?: unknown) {
+    const rules = (compute as { networks?: unknown } | null | undefined)?.networks
+    this.unreadable = rules !== undefined && (!rules || typeof rules !== 'object' || Array.isArray(rules))
+    if (rules && !this.unreadable) for (const [id, rule] of Object.entries(rules)) this.saved.set(id, savedNetwork(rule))
   }
-}
 
-// A second document with the same ID must never relax the first one's rule.
-export function bindNetwork(id: string, workspace: { readFile(path: string): string | null }) {
-  bindRule(id, readNetworkFile(workspace.readFile?.(NETWORK_FILE) ?? null))
-}
+  /** What the owner saved for this agent. */
+  setting(id: string): NetworkRule | undefined {
+    return this.unreadable ? { mode: 'offline' } : this.saved.get(id)
+  }
 
-export function bindRule(id: string, rule?: NetworkRule) {
-  if (rule) inherited.set(id, intersectNetwork(inherited.get(id), rule)!)
-}
+  /** Take over the rule in a file (NETWORK_FILE's text) that is being loaded.
+   * Another file with the same ID never relaxes it. */
+  bind(id: string, file: string | null): void {
+    const rule = intersectNetwork(this.files.get(id), readNetworkFile(file))
+    if (rule) this.files.set(id, rule)
+  }
 
-export function agentNetwork(id: string): NetworkRule | undefined {
-  if (invalid) return { mode: 'offline' }
-  return intersectNetwork(owner.get(id), inherited.get(id))
-}
+  /** The rules of an agent that need not be loaded. Changes nothing. */
+  peek(id: string, file: string | null): { active?: NetworkRule; inherited?: NetworkRule } {
+    const inherited = this.files.get(id) ?? readNetworkFile(file)
+    return { active: this.effective(id, inherited), inherited }
+  }
 
-export function templateNetwork(id: string) { return inherited.get(id) }
+  /** The rule in force, or undefined for an agent without a limit. */
+  get(id: string): NetworkRule | undefined {
+    return this.effective(id, this.files.get(id))
+  }
 
-export function networkSuffix(id: string, rule: NetworkRule) {
-  return createHash('sha256').update(JSON.stringify([id, rule])).digest('hex')
-}
+  private effective(id: string, inherited?: NetworkRule): NetworkRule | undefined {
+    return intersectNetwork(this.setting(id), inherited)
+  }
 
-export function restrictedName(name: string): boolean {
-  return /^adf-(fc-)?net-[0-9a-f]{64}$/.test(name)
+  /** Why the agent may not do this, or null. */
+  refusal(id: string, action: keyof typeof REFUSED): string | null {
+    const rule = this.get(id)
+    return rule ? `This agent has a network limit (${networkLabel(rule)}), so it cannot ${REFUSED[action]}. Its owner can change the limit in Settings → Compute → Agents.` : null
+  }
+
+  /** The guard for a connection this runtime opens for the agent. `open` is
+   * the guard without a limit. An unknown agent reaches nothing. */
+  egressGuard(id: string | undefined, open: FetchGuardOptions): FetchGuardOptions {
+    if (!id) return { allowedDomains: [] }
+    const rule = this.get(id)
+    return rule ? { allowedDomains: rule.mode === 'offline' ? [] : rule.domains } : open
+  }
 }

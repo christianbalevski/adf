@@ -11,7 +11,7 @@ import { FsTransferTool, runOwnerFsTransfer, type ExternalCopier } from '../tool
 import type { ComputeTransfer, ComputeTransferInput } from './routes/compute-transfer-routes'
 
 export interface ComputeTransferDeps {
-  runtime: Pick<RuntimeService, 'withWorkspaceHeld' | 'getLoadedAgent'>
+  runtime: Pick<RuntimeService, 'withWorkspaceHeld' | 'getLoadedAgent' | 'networks'>
   podmanService: PodmanService | null
   settings: { get(key: string): unknown }
   /** Tests: the copies to and from external targets. */
@@ -26,7 +26,7 @@ export function createComputeTransfer({ runtime, podmanService, settings, extern
     // agent, not its owner, so build it as AgentRuntimeBuilder does.
     const inputs = (): ComputeCapabilityInputs => {
       const compute = settings.get('compute')
-      return { podmanService, computeSettings: compute, runtimeHostAllowed: (compute as { hostAccessEnabled?: unknown } | undefined)?.hostAccessEnabled === true }
+      return { network: runtime.networks.get(agentId), podmanService, computeSettings: compute, runtimeHostAllowed: (compute as { hostAccessEnabled?: unknown } | undefined)?.hostAccessEnabled === true }
     }
     const capabilities = liveComputeCapabilities(
       buildComputeCapabilities(workspace.getAgentConfig(), inputs()), () => workspace.getAgentConfig(), inputs, filePath ?? undefined)

@@ -1,4 +1,6 @@
 import type { ContainerPhase } from '../../shared/types/compute.types'
+import type { NetworkRule } from '../../shared/utils/agent-network'
+import type { NetworkRelay } from './network-relay'
 
 export interface ContainerPhaseInfo {
   phase: ContainerPhase
@@ -29,7 +31,8 @@ export class ContainerRun {
   /** The display daemons, within that bring-up. */
   stackStarting?: Promise<void>
   stackStarted = false
-  relay?: Awaited<ReturnType<typeof import('./network-relay').startNetworkRelay>>
+  /** The way out to the allowed sites. */
+  relay?: NetworkRelay
   /** Loopback tunnel for a VM or a network-restricted container. */
   desktopTunnel?: { port: number | null; close(): void }
   /** Chromium's renderer passed the runtime probe. */
@@ -43,6 +46,8 @@ export class ContainerRun {
 /** Everything PodmanService remembers about one container name. */
 export class ContainerRecord {
   // Until changed: this belongs to the name, whether or not a container exists.
+  /** The agent's network limit. Its desktop is reached through a tunnel then. */
+  network?: NetworkRule
   /** Last known phase; containerPhase() inspects when it is unknown. */
   phase?: ContainerPhaseInfo & { agentId?: string }
   /** Why the last setup failed. The container was removed, so this is the only

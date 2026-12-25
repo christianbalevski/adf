@@ -63,9 +63,12 @@ export function networkEdit(mode: string, text = ''): NetworkEdit {
 }
 
 export const NETWORK_FILE_LIMIT = 1024
+/** Holds NETWORK_FILE_LIMIT names of the longest kind. */
+export const NETWORK_FILE_MAX_CHARS = 300_000
 
-export function readNetworkFile(text: string | null): NetworkRule | undefined {
-  if (text === null) return
+export function readNetworkFile(text: string | null | undefined): NetworkRule | undefined {
+  if (typeof text !== 'string') return
+  if (text.length > NETWORK_FILE_MAX_CHARS) return { mode: 'offline' }
   // Intersecting two 100-rule lists can retain narrower names from both.
   // Give protected child files room for composed rules while bounding input.
   try { return parseNetwork(JSON.parse(text), NETWORK_FILE_LIMIT) } catch { return { mode: 'offline' } }
