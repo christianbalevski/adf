@@ -51,4 +51,6 @@ export interface LLMProvider {
 
   createMessage(options: CreateMessageOptions): Promise<LLMResponse>
   validateConfig(): Promise<{ valid: boolean; error?: string }>
+  /** The conversation with this key is over: end what the connector keeps for it between requests. */
+  endConversation?(promptCacheKey: string): void
 }

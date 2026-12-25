@@ -27,8 +27,8 @@ describe('browser tab stream', () => {
   it('hands a frame of any size to an idle socket piece by piece, unchanged and in order', async () => {
     const { response, stream } = open()
     const frame = 'é'.repeat(6 * MIB)
-    expect(stream.write(frame)).toBe(true)
-    expect(stream.write('after')).toBe(true)
+    stream.write(frame)
+    stream.write('after')
     // Only one piece is in the socket until it drains.
     expect(response.written).toHaveLength(1)
     expect(response.written[0].length).toBeLessThanOrEqual(64 * 1024)
@@ -46,11 +46,13 @@ describe('browser tab stream', () => {
   it('bounds what waits behind the frame being sent, and cuts past it', async () => {
     const { response, stream } = open()
     const frame = 'x'.repeat(MIB)
-    let accepted = 0
-    while (accepted < 100 && stream.write(frame)) accepted++
-    expect(accepted).toBe(1 + MAX_WAITING_BYTES / MIB)
+    for (let n = 0; n < 1 + MAX_WAITING_BYTES / MIB; n++) stream.write(frame)
+    expect(response.destroyed).toBe(false)
+    stream.write(frame)
     expect(response.destroyed).toBe(true)
-    expect(stream.write('late')).toBe(false)
+    const { length } = response.written
+    stream.write('late')
+    expect(response.written).toHaveLength(length)
     await stream.drained()
   })
 

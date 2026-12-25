@@ -157,11 +157,11 @@ describe('claudePlanName', () => {
 })
 
 describe('claude-subscription session pool', () => {
-  const session = (name: string, idleForMs: number, { oneShot = false, isAwaitingTools = false } = {}) =>
-    ({ name, oneShot, idleForMs, isAwaitingTools })
+  const session = (name: string, idleForMs: number, { endsWithTurn = false, isAwaitingTools = false } = {}) =>
+    ({ name, endsWithTurn, idleForMs, isAwaitingTools })
 
   it('evicts a one-shot before a conversation, however recent', () => {
-    const victim = evictionVictim([session('conversation', 60_000), session('compaction', 1_000, { oneShot: true })])
+    const victim = evictionVictim([session('conversation', 60_000), session('compaction', 1_000, { endsWithTurn: true })])
     expect(victim?.name).toBe('compaction')
   })
 

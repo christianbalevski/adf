@@ -140,7 +140,7 @@ export const mcpCommand: SlashCommand = {
         ctx.print(`Connecting ${name}…`, 'info')
         const result = await ctx.actions.run(`Restart ${name}`, c => c.restartMcpServer(agentId, name))
         if (!result) return
-        ctx.print(result.success ? `${name} connected: ${result.toolsDiscovered} tools (${result.location ?? ''})` : `${name}: ${result.error ?? 'no tools found'} · /mcp logs ${name}`, result.success ? 'success' : 'error')
+        ctx.print(result.success ? `${name} connected: ${result.toolsDiscovered} tools (${result.location ?? ''})` : `${name}: ${result.error ?? 'did not connect'} · /mcp logs ${name}`, result.success ? 'success' : 'error')
         return
       }
       const ok = await ctx.actions.confirm({ title: `Remove ${name}`, message: `Remove ${name} from ${agentLabel(ctx, agentId)}? Its tools go away and its stored credentials are deleted from the agent.`, confirmLabel: 'Remove', danger: true })

@@ -235,6 +235,16 @@ describe('Claude subscription: the session an idle agent keeps', () => {
     expect(sdk.sessions).toMatchObject([{ closed: true }])
   })
 
+  it('ends when the agent changes to another provider, not to another model of this one', async () => {
+    const { agent, turn } = await startAgent()
+    sdk.steps = [{ text: 'hello' }]
+    await turn('hi', 1)
+    agent.executor.updateProvider(claude('claude-new'))
+    expect(sdk.sessions).toMatchObject([{ closed: false }])
+    agent.executor.updateProvider(new MockLLMProvider())
+    expect(sdk.sessions).toMatchObject([{ closed: true }])
+  })
+
   it.each(['logout', 'start'])('ends at /auth/claude/%s; the next message starts one on the new account', async (route) => {
     const { turn } = await startAgent()
     const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }))

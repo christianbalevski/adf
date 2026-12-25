@@ -66,4 +66,16 @@ describe('POST /agents/:id/mcp/servers/:name/restart', () => {
     expect(res.json()).toMatchObject({ serverName: 'everything', success: true, toolsDiscovered: 3, location: 'shared container' })
     expect(calls).toEqual(['everything:Owner restart'])
   })
+
+  it('succeeds when the server connected, however many tools it has', async () => {
+    const { runtime, server, id } = await setup()
+    await server.inject({ method: 'POST', url: `/agents/${id}/mcp/servers`, payload: { server: { name: 'files', transport: 'stdio', npm_package: 'files-server' } } })
+    const mcpManager = {}
+    Object.defineProperty((runtime as unknown as { requireAgent(id: string): { agent: object } }).requireAgent(id).agent, 'mcpManager', { value: mcpManager })
+    const restart = async () => (await server.inject({ method: 'POST', url: `/agents/${id}/mcp/servers/files/restart` })).json()
+    registerMcpConnector(mcpManager, async () => ({ toolsDiscovered: 0, location: 'host' }))
+    expect(await restart()).toMatchObject({ success: true, toolsDiscovered: 0 })
+    registerMcpConnector(mcpManager, async () => ({ toolsDiscovered: 0, error: 'Connection closed' }))
+    expect(await restart()).toMatchObject({ success: false, error: 'Connection closed' })
+  })
 })
