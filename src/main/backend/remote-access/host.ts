@@ -423,6 +423,21 @@ export class RemoteAccessHost {
   }
 
   /**
+   * Is remote access or mesh LAN on, without probing gateways or Wi-Fi. An
+   * unreadable answer is a yes: the full read that follows then says why.
+   */
+  async usesNetworks(): Promise<boolean> {
+    const mgmt = this.management()
+    if (typeof mgmt === 'string') return true
+    try {
+      const status = await mgmt.status({ refresh: false })
+      return status.enabled || status.meshLan
+    } catch {
+      return true
+    }
+  }
+
+  /**
    * Read live devices for the quit prompt, without probing gateways or Wi-Fi.
    * Keep this response out of Settings: its network list may be stale.
    */
