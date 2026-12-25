@@ -68,6 +68,7 @@ const COPY_DEADLINE_MS = 30_000
  * takes and gives back its own lock, and a write in between starts it over.
  */
 const WORKER_SRC = `
+const { existsSync } = require('node:fs')
 const { parentPort, workerData } = require('node:worker_threads')
 const { driver, source, vet, working, destPath, statements, extensions, state } = workerData
 const proceed = () => { if (Atomics.load(state, ${STOP})) throw new Error('The copy was stopped') }
@@ -99,7 +100,7 @@ async function copySource(Database) {
       })
       return
     } catch (e) {
-      if (e !== AGAIN) throw e
+      if (e !== AGAIN) throw existsSync(source) ? e : new Error("The copy was not made: the agent's file was moved or deleted in the meantime")
     } finally {
       try { if (db) db.close() } catch { /* ignore */ }
       Atomics.store(state, ${READING}, 0)
@@ -200,6 +201,7 @@ function runCopyWorker(job: CopyJob, cleanUp: () => void, state = newState()): P
       tidy()
       if (crash) reject(crash)
       else if (!result) reject(new Error(`The copy was not written: its worker stopped (exit code ${exitCode})`))
+      else if (result.code === 'SQLITE_FULL') reject(new Database.SqliteError('There is not enough free disk space to make the copy', result.code))
       else reject(result.code?.startsWith('SQLITE_') ? new Database.SqliteError(result.message, result.code) : new Error(result.message))
     })
   })

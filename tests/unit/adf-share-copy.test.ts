@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'crypto'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import BetterSqlite3 from 'better-sqlite3'
@@ -19,6 +19,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:worker_threads')>()
   class Worker extends actual.Worker {
     constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+      if (process.env.FULL_DISK_AT) args[1]!.workerData.driver = join(process.cwd(), 'tests/fixtures/full-disk-sqlite.cjs')
       super(...args)
       onWorker.fn?.(this, args[1] as { workerData: { state: Int32Array } })
     }
@@ -407,4 +408,42 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
       expect(copy.prepare('SELECT COUNT(*) FROM local_blob').pluck().get()).toBe(400)
     } finally { copy.close() }
   }, 15_000)
+
+  it('says so when the agent is closed and moved meanwhile', async () => {
+    setup()
+    const live = AdfDatabase.open(source)
+    onWorker.fn = () => {
+      onWorker.fn = null
+      live.close()
+      renameSync(source, join(dir, 'moved.adf'))
+    }
+    await expect(AdfDatabase.snapshotForSend(source, dest, 'full')).rejects.toThrow("the agent's file was moved or deleted in the meantime")
+    expect(readdirSync(dir)).toEqual(['moved.adf'])
+    expect(workFolders()).toEqual([])
+  })
+
+  it.each(['copy', 'remove', 'write'])('a disk that is full (%s) is said in plain words, and nothing is left behind', async (step) => {
+    setup()
+    const before = sha(source)
+    vi.stubEnv('FULL_DISK_AT', step)
+    await expect(AdfDatabase.snapshotForSend(source, dest, 'agent')).rejects.toMatchObject({ message: 'There is not enough free disk space to make the copy', code: 'SQLITE_FULL' })
+    expect(readdirSync(dir)).toEqual(['agent-1.adf'])
+    expect(workFolders()).toEqual([])
+    expect(sha(source)).toBe(before)
+  })
+
+  it('a password-protected agent is shared without any key, its own file unchanged', async () => {
+    setup()
+    const ws = AdfWorkspace.open(source)
+    ws.setPassword('correct horse')
+    const sealed = ws.getDatabase().getIdentityRaw('crypto:signing:private_key')!.value
+    ws.close()
+    const before = sha(source)
+    await AdfDatabase.snapshotForSend(source, dest, 'full')
+    expect(dump(dest).adf_identity).toEqual([])
+    const bytes = readFileSync(dest)
+    expect([Buffer.from(KEY), Buffer.from(OLD_KEY), sealed].filter((value) => bytes.includes(value))).toEqual([])
+    expect(workFolders()).toEqual([])
+    expect(sha(source)).toBe(before)
+  })
 })

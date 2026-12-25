@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import BetterSqlite3 from 'better-sqlite3'
@@ -32,6 +32,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:worker_threads')>()
   class Worker extends actual.Worker {
     constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+      if (process.env.FULL_DISK_AT) args[1]!.workerData.driver = join(process.cwd(), 'tests/fixtures/full-disk-sqlite.cjs')
       super(...args)
       onWorker.fn?.(this, args[1]?.workerData as Record<string, unknown>)
     }
@@ -743,6 +744,51 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       const { filePath } = await cloneAdfFile(path, tables, deps)
       expect(found(filePath)).toEqual(['KEPT'])
       expect(folder(path)).toEqual(['source.adf', 'source_clone.adf'])
+    })
+
+    it('says so when the source is closed and moved meanwhile, and leaves nothing', async () => {
+      const { path } = makeSource()
+      const tables = tablesOf(path)
+      const live = AdfWorkspace.open(path)
+      onWorker.fn = () => {
+        onWorker.fn = null
+        live.close()
+        renameSync(path, join(path, '..', 'moved.adf'))
+      }
+      await expect(cloneAdfFile(path, tables, deps)).rejects.toThrow("the agent's file was moved or deleted in the meantime")
+      expect(folder(path)).toEqual(['moved.adf'])
+    })
+
+    it.each(['copy', 'remove', 'write'])('a disk that is full (%s) is said in plain words, and nothing is left behind', async (step) => {
+      const { path } = makeSource()
+      const tables = tablesOf(path, ['adf_loop'])
+      const before = readFileSync(path)
+      vi.stubEnv('FULL_DISK_AT', step)
+      try {
+        await expect(cloneAdfFile(path, tables, deps)).rejects.toMatchObject({ message: 'There is not enough free disk space to make the copy', code: 'SQLITE_FULL' })
+      } finally { vi.unstubAllEnvs() }
+      expect(folder(path)).toEqual(['source.adf'])
+      expect(readFileSync(path).equals(before)).toBe(true)
+    })
+
+    it('a password-protected source: a clone with its identity opens with the password, one without gets its own', async () => {
+      const { path, did } = makeSource()
+      const ws = AdfWorkspace.open(path)
+      ws.setPassword('correct horse')
+      ws.close()
+      const [all, without] = [tablesOf(path), tablesOf(path, ['adf_identity'])]
+      const before = readFileSync(path)
+      const kept = AdfWorkspace.open((await cloneAdfFile(path, all, deps)).filePath)
+      const fresh = AdfWorkspace.open((await cloneAdfFile(path, without, deps)).filePath)
+      open.push(kept, fresh)
+      expect(kept.isPasswordProtected()).toBe(true)
+      expect(() => kept.unlockWithPassword('wrong')).toThrow()
+      expect(kept.getSigningKeys(kept.unlockWithPassword('correct horse'))).not.toBeNull()
+      expect(kept.getDid()).toBe(did)
+      expect(fresh.isPasswordProtected()).toBe(false)
+      expect(fresh.getSigningKeys(null)).not.toBeNull()
+      expect(fresh.getDid()).not.toBe(did)
+      expect(readFileSync(path).equals(before)).toBe(true)
     })
 
     it('never replaces a file that takes the name meanwhile', async () => {
