@@ -79,7 +79,7 @@ An agent may declare up to **16** inner loops (`MAX_SIDE_LOOPS`) — a structura
 |------|--------------|--------------|
 | `loop_manage` | `main`, and any loop that lists it | Create / get / update / delete inner loops (see above). On and ungated on `main` by default; honours `locked_fields` on the `loops` path. A loop cannot update or delete itself. |
 | `loop_send` | any loop that lists it | Send a message, insight, or request from one loop to another (or to `main`) by name. The content is appended to the target's stream stamped `[from loop:<sender>]`. `wake` controls *when it is read* — see [Delivery: what `wake` actually does](#delivery-what-wake-actually-does). Peer-to-peer — any loop may address any other; `main` is not a bus. Interior signalling only; it never leaves the agent. |
-| `loop_list` | any loop that lists it | Read-only roster of the agent's loops — name, goal, whether each is enabled, and whether it is running right now. Marks which loop you are. Discovery for `loop_send`. |
+| `loop_list` | any loop that lists it | Read-only roster of the agent's loops — name, goal, whether each is enabled, whether it is running right now, and why its own saved model is not in use if it is not. Marks which loop you are. Discovery for `loop_send`. |
 | `loop_compact` | every loop (default-on) | Compact this loop's own history. |
 | `loop_clear` | every loop (default-on) | Clear this loop's own history. |
 

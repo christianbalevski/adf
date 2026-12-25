@@ -5,7 +5,6 @@ import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { AgentNetworks } from '../../services/agent-network'
 import { DEFAULT_NEW_LOOP_TOOLS, type LoopConfig } from '../../../shared/types/adf-v02.types'
-import { notInEffect } from '../../../shared/utils/model-not-in-effect'
 import {
   LoopConfigSchema,
   LOOP_GOAL_MAX_CHARS,
@@ -154,7 +153,7 @@ export class LoopManageTool implements Tool {
     try {
       switch (parsed.action) {
         case 'get':
-          return this.handleGet(pool, workspace, parsed.name)
+          return this.handleGet(pool, parsed.name)
         case 'create':
           return await this.handleCreate(pool, workspace, callerLoop, parsed.name, parsed.config)
         case 'update':
@@ -175,7 +174,6 @@ export class LoopManageTool implements Tool {
 
   private handleGet(
     pool: LoopPoolApi,
-    workspace: AdfWorkspace,
     name: string | undefined
   ): ToolResult {
     if (!name) return errorResult('get requires "name".')
@@ -192,7 +190,7 @@ export class LoopManageTool implements Tool {
 
     const info = pool.listLoops().find(l => l.name === name)
     return {
-      content: JSON.stringify({ ...config, status: info?.status ?? 'idle', model_not_in_effect: notInEffect(pool.modelsNotInEffect(), workspace.getAgentConfig(), name)?.text }, null, 2),
+      content: JSON.stringify({ ...config, status: info?.status ?? 'idle', model_not_in_effect: pool.modelNotInEffect(name)?.text }, null, 2),
       isError: false
     }
   }
@@ -286,14 +284,15 @@ export class LoopManageTool implements Tool {
     // loop_send names it. With autostart the caller kicks it off now through the
     // normal loop_send path (the wake row is appended and audited like any
     // other interior message); the pool repeats that on every agent start.
-    const model = notInEffect(pool.modelsNotInEffect(), workspace.getAgentConfig(), name)
+    const model = pool.modelNotInEffect(name)
     let startLine: string
     if (!validated.config.enabled) {
       startLine = 'It is disabled; enable it with update to let it run.'
     } else if (model && !model.inUse) {
-      // It does not run, as the state's text says. The kickoff waits in its stream.
+      // The state's text says that it does not run. Applying a model later does
+      // not wake it, so the answer says what does.
       if (validated.config.autostart) await pool.sendToLoop(callerLoop, name, LOOP_AUTOSTART_MESSAGE, true)
-      startLine = ''
+      startLine = validated.config.autostart ? 'Its kickoff message waits: once it has a model that works, wake it with loop_send.' : ''
     } else if (!validated.config.autostart) {
       startLine = 'It is waiting: give it work by targeting it from a trigger or timer, or with loop_send.'
     } else {
@@ -407,7 +406,7 @@ export class LoopManageTool implements Tool {
 
     return {
       content:
-        [`Updated loop "${name}": ${Object.keys(outgoing).join(', ')}.`, notInEffect(pool.modelsNotInEffect(), workspace.getAgentConfig(), name)?.text].filter(Boolean).join(' ') +
+        [`Updated loop "${name}": ${Object.keys(outgoing).join(', ')}.`, pool.modelNotInEffect(name)?.text].filter(Boolean).join(' ') +
         this.disabledNote(validated.disabled),
       isError: false
     }

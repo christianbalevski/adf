@@ -566,11 +566,15 @@ describe('daemon: the loop tools say when a loop does not run its saved model', 
   })
 
   it('create: a loop that does not run is not said to run, wait or be disabled', async () => {
-    const { create, loopPool, workspace } = await tools()
+    const { call, create, loopPool, workspace } = await tools()
     expect(await create({ autostart: false, ...own('m', 'custom:gone') })).toBe(notInUse('m', 'inner', DOWN))
-    expect(await create({ name: 'second', ...own('m', 'custom:gone') })).toBe(notInUse('m', 'second', DOWN))
+    expect(await create({ name: 'second', ...own('m', 'custom:gone') })).toBe(
+      `${notInUse('m', 'second', DOWN)} Its kickoff message waits: once it has a model that works, wake it with loop_send.`)
     expect(loopPool.getRuntime('second')).toBeUndefined()
-    expect(workspace.forLoop('second').getLoopCount()).toBe(1) // the kickoff waits
+    expect(workspace.forLoop('second').getLoopCount()).toBe(1)
+    expect(await call('loop_send', { to_loop: 'second', content: 'Go.', wake: true })).toContain('loop does not run')
+    await call('loop_manage', { action: 'update', name: 'second', config: own('model-ok') })
+    expect(await call('loop_send', { to_loop: 'second', content: 'Go.', wake: true })).not.toContain('Not woken')
   })
 
   it('update: any change says it, until one applies the model', async () => {
