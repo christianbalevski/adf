@@ -352,6 +352,7 @@
       
     documentRevision: "<rev#2>"
     lastTokens: undefined
+    modelNotInEffect: undefined
     statusText: ""
 3. invoke adf:doc:write-internal-files  [pushes 0→0]
   args:
@@ -807,6 +808,7 @@
       
     documentRevision: "<rev#8>"
     lastTokens: undefined
+    modelNotInEffect: undefined
     statusText: ""
 10. invoke adf:doc:write-internal-files  [pushes 0→0]
   args:
@@ -1172,6 +1174,7 @@
       
     documentRevision: "<rev#10>"
     lastTokens: undefined
+    modelNotInEffect: undefined
     statusText: ""
 13. invoke adf:doc:write-internal-files  [pushes 0→0]
   args:

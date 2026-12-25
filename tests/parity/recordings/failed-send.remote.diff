@@ -1,6 +1,6 @@
 --- local
 +++ remote
-@@ line 1647 @@
+@@ line 1648 @@
     timestamp: "<t>"
     type: "state_changed"
   

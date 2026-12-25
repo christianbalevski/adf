@@ -361,6 +361,7 @@
       
     documentRevision: "<rev#2>"
     lastTokens: undefined
+    modelNotInEffect: undefined
     statusText: ""
 3. invoke adf:agent:start  [pushes 0→0]
   args:

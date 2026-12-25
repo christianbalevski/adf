@@ -14,6 +14,7 @@ import { join } from 'node:path'
 
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
+import { subscribeAgentRuntimeSignals } from '../../../src/main/runtime/agent-runtime-signals'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 import { createProvider, resolveAgentProviderConfig } from '../../../src/main/providers/provider-factory'
 import { createHeadlessAgent } from '../../../src/main/runtime/headless'
@@ -283,6 +284,27 @@ describe('owner saves through the choke point', () => {
     expect(built).toEqual([])
     ownerSave(c => { c.model = { ...c.model, model_id: 'model-new' } })
     expect(built).toEqual(['anthropic/model-new'])
+  })
+
+  it('applying the config again tells the clients only when a model came into effect, or no longer is', async () => {
+    unbuildable.add('model-new')
+    const { agent, workspace } = await startAgent()
+    let told = 0
+    subscribeAgentRuntimeSignals(workspace, { onConfigChanged: () => { told++ } })
+    // As an MCP server's reconnect does.
+    const again = () => agent.applyConfigChange(workspace.getAgentConfig(), { notifyHost: false })
+    again()
+    expect(told).toBe(0)
+    const config = workspace.getAgentConfig()
+    workspace.setAgentConfig({ ...config, model: { ...config.model, model_id: 'model-new' } })
+    told = 0
+    again()
+    again()
+    expect(told).toBe(1)
+    unbuildable.clear()
+    again()
+    again()
+    expect(told).toBe(2)
   })
 
   it('return the build error, leaving the old provider in place', async () => {

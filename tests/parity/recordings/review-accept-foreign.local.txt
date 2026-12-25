@@ -352,6 +352,7 @@
       
     documentRevision: "<rev#2>"
     lastTokens: undefined
+    modelNotInEffect: undefined
     statusText: ""
 3. invoke adf:doc:read-internal-file  [pushes 0→0]
   args:

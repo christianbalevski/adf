@@ -881,6 +881,7 @@ export function assembleAgent<P extends AgentProfileName>(
     registry.syncDeclared(updatedConfig.tools ?? [])
     // Main's provider before the pool re-derives: an inheriting loop then
     // takes main's new provider, a pinned loop keeps its own.
+    const notInEffectBefore = JSON.stringify(modelNotInEffect())
     mainNotInEffect = undefined
     if (options.createProvider && providerSelectionChanged(providerBuiltFor, updatedConfig)) {
       try {
@@ -896,8 +897,8 @@ export function assembleAgent<P extends AgentProfileName>(
     refreshEffectiveRuntime()
     if (configOptions?.notifyHost !== false) {
       for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
-    } else {
-      // No save tells the clients of it, and the models may be in effect now.
+    } else if (JSON.stringify(modelNotInEffect()) !== notInEffectBefore) {
+      // An MCP server's reconnect gets here too: no save tells the clients.
       emitAgentConfigChanged(workspace, updatedConfig)
     }
     return mainNotInEffect
