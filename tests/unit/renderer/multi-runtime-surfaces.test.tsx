@@ -81,6 +81,17 @@ describe('status bar (§6.2)', () => {
     expect(arrow.slice(0, arrow.indexOf('>'))).toContain('!text-[var(--adf-ui-danger)]')
   })
 
+  it('names the model in use, not a saved one that is not in effect', async () => {
+    const { statusBar } = await page([LOCAL])
+    const { useDocumentStore } = await import('../../../src/renderer/stores/document.store')
+    const { useAgentStore } = await import('../../../src/renderer/stores/agent.store')
+    useDocumentStore.getState().setFilePath('/agents/agent-1.adf', 'local')
+    useAgentStore.setState({ config: { model: { provider: 'p', model_id: 'model-new' } } as never, modelNotInEffect: [{ loop: 'main', text: 't', inUse: { provider: 'p', model_id: 'model-old' } }] })
+    const html = await statusBar()
+    expect(html).toContain('model-old')
+    expect(html).not.toContain('model-new')
+  })
+
   it('a remote\'s group: its address as tooltip; down, its state and its Kill disabled with the state as tooltip', async () => {
     await page([LOCAL, REMOTE, REMOTE_2])
     const { useDocumentStore } = await import('../../../src/renderer/stores/document.store')

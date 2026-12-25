@@ -13,7 +13,7 @@ import { Header, TABS_CURSOR_KEY, createHeaderHits, tabOrder, tabsCursorOnAgent 
 import type { ViewDefinition } from '../views/types'
 import { FleetSidebar } from '../views/fleet/Sidebar'
 import { StatusBar } from './StatusBar'
-import { Toasts } from './Toasts'
+import { Toasts, toastRows } from './Toasts'
 import { Prompt, insertIntoPrompt, isPromptEmpty, isPromptMenuOpen } from './Prompt'
 import { OverlayHost } from './OverlayHost'
 import { openAgentSwitcher, openPalette } from './palette'
@@ -116,8 +116,7 @@ export function Shell() {
   const sidebarWidth = Math.max(22, Math.min(34, Math.floor(columns * 0.24)))
   const mainWidth = Math.max(10, columns - (showSidebar ? sidebarWidth : 0))
   const promptShown = !!view && view.prompt !== false
-  const toastRows = Math.min(3, toasts.length)
-  const bodyHeight = Math.max(3, rows - 2 - toastRows)
+  const bodyHeight = Math.max(3, rows - 2 - toastRows(toasts, columns, rows).length)
   const viewHeight = metrics.hasMeasured ? metrics.height : Math.max(1, bodyHeight - (promptShown ? PROMPT_ROWS : 0))
   const viewWidth = metrics.hasMeasured ? metrics.width : mainWidth
   const overlayOpen = overlays.length > 0
@@ -340,7 +339,7 @@ export function Shell() {
         </Box>
         {overlayOpen ? <OverlayHost width={columns} height={bodyHeight} /> : null}
       </Box>
-      <Toasts width={columns} />
+      <Toasts width={columns} height={rows} />
       <StatusBar width={columns} />
     </Box>
   )

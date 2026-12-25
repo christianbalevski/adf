@@ -38,13 +38,15 @@ function fakeClient(answers: Array<unknown | Error>, current = config('daemon'),
 function fakeActions(client: ReturnType<typeof fakeClient>, confirms: boolean[]) {
   const prompts: Array<{ title: string; message: string; confirmLabel?: string; cancelLabel?: string }> = []
   const toasts: string[] = []
-  const actions = {
+  const actions: TuiActions = {
     run: async (_label: string, fn: (c: never) => Promise<unknown>) => {
       try { return await fn(client as never) } catch (err) { toasts.push(`error: ${(err as Error).message}`); return undefined }
     },
     confirm: async (opts: { title: string; message: string; confirmLabel?: string; cancelLabel?: string }) => { prompts.push(opts); return confirms.shift() ?? false },
     toast: (text: string) => { toasts.push(text) },
     loadConfig: async () => client.config().then(r => r.config),
+    saveConfig: (label: string, id: string, body: unknown, baseRevision?: number) =>
+      actions.run(label, () => writeOver(() => client.request('PUT', `/agents/${id}/config`, { body, query: { baseRevision } }) as never)),
   } as unknown as TuiActions
   return { actions, prompts, toasts }
 }

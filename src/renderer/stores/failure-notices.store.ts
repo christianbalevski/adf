@@ -31,7 +31,7 @@ export const useFailureNoticesStore = create<FailureNoticesState>((set) => ({
 /** The reason in an IPC rejection, without Electron's "Error invoking remote method" wrapper. */
 export function failureReason(err: unknown): string {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : err == null ? '' : String(err)
-  return raw.replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^Error:\s*/, '').trim()
+  return raw.replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^(Daemon)?Error:\s*/, '').trim()
 }
 
 /** An agent's display name from its file path: the file name without `.adf`. */

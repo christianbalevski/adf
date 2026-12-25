@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { ResourceWriter } from '../../shared/types/resource-revision.types'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 
 /** W3-F: a config save refused because the config changed elsewhere; the config panel shows the notice. */
 export interface ConfigConflictState {
@@ -228,6 +229,8 @@ interface AgentStoreState extends LoopSlice {
    * undefined saves without one.
    */
   configRevision?: number
+  /** The open agent's loops whose requests still go to the model before the saved one, as the runtime last said. */
+  modelNotInEffect?: ModelNotInEffect[]
   /** W3-F: the config panel's unsaved version under a "changed elsewhere" notice (null: none). */
   configConflict: ConfigConflictState | null
   statusText: string
@@ -277,6 +280,8 @@ interface AgentStoreState extends LoopSlice {
   dropLoop: (loop: string) => void
   setConfig: (config: AgentConfig | null) => void
   setConfigRevision: (revision: number | undefined) => void
+  /** What the runtime says with a config: its revision and `modelNotInEffect`. Without a revision, or older than the one known, it says nothing. */
+  applyConfigAnswer: (answer: { revision?: number; modelNotInEffect?: ModelNotInEffect[] } | null | undefined) => void
   setConfigConflict: (conflict: ConfigConflictState | null) => void
   setStatusText: (text: string) => void
   setTokenUsage: (usage: TokenUsage, loop?: string) => void
@@ -375,7 +380,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     setState: (state, loop, recoveryAt) => {
       const gate = gateStateOf(state)
       const at = gate === 'error' ? recoveryAt ?? null : null
-      patchSlice(loop, () => ({ state: toDisplayState(state) as AgentState, gate, recoveryAt: at }))
+      const display = toDisplayState(state) as AgentState
+      patchSlice(loop, () => ({ state: display, gate, recoveryAt: at }))
+      // It is about this run: the next start builds the saved model.
+      if (isMainLoop(loop) && display === 'off') set({ modelNotInEffect: undefined })
       if (!isMainLoop(loop)) set((s) => ({ loopGateFacts: { ...s.loopGateFacts, [loop!]: { state: gate, recoveryAt: at } } }))
     },
     setSessionId: (sessionId) => set({ sessionId }),
@@ -477,6 +485,11 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     },
     setConfig: (config) => set({ config }),
     setConfigRevision: (revision) => set({ configRevision: revision }),
+    applyConfigAnswer: (answer) => {
+      const revision = answer?.revision
+      if (revision === undefined || revision < (get().configRevision ?? 0)) return
+      set({ configRevision: revision, modelNotInEffect: answer?.modelNotInEffect })
+    },
     setConfigConflict: (conflict) => set({ configConflict: conflict }),
     setStatusText: (text) => set({ statusText: text }),
     setTokenUsage: (usage, loop) => patchSlice(loop, () => ({ tokenUsage: usage })),
@@ -546,6 +559,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
         sideLoops: {},
         config: null,
         configRevision: undefined,
+        modelNotInEffect: undefined,
         configConflict: null,
         statusText: '',
         viewedLoop: MAIN_LOOP

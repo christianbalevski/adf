@@ -45,7 +45,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf network server [start\|stop\|restart]` | Control the mesh HTTP server |
 | `adf network tools\|lan\|runtimes` | Show mesh tools, LAN addresses, or peers |
 | `adf usage [agent]` | Show runtime or agent token usage |
-| `adf config <agent>` | Show agent config |
+| `adf config <agent> [retry]` | Show agent config; retry: apply the saved model again |
 | `adf files <agent>` | List agent files |
 | `adf file <agent> <path>` | Print one agent file |
 | `adf inbox <agent>` | List inbox messages |
@@ -312,7 +312,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | Command | Aliases | Description |
 |---|---|---|
 | `/inspect [diag\|settings\|config\|usage\|mcp\|channels\|identity\|logs\|tables\|tasks\|events]` |  | Inspect the selected agent: status, settings, config, usage, MCP, channels, identities, logs, tables, its events |
-| `/model [[provider/]model \| inherit]` |  | Change the selected agent › loop’s model (main: the agent config; an inner loop: its override, inherit clears it). No argument: picker |
+| `/model [[provider/]model \| inherit \| retry]` |  | Change the selected agent › loop’s model (main: the agent config; an inner loop: its override, inherit clears it). retry: apply the saved model again after its provider was fixed. No argument: picker |
 | `/config [edit]` |  | The selected agent’s config (Inspect › Config); edit opens it in $EDITOR |
 | `/tasks [pending\|active\|all]` |  | The selected agent’s tasks (Inspect › Tasks): approvals and async tool calls; y/n/a act on a call waiting for approval |
 | `/instructions [edit]` |  | Edit the selected agent’s instructions (a dialog; edit opens $EDITOR) |

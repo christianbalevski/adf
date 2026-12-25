@@ -163,7 +163,6 @@ On clean shutdown the runtime emits `bonjour.unpublishAll()` goodbyes (TTL=0) be
 
 ## Explicitly out of scope
 
-- Live re-announcement on tier change in ADF Studio's embedded backend (the daemon does it at once).
 - Signed directory responses (per-card signatures only; a directory-level envelope is a future spec).
 - Wide-area mDNS gateways, DHT discovery — mDNS is LAN-only by design.
 - Automatic tier escalation on discovery (tiers stay operator-declared).

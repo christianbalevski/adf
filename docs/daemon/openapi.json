@@ -1406,6 +1406,9 @@
           "409": {
             "$ref": "#/components/responses/StaleRevision"
           },
+          "422": {
+            "$ref": "#/components/responses/SavedNotInEffect"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -6616,6 +6619,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "422": {
+            "$ref": "#/components/responses/SavedNotInEffect"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -6657,6 +6663,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/SavedNotInEffect"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -14848,6 +14857,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "422": {
+            "$ref": "#/components/responses/SavedNotInEffect"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -14910,6 +14922,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/SavedNotInEffect"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -19678,6 +19693,16 @@
           }
         }
       },
+      "SavedNotInEffect": {
+        "description": "`saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
       "StaleRevision": {
         "description": "W3-F: the resource changed since the write's base revision (`stale_revision`); nothing was written. A write to a document another runtime holds answers 409 `agent_leased` (or `file_moving` during a move) instead.",
         "content": {
@@ -20442,6 +20467,13 @@
           "revision": {
             "type": "integer",
             "description": "W3-F: the resource's revision (monotonic per agent and resource; never reused across daemon restarts). Pass it as `baseRevision` (or `If-Match`) on the next write."
+          },
+          "modelNotInEffect": {
+            "type": "array",
+            "description": "Running agent only: the loops that do not run their saved model. Absent when all do",
+            "items": {
+              "$ref": "#/components/schemas/ModelNotInEffect"
+            }
           }
         }
       },
@@ -20477,9 +20509,63 @@
             "type": "string",
             "description": "Open document only: why the file did not follow the name change (saved anyway)"
           },
+          "modelNotInEffect": {
+            "type": "array",
+            "description": "Running agent only: the loops that do not run their saved model. Absent when all do",
+            "items": {
+              "$ref": "#/components/schemas/ModelNotInEffect"
+            }
+          },
           "revision": {
             "type": "integer",
             "description": "W3-F: the resource's revision (monotonic per agent and resource; never reused across daemon restarts). Pass it as `baseRevision` (or `If-Match`) on the next write."
+          }
+        }
+      },
+      "ModelNotInEffect": {
+        "type": "object",
+        "description": "A loop of a running agent that does not run its saved model.",
+        "required": [
+          "loop",
+          "text"
+        ],
+        "properties": {
+          "loop": {
+            "type": "string",
+            "description": "`main`, or a loop with its own model"
+          },
+          "text": {
+            "type": "string",
+            "description": "What is saved, why it is not in use, and where requests go now",
+            "example": "The saved model beta-2 (Beta) is not in use: the provider does not exist. Requests still go to beta-1 (Beta)."
+          },
+          "fix": {
+            "type": "string",
+            "enum": [
+              "retry",
+              "provider"
+            ],
+            "description": "`retry`: after the provider is fixed, save the same config again. `provider`: the saved provider does not exist, so save another one. Absent when neither helps"
+          },
+          "inUse": {
+            "$ref": "#/components/schemas/ModelRef",
+            "description": "Where requests go now. Absent when the loop does not run"
+          }
+        }
+      },
+      "ModelRef": {
+        "type": "object",
+        "description": "A model of a provider.",
+        "required": [
+          "provider",
+          "model_id"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "model_id": {
+            "type": "string"
           }
         }
       },
@@ -20923,6 +21009,13 @@
               "degraded": {
                 "type": "string",
                 "description": "Set when the agent loaded but cannot fully function (CREDENTIALS_LOCKED: its credentials envelope is locked); cleared once the owner identity unlocks it"
+              },
+              "modelNotInEffect": {
+                "type": "array",
+                "description": "Running agent only: the loops that do not run their saved model. Absent when all do",
+                "items": {
+                  "$ref": "#/components/schemas/ModelNotInEffect"
+                }
               },
               "running": {
                 "type": "boolean",
@@ -32493,6 +32586,13 @@
               "documentRevision": {
                 "type": "integer",
                 "description": "W3-F: the revision of `document`"
+              },
+              "modelNotInEffect": {
+                "type": "array",
+                "description": "Running agent only: the loops that do not run their saved model. Absent when all do",
+                "items": {
+                  "$ref": "#/components/schemas/ModelNotInEffect"
+                }
               }
             }
           }

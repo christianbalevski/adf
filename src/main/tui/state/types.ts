@@ -17,6 +17,7 @@ import type {
 import type { TrackedState } from './tracked'
 import type { OwnerCommandHeader } from '../../../shared/utils/owner-command-row'
 import type { AskQuestion } from '../../../shared/utils/ask-form'
+import type { ModelNotInEffect } from '../../../shared/utils/model-not-in-effect'
 
 /** `${agentId}\u0000${loop}` — one transcript per (agent, loop). */
 export type TranscriptKey = string
@@ -196,6 +197,8 @@ export interface AgentEntry {
   loops?: LoopState[]
   loopsError?: string
   config?: AgentConfig
+  /** Loops whose requests still go to the model before the saved one, as the last status or config read said. */
+  modelNotInEffect?: ModelNotInEffect[]
   /** Pending approvals (tasks in pending_approval), with whether "always approve" is allowed. */
   pendingTasks: TaskListEntry[]
   pendingAsks: AskEntry[]

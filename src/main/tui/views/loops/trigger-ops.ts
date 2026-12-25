@@ -31,9 +31,8 @@ export async function writeTrigger(actions: TuiActions, agentId: string, type: T
     actions.toast(message, 'warn', 8000)
     return { ok: false, message }
   }
-  const saved = await actions.run('Save triggers', c => c.putConfig(agentId, withTrigger(fresh.config, type, next)))
+  const saved = await actions.saveConfig('Save triggers', agentId, withTrigger(fresh.config, type, next))
   if (!saved) return { ok: false, message: 'The daemon rejected the config (see the error toast)' }
-  await actions.loadConfig(agentId)
   const message = `${type} saved (${next.enabled ? 'enabled' : 'disabled'}, ${next.targets.length} target${next.targets.length === 1 ? '' : 's'})`
   actions.toast(message, 'success')
   return { ok: true, message }

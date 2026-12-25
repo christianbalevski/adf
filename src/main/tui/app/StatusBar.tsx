@@ -4,6 +4,7 @@ import { useShell } from './shell-context'
 import { useStore, useTuiSelector } from '../state/store'
 import { useActiveView, useFocus, useLoop, useSelectedAgent, useSelectedLoop, useSelectedTracked } from '../state/hooks'
 import { isBusyState } from '../state/reducer'
+import { modelInUse } from '../state/model'
 import { createScope } from '../commands/registry'
 import { Spinner } from '../ui/Spinner'
 import { KeyHints, type KeyHintSpec } from '../ui/KeyHint'
@@ -58,7 +59,7 @@ export function StatusBar({ width }: { width: number }) {
     ? agent?.executorState ?? agent?.status?.runtimeState
     : !loop?.info.enabled ? 'off' : loop?.executorState ?? loop?.info.status
   const busy = isBusyState(state) || state === 'running'
-  const model = loop?.info.config?.model?.model_id ?? agent?.config?.model?.model_id ?? agent?.lastModel
+  const model = modelInUse(agent, loopName)?.model_id ?? agent?.lastModel
   const tokens = agent ? agent.tokens.input + agent.tokens.output : 0
 
   // The left side gets at most ~45% of the bar; the model and token tally are
