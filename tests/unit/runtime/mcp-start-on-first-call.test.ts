@@ -317,7 +317,7 @@ describe('a local server whose tools are known', () => {
     expect(env.state()).toBeNull()
   })
 
-  it('asks for the host approval when it starts: revoked meanwhile, it does not run on the host', async () => {
+  it('kept off the host meanwhile, it does not run there: a restart takes it to the container', async () => {
     const file = await agentFile(['one'])
     const settings: Settings = { compute: { hostAccessEnabled: true, mcpOnHost: true } }
     await file.known(settings)
@@ -326,8 +326,108 @@ describe('a local server whose tools are known', () => {
     settings.compute = { hostAccessEnabled: false, mcpOnHost: false }
     await env.manager.stopRevokedServers()
     expect(await env.call()).toMatchObject({ isError: true, content: expect.stringContaining('could not be started') })
+    expect(env.state()).toMatchObject({ status: 'error', error: expect.stringContaining('shared container, not host') })
+    await expect(mcpConnectorFor(env.manager)!('one')).rejects.toThrow('compute environment')
     expect(env.state()).toMatchObject({ status: 'needs_compute' })
     expect(file.starts()).toEqual([])
+  })
+})
+
+// The server of this block is set up in Settings and approved for the host.
+describe('every start uses what is set at that moment', () => {
+  type Setup = { settings: Settings; networks: AgentNetworks; file: Awaited<ReturnType<typeof agentFile>>; id: string }
+  type Env = Awaited<ReturnType<Setup['file']['load']>>
+  const registration = (file: Setup['file'], label: string, runLocation = 'host') =>
+    ({ id: 'one', name: 'one', type: 'custom', command: process.execPath, args: [file.script, label], runLocation })
+  const crash = (env: Env, restarts: number) => {
+    const server = (env.manager as unknown as { servers: Map<string, { restartCount: number; transport: { close(): Promise<void> } }> }).servers.get('one')!
+    server.restartCount = restarts
+    return server.transport.close()
+  }
+
+  const CHANGES: Record<string, { apply: (setup: Setup, env?: Env) => void; label?: string; reason?: RegExp; asked?: RegExp }> = {
+    'the server deleted in Settings': { apply: ({ settings }) => { settings.mcpServers = [] }, reason: /no longer set up/ },
+    'the server moved to the container': {
+      apply: ({ settings, file }) => { settings.mcpServers = [registration(file, 'old', 'shared')] },
+      reason: /shared container, not host/, asked: /runs in a container/,
+    },
+    'its command edited': { apply: ({ settings, file }) => { settings.mcpServers = [registration(file, 'new')] }, label: 'new' },
+    'its approval revoked': {
+      apply: ({ settings }) => { settings.compute = { hostAccessEnabled: true, hostApproved: [] } },
+      reason: /not host-approved/, asked: /runs in a container/,
+    },
+    'a network limit set': { apply: ({ networks, id }) => networks.bind(id, JSON.stringify({ mode: 'offline' })), reason: /network/ },
+    'its entry edited in the agent': {
+      apply: ({ settings, file }, env) => {
+        settings.compute = ON_HOST.compute
+        settings.mcpServers = []
+        const edit = (config: AgentConfig) => { Object.assign(config.mcp!.servers[0], { source: 'custom', args: [file.script, 'entry'] }) }
+        if (!env) return file.change(edit)
+        const config = env.workspace.getAgentConfig()
+        edit(config)
+        env.workspace.setAgentConfig(config)
+      },
+      label: 'entry',
+    },
+    'its entry removed from the agent': {
+      apply: ({ file }, env) => {
+        if (!env) return file.change(config => { config.mcp!.servers = [] })
+        env.workspace.setAgentConfig({ ...env.workspace.getAgentConfig(), mcp: { servers: [] } })
+      },
+      reason: /not found/,
+    },
+  }
+  /** What makes the server start after the change; resolves with what was said about it. `asked`: by someone who may move it. */
+  const CAUSES: Record<string, { asked?: boolean; start: (setup: Setup, change: (env?: Env) => void) => Promise<{ env: Env; said: string }> }> = {
+    'a load': { asked: true, start: async (setup, change) => {
+      change()
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      return { env, said: env.state()?.error ?? 'Not taken on: no longer set up, or not found' }
+    } },
+    'the first call': { start: async (setup, change) => {
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      expect(env.state()).toMatchObject({ status: 'stopped' })
+      change(env)
+      return { env, said: (await env.call()).content }
+    } },
+    'a call after it was given up': { start: async (setup, change) => {
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      await env.call()
+      await crash(env, 3)
+      await waitFor(() => !!env.state()?.error?.includes('after 3 restarts'))
+      change(env)
+      return { env, said: (await env.call()).content }
+    } },
+    'an automatic restart': { start: async (setup, change) => {
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      await env.call()
+      await crash(env, 0)
+      change(env)
+      await env.manager.settled('one')
+      return { env, said: env.state()?.error ?? '' }
+    } },
+    'the owner\'s restart': { asked: true, start: async (setup, change) => {
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      await env.call()
+      change(env)
+      const said = await mcpConnectorFor(env.manager)!('one').then(outcome => outcome.error ?? '', (err: Error) => err.message)
+      return { env, said }
+    } },
+  }
+
+  it.each(Object.keys(CAUSES).flatMap(cause => Object.keys(CHANGES).map(change => [cause, change] as const)))('%s, with %s', async (cause, change) => {
+    const file = await agentFile(['one'], { source: undefined })
+    const settings: Settings = { compute: { hostAccessEnabled: true, hostApproved: ['one'] }, mcpServers: [registration(file, 'old')] }
+    await file.known(settings)
+    let id = ''
+    file.change(config => { id = config.id })
+    const setup: Setup = { settings, networks: new AgentNetworks(), file, id }
+    const { apply, label, reason, asked } = CHANGES[change]
+    let before: string[] = []
+    const { env, said } = await CAUSES[cause].start(setup, (env) => { before = file.starts(); apply(setup, env) })
+    expect(file.starts().slice(before.length)).toEqual(label ? [label] : [])
+    if (label) expect((await env.call()).content).toBe(label)
+    else expect(said).toMatch(CAUSES[cause].asked && asked || reason!)
   })
 })
 
