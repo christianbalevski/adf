@@ -219,6 +219,11 @@ describe('/templates', () => {
     const frame = await tui.waitFor('Review · Shared find template')
     expect(frame).toContain('No identity')
     expect(frame).toContain('Code execution enabled')
+    // Changed while its review is on screen: the new review comes first.
+    tpl.templates.get('shared-find')!.config.description = 'Another template'
+    await tui.press(KEY.enter)
+    await tui.waitFor(f => f.includes('The file changed.') && f.includes('Another template'))
+    expect(tpl.templates.get('shared-find')?.reviewed).toBe(false)
     await tui.press(KEY.enter)
     await tui.waitFor(f => f.includes('Shared find template') && f.includes('is yours now'))
     expect(tpl.templates.get('shared-find')?.reviewed).toBe(true)

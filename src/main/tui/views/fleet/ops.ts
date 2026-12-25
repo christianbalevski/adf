@@ -2,7 +2,7 @@
 // notice in the agent's main transcript (so the chat of that agent shows what
 // the owner did to it). Destructive ones ask first.
 
-import { DaemonError, MAIN_LOOP, type AgentRef, type ReviewInfo } from '../../api/types'
+import { DaemonError, isReviewChanged, MAIN_LOOP, type AgentRef, type ReviewInfo } from '../../api/types'
 import { transcriptKey, type AgentEntry, type ToastLevel } from '../../state/types'
 import type { TuiStore } from '../../state/store'
 import { cjs } from '../../interop'
@@ -176,7 +176,8 @@ function isReviewRequired(body: unknown): boolean {
   return !!body && typeof body === 'object' && (body as { code?: unknown }).code === 'AGENT_REVIEW_REQUIRED'
 }
 
-async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boolean> {
+/** `changed`: the file changed after the owner saw its last review. */
+async function reviewAndAccept(store: TuiStore, filePath: string, changed = false): Promise<boolean> {
   let info: ReviewInfo
   try {
     info = await store.client.review(filePath)
@@ -190,7 +191,7 @@ async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boole
   const summary = [about, limit ? `Network limit: ${summarizeNetwork(limit)}` : '', ...claimLines(identity)].filter(Boolean).map(line => `\n${line}`).join('')
   const ok = await store.actions.confirm({
     title: 'Review required',
-    message: `${cleanText(filePath)} has not been reviewed on this daemon.${summary}\nAccept the review and load it? Accepting also locks its security-sensitive settings against the agent's own edits, as Studio does.`,
+    message: `${cleanText(filePath)} ${changed ? 'changed after you saw its review, so it was not accepted. This is its review now.' : 'has not been reviewed on this daemon.'}${summary}\nAccept the review and load it? Accepting also locks its security-sensitive settings against the agent's own edits, as Studio does.`,
     confirmLabel: 'Accept + load',
     danger: true,
   })
@@ -200,6 +201,7 @@ async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boole
     store.actions.toast(`Review accepted for ${filePath}${lockedNote(accepted.lockedFields)}`, 'success', 6000)
     return true
   } catch (err) {
+    if (isReviewChanged(err)) return reviewAndAccept(store, filePath, true)
     failure(store, null, 'Accept review', err)
     return false
   }

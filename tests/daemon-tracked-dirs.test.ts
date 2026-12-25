@@ -216,7 +216,8 @@ describe('daemon tracked folders API', () => {
     expect(now['agent-4'].error).toContain('Provider "anthropic" not found')
 
     // Review + accept, then load: it lists as loaded.
-    expect((await server.inject({ method: 'POST', url: '/agents/review/accept', payload: { filePath: join(root, 'agent-2.adf') } })).statusCode).toBe(200)
+    const { digest } = (await server.inject({ method: 'GET', url: `/agents/review?filePath=${encodeURIComponent(join(root, 'agent-2.adf'))}` })).json().summary
+    expect((await server.inject({ method: 'POST', url: '/agents/review/accept', payload: { filePath: join(root, 'agent-2.adf'), digest } })).statusCode).toBe(200)
     expect((await server.inject({ method: 'POST', url: '/agents/load', payload: { filePath: join(root, 'agent-2.adf'), requireReview: true } })).statusCode).toBe(200)
     const after = byName((await server.inject({ method: 'GET', url: `/tracked-dirs/agents?path=${encodeURIComponent(root)}` })).json().agents)
     expect(after['agent-2']).toEqual(expect.objectContaining({ status: 'loaded', reviewed: true }))

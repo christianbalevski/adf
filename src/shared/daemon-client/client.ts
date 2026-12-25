@@ -628,9 +628,14 @@ export class DaemonClient {
     return this.get('/agents/review', { filePath })
   }
 
-  /** `claim` when the summary says `identity.needsClaim`: refused without it (409 claim_required). */
-  acceptReview(filePath: string, options: { claim?: boolean } = {}): Promise<ReviewInfo> {
-    return this.post('/agents/review/accept', { filePath, ...(options.claim ? { claim: true } : {}) })
+  /**
+   * `digest`: `summary.digest` of the review the owner was shown; 409
+   * review_changed when the file is another one now (isReviewChanged).
+   * `claim` when the summary says `identity.needsClaim`: refused without it
+   * (409 claim_required).
+   */
+  acceptReview(filePath: string, options: { digest: string | undefined; claim?: boolean }): Promise<ReviewInfo> {
+    return this.post('/agents/review/accept', { filePath, digest: options.digest, ...(options.claim ? { claim: true } : {}) })
   }
 
   start(agentId: string): Promise<StartAgentResult> {
@@ -1078,9 +1083,12 @@ export class DaemonClient {
     return this.get(`/templates/${enc(id)}/review`)
   }
 
-  /** Claims the file under this owner. 400 password_required / 403 wrong_password / 409 identity_not_ready. */
-  acceptTemplateReview(id: string, password?: string): Promise<TemplateWriteResult & { reviewed: true }> {
-    return this.post(`/templates/${enc(id)}/review/accept`, password ? { password } : {})
+  /**
+   * Claims the file under this owner. `digest` as in acceptReview. 400
+   * password_required / 403 wrong_password / 409 identity_not_ready, review_changed.
+   */
+  acceptTemplateReview(id: string, options: { digest: string | undefined; password?: string }): Promise<TemplateWriteResult & { reviewed: true }> {
+    return this.post(`/templates/${enc(id)}/review/accept`, options)
   }
 
   putTemplateConfig(id: string, config: AgentConfig): Promise<{ id: string; success: true }> {

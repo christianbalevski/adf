@@ -637,6 +637,8 @@ interface ReviewQuery {
 
 interface ReviewAcceptBody {
   filePath?: string
+  /** `summary.digest` of the review the owner was shown. */
+  digest?: string
   /** Claim & Open: a fresh identity under this owner (Studio's FILE_REVIEW_ACCEPT claim). */
   claim?: boolean
   /** The model chosen in the review dialog: { provider, model_id }. */
@@ -2550,12 +2552,14 @@ export function createDaemonHttpApi(
     const filePath = request.body?.filePath
     if (!filePath) return badRequest(reply, 'filePath is required')
     if (request.body.claim !== undefined && typeof request.body.claim !== 'boolean') return badRequest(reply, 'claim must be a boolean')
+    if (request.body.digest !== undefined && typeof request.body.digest !== 'string') return badRequest(reply, 'digest must be a string')
     const model = request.body.model
     if (model !== undefined && (!isRecord(model) || typeof model.provider !== 'string' || typeof model.model_id !== 'string')) {
       return badRequest(reply, 'model needs provider and model_id strings')
     }
     try {
       const accepted = await acceptAgentReview(runtime, filePath, {
+        digest: request.body.digest,
         claim: request.body.claim === true,
         ...(model ? { model: { provider: model.provider as string, model_id: model.model_id as string } } : {}),
       }, reviewDeps)

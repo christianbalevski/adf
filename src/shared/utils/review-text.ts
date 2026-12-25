@@ -196,8 +196,11 @@ export function claimCredentialsEffect(identity: ReviewIdentitySummary): string 
     : 'Any stored credentials are sealed to the previous owner without a share password, so they can\'t be recovered: claiming clears them. Re-enter API keys afterward if the agent needs them.'
 }
 
+/** For a terminal client, which has no way to enter the password of an agent file. */
+export const FILE_PASSWORD_TEXT = 'It is protected with a file password. Open it in ADF Studio and enter the password there.'
+
 /** Both, as the lines a terminal review shows. None when accepting makes no claim. */
 export function claimLines(identity: ReviewIdentitySummary | undefined, template = false): string[] {
   if (!identity || !(template || identity.needsClaim)) return []
-  return [claimEffect(identity, template), claimCredentialsEffect(identity)].filter((line) => line !== null)
+  return [claimEffect(identity, template), claimCredentialsEffect(identity), !template && identity.filePasswordProtected ? FILE_PASSWORD_TEXT : null].filter((line) => line !== null)
 }

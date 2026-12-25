@@ -479,7 +479,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     }
   },
 
-  [IPC.FILE_REVIEW_ACCEPT]: async (ctx, _event, args?: { claim?: boolean; expectedPath?: string; model?: { provider: string; model_id: string } }) => {
+  [IPC.FILE_REVIEW_ACCEPT]: async (ctx, _event, args?: { digest?: string; claim?: boolean; expectedPath?: string; model?: { provider: string; model_id: string } }) => {
     const filePath = ctx.session.filePath
     if (!filePath) return { success: false, error: 'No workspace open' }
     // The verdict is bound to the file the dialog reviewed.
@@ -490,13 +490,13 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     let accepted: { filePath: string }
     try {
       accepted = await client.request('POST', '/agents/review/accept', {
-        body: { filePath, ...(args.claim ? { claim: true } : {}), ...(args.model ? { model: args.model } : {}) },
+        body: { filePath, digest: args.digest, ...(args.claim ? { claim: true } : {}), ...(args.model ? { model: args.model } : {}) },
         timeoutMs: 60_000,
       })
     } catch (err) {
       const code = daemonCode(err)
       // These refusals answer the daemon's plain sentence; anything else answers String(err).
-      if (code === 'provider_unknown' || code === 'password_required' || code === 'identity_not_ready') return { success: false, error: errorMessage(err) }
+      if (code === 'provider_unknown' || code === 'password_required' || code === 'identity_not_ready' || code === 'review_changed') return { success: false, error: errorMessage(err) }
       ctx.log.warn('[IPC] FILE_REVIEW_ACCEPT error:', err)
       return { success: false, error: errorString(err) }
     }

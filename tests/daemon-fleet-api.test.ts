@@ -515,7 +515,7 @@ describe('review identity summary', () => {
     const expected = { agentDid, fileOwnerDid: ownerDid, ownerIsYou: true, scenario: 'mine', needsClaim: false, sharePasswordSet: false, credentialsLocked: false, filePasswordProtected: false, seedUnavailable: false }
     const review = await server.inject({ method: 'GET', url: `/agents/review?filePath=${encodeURIComponent(agent.filePath)}` })
     expect(review.json().summary.identity).toEqual(expected)
-    const accepted = await server.inject({ method: 'POST', url: '/agents/review/accept', payload: { filePath: agent.filePath } })
+    const accepted = await server.inject({ method: 'POST', url: '/agents/review/accept', payload: { filePath: agent.filePath, digest: review.json().summary.digest } })
     expect(accepted.json()).toMatchObject({ reviewed: true, summary: { identity: expected } })
   })
 })

@@ -261,7 +261,7 @@ has passed review on this machine.
 | Stop | `POST /agents/:id/stop` (alias `/unload`): unloads, with a five-second grace for in-flight work |
 | End a turn, keep working | `POST /agents/:id/interrupt[?loop=]`: the loop goes `idle` and keeps taking chats, timers and triggers. Use this for "Esc" |
 | Hard stop a turn | `POST /agents/:id/abort[?loop=]`: that loop's executor stays `stopped` until the agent is reloaded |
-| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath, claim}` (`claim: true` when the summary's `identity.needsClaim` is set, else 409 `claim_required`) |
+| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath, digest, claim}` (`digest`: the `summary.digest` of the review you showed, else 409 `review_changed`: show the new review; `claim: true` when the summary's `identity.needsClaim` is set, else 409 `claim_required`) |
 
 Agents a folder scan skips are listed in the autostart report (`skipped` with
 a `reason`, `failed` with an `error`), and `GET /tracked-dirs/agents/all` keeps
@@ -784,7 +784,7 @@ Templates are ordinary `.adf` files in the daemon's templates folder, managed
 with `POST /templates`, `GET|PATCH|DELETE /templates/:id` and the
 `/templates/:id/{default,reset,review,review/accept,config,files}` routes
 (Studio's Settings > Agent templates). Someone else's template must be accepted
-(`POST /templates/:id/review/accept`) before agents can be made from it.
+(`POST /templates/:id/review/accept`, with the `summary.digest` of the review you showed) before agents can be made from it.
 
 ## Skills
 
@@ -865,7 +865,7 @@ from Fastify as `{statusCode, code, error, message}`.
 | `403` | Refused by a guard or policy | `host_not_allowed`, `cross_origin`, `loopback_only`, `setting_not_writable`, `wrong_passphrase`, `wrong_password`, `AGENT_REVIEW_REQUIRED` |
 | `404` | Unknown agent (or not loaded), loop, task, file, template, ask | `not_found`, `ask_not_found`, `template_missing` |
 | `405` | Read-only settings store, operation not available | `read_only`, `not_supported` |
-| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `nothing_to_unlock`, `agent_leased` (another runtime on this machine runs the file), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
+| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `nothing_to_unlock`, `agent_leased` (another runtime on this machine runs the file), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, `review_changed` (the file is not the one whose review was shown), `file_damaged` (no review of a damaged file), and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
 | `422` | Accepted input, but the result could not be produced | `template_unreviewed`, `load_failed`, `saved_not_in_effect` (a config save, also by adding or removing an agent's provider: saved, but the provider of its new model can't be built, so requests still go to the old model; see [Saved models that are not in effect](#saved-models-that-are-not-in-effect)) |
 | `502` | An upstream model call failed | (compaction) |
 | `503` | That service is not configured on this daemon | `unavailable` |

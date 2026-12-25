@@ -210,11 +210,11 @@ describe('daemon-mode template handlers (W3-A)', () => {
     expect(await call(IPC.TEMPLATE_CHECK_REVIEW, { id: 'found' })).toEqual({ needsReview: true, configSummary: { name: 'found' } })
     expect(await call(IPC.TEMPLATE_CHECK_REVIEW, { id: 'mine' })).toEqual({ needsReview: false })
     expect(await call(IPC.TEMPLATE_CHECK_REVIEW, { id: 'gone' })).toEqual({ needsReview: false })
-    daemon.routes.set('POST /templates/found/review/accept', ({ body }) => (body as { password?: string }).password === 'pw'
+    daemon.routes.set('POST /templates/found/review/accept', ({ body }) => (body as { password?: string }).password === 'pw' && (body as { digest?: string }).digest === 'd1'
       ? { id: 'found', reviewed: true }
       : { status: 403, body: { error: 'Wrong password', code: 'wrong_password' } })
     daemon.routes.set('POST /templates/gone/review/accept', refuse(404, 'gone.adf is not in the templates folder.', 'template_missing'))
-    expect(await call(IPC.TEMPLATE_REVIEW_ACCEPT, { id: 'found', password: 'pw' })).toEqual({ success: true })
+    expect(await call(IPC.TEMPLATE_REVIEW_ACCEPT, { id: 'found', digest: 'd1', password: 'pw' })).toEqual({ success: true })
     expect(await call(IPC.TEMPLATE_REVIEW_ACCEPT, { id: 'found', password: 'no' })).toEqual({ success: false, error: 'Wrong password' })
     expect(await call(IPC.TEMPLATE_REVIEW_ACCEPT, { id: 'gone' })).toEqual({ success: false, error: 'That template is not in the templates folder any more.' })
   })

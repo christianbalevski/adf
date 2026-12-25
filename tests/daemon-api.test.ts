@@ -1873,7 +1873,7 @@ describe('daemon HTTP API', () => {
     const accepted = await server.inject({
       method: 'POST',
       url: '/agents/review/accept',
-      payload: { filePath },
+      payload: { filePath, digest: before.json().summary.digest },
     })
     expect(accepted.statusCode).toBe(200)
     expect(accepted.json()).toEqual(expect.objectContaining({ agentId, reviewed: true }))

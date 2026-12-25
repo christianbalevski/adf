@@ -8,9 +8,11 @@
 import { createContext, useContext, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { randomUUID } from 'node:crypto'
 import * as commandRulesNs from '../../../shared/utils/agent-commands'
+import * as reviewTextNs from '../../../shared/utils/review-text'
 import { cjs } from '../interop'
 import type { AskAnswer } from '../../../shared/utils/ask-form'
 const { parseAuthorizeToken } = cjs(commandRulesNs)
+const { FILE_PASSWORD_TEXT } = cjs(reviewTextNs)
 
 /**
  * The oldest client API whose sessions this app reads. Version 2 added turn
@@ -555,7 +557,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
         return null
       }
       if (agent.status === 'password_protected') {
-        toast(`${agent.name}: its identity is password-protected. Load it with /load ${filePath} and unlock it`, 'warn', 8000)
+        toast(`${agent.name}: ${FILE_PASSWORD_TEXT}`, 'warn', 8000)
         return null
       }
       const review = () => {

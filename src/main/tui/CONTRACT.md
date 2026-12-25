@@ -375,7 +375,7 @@ track the real shapes.
   updateTemplate(id, {name?, description?, warning?}) (a rename returns the
   new id) deleteTemplate(id) (moves the file to the daemon's templates-trash)
   setDefaultTemplate(id) resetTemplate(id) templateReview(id)
-  acceptTemplateReview(id, password?) putTemplateConfig(id, config)
+  acceptTemplateReview(id, { digest, password }) putTemplateConfig(id, config)
   putTemplateFile(id, path, content) removeTemplateFile(id, path)`
 - channels (per agent; "channel adapters" in the API): `setAdapterCredential(id,
   type, envKey, value, {replace?})` (sealed in the agent's identity store) ·

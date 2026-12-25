@@ -15,7 +15,7 @@ import { nanoid as _nanoid } from 'nanoid'
 const nanoid = () => _nanoid(10)
 import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, mkdtempSync, rmSync, promises as fsp } from 'fs'
 import { tmpdir } from 'os'
-import { createHash } from 'crypto'
+import { createHash, type Hash } from 'crypto'
 import { brotliDecompressSync } from 'zlib'
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
 import { basename, dirname, join, resolve, sep } from 'path'
@@ -25,6 +25,7 @@ import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
 import { enforceAdfSchema, openAdfForWrite } from './schema-guard'
+import { hashContent } from './content-digest'
 import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
@@ -4474,6 +4475,16 @@ export class AdfDatabase {
   /** One better-sqlite3 transaction function that runs its argument, reused by every call. */
   private get txn(): Database.Transaction<(body: () => unknown) => unknown> {
     return (this.txnFn ??= this.db.transaction((body: () => unknown) => body()))
+  }
+
+  /** Whether SQLite finds the file whole. Opening skips this check for a file whose last close was clean. */
+  isIntact(): boolean {
+    return this.db.pragma('integrity_check(1)', { simple: true }) === 'ok'
+  }
+
+  /** Feed `hash` with everything the file holds (hashContent). */
+  hashContent(hash: Hash): void {
+    this.transaction(() => hashContent(this.db, hash))
   }
 
   transaction<T>(fn: () => T): T {

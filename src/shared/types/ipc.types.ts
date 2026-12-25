@@ -1223,6 +1223,8 @@ export interface ReviewComputeTarget {
 export interface HostProgramVariable { name: string; value?: string }
 
 export interface AgentConfigSummary {
+  /** Names exactly what this review is about. Accepting sends it back, so that nothing else is accepted. Absent when the file is reviewed already. */
+  digest?: string
   name: string
   description: string
   /** Agent emoji icon (config.icon) — the renderer shows it instead of the letter monogram. */

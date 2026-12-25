@@ -723,11 +723,14 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
         },
-        "description": "Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace."
+        "description": "Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace. 409 `file_damaged` when SQLite finds the file damaged."
       }
     },
     "/agents/review/accept": {
@@ -774,7 +777,7 @@
             "$ref": "#/components/responses/ServerError"
           }
         },
-        "description": "Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. Refused with 409 `agent_leased` while another runtime runs the file."
+        "description": "Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more; show its review again. Refused with 409 `agent_leased` while another runtime runs the file."
       }
     },
     "/agents/{id}": {
@@ -7753,7 +7756,7 @@
           "Templates"
         ],
         "summary": "The review summary of a template",
-        "description": "Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary.",
+        "description": "Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary. 409 `file_damaged` when SQLite finds the file damaged.",
         "operationId": "getTemplateReview",
         "parameters": [
           {
@@ -7805,6 +7808,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           },
@@ -7820,7 +7826,7 @@
           "Templates"
         ],
         "summary": "Accept a template: claim it under this owner and mark it reviewed",
-        "description": "Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable.",
+        "description": "Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more.",
         "operationId": "acceptTemplateReview",
         "parameters": [
           {
@@ -26435,6 +26441,10 @@
           "filePath": {
             "type": "string"
           },
+          "digest": {
+            "type": "string",
+            "description": "`summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more."
+          },
           "claim": {
             "type": "boolean",
             "description": "Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required)."
@@ -26457,7 +26467,9 @@
           }
         },
         "example": {
-          "filePath": "/home/me/agents/agent-2.adf"
+          "filePath": "/home/me/agents/agent-2.adf",
+          "digest": "q1oN7VZs0b3kXn5u0m6mA3yqj2Zb9d8Lx1hYw4cKf2E",
+          "claim": true
         }
       },
       "ReviewInfo": {
@@ -26551,6 +26563,10 @@
           "security"
         ],
         "properties": {
+          "digest": {
+            "type": "string",
+            "description": "Names exactly what this review is about: what it shows and all the file holds (for a running agent: its config). Send it back when accepting. Absent when the file is reviewed already."
+          },
           "name": {
             "type": "string"
           },
@@ -28056,6 +28072,10 @@
       "TemplateReviewAcceptBody": {
         "type": "object",
         "properties": {
+          "digest": {
+            "type": "string",
+            "description": "`summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more."
+          },
           "password": {
             "type": "string",
             "description": "For a password-protected template file"

@@ -30,7 +30,7 @@ import { agentGlyph } from './Sidebar'
 import { LoadDialog } from './LoadDialog'
 import { TrackDialog } from './TrackDialog'
 import { UntrackDialog } from './UntrackDialog'
-import { TRACK_OVERLAY, UNTRACK_OVERLAY } from './folders'
+import { FILE_PASSWORD_TEXT, TRACK_OVERLAY, UNTRACK_OVERLAY } from './folders'
 import { useFleetData, useFleetPoller, useLastActivity, type FleetData } from './data'
 import { agentName, describeAgent, describeLoop, describeSchedule, formatIn, formatUptime, liveTimers, nextRunByLoop, timerLoop } from './model'
 import { interruptAgent, openChat, refreshFleet, runAutostart, startAgent, stopAgent } from './ops'
@@ -383,7 +383,7 @@ function StoppedDetails({ entry, errors, busy, width }: { entry: TrackedAgent; e
   const next = a.status === 'needs_review'
     ? 'Not reviewed on this daemon yet. s reviews it: see what it can do, then accept and start it.'
     : a.status === 'password_protected'
-      ? `Password-protected identity: load it with /load ${a.filePath} and unlock it.`
+      ? FILE_PASSWORD_TEXT
       : a.status === 'unreadable'
         ? 'Not a loadable agent file.'
         : `Not running. s (or Enter) loads it into the daemon and starts it.`

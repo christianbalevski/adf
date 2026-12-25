@@ -179,7 +179,7 @@ describe('daemon template routes', () => {
     expect(Array.isArray(review.body.summary.tools)).toBe(true)
     expect(review.body.summary.provider.status).toMatch(/missing|unchecked/)
 
-    const accepted = await call(server, 'POST', '/templates/shared-find/review/accept', {})
+    const accepted = await call(server, 'POST', '/templates/shared-find/review/accept', { digest: review.body.summary.digest })
     expect(accepted.status).toBe(200)
     expect(accepted.body).toMatchObject({ reviewed: true, template: { reviewed: true } })
     const after = AdfWorkspace.open(file)

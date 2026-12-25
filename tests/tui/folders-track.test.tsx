@@ -89,6 +89,12 @@ describe('tracking a folder shows its agents and the next step', () => {
     expect(frame).toContain('compute_exec')
     expect(frame).toContain('host access')
     expect(frame).toContain('Channels: telegram')
+    // The file changes while its review is on screen: the new one is shown, and accepted only then.
+    const file = mock.folderFiles.find(f => f.name === 'agent-4')!
+    file.description = 'Another agent'
+    await tui.press('y')
+    frame = await tui.waitFor(f => f.includes('Review agent-4') && f.includes('The file changed.') && f.includes('Another agent'))
+    expect(file.reviewed).toBe(false)
     await tui.press('y')
     frame = await tui.waitFor('agent-4 is loaded.')
     await tui.waitFor(f => /agent-4\s+loaded/.test(f))
@@ -158,15 +164,15 @@ describe('accepting a review', () => {
         return {}
       },
     }
-    const outcome = await acceptReview({ client } as never, '/agents/agent-1.adf', { summary: { identity: { needsClaim } } } as never).then(() => 'accepted', () => 'refused')
+    const outcome = await acceptReview({ client } as never, '/agents/agent-1.adf', { summary: { digest: 'd1', identity: { needsClaim } } } as never).then(() => 'accepted', () => 'refused')
     return { outcome, sent }
   }
 
   it('claims the agent when its summary says so, and accepts nothing when the claim is refused', async () => {
-    expect(await accept(false)).toEqual({ outcome: 'accepted', sent: [{ claim: false }] })
-    expect(await accept(true)).toEqual({ outcome: 'accepted', sent: [{ claim: true }] })
+    expect(await accept(false)).toEqual({ outcome: 'accepted', sent: [{ digest: 'd1', claim: false }] })
+    expect(await accept(true)).toEqual({ outcome: 'accepted', sent: [{ digest: 'd1', claim: true }] })
     for (const code of ['identity_not_ready', 'password_required', 'agent_running']) {
-      expect(await accept(true, code)).toEqual({ outcome: 'refused', sent: [{ claim: true }] })
+      expect(await accept(true, code)).toEqual({ outcome: 'refused', sent: [{ digest: 'd1', claim: true }] })
     }
   })
 })

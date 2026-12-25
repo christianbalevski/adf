@@ -28,7 +28,7 @@ const { claimLines, cleanText, shownNames, shownSummary, shownText } = cjs(revie
 
 type Mode =
   | { kind: 'list' }
-  | { kind: 'review'; agent: FolderAgent; info: ReviewInfo | null; error?: string }
+  | { kind: 'review'; agent: FolderAgent; info: ReviewInfo | null; error?: string; notice?: string }
 
 function glyphOf(theme: Theme, agent: FolderAgent): { glyph: string; color: string | undefined } {
   if (agent.error || agent.status === 'unreadable') return { glyph: theme.glyph.cross, color: theme.color.error }
@@ -117,6 +117,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     setNote(null)
     void loadFolderAgent(store, agent, review).then(outcome => {
       setBusy(null)
+      if (!outcome.ok && outcome.reviewChanged) { openReview(agent, outcome.error); return }
       setMode({ kind: 'list' })
       setNote(outcome.ok ? { text: `${name} is loaded.`, error: false } : { text: `${name}: ${outcome.error}`, error: true })
       setErrors(prev => {
@@ -129,8 +130,8 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     })
   }
 
-  const openReview = (agent: FolderAgent) => {
-    setMode({ kind: 'review', agent, info: null })
+  const openReview = (agent: FolderAgent, notice?: string) => {
+    setMode({ kind: 'review', agent, info: null, notice })
     store.client.review(agent.filePath).then(
       info => setMode(m => (m.kind === 'review' && m.agent.filePath === agent.filePath ? { ...m, info } : m)),
       err => setMode(m => (m.kind === 'review' && m.agent.filePath === agent.filePath ? { ...m, error: err instanceof Error ? err.message : String(err) } : m)),
@@ -172,6 +173,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
       >
         <Text color={theme.color.muted} wrap="truncate-middle">{cleanText(mode.agent.filePath)}</Text>
         <Text color={theme.color.muted} wrap="wrap">Not reviewed on this daemon yet. Check what it can do before it runs here.</Text>
+        {mode.notice ? <Text color={theme.color.warn} wrap="wrap">{mode.notice}</Text> : null}
         <Text> </Text>
         {mode.error
           ? <Text color={theme.color.error} wrap="wrap">Could not read it: {mode.error}</Text>

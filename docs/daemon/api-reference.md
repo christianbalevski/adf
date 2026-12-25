@@ -631,7 +631,7 @@ Example 200 (`application/json`):
 
 **Review information for an .adf file**
 
-Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace.
+Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace. 409 `file_damaged` when SQLite finds the file damaged.
 
 Operation `getAgentReview` · bearer token
 
@@ -649,6 +649,7 @@ Operation `getAgentReview` · bearer token
 | 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -659,6 +660,7 @@ Example 200 (`application/json`):
   "filePath": "string",
   "reviewed": true,
   "summary": {
+    "digest": "string",
     "name": "string",
     "description": "string",
     "icon": "string",
@@ -804,7 +806,7 @@ Example 200 (`application/json`):
 
 **Mark an .adf file's agent as reviewed**
 
-Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. Refused with 409 `agent_leased` while another runtime runs the file.
+Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more; show its review again. Refused with 409 `agent_leased` while another runtime runs the file.
 
 Operation `acceptAgentReview` · bearer token
 
@@ -813,6 +815,7 @@ Operation `acceptAgentReview` · bearer token
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes |  |
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
 | `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
@@ -820,7 +823,9 @@ Operation `acceptAgentReview` · bearer token
 
 ```json
 {
-  "filePath": "/home/me/agents/agent-2.adf"
+  "filePath": "/home/me/agents/agent-2.adf",
+  "digest": "q1oN7VZs0b3kXn5u0m6mA3yqj2Zb9d8Lx1hYw4cKf2E",
+  "claim": true
 }
 ```
 
@@ -843,6 +848,7 @@ Example 200 (`application/json`):
   "filePath": "string",
   "reviewed": true,
   "summary": {
+    "digest": "string",
     "name": "string",
     "description": "string",
     "icon": "string",
@@ -10367,7 +10373,7 @@ Example 200 (`application/json`):
 
 **The review summary of a template**
 
-Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary.
+Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary. 409 `file_damaged` when SQLite finds the file damaged.
 
 Operation `getTemplateReview` · bearer token
 
@@ -10386,6 +10392,7 @@ Operation `getTemplateReview` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [AgentCreateErrorResponse](#schema-agentcreateerrorresponse) | Unknown template (`template_missing`) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 | 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
 
@@ -10397,6 +10404,7 @@ Example 200 (`application/json`):
   "needsReview": true,
   "reviewed": true,
   "summary": {
+    "digest": "string",
     "name": "string",
     "description": "string",
     "icon": "string",
@@ -10464,7 +10472,7 @@ Example 200 (`application/json`):
 
 **Accept a template: claim it under this owner and mark it reviewed**
 
-Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable.
+Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more.
 
 Operation `acceptTemplateReview` · bearer token
 
@@ -10478,10 +10486,12 @@ Operation `acceptTemplateReview` · bearer token
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `password` | string |  | For a password-protected template file |
 
 ```json
 {
+  "digest": "string",
   "password": "string"
 }
 ```
@@ -22018,6 +22028,7 @@ An app-level provider as clients see it: never the key.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes |  |
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
 | `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
@@ -22060,6 +22071,7 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `digest` | string |  | Names exactly what this review is about: what it shows and all the file holds (for a running agent: its config). Send it back when accepting. Absent when the file is reviewed already. |
 | `name` | string | yes |  |
 | `description` | string | yes |  |
 | `icon` | string |  |  |
@@ -22567,6 +22579,7 @@ Type: `"pending"` \| `"pending_approval"` \| `"running"` \| `"completed"` \| `"f
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `password` | string |  | For a password-protected template file |
 
 <a id="schema-templatereviewacceptresponse"></a>

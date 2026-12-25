@@ -13,6 +13,7 @@ import { Spinner } from '../../ui/Spinner'
 import { folderName, stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
+import { FILE_PASSWORD_TEXT } from './folders'
 import { cjs } from '../../interop'
 import * as autostartTextNs from '../../../../shared/constants/autostart-text'
 
@@ -95,7 +96,7 @@ export function StoppedAgentPanel({ entry, width, height, focused, what }: { ent
   const why = a.status === 'needs_review'
     ? `Not reviewed on this daemon yet, so it does not load${a.autostart ? ' (it is set to autostart)' : ''}. s reviews it: see what it can do, then accept and start it.`
     : a.status === 'password_protected'
-      ? `Its identity is password-protected, so it does not load on its own. Load it with /load ${a.filePath} and unlock it.`
+      ? FILE_PASSWORD_TEXT
       : a.status === 'unreadable'
         ? 'Not a loadable agent file.'
         : a.status === 'not_autostart'

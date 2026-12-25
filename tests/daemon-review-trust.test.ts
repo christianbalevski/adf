@@ -4,6 +4,7 @@
  */
 import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Database from 'better-sqlite3'
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -85,7 +86,7 @@ interface Body {
   filePath: string
   did: string
   reviewed: boolean
-  summary: { identity: Record<string, unknown>; provider: Record<string, unknown> }
+  summary: { digest?: string; identity: Record<string, unknown>; provider: Record<string, unknown> }
   agents: Array<{ name: string; reviewed: boolean }>
   templates: Array<{ id: string; reviewed: boolean }>
 }
@@ -110,7 +111,10 @@ async function makeDaemon(opts: { owner?: boolean } = {}) {
   }
   if (opts.owner !== false) expect((await call('POST', '/identity/create', {})).status).toBeLessThan(300)
   const review = async (filePath: string) => (await call('GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`)).body
-  return { settings, identity, runtime, call, review }
+  /** Accept what the review shows now. */
+  const accept = async (body: { filePath: string; claim?: boolean; model?: unknown }) =>
+    call('POST', '/agents/review/accept', { digest: (await review(body.filePath)).summary.digest, ...body })
+  return { settings, identity, runtime, call, review, accept }
 }
 
 interface FileOptions { id?: string; config?: Partial<AgentConfig>; keys?: boolean; meta?: Record<string, string>; path?: string }
@@ -149,11 +153,11 @@ describe('a review covers the agent that was accepted', () => {
   })
 
   it('a second file with the id of a claimed agent needs its own review, everywhere it is asked', async () => {
-    const { settings, runtime, call, review } = await makeDaemon()
+    const { settings, runtime, call, review, accept } = await makeDaemon()
     const received = file('agent-1')
     const id = idOf(received)
     const resent = file('resent', { id })
-    expect((await call('POST', '/agents/review/accept', { filePath: received, claim: true })).status).toBe(200)
+    expect((await accept({ filePath: received, claim: true })).status).toBe(200)
 
     expect((await review(received)).reviewed).toBe(true)
     expect((await review(resent)).reviewed).toBe(false)
@@ -165,9 +169,9 @@ describe('a review covers the agent that was accepted', () => {
   })
 
   it('a claimed agent stays reviewed when it is copied, renamed, re-keyed or wiped, and while the owner key is locked', async () => {
-    const { identity, runtime, call, review } = await makeDaemon()
+    const { identity, runtime, call, review, accept } = await makeDaemon()
     const filePath = file('agent-1')
-    const { did } = (await call('POST', '/agents/review/accept', { filePath, claim: true })).body
+    const { did } = (await accept({ filePath, claim: true })).body
     expect(did).toMatch(/^did:key:z/)
     const backup = join(root, 'backup.adf')
     copyFileSync(filePath, backup)
@@ -187,10 +191,10 @@ describe('a review covers the agent that was accepted', () => {
   })
 
   it('wiping the identity of another file with that id leaves the review with the claimed agent', async () => {
-    const { runtime, call, review } = await makeDaemon()
+    const { runtime, call, review, accept } = await makeDaemon()
     const received = file('agent-1')
     const resent = file('resent', { id: idOf(received) })
-    expect((await call('POST', '/agents/review/accept', { filePath: received, claim: true })).status).toBe(200)
+    expect((await accept({ filePath: received, claim: true })).status).toBe(200)
     const { agentId } = await runtime.openDocument(resent, { holder: HOLDER })
     runtime.wipeAgentIdentity(agentId)
     expect((await review(resent)).reviewed).toBe(false)
@@ -208,48 +212,165 @@ describe('a review covers the agent that was accepted', () => {
   })
 })
 
-describe('accepting a review never vouches for keys the sender holds', () => {
-  it('refuses to accept somebody else\'s agent without a claim and leaves it as it was', async () => {
+describe('accepting a review accepts what it showed', () => {
+  /** What decides whether a file was left as it was. */
+  const state = (filePath: string) => read(filePath, ws => ({ did: ws.getDid(), config: ws.getAgentConfig(), identity: ws.getDatabase().getAllIdentityRaw() }))
+
+  it('refuses another file at the path, and accepts it after its own review', async () => {
     const { settings, call, review } = await makeDaemon()
     const filePath = file('agent-1')
+    const { digest } = (await review(filePath)).summary
+    copyFileSync(file('agent-2', { config: { description: 'Another agent' } }), filePath)
+    const before = state(filePath)
+    for (const body of [{ filePath, digest, claim: true }, { filePath, claim: true }]) {
+      expect(await call('POST', '/agents/review/accept', body)).toMatchObject({
+        status: 409, body: { code: 'review_changed', error: 'The file changed after this review was shown, so it was not accepted. Review it again.' },
+      })
+    }
+    expect(state(filePath)).toEqual(before)
+    expect(settings.get('reviewedAgents') ?? []).toEqual([])
+    const now = await review(filePath)
+    expect(now).toMatchObject({ reviewed: false, summary: { description: 'Another agent' } })
+    expect((await call('POST', '/agents/review/accept', { filePath, digest: now.summary.digest, claim: true })).status).toBe(200)
+    expect((await review(filePath)).summary.digest).toBeUndefined()
+  })
+
+  it.each<[string, (ws: AdfWorkspace) => void]>([
+    ['the config', ws => ws.setAgentConfig({ ...ws.getAgentConfig(), instructions: 'Something else' })],
+    ['a file of the agent', ws => ws.writeFile('lib/tool.ts', 'export {}')],
+    ['a timer', ws => { ws.getDatabase().executeSQL("INSERT INTO adf_timers (schedule_json, next_wake_at, scope, created_at) VALUES ('{}', 1, '[]', 1)") }],
+    ['a meta value', ws => ws.setMeta('note', 'x')],
+    ['an identity entry', ws => ws.setIdentity('custom:key', 'x')],
+    ['a row of a local table', ws => { ws.getDatabase().executeSQL("INSERT INTO local_notes VALUES ('two')") }],
+    ['a local trigger', ws => { ws.getDatabase().executeSQL('CREATE TRIGGER local_t AFTER INSERT ON local_notes BEGIN SELECT 1; END') }],
+  ])('refuses when %s changed', async (_what, change) => {
+    const { call, review, accept } = await makeDaemon()
+    const filePath = file('agent-1')
+    read(filePath, ws => ws.getDatabase().executeSQL('CREATE TABLE local_notes (a)'))
+    const { digest } = (await review(filePath)).summary
+    expect((await review(filePath)).summary.digest).toBe(digest)
+    read(filePath, change)
+    expect(await call('POST', '/agents/review/accept', { filePath, digest, claim: true })).toMatchObject({ status: 409, body: { code: 'review_changed' } })
+    expect((await accept({ filePath, claim: true })).status).toBe(200)
+  })
+
+  it('refuses when the owner\'s settings make the same file do something else', async () => {
+    const { settings, call, review } = await makeDaemon()
+    const filePath = file('agent-1', { config: { mcp: { servers: [{ name: 'gh', transport: 'stdio', command: 'node' }] } } as never })
+    const { digest } = (await review(filePath)).summary
+    settings.set('mcpServers', [{ id: 'gh', name: 'gh', type: 'custom', command: 'other', args: [] }])
+    expect(await call('POST', '/agents/review/accept', { filePath, digest, claim: true })).toMatchObject({ status: 409, body: { code: 'review_changed' } })
+  })
+
+  it('holds when the owner enters the share password', async () => {
+    const { runtime, call, review } = await makeDaemon()
+    const filePath = file('agent-1')
+    const key = () => ({ ownerDid: LEGACY_OWNER, ownerEncPublicKey: extractRawX25519PublicKey(generateX25519KeyPair().publicKey), runtimeDid: LEGACY_OWNER, runtimeEncPublicKey: extractRawX25519PublicKey(generateX25519KeyPair().publicKey) })
+    read(filePath, (ws) => { ws.provisionEnvelopes(key()); ws.addEnvelopePasswordSlot('credentials', 'pw-1') })
+    const { agentId } = await runtime.openDocument(filePath, { holder: HOLDER })
+    const shown = (await review(filePath)).summary
+    expect(shown.identity).toMatchObject({ credentialsLocked: true, sharePasswordSet: true })
+    expect((await call('POST', `/agents/${agentId}/envelope/unlock-password`, { password: 'pw-1', adopt: false })).status).toBe(200)
+    const unlocked = (await review(filePath)).summary
+    expect(unlocked.identity).toMatchObject({ credentialsLocked: false })
+    expect(unlocked.digest).toBe(shown.digest)
+  })
+
+  it('holds for a file that is opened after its review, and for a running agent until its config changes', async () => {
+    const { identity, runtime, call, review } = await makeDaemon()
+    const filePath = file('agent-1')
+    const { digest } = (await review(filePath)).summary
+    const { agentId } = await runtime.openDocument(filePath, { holder: HOLDER })
+    expect((await review(filePath)).summary.digest).toBe(digest)
+    expect((await call('POST', '/agents/review/accept', { filePath, digest, claim: true })).status).toBe(200)
+    runtime.closeDocument(filePath, 'released')
+
+    const running = file('agent-2', { config: { autostart: false }, meta: { adf_owner_did: identity.service.getOwnerDid() } })
+    const { id } = await runtime.loadAgent(running, { enforceReviewGate: false })
+    const shown = (await review(running)).summary.digest
+    runtime.getAgentWorkspace(id)!.workspace.writeFile('notes.md', 'written while it runs')
+    expect((await review(running)).summary.digest).toBe(shown)
+    const { config } = runtime.getAgentConfig(id)
+    await runtime.setAgentConfig(id, { ...config, instructions: 'Something else' })
+    expect(await call('POST', '/agents/review/accept', { filePath: running, digest: shown })).toMatchObject({ status: 409, body: { code: 'review_changed' } })
+    expect(agentId).not.toBe(id)
+  })
+
+  it('changes nothing when the claim fails', async () => {
+    const { settings, identity, review, accept, runtime } = await makeDaemon()
+    const filePath = file('agent-1')
+    const before = state(filePath)
+    const { agentId } = await runtime.openDocument(filePath, { holder: HOLDER })
+    // The last step of a claim, after it made new keys.
+    const failing = vi.spyOn(identity.service as unknown as { adoptCredentialsEnvelope: () => void }, 'adoptCredentialsEnvelope').mockImplementationOnce(() => { throw new Error('disk full') })
+    expect((await accept({ filePath, claim: true })).status).toBe(500)
+    failing.mockRestore()
+    expect(state(filePath)).toEqual(before)
+    expect(settings.get('reviewedAgents') ?? []).toEqual([])
+    // Nor does the open file keep keys of the failed claim.
+    runtime.getAgentWorkspace(agentId)!.workspace.setIdentity('custom:key', 'secret')
+    expect(read(filePath, ws => ws.getIdentity('custom:key'))).toBe('secret')
+    expect((await accept({ filePath, claim: true })).status).toBe(200)
+    expect((await review(filePath)).reviewed).toBe(true)
+  })
+
+  it('shows no review of a damaged file, also when it says that it was closed well', async () => {
+    const { call } = await makeDaemon()
+    const filePath = file('agent-1')
+    const db = new Database(filePath)
+    db.unsafeMode(true)
+    db.exec("CREATE TABLE local_big (a); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) INSERT INTO local_big SELECT hex(randomblob(200)) FROM n; CREATE TABLE local_part (a)")
+    const inner = db.prepare("SELECT max(pageno) FROM dbstat WHERE name = 'local_big'").pluck().get() as number
+    db.pragma('writable_schema = ON')
+    db.prepare("UPDATE sqlite_master SET rootpage = ? WHERE name = 'local_part'").run(inner)
+    db.exec("INSERT OR REPLACE INTO adf_meta (key, value, protection) VALUES ('adf_clean_close', '1', 'readonly')")
+    db.close()
+    expect(await call('GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`)).toMatchObject({ status: 409, body: { code: 'file_damaged' } })
+  })
+})
+
+describe('accepting a review never vouches for keys the sender holds', () => {
+  it('refuses to accept somebody else\'s agent without a claim and leaves it as it was', async () => {
+    const { settings, call, review, accept } = await makeDaemon()
+    const filePath = file('agent-1')
     const did = read(filePath, ws => ws.getDid())
-    const refused = await call('POST', '/agents/review/accept', { filePath })
+    const refused = await accept({ filePath })
     expect(refused).toMatchObject({ status: 409, body: { code: 'claim_required' } })
     expect(read(filePath, ws => ws.getDid())).toBe(did)
     expect(ownerCerts(filePath)).toEqual([])
     expect(settings.get('reviewedAgents') ?? []).toEqual([])
     expect((await review(filePath)).reviewed).toBe(false)
-    const claimed = await call('POST', '/agents/review/accept', { filePath, claim: true })
+    const claimed = await accept({ filePath, claim: true })
     expect(claimed).toMatchObject({ status: 200, body: { claimed: true } })
     expect(claimed.body.did).not.toBe(did)
   })
 
   it('accepts nothing while a claim is not possible, and says what to do', async () => {
-    const { settings, call, review } = await makeDaemon({ owner: false })
+    const { settings, call, review, accept } = await makeDaemon({ owner: false })
     const filePath = file('agent-1')
     const did = read(filePath, ws => ws.getDid())
-    expect(await call('POST', '/agents/review/accept', { filePath })).toMatchObject({ status: 409, body: { code: 'claim_required' } })
-    expect(await call('POST', '/agents/review/accept', { filePath, claim: true })).toMatchObject({
+    expect(await accept({ filePath })).toMatchObject({ status: 409, body: { code: 'claim_required' } })
+    expect(await accept({ filePath, claim: true })).toMatchObject({
       status: 409, body: { code: 'identity_not_ready', error: expect.stringContaining('Set up or unlock your owner identity') },
     })
     await call('POST', '/identity/create', {})
     vi.spyOn(AdfWorkspace.prototype, 'isPasswordProtected').mockReturnValue(true)
-    expect(await call('POST', '/agents/review/accept', { filePath })).toMatchObject({ status: 409, body: { code: 'claim_required' } })
-    expect(await call('POST', '/agents/review/accept', { filePath, claim: true })).toMatchObject({
+    expect(await accept({ filePath })).toMatchObject({ status: 409, body: { code: 'claim_required' } })
+    expect(await accept({ filePath, claim: true })).toMatchObject({
       status: 409, body: { code: 'password_required', error: expect.stringContaining('enter its password') },
     })
     vi.restoreAllMocks()
     expect(settings.get('reviewedAgents') ?? []).toEqual([])
     expect((await review(filePath)).reviewed).toBe(false)
     expect(read(filePath, ws => ws.getDid())).toBe(did)
-    expect((await call('POST', '/agents/review/accept', { filePath, claim: true })).status).toBe(200)
+    expect((await accept({ filePath, claim: true })).status).toBe(200)
     expect(ownerCerts(filePath)).toHaveLength(1)
   })
 
   it('counts no claimed agent as reviewed while nothing can check its identity', async () => {
-    const { call, review } = await makeDaemon()
+    const { call, review, accept } = await makeDaemon()
     const filePath = file('agent-1')
-    expect((await call('POST', '/agents/review/accept', { filePath, claim: true })).status).toBe(200)
+    expect((await accept({ filePath, claim: true })).status).toBe(200)
     clearPeekCache()
     setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {} })
     expect((await review(filePath)).reviewed).toBe(false)
@@ -272,12 +393,12 @@ describe('accepting a review never vouches for keys the sender holds', () => {
   })
 
   it('an own agent from another install is still the owner\'s and needs no claim', async () => {
-    const { settings, call, review } = await makeDaemon()
+    const { settings, call, review, accept } = await makeDaemon()
     const { filePath } = (await call('POST', '/agents/create', { name: 'agent-1', directory: dir, load: false })).body
     read(filePath, ws => ws.setMeta('adf_runtime_did', LEGACY_OWNER, 'readonly'))
     settings.set('reviewedAgents', [])
     expect((await review(filePath)).summary.identity).toMatchObject({ scenario: 'recognized', needsClaim: false, ownerIsYou: true })
-    expect((await call('POST', '/agents/review/accept', { filePath })).status).toBe(200)
+    expect((await accept({ filePath })).status).toBe(200)
   })
 })
 
@@ -337,14 +458,19 @@ describe('clones and templates carry the review of their source', () => {
     // The owner's templates need no record of a review: their identity is the owner's.
     settings.set('reviewedAgents', [])
     expect(await listed()).toMatchObject({ standard: true, mine: true, 'mine-too': true, stranger: false, 'stranger-copy': false })
-    expect((await call('POST', '/templates/stranger-copy/review/accept', {})).status).toBe(200)
+    const acceptCopy = async (body: object) => call('POST', '/templates/stranger-copy/review/accept', body)
+    const { digest } = (await call('GET', '/templates/stranger-copy/review')).body.summary
+    read(templateFilePath('stranger-copy'), ws => ws.writeFile('lib/tool.ts', 'export {}'))
+    for (const body of [{}, { digest }]) expect(await acceptCopy(body)).toMatchObject({ status: 409, body: { code: 'review_changed' } })
+    expect(await listed()).toMatchObject({ 'stranger-copy': false })
+    expect((await acceptCopy({ digest: (await call('GET', '/templates/stranger-copy/review')).body.summary.digest })).status).toBe(200)
     expect(await listed()).toMatchObject({ 'stranger-copy': true })
   }, 60_000)
 })
 
 describe('an agent file\'s own providers', () => {
   it('reach app settings when its review is accepted, and the review offers them before', async () => {
-    const { settings, runtime, call, review } = await makeDaemon()
+    const { settings, runtime, call, review, accept } = await makeDaemon()
     const config = { providers: [PROVIDER as never], model: { provider: 'own', model_id: 'model-1' } as AgentConfig['model'] }
     const filePath = file('agent-1', { config })
     await runtime.openDocument(filePath, { holder: HOLDER })
@@ -352,7 +478,7 @@ describe('an agent file\'s own providers', () => {
     expect((await review(filePath)).summary.provider).toMatchObject({
       status: 'unchecked', resolvedLocalId: 'own', fromFile: [{ id: 'own', name: 'Own', baseUrl: PROVIDER.baseUrl }],
     })
-    const accepted = await call('POST', '/agents/review/accept', { filePath, claim: true, model: { provider: 'own', model_id: 'model-2' } })
+    const accepted = await accept({ filePath, claim: true, model: { provider: 'own', model_id: 'model-2' } })
     expect(accepted.status).toBe(200)
     expect(accepted.body.summary.provider.fromFile).toBeUndefined()
     expect(settings.get('providers')).toEqual([{ ...PROVIDER, apiKey: '', credentialStorage: 'agent' }])

@@ -59,6 +59,8 @@ export interface MockFolderFile {
   reviewed: boolean
   loadError?: string
   unreadable?: boolean
+  /** Its review shows this text; an accept of another one is refused. */
+  description?: string
 }
 
 /** The daemon's mesh web server (GET /network/server). */
@@ -432,7 +434,7 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
         filePath: f.filePath,
         reviewed: f.reviewed,
         summary: {
-          name: f.name, description: 'A mock folder agent', identity: { scenario: 'foreign', needsClaim: true }, computeTier: 'host', autostart: f.autostart,
+          name: f.name, digest: `digest of ${f.description}`, description: f.description ?? 'A mock folder agent', identity: { scenario: 'foreign', needsClaim: true }, computeTier: 'host', autostart: f.autostart,
           tools: [{ name: 'compute_exec', enabled: true, notable: true }, { name: 'fs_read', enabled: true, notable: false }],
           mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' },
           network: { wsConnections: [], serving: null, adapters: ['telegram'] }, security: { tableProtections: [] },
@@ -443,6 +445,7 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
       const f = folderFiles.find(x => x.filePath === body?.filePath)
       if (!f) return notFound('file')
       // The summary above says it needs a claim.
+      if (body?.digest !== `digest of ${f.description}`) return send(409, { error: 'The file changed.', code: 'review_changed' })
       if (body?.claim !== true) return send(409, { error: 'Accepting its review must claim it.', code: 'claim_required' })
       f.reviewed = true
       return send(200, { agentId: `mock-${f.name}`, filePath: f.filePath, reviewed: true, summary: {} })

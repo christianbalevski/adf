@@ -244,6 +244,19 @@ describe('fleet view', () => {
     expect(fleetMock.calls.filter(c => c === 'POST /agents/load').length).toBe(2)
   }, 10000)
 
+  it('shows the review again when the file changed, and accepts only that one', async () => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const reviewIdentity = { scenario: 'foreign', needsClaim: true, filePasswordProtected: true }
+    const tui = await mount({ unreviewed: [file], changesOnce: true, reviewIdentity })
+    await typePrompt(tui, `/load ${file} --review`)
+    await until(tui, f => f.includes('Version 1') && f.includes('It is protected with a file password. Open it in ADF'))
+    await tui.press('y')
+    await until(tui, f => f.includes('Version 2') && f.includes('after you saw its review'))
+    expect(fleetMock.reviewed.has(file)).toBe(false)
+    await tui.press('y')
+    await until(tui, 'Loaded agent-3')
+  }, 10000)
+
   it('says what claiming does before it accepts, and loads nothing when the daemon refuses', async () => {
     const file = join(tmpdir(), 'agent-3.adf')
     const reviewIdentity = { scenario: 'foreign', needsClaim: true, credentialsLocked: true, sharePasswordSet: false }

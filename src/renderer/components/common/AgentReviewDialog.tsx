@@ -17,6 +17,7 @@ import { appProviderLabel } from '../agent/AgentProviders'
 import { keyProblem, keyProblemText } from '../providers/provider-ready'
 import { apiFor, openApi, openSliceRuntime } from '../../utils/runtime-api'
 import { agentFileMoved } from '../../utils/agent-file-moved'
+import type { RuntimeId } from '../../../shared/runtime-tag'
 
 const TIER_STYLES = {
   shared: {
@@ -622,6 +623,24 @@ export function ClaimContent({
   )
 }
 
+/** The runtime that holds the reviewed template. */
+const templateApi = (review: { runtimeId?: RuntimeId | null }) => (review.runtimeId ? apiFor(review.runtimeId) : openApi())
+
+/** Show what the reviewed file is now. True when it is not the one shown before. */
+export async function refreshShownReview(): Promise<boolean> {
+  const shown = useAppStore.getState()
+  const template = shown.templateReview
+  try {
+    const review = await (template ? templateApi(template).checkTemplateReview(template.id) : openApi().checkAgentReview())
+    if (!review.needsReview || !review.configSummary || useAppStore.getState().templateReview !== template) return false
+    if (template) shown.openTemplateReview(template.id, review.configSummary, template.onDone, template.runtimeId)
+    else shown.setAgentReviewDialog(true, review.configSummary)
+    return review.configSummary.digest !== (template ? template.summary : shown.agentReviewSummary)?.digest
+  } catch {
+    return false // keep the summary we have
+  }
+}
+
 export function AgentReviewDialog() {
   const agentOpen = useAppStore((s) => s.agentReviewDialogOpen)
   const agentSummary = useAppStore((s) => s.agentReviewSummary)
@@ -675,14 +694,9 @@ export function AgentReviewDialog() {
     if (templateReviewId) resetSteps()
   }, [templateReviewId, resetSteps])
 
-  /** Re-pull the summary after a failed accept/claim so the retry reflects main's current view. */
+  /** After a failed accept: the retry starts from what the file is now, and a changed file from its review. */
   const refreshSummary = useCallback(async () => {
-    try {
-      const review = await openApi().checkAgentReview()
-      if (review.needsReview && review.configSummary) {
-        useAppStore.getState().setAgentReviewDialog(true, review.configSummary)
-      }
-    } catch { /* keep the summary we have */ }
+    if (await refreshShownReview()) setStep('review')
   }, [])
 
   /** Same path as every Start control, minus the pre-start review check (we just accepted). */
@@ -696,6 +710,7 @@ export function AgentReviewDialog() {
     const reviewedPath = reviewedPathRef.current
     try {
       const result = await openApi().acceptAgentReview({
+        digest: agentSummary?.digest,
         claim: claim || undefined,
         expectedPath: reviewedPath ?? '',
         model: model ?? undefined
@@ -746,7 +761,7 @@ export function AgentReviewDialog() {
     } finally {
       setLoading(false)
     }
-  }, [setDialog, loadFileContents, resetSteps, model, refreshSummary, startAgentNow])
+  }, [setDialog, loadFileContents, resetSteps, model, agentSummary, refreshSummary, startAgentNow])
 
   const handleAccept = useCallback(() => finishAccept(false), [finishAccept])
 
@@ -762,9 +777,10 @@ export function AgentReviewDialog() {
     setLoading(true)
     setAcceptError(null)
     try {
-      const result = await (review.runtimeId ? apiFor(review.runtimeId) : openApi()).acceptTemplateReview({ id: review.id, password: pw || undefined })
+      const result = await templateApi(review).acceptTemplateReview({ id: review.id, digest: review.summary.digest, password: pw || undefined })
       if (!result.success) {
         setAcceptError(result.error || 'Claim failed.')
+        await refreshSummary()
         return
       }
       successRef.current = true
@@ -776,7 +792,7 @@ export function AgentReviewDialog() {
     } finally {
       setLoading(false)
     }
-  }, [password, requiresPassword, skipPassword, resetSteps])
+  }, [password, requiresPassword, skipPassword, resetSteps, refreshSummary])
 
   const handleClaim = useCallback(async (startAfter: boolean) => {
     const pw = password.trim()
