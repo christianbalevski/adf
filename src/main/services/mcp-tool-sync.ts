@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentConfig, McpServerConfig, McpToolInfo, ToolDeclaration } from '../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
@@ -27,6 +28,18 @@ function connectionView(entry: McpServerConfig, registration: McpServerRegistrat
   for (const field of NOT_CONNECTION_FIELDS) delete used[field]
   for (const key of Object.keys(used)) if (used[key] === undefined) delete used[key]
   return used
+}
+
+/**
+ * adf_meta key of a JSON object: server name → the mcpConnectionHash its
+ * `available_tools` were read with. A match at load means the list is still
+ * the entry's own, so the server need not start before it is used.
+ */
+export const MCP_TOOLS_READ_WITH_META_KEY = 'mcp_tools_read_with'
+
+/** One hash of what a connect uses from `entry`. */
+export function mcpConnectionHash(entry: McpServerConfig, registration: McpServerRegistration | undefined): string {
+  return createHash('sha256').update(stableStringify(connectionView(entry, registration))).digest('hex')
 }
 
 /** The one skip rule: a host can route a server registered in Settings or one with a `source`. */
@@ -171,6 +184,27 @@ export function resyncServerTools(opts: {
   opts.fanOut(config)
 }
 
+/**
+ * Register the tools a server's entry already lists, for a server that has
+ * not started. Only when a discovery of the same tools would change nothing:
+ * false, with nothing registered, when there is no list or a tool still needs
+ * its declaration (new, changed, removed).
+ */
+export function registerCachedMcpTools(
+  config: AgentConfig,
+  serverCfg: McpServerConfig,
+  registry: ToolRegistry,
+  manager: McpClientManager
+): boolean {
+  const cached = serverCfg.available_tools
+  if (!cached?.length) return false
+  const found: McpTool[] = []
+  const probe = { register: (tool: McpTool) => { found.push(tool) } } as unknown as ToolRegistry
+  if (syncDiscoveredMcpTools({ ...config, tools: [...config.tools] }, { ...serverCfg }, cached, probe, manager)) return false
+  for (const tool of found) registry.register(tool)
+  return true
+}
+
 export function syncDiscoveredMcpTools(
   config: AgentConfig,
   serverCfg: McpServerConfig,
@@ -188,7 +222,10 @@ export function syncDiscoveredMcpTools(
   // Compare the JSON catalog without materializing two sorted strings.
   // Approval hashes below still use the canonical encoding for each tool.
   let configChanged = !isDeepStrictEqual(serverCfg.available_tools ?? [], tools)
-  serverCfg.available_tools = tools
+  // Equal lists can still differ in key order: keep the one the model has
+  // already been sent, so its prompt cache holds.
+  if (configChanged) serverCfg.available_tools = tools
+  else tools = serverCfg.available_tools ?? tools
 
   for (const toolInfo of tools) {
     const mcpTool = new McpTool(serverCfg.name, toolInfo, manager)

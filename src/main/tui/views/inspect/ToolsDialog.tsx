@@ -105,6 +105,7 @@ export function ToolsOverlay({ overlay, close, width, height }: OverlayProps) {
   const liveState = (server?: string) => {
     if (!server || !live) return ''
     const s = (live.states as Array<{ name: string; status?: string; toolCount?: number }> | undefined)?.find(x => x.name === server)
+    if (s?.status === 'stopped') return ' · idle'
     return s ? ` · ${s.status ?? '?'}${typeof s.toolCount === 'number' ? `, ${s.toolCount} live` : ''}` : ' · not running'
   }
 

@@ -51,7 +51,7 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { containerLinkedFileReader, hostLinkedFileReader } from '../services/mcp-linked-files'
 import { computeRoutingSettings, shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, needsHostApproval, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
-import { syncDiscoveredMcpTools, resyncServerTools, planMcpReconcile, isRoutableMcpServer } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, registerCachedMcpTools, resyncServerTools, planMcpReconcile, isRoutableMcpServer, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
 import { McpTool } from '../tools/mcp-tool'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { approvedExactly } from '../../shared/utils/mcp-host-approval'
@@ -187,6 +187,8 @@ interface McpConnectOpts {
   deferSignIn?: boolean
   /** Interactive beside a turn (deferred sign-in): approvals use restoreState. */
   outsideTurn?: boolean
+  /** Return on the first failure, keeping the normal retries in the background. */
+  backgroundRetry?: boolean
 }
 
 /** Whether an OAuth token is stored after prepareHttpOAuth. */
@@ -219,6 +221,8 @@ interface McpRuntime {
   scratchDirs: () => string[]
   connect: (serverName: string, reason: string, opts: McpConnectOpts) => Promise<McpConnectOutcome>
   reconcile: () => Promise<void>
+  /** Record that the stored tools of a server are those of its entry as it connected. */
+  noteToolsRead: (serverName: string) => void
   initialConnections: ReadonlyMap<string, AbortController>
   cancelPending: () => void
   /** Raise the sign-ins deferred to this agent's next LLM turn (host beforeDispatch, not awaited). */
@@ -502,6 +506,7 @@ export class AgentRuntimeBuilder {
                 else adfCallHandler?.updateConfig(fresh)
               },
             })
+            mcpRuntime.noteToolsRead(serverName)
             console.log(`[AgentRuntimeBuilder][MCP] Registered ${tools.length} tools for "${serverName}" after late connect`)
           } catch (err) {
             console.error(`[AgentRuntimeBuilder][MCP] Late tools-discovered handling failed for "${serverName}":`, err)
@@ -737,6 +742,19 @@ export class AgentRuntimeBuilder {
     // every attempt (also a failed one, so a broken entry is not retried at
     // each save). A copy: syncDiscoveredMcpTools changes the entry in place.
     const lastAttempted = new Map<string, McpServerConfig>()
+    // For the next load: which entry the tools just stored were read with.
+    const connectedWith = new Map<string, string>()
+    const toolsReadWith = (): Record<string, string> => {
+      try { return (JSON.parse(workspace.getMeta(MCP_TOOLS_READ_WITH_META_KEY) ?? '{}') ?? {}) as Record<string, string> } catch { return {} }
+    }
+    const noteToolsRead = (serverName: string): void => {
+      const hash = connectedWith.get(serverName)
+      const noted = toolsReadWith()
+      if (!hash || noted[serverName] === hash) return
+      const configured = new Set((workspace.getAgentConfig().mcp?.servers ?? []).filter(s => s.transport !== 'http').map(s => s.name))
+      const next = Object.fromEntries(Object.entries({ ...noted, [serverName]: hash }).filter(([name]) => configured.has(name)))
+      try { workspace.setMeta(MCP_TOOLS_READ_WITH_META_KEY, JSON.stringify(next), 'readonly') } catch { /* it starts at the next load */ }
+    }
     const connectOneServer = async (
       freshConfig: AgentConfig,
       serverName: string,
@@ -784,6 +802,7 @@ export class AgentRuntimeBuilder {
 
       const registrations = this.getMcpRegistrations()
       const registration = registrations.find(r => r.name === serverCfg.name)
+      if (serverCfg.transport !== 'http') connectedWith.set(serverName, mcpConnectionHash(serverCfg, registration))
       // SECURITY: for a Settings-registered server, the executable identity
       // (command/args/package/source/run_location/timeout/headers/...) comes
       // from the registration, never the agent-writable .adf copy — see
@@ -935,8 +954,7 @@ export class AgentRuntimeBuilder {
       const tools = await manager.connect(connCfg, {
         ...connectOptions,
         signal,
-        // Don't hold a fleet startup slot during retry backoff.
-        backgroundRetry: !!(initial && background),
+        backgroundRetry: connectOpts.backgroundRetry,
       })
       if (signal.aborted) return stopped
       if (!tools) {
@@ -968,6 +986,7 @@ export class AgentRuntimeBuilder {
       const nextSchema = captureEnvSchema(current, appEnvKeys, agentEnvKeys)
       if (nextSchema) current.env_schema = nextSchema
       if (changed || nextSchema) workspace.setAgentConfig(applied)
+      noteToolsRead(serverName)
       const assembled = getAssembled()
       if (assembled) {
         // Refresh side-loop registries even when the schemas didn't change.
@@ -1064,6 +1083,7 @@ export class AgentRuntimeBuilder {
       scratchDirs: () => [scratchDir, ...serverDirs.values()],
       connect: connectCurrent,
       reconcile,
+      noteToolsRead,
       cancelPending: () => {
         lifecycle.abort()
         for (const pending of initialConnections.values()) pending.abort()
@@ -1219,16 +1239,15 @@ export class AgentRuntimeBuilder {
         workspace.setAgentConfig(fresh)
       }
 
-      const connections = eligible.map(server => {
+      const start = (server: McpServerConfig, reason: string, queued: boolean): Promise<void> => {
         const pending = new AbortController()
         initialConnections.set(server.name, pending)
-        // Recorded when queued, so a save during start-up does not connect it twice.
-        lastAttempted.set(server.name, structuredClone(server))
         const connect = async () => {
           if (pending.signal.aborted) return
           try {
             const current = getAssembled() ? workspace.getAgentConfig() : config
-            await connectOneServer(current, server.name, 'Initial connect', { interactive: false }, pending)
+            // Don't hold a start slot during retry backoff.
+            await connectOneServer(current, server.name, reason, { interactive: false, backgroundRetry: queued }, pending)
           } catch (err) {
             if (pending.signal.aborted) return
             console.error(`[AgentRuntimeBuilder][MCP] connect failed for "${server.name}":`, err)
@@ -1237,10 +1256,33 @@ export class AgentRuntimeBuilder {
             if (initialConnections.get(server.name) === pending) initialConnections.delete(server.name)
           }
         }
-        if (!background) return connect()
+        if (!queued) return connect()
         const registration = registrations.get(server.name)
         const queue = (registration ? registration.type : server.transport) === 'http' ? this.remoteStarts : this.localStarts
         return queue.run(connect, pending.signal)
+      }
+      // A local server on this computer whose tools are known costs a process
+      // for nothing until one is called. ADF uses nothing of a server but its
+      // tools (no resources, prompts or notifications), so nothing else misses
+      // it. Remote servers cost no process, and those in a container start at load.
+      const readWith = toolsReadWith()
+      const holdUntilCalled = (server: McpServerConfig): boolean => {
+        try {
+          const registration = registrations.get(server.name)
+          if (readWith[server.name] !== mcpConnectionHash(server, registration)) return false
+          const pinned = structuredClone(registration ? pinServerConfigToRegistration(server, registration, shouldIsolate(config)) : server)
+          if (pinned.transport !== 'stdio' || placeServer(pinned, registration, config).willContainerize) return false
+          if (!registerCachedMcpTools(config, server, registry, manager)) return false
+          manager.holdUntilCalled(pinned, server.available_tools!, () => start(server, 'First call', true))
+          return true
+        } catch {
+          return false // its connect reports what is wrong with the entry
+        }
+      }
+      const connections = eligible.map(server => {
+        // Recorded when queued, so a save during start-up does not connect it twice.
+        lastAttempted.set(server.name, structuredClone(server))
+        return holdUntilCalled(server) ? undefined : start(server, 'Initial connect', !!background)
       })
       // Preserve the original deadline for the first model request, even
       // when the agent can already accept input and run system work.
@@ -1590,6 +1632,8 @@ export class AgentRuntimeBuilder {
     for (const server of config.mcp?.servers ?? []) {
       if (!registeredNames.has(server.name) && !server.source) continue
       if (!workspace.listIdentityPurposes(`mcp:${server.name}:`).some(opened)) continue
+      // It reads them when it starts.
+      if (state.mcpManager?.awaitsFirstCall(server.name)) continue
       try {
         await state.connectMcpServer(server.name, 'Credentials unlocked')
         mcpReconnected.push(server.name)

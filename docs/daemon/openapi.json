@@ -25206,7 +25206,7 @@
               "needs_sign_in",
               "needs_compute"
             ],
-            "description": "`needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready."
+            "description": "`stopped`: not running and nothing wrong; a local server whose tools are known starts with the first call to one of them. `needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready."
           },
           "error": {
             "type": "string"

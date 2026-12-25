@@ -52,7 +52,7 @@ export function runtimeLines(diag: AgentRuntimeDiagnostics, loops: LoopState[] |
   out.push(plain(`  configured ${diag.ws?.configured?.length ?? 0} ${'·'} active ${diag.ws?.active?.length ?? 0}`))
   for (const conn of diag.ws?.active ?? []) out.push(...treeLines(redactSecrets(conn), 4))
   out.push(blank(), heading('Services'))
-  out.push(plain(`  MCP servers ${diag.mcp?.states?.length ?? 0} live / ${diag.mcp?.configured?.length ?? 0} configured ${'·'} channels ${diag.adapters?.states?.length ?? 0} live / ${diag.adapters?.configured?.length ?? 0} configured`, 'muted'))
+  out.push(plain(`  MCP servers ${diag.mcp?.states?.filter(s => s.status !== 'stopped').length ?? 0} live / ${diag.mcp?.configured?.length ?? 0} configured ${'·'} channels ${diag.adapters?.states?.length ?? 0} live / ${diag.adapters?.configured?.length ?? 0} configured`, 'muted'))
   return out
 }
 

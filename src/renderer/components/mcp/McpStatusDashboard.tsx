@@ -26,7 +26,7 @@ export const STATUS_LABELS: Record<string, string> = {
   connected: 'Connected',
   connecting: 'Connecting...',
   error: 'Error',
-  stopped: 'Stopped',
+  stopped: 'Idle',
   installing: 'Installing...',
   needs_sign_in: 'Sign in needed',
   needs_compute: 'Compute unavailable'

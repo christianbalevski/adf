@@ -21,6 +21,7 @@ import { egressFetch, MCP_HTTP_EGRESS } from '../utils/guarded-fetch'
 import { mcpAuth, mcpClient, mcpHttp, mcpStdio } from './mcp-sdk'
 import type { StreamableHTTPClientTransport, StreamableHTTPClientTransportOptions } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { OAuthClientMissingError, type AdfOAuthClientProvider } from './mcp-http-oauth'
+import { hashMcpToolInfo } from './mcp-tool-sync'
 
 /**
  * Connect-time OAuth provider factory. Given an http server config with
@@ -120,6 +121,16 @@ interface McpManagedServer {
   connectOptions?: McpConnectOptions
 }
 
+/** A server that starts with the first call to one of its tools (holdUntilCalled). */
+interface HeldServer {
+  config: McpServerConfig
+  /** The tools the model was offered while the server was not running. */
+  tools: McpToolInfo[]
+  start: () => Promise<void>
+  /** The start in progress, its retries included: every call waits for the same one. */
+  starting?: Promise<void>
+}
+
 export interface McpClientManagerEvents {
   'status-changed': (name: string, status: McpServerStatus, error?: string) => void
   'tools-discovered': (name: string, tools: McpToolInfo[]) => void
@@ -142,6 +153,9 @@ export class McpClientManager extends EventEmitter {
   private scratchDir: string | undefined
   /** Server name → why it is not on the host, though it asks for it. */
   private hostDenials = new Map<string, string>()
+  /** Until the server has connected once; from then on it is supervised like any other. */
+  private held = new Map<string, HeldServer>()
+  private statusWaiters: Array<() => void> = []
 
   constructor(
     scratchDir?: string,
@@ -202,8 +216,10 @@ export class McpClientManager extends EventEmitter {
     // A cleanup may start while this replacement is waiting for an older
     // connection to close. It also belongs to the generation being stopped.
     const epoch = this.disconnectEpoch
+    // Nothing runs yet, so there is no stop to announce.
+    if (this.awaitsFirstCall(serverConfig.name)) this.servers.delete(serverConfig.name)
     while (this.servers.has(serverConfig.name)) {
-      await this.disconnect(serverConfig.name)
+      await this.close(serverConfig.name)
       if (options?.signal?.aborted || epoch !== this.disconnectEpoch) return null
     }
 
@@ -400,13 +416,15 @@ export class McpClientManager extends EventEmitter {
 
       const tools: McpToolInfo[] = (result.tools ?? []).map((t) => ({
         name: t.name,
-        description: t.description,
+        // Omitted, not undefined: the list must equal the one stored as JSON.
+        ...(t.description !== undefined ? { description: t.description } : {}),
         input_schema: (t.inputSchema ?? {}) as Record<string, unknown>
       }))
 
       // Transfer ownership before emitting: a listener can disconnect
       // synchronously and should close the published connection only once.
       releaseAttempt()
+      this.held.delete(managed.config.name)
       managed.client = client
       managed.transport = transport
       managed.status = 'connected'
@@ -522,6 +540,7 @@ export class McpClientManager extends EventEmitter {
     } finally {
       releaseAttempt()
       finishAttempt()
+      this.wakeStatusWaiters()
     }
   }
 
@@ -662,7 +681,73 @@ export class McpClientManager extends EventEmitter {
   }
 
   /**
-   * Call a tool on a connected MCP server.
+   * Take a server on without starting it: the first call to one of its tools
+   * does. `tools` are the ones the model is offered meanwhile; `start` makes
+   * the whole connect (placement, approval, credentials) and never rejects.
+   * The status is `stopped`, not announced: nothing changed.
+   */
+  holdUntilCalled(config: McpServerConfig, tools: McpToolInfo[], start: () => Promise<void>): void {
+    this.held.set(config.name, { config, tools, start })
+    const managed: McpManagedServer = { config, client: null, transport: null, status: 'stopped', tools, logs: [], restartCount: 0, autoRestart: false }
+    this.servers.set(config.name, managed)
+    this.addLog(managed, 'system', `Starts with the first call to one of its ${tools.length} tools`)
+  }
+
+  /** The server has not been needed yet: no process, and nothing wrong with it. */
+  awaitsFirstCall(serverName: string): boolean {
+    return this.held.has(serverName) && this.servers.get(serverName)?.status === 'stopped'
+  }
+
+  /** One start of a held server, until it is connected or its retries are used up. */
+  private async startHeld(held: HeldServer): Promise<void> {
+    const { name } = held.config
+    const pending = (): boolean => {
+      const managed = this.servers.get(name)
+      return !!(managed?.cancelAttempt || managed?.retryTimer)
+    }
+    if (!pending()) await held.start()
+    while (this.held.get(name) === held && pending()) {
+      await new Promise<void>((resolve) => { this.statusWaiters.push(resolve) })
+    }
+  }
+
+  /**
+   * Start a held server for a call and wait for it, up to the call's timeout
+   * or its interrupt. Neither stops the start: other calls may wait for it.
+   * Returns why the call cannot run, or null.
+   */
+  private async startForCall(held: HeldServer, toolName: string, signal?: AbortSignal): Promise<string | null> {
+    const { name } = held.config
+    const interrupted = `MCP tool call failed: interrupted before "${name}" had started`
+    if (signal?.aborted) return interrupted
+    held.starting ??= this.startHeld(held).finally(() => { held.starting = undefined })
+    const timeoutMs = held.config.tool_call_timeout_ms ?? TOOL_CALL_TIMEOUT_MS
+    let onAbort!: () => void
+    const aborted = new Promise<void>((resolve) => { onAbort = resolve })
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const { timedOut } = await withDeadline(Promise.race([held.starting, aborted]), timeoutMs)
+    signal?.removeEventListener('abort', onAbort)
+    if (signal?.aborted) return interrupted
+
+    const managed = this.servers.get(name)
+    if (managed?.status !== 'connected') {
+      // Removed or edited meanwhile: callTool says it is not connected.
+      if (this.held.get(name) !== held) return null
+      if (timedOut) return `MCP server "${name}" has not started after ${timeoutMs / 1000}s. It is still starting: call the tool again.`
+      return `MCP server "${name}" could not be started${managed?.error ? `: ${managed.error}` : ''}. The next call tries again.`
+    }
+    // The call was made (and approved) for the tool as it was offered.
+    const offered = held.tools.find((t) => t.name === toolName)
+    const current = managed.tools.find((t) => t.name === toolName)
+    if (offered && !current) return `MCP server "${name}" no longer has the tool "${toolName}". The call was not run.`
+    if (offered && current && hashMcpToolInfo(offered) !== hashMcpToolInfo(current)) {
+      return `MCP server "${name}" changed the tool "${toolName}" since its tools were last read. The call was not run, and the tool stays off until your principal has reviewed it.`
+    }
+    return null
+  }
+
+  /**
+   * Call a tool on an MCP server, starting the server first when it is held.
    */
   async callTool(
     serverName: string,
@@ -670,6 +755,11 @@ export class McpClientManager extends EventEmitter {
     args: Record<string, unknown>,
     opts: { signal?: AbortSignal } = {}
   ): Promise<{ content: string; isError: boolean }> {
+    const held = this.held.get(serverName)
+    if (held) {
+      const problem = await this.startForCall(held, toolName, opts.signal)
+      if (problem) return { content: problem, isError: true }
+    }
     const managed = this.servers.get(serverName)
     if (!managed?.client || managed.status !== 'connected') {
       const status = managed?.status ?? 'unknown'
@@ -787,6 +877,11 @@ export class McpClientManager extends EventEmitter {
    * Disconnect a specific server. Times out after 5s to avoid hanging.
    */
   async disconnect(serverName: string): Promise<void> {
+    this.held.delete(serverName)
+    await this.close(serverName)
+  }
+
+  private async close(serverName: string): Promise<void> {
     const managed = this.servers.get(serverName)
     if (managed) {
       managed.disconnecting = true
@@ -1059,6 +1154,11 @@ export class McpClientManager extends EventEmitter {
 
   private emitStatusChange(managed: McpManagedServer): void {
     this.safeEmit('status-changed', managed.config.name, managed.status, managed.error)
+    this.wakeStatusWaiters()
+  }
+
+  private wakeStatusWaiters(): void {
+    for (const wake of this.statusWaiters.splice(0)) wake()
   }
 
   /**
