@@ -6,6 +6,7 @@ import { createTheme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { readRuntimeState } from '../../src/main/tui/views/runtime/state'
+import { REPORTS } from '../../src/main/tui/commands/builtin/reports'
 import { runtimeCommands } from '../../src/main/tui/views/runtime/commands'
 import { COMPUTE_COMMANDS, COMPUTE_HELP } from '../../src/main/cli/compute'
 import { enteredNetwork } from '../../src/main/services/network-rules'
@@ -14,18 +15,21 @@ import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-da
 import { createInspectFixture } from './fixtures/inspect-daemon'
 import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
 
+const PROBLEM = "This agent's config can't be read: it is nested more than 200 levels deep."
 let mock: MockDaemon
 let store: TuiStore
 let tui: RenderedTui
 let writes: Array<{ path: string; body: unknown }>
 let names: { agent: string }
 let limit: { mode: 'offline' } | undefined
+let unreadable: Array<{ name: string; filePath: string; problem: string }> | undefined
 const INSTALL = 'winget install --exact --id RedHat.Podman --accept-package-agreements --accept-source-agreements'
 
 beforeEach(async () => {
   mock = await startMockDaemon({ stepMs: 5 })
   writes = []
   limit = undefined
+  unreadable = undefined
   names = { agent: 'agent-1' }
   const next = createInspectFixture(mock.url).fetch
   const answers: Record<string, unknown> = {
@@ -35,6 +39,7 @@ beforeEach(async () => {
     '/compute/containers': {
       containers: [{ id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }],
       agents: [{ id: AGENT_1_ID, get name() { return names.agent }, get templateNetwork() { return limit }, ownModelSetup: true, workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
+      get unreadableAgents() { return unreadable },
     },
   }
   const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -74,6 +79,16 @@ async function slash(command: string) {
 const output = () => readRuntimeState(store.getState()).computeOutput
 
 describe('/compute', () => {
+  it('lists an agent whose config cannot be read, with the reason, next to the others', async () => {
+    unreadable = [{ name: 'deep', filePath: '/agents/deep.adf', problem: PROBLEM }]
+    await slash('/compute agents')
+    await tui.waitFor(() => !!output()?.includes('deep'))
+    expect(output()).toContain('agent-1')
+    expect(output()).toContain(`deep  ${PROBLEM}`)
+    const { lines } = await REPORTS.compute.load(store.client, store.getState())
+    expect(JSON.stringify(lines)).toContain(`deep: ${PROBLEM}`)
+  }, 15000)
+
   it('confirms an agent allowlist and shows when it takes effect', async () => {
     const command = `/compute network ${AGENT_1_ID} allowlist example.org`
     await slash(command)

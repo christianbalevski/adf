@@ -2257,7 +2257,7 @@ export function ComputeTab({
       docs={DOCS.settingsCompute}
     >
       <div className="px-4 pb-4">
-        <ComputeFleet rows={rows} agents={inventory.agents ?? []} active={computeEnvStatus.activeAgents}
+        <ComputeFleet rows={rows} agents={inventory.agents ?? []} unreadable={inventory.unreadableAgents} active={computeEnvStatus.activeAgents}
           refresh={refreshAll} inspect={setSelectedContainer} destroy={setDestroyRequest} advisory={OUTDATED_CONTAINER_ADVISORY} busyName={busyContainer} />
         {inventoryError && <p role="alert" className="mt-2 break-words text-xs text-[var(--adf-ui-danger)]">{inventoryError}</p>}
         {(computeEnvStatus.leftRunning ?? []).map(kept => <p key={kept.name} className="mt-2 text-xs">{kept.name} was left running because {kept.reason}.</p>)}

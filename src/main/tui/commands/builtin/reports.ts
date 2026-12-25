@@ -5,7 +5,7 @@
 import type { DaemonClient } from '../../api/client'
 import { MAIN_LOOP } from '../../api/types'
 import type { TuiState } from '../../state/types'
-import { computeRows } from '../../views/runtime/compute'
+import { computeRows, unreadableAgents } from '../../views/runtime/compute'
 import { SERVER_STOPPED_TEXT, parseServer, servedText, serverText, siteOf } from '../../web/model'
 import {
   blank,
@@ -210,7 +210,7 @@ export const REPORTS: Record<ReportKind, Report> = {
   compute: {
     title: 'Compute',
     async load(client) {
-      const [status, list] = await Promise.all([settle(client.computeStatus()), settle(computeRows(client))])
+      const [status, list, unreadable] = await Promise.all([settle(client.computeStatus()), settle(computeRows(client)), settle(unreadableAgents(client))])
       const lines: Line[] = [heading('Container runtime')]
       if (status.value) lines.push(...treeLines(redactSecrets(status.value), 2))
       else lines.push(indent(plain(`Not available: ${status.error ?? 'unknown'}`, 'muted')))
@@ -223,6 +223,10 @@ export const REPORTS: Record<ReportKind, Report> = {
           { maxWidth: 40 },
         ).map(indent))
       } else lines.push(indent(plain(list.error ?? 'None.', 'muted')))
+      if (unreadable.value?.length) {
+        lines.push(blank(), heading(`Unreadable agents (${unreadable.value.length})`))
+        lines.push(...unreadable.value.map(a => indent(plain(`${a.name}: ${a.problem}`, 'error'))))
+      }
       lines.push(blank(), plain('/compute agents · /compute network · /compute cp · /compute show NAME activity · /compute targets · /compute help', 'muted'))
       return { data: { status: status.value ?? status.error, environments: list.value ?? list.error }, lines }
     },

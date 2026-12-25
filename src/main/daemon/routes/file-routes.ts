@@ -43,8 +43,7 @@ import type { ShareContents } from '../../../shared/types/ipc.types'
 import { shareLineageSigner, type SignShareLineage } from '../../adf/share-lineage'
 import { ShareOmitError } from '../../adf/share-tables'
 import { parseShareOmit } from '../../../shared/utils/share-tables'
-import { serverError } from './route-helpers'
-import { AdfSchemaAlteredError } from '../../adf/schema-guard'
+import { isUnusableFile, serverError } from './route-helpers'
 
 const MIB = 1024 * 1024
 const EXPORT_WHAT = 'A full export of an agent file (its identity and keys) can be downloaded'
@@ -607,6 +606,6 @@ function sendError(reply: FastifyReply, err: unknown) {
   if (err instanceof RuntimeReviewRequiredError) {
     return reply.code(403).send({ error: err.message, code: err.code, agentId: err.agentId, filePath: err.filePath })
   }
-  if (!(err instanceof AdfSchemaAlteredError)) console.error('[FileRoutes] Request failed:', err)
+  if (!isUnusableFile(err)) console.error('[FileRoutes] Request failed:', err)
   return serverError(reply, err)
 }

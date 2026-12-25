@@ -181,6 +181,12 @@ describe('Not reviewed', () => {
     expect(row).toContain('role="img" aria-label="agent-2.adf cannot be opened." tabindex="0"')
   })
 
+  it('the reason a file cannot be used is on the page as text, not only as the shield’s label', async () => {
+    const html = await sidebar({ problem: 'agent-2.adf cannot be opened.' })
+    expect(html).toContain('>agent-2.adf cannot be opened.<')
+    expect(await sidebar()).not.toContain('data-agent-problem')
+  })
+
   it('a reviewed agent keeps its avatar', async () => {
     const row = rowOf(await sidebar(), 'agent-1')
     expect(row).not.toContain('data-review-shield')

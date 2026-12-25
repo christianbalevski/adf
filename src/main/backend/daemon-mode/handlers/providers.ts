@@ -220,7 +220,7 @@ export const PROVIDER_HANDLERS: DaemonHandlerTable = {
       const client = await ctx.ready()
       const query = { path: args.filePath }
       const [meta, revealed] = await Promise.all([
-        client.request<{ providerConfig?: { defaultModel?: string; params?: unknown; requestDelayMs?: number } }>('GET', `/files/agent/providers/${enc(args.providerId)}/credentials`, { query }),
+        client.request<{ providerConfig?: { defaultModel?: string; params?: unknown; requestDelayMs?: number }; problem?: string }>('GET', `/files/agent/providers/${enc(args.providerId)}/credentials`, { query }),
         client.request<{ values: Record<string, string> }>('POST', '/files/agent/identity/reveal', { query, body: { prefix } }),
       ])
       const credentials: Record<string, string> = {}
@@ -229,6 +229,7 @@ export const PROVIDER_HANDLERS: DaemonHandlerTable = {
       return {
         credentials,
         providerConfig: p ? { defaultModel: p.defaultModel, params: p.params, requestDelayMs: p.requestDelayMs } : undefined,
+        ...(meta.problem ? { error: meta.problem } : {}),
       }
     } catch (err) {
       return { credentials: {}, error: errorText(err) }

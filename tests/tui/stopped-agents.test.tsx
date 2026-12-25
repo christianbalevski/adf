@@ -16,7 +16,7 @@ import chat from '../../src/main/tui/views/chat/index'
 import files from '../../src/main/tui/views/files/index'
 import { OWNER_LOCKED_TEXT } from '../../src/shared/utils/review-text'
 import { MOCK_AGENTS_DIR, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', end: '\u001b[F' }
 const LAB = '/home/owner/lab'
@@ -93,7 +93,7 @@ describe('stopped tracked agents', () => {
     store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
     for (const [view, mark] of [['fleet', `${LAB}/agent-6.adf`], ['chat', 'Tracked folder']] as const) {
       store.actions.setView(view)
-      const frame = await tui.waitFor(f => f.includes('Not a loadable agent file.') && f.includes('Not a readable .adf') && f.includes(mark))
+      const frame = await tui.waitFor(f => f.includes("can't open") && f.includes("ADF can't open this file, so the agent does not run.") && f.includes('Not a readable .adf') && f.includes(mark))
       expect(frame, view).not.toMatch(/not reviewed/i)
     }
   })
@@ -104,7 +104,9 @@ describe('stopped tracked agents', () => {
     store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
     for (const [view, mark] of [['fleet', `${LAB}/agent-6.adf`], ['chat', 'Tracked folder']] as const) {
       store.actions.setView(view)
-      const frame = await tui.waitFor(f => f.includes('waits for unlock') && f.includes('Unlock the owner identity first (adf identity unlock') && f.includes(mark))
+      const frame = await tui.waitFor(f => f.includes('waits for unlock') && f.includes('Reviewed, but it waits for the owner identity to be unlocked.') && f.includes(mark))
+      // The whole reason, not cut at the end of the line.
+      expect(wrapped(OWNER_LOCKED_TEXT)(frame.replace(/^[^│\n]*│/gm, '')), view).toBe(true)
       expect(frame, view).not.toMatch(/not reviewed|last load failed: Unlock/i)
     }
     expect(await store.actions.startTracked(trackedKey(`${LAB}/agent-6.adf`))).toBeNull()

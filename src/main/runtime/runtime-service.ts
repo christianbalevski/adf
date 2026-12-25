@@ -66,6 +66,7 @@ import {
   createDispatch,
   createEvent,
 } from '../../shared/types/adf-event.types'
+import { readProviderCopy } from '../../shared/utils/agent-config-problem'
 import { OWNER_LOCKED_TEXT } from '../../shared/utils/review-text'
 import { parseLoopToDisplay } from '../../shared/utils/loop-parser'
 import {
@@ -3648,20 +3649,14 @@ export class RuntimeService extends EventEmitter {
     providerId: string
     credentials: Record<string, RuntimeIdentityMeta>
     providerConfig?: Pick<AdfProviderConfig, 'defaultModel' | 'params' | 'requestDelayMs'>
+    problem?: string
   } {
     const target = this.requireTarget(agentId)
-    const providerConfig = target.config.providers?.find(provider => provider.id === providerId)
     return {
       agentId: target.id,
       providerId,
       credentials: this.describeCredentials(target, `provider:${providerId}:`),
-      ...(providerConfig
-        ? { providerConfig: {
-            defaultModel: providerConfig.defaultModel,
-            params: providerConfig.params,
-            requestDelayMs: providerConfig.requestDelayMs,
-          } }
-        : {}),
+      ...readProviderCopy(target.config.providers?.find(provider => provider?.id === providerId)),
     }
   }
 

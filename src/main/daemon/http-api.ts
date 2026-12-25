@@ -1,8 +1,9 @@
-import { computeAgent, includeTrackedAgents } from '../services/compute-inventory'
+import { computeAgent, includeTrackedAgents, readComputeAgent } from '../services/compute-inventory'
 import { activePolicy } from '../services/compute-policy'
 // Imported, not read from disk: bundles (the npm package) carry it inline.
 import { CHAT_BODY_LIMIT_BYTES } from '../../shared/constants/chat-limits'
 import { InvalidSettingError } from '../../shared/utils/settings-migrations'
+import { usableParams } from '../../shared/utils/agent-config-problem'
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -50,6 +51,7 @@ import { DaemonRequestGuard, type DaemonRequestGuardOptions } from './request-gu
 import { isWebStudioRoute, registerWebStudio, type WebStudioOptions } from './web/routes'
 import fastifyWebsocket from '@fastify/websocket'
 import { remoteListenerOf } from './remote-access/listeners'
+import { basename } from 'node:path'
 import type { IncomingMessage } from 'node:http'
 import type { Socket } from 'node:net'
 import { setRequestAuth } from './remote-access/request-auth'
@@ -1021,14 +1023,16 @@ export function createDaemonHttpApi(
     const containers = await opts.computeService.listContainers()
     if (request.query.inventory !== '1') return { containers }
     const loaded = runtime.listLiveAgents()
-    const listed = (id: string, config: AgentConfig, filePath: string | null) => computeAgent(config, filePath, runtime.networks.peek(id, null),
-      runtime.getAgentIdentityPurposes(id, 'provider:').purposes.length > 0, opts.settingsStore?.get('providers'))
-    const agents = new Map(loaded.map(a => [a.agentId, listed(a.agentId, a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath)]))
-    for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
-      if (!agents.has(a.id)) agents.set(a.id, listed(a.id, runtime.getAgentConfig(a.id).config, a.filePath))
+    const listed = (id: string, name: string, config: () => AgentConfig, filePath: string | null) => readComputeAgent({ name, filePath }, config, c =>
+      computeAgent(c, filePath, runtime.networks.peek(id, null),
+        runtime.getAgentIdentityPurposes(id, 'provider:').purposes.length > 0, opts.settingsStore?.get('providers')))
+    const agents = new Map(loaded.map(a => [a.agentId, listed(a.agentId, basename(a.filePath, '.adf'), () => a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath)]))
+    for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, name: d.name, filePath: d.filePath }))]) {
+      if (!agents.has(a.id)) agents.set(a.id, listed(a.id, a.name, () => runtime.getAgentConfig(a.id).config, a.filePath))
     }
     const locked = runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath)
-    const tracked = await includeTrackedAgents([...agents.values()], locked, opts.settingsStore, runtime.networks)
+    const read = [...agents.values()]
+    const tracked = await includeTrackedAgents(read.flatMap(a => a.agent ?? []), locked, opts.settingsStore, runtime.networks, read.flatMap(a => a.unreadable ?? []))
     // What applies after a restart.
     for (const agent of tracked.agents) agent.savedNetwork = runtime.networks.saved(agent.id)
     return { containers, ...tracked, policy: activePolicy() }
@@ -3426,7 +3430,7 @@ function sanitizeProvider(provider: ProviderConfig, apiKeyStatus: ProviderKeySta
     ...(provider.apiKeyStorage ? { apiKeyStorage: provider.apiKeyStorage } : {}),
     hasApiKey: typeof provider.apiKey === 'string' && provider.apiKey.length > 0,
     ...(apiKeyStatus ? { apiKeyStatus } : {}),
-    params: provider.params?.map(param => ({ key: param.key, hasValue: param.value.length > 0 })) ?? [],
+    params: usableParams(provider.params).map(param => ({ key: param.key, hasValue: param.value.length > 0 })),
   }
 }
 

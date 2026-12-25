@@ -38,6 +38,17 @@ describe('summarizeOverride', () => {
     expect(s.isOverride).toBe(false)
   })
 
+  it('a parameter whose key is not text, in the copy or in the app values, does not break the list', () => {
+    const params = [{ key: 5 }] as unknown as ProviderConfig['params']
+    expect(summarizeOverride(file({ providerConfig: { params } }), app)).toEqual({ isOverride: false, badges: [] })
+    expect(summarizeOverride(file({ providerConfig: { params: [{ key: 'k', value: '1' }] } }), { ...app, params }).badges).toEqual(['Own params'])
+  })
+
+  it('a copy that cannot be read says so', () => {
+    const problem = "This agent's settings for the provider can't be read."
+    expect(summarizeOverride(file({ problem }), app)).toEqual({ isOverride: true, badges: [problem] })
+  })
+
   it('counts only real overrides', () => {
     expect(countOverrides([
       file({ providerConfig: { defaultModel: 'claude-app' } }),

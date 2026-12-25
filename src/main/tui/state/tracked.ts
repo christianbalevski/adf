@@ -87,10 +87,20 @@ export function cannotLoad(a: FolderAgent): boolean {
   return a.status === 'unreadable' || a.status === 'owner_locked'
 }
 
+/** The label of a file ADF refuses or cannot read. */
+export const CANNOT_OPEN = "can't open"
+
+/** What `cannotLoad` means for this agent; its `error` says why. */
+export function cannotLoadText(a: FolderAgent): string {
+  return a.status === 'owner_locked'
+    ? 'Reviewed, but it waits for the owner identity to be unlocked.'
+    : "ADF can't open this file, so the agent does not run."
+}
+
 /** Where a not-loaded agent stands, in two words (sidebar / table state column). */
 export function stoppedLabel(entry: TrackedAgent, errors: Record<string, string> = {}): string {
   const a = entry.agent
-  if (a.status === 'unreadable') return 'unreadable'
+  if (a.status === 'unreadable') return CANNOT_OPEN
   if (a.status === 'owner_locked') return 'waits for unlock'
   if (a.error || errors[a.filePath]) return 'load error'
   switch (a.status) {

@@ -232,6 +232,43 @@ describe('text from agents and senders in the terminal', () => {
   })
 })
 
+describe('adf start with a name the daemon does not know', () => {
+  const HOW = 'Unknown agent "helper". Pass the id, handle or name of an agent that is loaded (adf agents) or in a tracked folder, or the full path of its .adf file.'
+  const daemon = (agents: unknown, folders: unknown) => fakeIo(async (url, init) => {
+    if (init?.method === 'POST') return jsonResponse({ error: 'Unknown agent "helper"' }, 404)
+    if (url.endsWith('/agents')) return jsonResponse(agents)
+    if (url.endsWith('/tracked-dirs/agents/all')) return folders === null ? jsonResponse({ error: 'Settings store is not configured.' }, 503) : jsonResponse({ folders })
+    throw new Error(url)
+  })
+
+  it('says what it takes and lists the similar agents, with why one cannot be opened', async () => {
+    const io = daemon(
+      [{ id: 'id-1', handle: 'my-helper', name: 'my-helper', filePath: '/agents/my-helper.adf' }, { id: 'id-2', handle: 'other', name: 'other', filePath: '/agents/other.adf' }],
+      [{ path: '/agents', agents: [
+        { filePath: '/agents/my-helper.adf', name: 'my-helper', status: 'loaded' },
+        { filePath: '/agents/Helper Bot.adf', name: 'Bot\u001b[2J', status: 'stopped' },
+        { filePath: '/agents/helper.adf', name: 'helper', status: 'unreadable', error: 'Not a readable .adf: file is not a database' },
+      ] }],
+    )
+    expect(await runCli(['start', 'helper'], io)).toBe(1)
+    expect(io.errorOutput()).toContain([
+      HOW,
+      'Similar agents:',
+      '  my-helper  /agents/my-helper.adf',
+      '  Bot  /agents/Helper Bot.adf',
+      '  helper  /agents/helper.adf  Not a readable .adf: file is not a database',
+    ].join('\n'))
+    expect(io.errorOutput()).not.toContain('other')
+  })
+
+  it('says what it takes when nothing is similar or the lists cannot be read', async () => {
+    const io = daemon([], null)
+    expect(await runCli(['start', 'helper'], io)).toBe(1)
+    expect(io.errorOutput()).toContain(HOW)
+    expect(io.errorOutput()).not.toContain('Similar')
+  })
+})
+
 describe('daemon CLI', () => {
   it('lists agents from the daemon API', async () => {
     const io = fakeIo(async (url) => {

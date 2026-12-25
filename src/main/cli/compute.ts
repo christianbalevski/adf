@@ -317,10 +317,13 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   if (listing) {
     const matches = (text: string, status: string) => matchesInventory(text, status, listing.query, listing.state)
     if (op === 'list') return rows.filter(r => matches(environmentSearch(r), r.state))
-    return (fleet.agents ?? []).map(a => {
+    const unreadable = (fleet.unreadableAgents ?? []).map(a => ({ ...a, state: 'unreadable' }))
+      .filter(a => matches([a.name, a.filePath, a.problem].join(' '), a.state))
+    const agents = (fleet.agents ?? []).map(a => {
       const names = targetNames(a.targets)
       return { ...a, targetNames: a.targets.map(t => names.get(t) ?? t), state: rows.find(r => r.name === a.workspace)?.state ?? 'absent' }
     }).filter(a => matches([a.name, a.id, a.workspace, networkLabel(a.activeNetwork), ...a.targets, ...a.targetNames].join(' '), a.state))
+    return [...agents, ...unreadable]
   }
   if (op === 'show' && name) {
     const named = rows.filter(r => r.name === name)
@@ -691,10 +694,10 @@ export function formatCompute(result: unknown): string {
   if (typeof result === 'string') return printable(result.replaceAll('\t', '    '))
   if (Array.isArray(result) && result.length && result.every(row => row?.state)) {
     // Agents are addressed by ID, environments by name.
-    return result.map(row => [row.name, ...(row.kind ? [] : [row.id]), row.state, row.kind ?? row.workspace, ...(row.network ? [row.network.label] : []),
+    return result.map(row => (row.problem ? [row.name, row.problem, row.filePath] : [row.name, ...(row.kind ? [] : [row.id]), row.state, row.kind ?? row.workspace, ...(row.network ? [row.network.label] : []),
       ...(row.activeNetwork ? [networkLabel(row.activeNetwork)] : []),
       list(row.assigned?.map((a: { name: string }) => a.name) ?? row.targetNames ?? row.targets),
-      ...(row.users?.length ? ['also used by ' + list(row.users)] : [])].map(shown).join('  ')).join('\n')
+      ...(row.users?.length ? ['also used by ' + list(row.users)] : [])]).map(shown).join('  ')).join('\n')
   }
   return computeJson(result)
 }

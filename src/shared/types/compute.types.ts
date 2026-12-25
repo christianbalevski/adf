@@ -235,10 +235,19 @@ export interface ComputeAgent {
   desktop: boolean
 }
 
+/** An agent without an entry in the inventory: its file or its config cannot be used. */
+export interface UnreadableAgent {
+  name: string
+  filePath?: string | null
+  problem: string
+}
+
 export interface ComputeInventory {
   containers: ContainerSummary[]
   agents?: ComputeAgent[]
   /** Agent files that `agents` leaves out: password-protected or unreadable. */
   uncheckedAgents?: number
+  /** The unreadable ones of them, and why. */
+  unreadableAgents?: UnreadableAgent[]
   policy?: ComputePolicy
 }

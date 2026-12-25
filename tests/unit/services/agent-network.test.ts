@@ -185,10 +185,12 @@ describe('AgentNetworks', () => {
     workspace.setIdentity('provider:p:apiKey', 'key')
     workspace.close()
     expect(await list()).toEqual([expect.objectContaining({ id, ownModelSetup: true })])
-    // A file that breaks the check is counted, and the rest of the list stays.
+    // A file that breaks the check is named and counted, and the rest of the list stays.
     const broken = { peek: () => { throw new TypeError('odd file') } } as unknown as AgentNetworks
     const open = [{ id: 'open', filePath: 'open.adf' }] as Parameters<typeof includeTrackedAgents>[0]
-    expect(await includeTrackedAgents(open, [], settings, broken)).toEqual({ agents: open, uncheckedAgents: 1 })
+    expect(await includeTrackedAgents(open, [], settings, broken)).toEqual({
+      agents: open, uncheckedAgents: 1, unreadableAgents: [expect.objectContaining({ name: 'parent', problem: "This agent's config can't be read." })],
+    })
   })
 })
 

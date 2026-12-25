@@ -172,7 +172,7 @@ function summaryParts(workspace: AdfWorkspace, filePath: string, deps: ReviewDep
   const listed = (deps.settings?.get('providers') as ProviderConfig[] | undefined) ?? []
   const fromFile = opts.open ? unlistedFileProviders(config, listed) : []
   const appProviders = [...listed, ...fromFile]
-  const embedded = config.providers?.find((p) => p.id === config.model.provider)
+  const embedded = config.providers?.find((p) => p?.id === config.model.provider)
   const localProvider =
     appProviders.find((p) => p.id === config.model.provider) ??
     (embedded ? appProviders.find((p) => p.type === embedded.type) : undefined)

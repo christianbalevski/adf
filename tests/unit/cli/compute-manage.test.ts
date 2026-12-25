@@ -352,6 +352,12 @@ describe('names with terminal sequences', () => {
     expect(JSON.parse(computeJson(result))).toEqual(JSON.parse(JSON.stringify(result)))
   })
 
+  it('lists an agent whose config cannot be read, with the reason', async () => {
+    const problem = "This agent's config can't be read: it is nested more than 200 levels deep."
+    const rows = [{ name: 'deep', filePath: '/agents/deep.adf', problem, state: 'unreadable' }]
+    expect(formatCompute(rows)).toBe(`deep  ${problem}  /agents/deep.adf`)
+  })
+
   it('a listed name cannot start a line of its own', async () => {
     const text = formatCompute(await runtime({ agents, targets }).run('agents'))
     expect(text.split('\n')).toHaveLength(2)

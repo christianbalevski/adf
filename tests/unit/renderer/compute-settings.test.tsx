@@ -128,6 +128,16 @@ describe('Workspace defaults', () => {
 })
 
 describe('Inventory', () => {
+  it('lists an agent whose config cannot be read, with the reason, next to the others', async () => {
+    const problem = "This agent's config can't be read: it is nested more than 200 levels deep."
+    inventory = async () => ({ containers: [shared, mine], agents: [agent], uncheckedAgents: 1, unreadableAgents: [{ name: 'deep', filePath: '/agents/deep.adf', problem }], policy: stored.policy })
+    await computeTab()
+    await click('Agents (2)')
+    expect(mounted!.text()).toContain('bob')
+    expect(mounted!.text()).toContain('deep')
+    expect(mounted!.text()).toContain(problem)
+  })
+
   it('keeps an environment’s actions off while it rebuilds, after its dialog is dismissed', async () => {
     let finish!: (r: unknown) => void
     api.computeRebuildContainer.mockReturnValue(new Promise(resolve => { finish = resolve }))

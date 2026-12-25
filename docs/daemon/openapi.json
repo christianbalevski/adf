@@ -19782,7 +19782,7 @@
         }
       },
       "AgentFileRefused": {
-        "description": "ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this",
+        "description": "ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this",
         "content": {
           "application/json": {
             "schema": {
@@ -26191,6 +26191,10 @@
                 "type": "integer"
               }
             }
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why providerConfig is missing, when the agent has a copy that cannot be read"
           }
         }
       },
@@ -30317,6 +30321,10 @@
                   }
                 },
                 "description": "The agent's copy of the provider, without secrets"
+              },
+              "problem": {
+                "type": "string",
+                "description": "Why providerConfig is missing, when the agent has a copy that cannot be read"
               }
             }
           }

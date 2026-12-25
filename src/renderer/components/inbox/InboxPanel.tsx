@@ -8,6 +8,7 @@ import { useDockPanelState } from '../../stores/dock-panel-state'
 import { openApi, useOpenRuntime } from '../../utils/runtime-api'
 import { absoluteTime, relativeTime } from '../../utils/relative-time'
 import type { InboxMessage, RendererOutboxMessage } from '../../../shared/types/adf.types'
+import { outboxReason } from '../../../shared/utils/outbox-text'
 
 type StatusFilter = 'all' | 'unread' | 'read' | 'archived' | 'outbox'
 
@@ -319,6 +320,7 @@ const MessageRow = memo(function MessageRow({ message, onSelect }: { message: In
 
 const OutboxRow = memo(function OutboxRow({ message, onSelect }: { message: RendererOutboxMessage; onSelect: (message: RendererOutboxMessage) => void }) {
   const displayName = message.recipient_alias || message.to
+  const reason = outboxReason(message.status, message.status_code)
   return (
     <button
       onClick={() => onSelect(message)}
@@ -349,6 +351,7 @@ const OutboxRow = memo(function OutboxRow({ message, onSelect }: { message: Rend
       <div className="text-xs truncate text-indigo-800 dark:text-indigo-300">
         {message.content}
       </div>
+      {reason && <div className="text-[10px] mt-0.5 text-[var(--adf-ui-text-muted)]">{reason}</div>}
     </button>
   )
 })
@@ -380,6 +383,7 @@ const OutboxDetail = memo(function OutboxDetail({ message }: { message: Renderer
         <span className="flex items-center gap-1.5">
           <OutboxStatusBadge status={message.status} />
         </span>
+        <MetaRow label="Reason" value={outboxReason(message.status, message.status_code)} />
 
         <MetaRow label="Status Code" value={message.status_code} />
         <MetaRow label="Created" value={message.created_at} />

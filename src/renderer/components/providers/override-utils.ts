@@ -1,3 +1,4 @@
+import { usableParams, type ProviderParam } from '../../../shared/utils/agent-config-problem'
 import type { ProviderConfig, ProviderCredentialFileInfo } from '../../../shared/types/ipc.types'
 
 /**
@@ -36,8 +37,8 @@ export function credentialFormLoad(result: { credentials?: Record<string, string
   }
 }
 
-function paramsEqual(a?: { key: string; value: string }[], b?: { key: string; value: string }[]): boolean {
-  const clean = (p?: { key: string; value: string }[]) => (p ?? []).filter((x) => x.key.trim())
+function paramsEqual(a?: ProviderParam[], b?: ProviderParam[]): boolean {
+  const clean = (p?: ProviderParam[]) => usableParams(p).filter((x) => x.key.trim())
   const ca = clean(a)
   const cb = clean(b)
   if (ca.length !== cb.length) return false
@@ -48,6 +49,7 @@ export function summarizeOverride(file: ProviderCredentialFileInfo, app: Provide
   const badges: string[] = []
   const copy = file.providerConfig
   if (file.hasCredentials) badges.push('Own key')
+  if (file.problem) badges.push(file.problem)
   if (file.otherAddress) badges.push(`Sends to: ${file.otherAddress}`)
   if (copy) {
     const model = norm(copy.defaultModel)
