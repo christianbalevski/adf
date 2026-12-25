@@ -38,6 +38,8 @@ export function createAgentReads(host: AgentReadsHost) {
   const hilChanges = new Map<string, Array<{ at: number; item: string; open: boolean }>>()
   /** When the read last applied to them had started. */
   const readAt = new Map<string, number>()
+  /** Reads whose last answer was not an error. */
+  const answered = new Set<string>()
   /** Agents loaded / unloaded since the last roster read. */
   const rosterChanges = new Set<string>()
 
@@ -62,9 +64,12 @@ export function createAgentReads(host: AgentReadsHost) {
         const result = await read(c)
         if (superseded()) return
         readAt.set(key, startedAt)
+        answered.add(key)
         host.applySoon(make(result, (changedAt.get(key) ?? 0) > startedAt, startedAt))
       } catch (err) {
-        if (!superseded()) host.applySoon(failed(err))
+        if (superseded()) return
+        answered.delete(key)
+        host.applySoon(failed(err))
       }
     }, urgent)
     await host.applied()
@@ -156,6 +161,8 @@ export function createAgentReads(host: AgentReadsHost) {
       })
       await host.applied()
     },
+    /** Something about this agent was never read, or its last read failed. */
+    unread: (agentId: string) => ['status', 'loops', 'hil', 'config'].some(what => !answered.has(`${what} ${agentId}`)),
     /** Put an agent's waiting reads ahead of all others. */
     promote: queue.promote,
     releaseSlots: queue.releaseSlots,

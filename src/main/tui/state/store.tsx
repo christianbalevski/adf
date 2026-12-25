@@ -443,8 +443,8 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
         const ids = agents.map(agent => agent.id)
         // One changed agent is the one the owner just acted on: never behind the queue.
         const acted = changed?.length === 1 ? ids.find(id => id === changed[0]) : undefined
-        // Agents not read yet, or whose last read failed, are read with it.
-        const unread = (id: string) => !known.has(id) || !state.agents[id]?.status || !!state.agents[id]?.error
+        // Agents that are new, not fully read yet, or whose last read failed are read with it.
+        const unread = (id: string) => !known.has(id) || reads.unread(id)
         const others = changed ? ids.filter(id => id !== acted && (changed.includes(id) || unread(id))) : ids
         await Promise.all([showSelected(), acted && actions.refreshAgent(acted), reads.many(others)])
         if (stale(c)) return
