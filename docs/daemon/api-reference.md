@@ -414,6 +414,7 @@ Operation `loadAgent` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 409 | [ErrorResponse](#schema-errorresponse) | Not loaded: another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own) |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -650,6 +651,7 @@ Operation `getAgentReview` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -838,6 +840,7 @@ Operation `acceptAgentReview` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -1404,6 +1407,7 @@ Operation `startAgent` · bearer token
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [AmbiguousAgentResponse](#schema-ambiguousagentresponse) \| [ErrorResponse](#schema-errorresponse) | The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`) |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -11161,6 +11165,8 @@ Example 200 (`application/json`):
       "agentId": "string",
       "icon": "string",
       "did": "string",
+      "reviewed": true,
+      "problem": "string",
       "isDirectory": true,
       "children": [
         {}
@@ -23992,7 +23998,7 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `loaded` | boolean | yes |  |
 | `tracked` | boolean | yes | Under a tracked folder |
 | `pendingName` | string |  | A rename waiting for the running agent to stop |
-| `reviewed` | boolean |  | Not loaded: the agent's id is in reviewedAgents (Studio's background-start review gate) |
+| `reviewed` | boolean |  | Not loaded: the agent was reviewed on this machine (Studio's background-start review gate) |
 | `passwordProtected` | boolean |  | Not loaded: the file has a legacy whole-file password (Studio's background-start password gate) |
 | `error` | string |  | Why the file could not be read |
 
@@ -24222,6 +24228,8 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `agentId` | string |  |  |
 | `icon` | string |  |  |
 | `did` | string |  |  |
+| `reviewed` | boolean |  | Reviewed on this machine. Absent when the file has no readable config |
+| `problem` | string |  | Why the file cannot be used, when it cannot |
 | `isDirectory` | boolean | yes |  |
 | `children` | [TrackedTreeEntry](#schema-trackedtreeentry)[] |  |  |
 

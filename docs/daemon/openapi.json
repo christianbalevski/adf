@@ -514,6 +514,9 @@
               }
             }
           },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -726,6 +729,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -772,6 +778,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -1072,6 +1081,9 @@
                 }
               }
             }
+          },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -19769,6 +19781,16 @@
           }
         }
       },
+      "AgentFileRefused": {
+        "description": "ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
       "StaleRevision": {
         "description": "W3-F: the resource changed since the write's base revision (`stale_revision`); nothing was written. A write to a document another runtime holds answers 409 `agent_leased` (or `file_moving` during a move) instead.",
         "content": {
@@ -31873,7 +31895,7 @@
           },
           "reviewed": {
             "type": "boolean",
-            "description": "Not loaded: the agent's id is in reviewedAgents (Studio's background-start review gate)"
+            "description": "Not loaded: the agent was reviewed on this machine (Studio's background-start review gate)"
           },
           "passwordProtected": {
             "type": "boolean",
@@ -32482,6 +32504,14 @@
           },
           "did": {
             "type": "string"
+          },
+          "reviewed": {
+            "type": "boolean",
+            "description": "Reviewed on this machine. Absent when the file has no readable config"
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why the file cannot be used, when it cannot"
           },
           "isDirectory": {
             "type": "boolean"

@@ -71,6 +71,7 @@ import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provide
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
 import { SECRET_STORAGE_POLICY_KEY, SETTINGS_SECRET_KEYS, isSecretSettingsKey } from '../services/secret-storage-policy'
 import { decodeArchiveCursor } from '../adf/archived-loop-page'
+import { serverError } from './routes/route-helpers'
 
 export interface DaemonHttpApiOptions {
   /** The shared Studio renderer served at /studio/. Disable with enabled: false. */
@@ -3515,9 +3516,7 @@ function handleRuntimeError(reply: FastifyReply, err: unknown) {
     })
   }
 
-  return reply.code(500).send({
-    error: err instanceof Error ? err.message : String(err),
-  })
+  return serverError(reply, err)
 }
 
 function single(value: string | string[] | undefined): string | undefined {

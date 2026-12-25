@@ -27,7 +27,7 @@ import { constants, copyFileSync, existsSync, renameSync, unlinkSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { nanoid } from 'nanoid'
 import { AdfWorkspace } from './adf-workspace'
-import { ADF_LATEST_SCHEMA_VERSION } from './adf-database'
+import { ADF_LATEST_SCHEMA_VERSION, AdfDatabase } from './adf-database'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { NETWORK_FILE, type NetworkRule } from '../../shared/utils/agent-network'
 import { writeNetworkFile } from './network-file'
@@ -332,6 +332,8 @@ export function cloneAdfFile(sourcePath: string, selectedTables: string[], deps:
     counter++
   }
   const tempPath = `${finalPath}.partial`
+  // A source that ADF refuses is refused under its own name, before the copy.
+  AdfDatabase.peek(sourcePath, () => undefined)
 
   // A stale partial from a crashed run must not leak into this copy: fail
   // rather than copy over anything we could not remove.

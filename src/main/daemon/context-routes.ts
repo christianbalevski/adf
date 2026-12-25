@@ -20,6 +20,7 @@ import {
   type ContextCategory,
 } from '../../shared/utils/context-breakdown'
 import { RuntimeLoopError } from '../runtime/runtime-service'
+import { serverError } from './routes/route-helpers'
 
 /** Structural subset of RuntimeService these routes use. */
 export interface ContextRouteRuntime {
@@ -96,5 +97,5 @@ export function registerContextRoutes(server: FastifyInstance, runtime: ContextR
 
 function fail(reply: FastifyReply, err: unknown) {
   if (err instanceof RuntimeLoopError) return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message, code: err.code ?? (err.statusCode === 404 ? 'not_found' : err.statusCode === 409 ? 'conflict' : err.statusCode === 502 ? 'upstream_error' : 'bad_request') })
-  return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
+  return serverError(reply, err)
 }

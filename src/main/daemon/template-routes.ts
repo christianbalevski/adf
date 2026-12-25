@@ -19,6 +19,7 @@ import type { AgentTemplateSummary } from '../../shared/types/ipc.types'
 import { DaemonIdentityError } from './daemon-identity'
 import { ReviewError } from './review-ops'
 import { AgentCreateError, templatesTrashDir, type DaemonAgentFactory } from './daemon-agent-factory'
+import { serverError } from './routes/route-helpers'
 
 export interface TemplateRouteDeps {
   agentFactory?: DaemonAgentFactory
@@ -32,7 +33,7 @@ function sendError(reply: FastifyReply, err: unknown) {
     return reply.code(err.httpStatus).send({ error: err.message, code: err.code, ...(err.identity ? { identity: err.identity } : {}) })
   }
   if (err instanceof ReviewError) return reply.code(err.statusCode).send({ error: err.message, code: err.code })
-  return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
+  return serverError(reply, err)
 }
 
 /** A service `{ success: false, error }` as a 400 (404 when the file is gone). */

@@ -86,6 +86,17 @@ describe('stopped tracked agents', () => {
     expect(names()).not.toContain('agent-5')
   })
 
+  it('says that a file cannot be used and why, not that it needs a review', async () => {
+    mock.folderFiles.push({ filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: false, reviewed: false, unreadable: true })
+    const tui = await mount()
+    store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
+    for (const [view, mark] of [['fleet', `${LAB}/agent-6.adf`], ['chat', 'Tracked folder']] as const) {
+      store.actions.setView(view)
+      const frame = await tui.waitFor(f => f.includes('Not a loadable agent file.') && f.includes('Not a readable .adf') && f.includes(mark))
+      expect(frame, view).not.toMatch(/not reviewed/i)
+    }
+  })
+
   it('keeps a row the owner picks while a started agent is still being read', async () => {
     // Hold agent-3's status read: the load is past its toast and the agents
     // list already maps the selection to agent-3, but has not returned yet.

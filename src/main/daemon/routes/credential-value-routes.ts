@@ -50,7 +50,7 @@ import { requireLocalProof } from './identity-import-routes'
 import { providerSettings } from './credentials-routes'
 import { resolveAgentWorkspace, resolveAgentWorkspaceByPath } from './agent-resolver'
 import type { DaemonRouteContext } from './index'
-import { badRequest, notFound } from './route-helpers'
+import { badRequest, notFound, serverError } from './route-helpers'
 
 const VALUES = 'Stored credential values can be read'
 const PROOF_REFUSAL = 'Stored credential values are shown only to Studio on the daemon\'s own machine: this request lacks the local proof (X-ADF-Local-Proof, the daemon-local-proof file next to the daemon settings).'
@@ -110,7 +110,7 @@ function peekValues(filePath: string, sel: Selection): Record<string, string> {
 function sendError(reply: FastifyReply, err: unknown) {
   if (err instanceof FileOpError) return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message, code: err.code })
   if (err instanceof RuntimeLoopError) return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message, ...(err.code ? { code: err.code } : {}) })
-  return reply.code(500).send({ error: err instanceof Error ? err.message : String(err), code: 'internal_error' })
+  return serverError(reply, err)
 }
 
 /** Path-addressed credential writes never move or announce a file: no tracked-folder push. */

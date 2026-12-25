@@ -648,7 +648,7 @@ export class AgentTemplatesService {
         hasHistory: peeked.hasHistory
       }
     } catch (err) {
-      console.warn(`[Templates] Could not read ${basename(filePath)}:`, err)
+      console.warn(`[Templates] Could not read ${basename(filePath)}: ${err instanceof Error ? err.message : String(err)}`)
       return null
     }
   }

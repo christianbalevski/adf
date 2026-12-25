@@ -120,7 +120,7 @@ export function StoppedAgentPanel({ entry, width, height, focused, what }: { ent
         : action
           ? <Text wrap="wrap"><Text bold color={theme.color.accent}>s</Text><Text color={theme.color.muted}> or </Text><Text bold color={theme.color.accent}>Enter</Text><Text color={theme.color.text}> {action === 'review' ? 'reviews it' : 'starts it (loads it into the daemon, then starts it)'}</Text>{focused ? null : <Text color={theme.color.dim}> · focus this pane first (Shift+Tab / click)</Text>}</Text>
           : null}
-      <Text color={theme.color.dim} wrap="wrap">Tracked folder {folderName(entry.folder)} · {a.autostart ? 'autostart on' : 'autostart off'}{a.reviewed ? '' : ' · not reviewed'}</Text>
+      <Text color={theme.color.dim} wrap="wrap">Tracked folder {folderName(entry.folder)} · {a.autostart ? 'autostart on' : 'autostart off'}{a.reviewed || a.status === 'unreadable' ? '' : ' · not reviewed'}</Text>
     </Box>
   )
 }

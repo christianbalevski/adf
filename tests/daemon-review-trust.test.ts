@@ -456,6 +456,64 @@ describe('accepting a review never vouches for keys the sender holds', () => {
   })
 })
 
+describe('an agent file that ADF refuses', () => {
+  it('answers 422 schema_altered with the reason and one log line; lists say that it cannot be used', async () => {
+    const daemon = await makeDaemon()
+    const { runtime, call } = daemon
+    const filePath = file('agent-1')
+    const listing = async () => ({
+      folder: (await call('GET', `/tracked-dirs/agents?path=${encodeURIComponent(dir)}`)).body.agents[0],
+      tree: (await call('GET', `/tracked-dirs/tree?path=${encodeURIComponent(dir)}`) as unknown as { body: { files: unknown[] } }).body.files[0],
+      info: (await call('GET', `/files/agent?path=${encodeURIComponent(filePath)}`)).body,
+    })
+    expect(await listing()).toMatchObject({ folder: { status: 'needs_review' }, tree: { reviewed: false }, info: { reviewed: false } })
+    const db = new Database(filePath)
+    db.exec('CREATE UNIQUE INDEX local_one ON adf_files (path, size)')
+    db.close()
+
+    const error = 'agent-1.adf cannot be opened. Its built-in table adf_files has rules that ADF never adds, which could change the agent after you review it. Ask whoever gave you the file for a copy made with ADF.'
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const answers = [
+        () => call('GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`),
+        () => call('POST', '/agents/review/accept', { filePath, digest: 'x', claim: true }),
+        () => call('POST', '/agents/load', { filePath }),
+        () => call('POST', '/agents/load', { filePath, requireReview: true }),
+        () => call('POST', `/agents/${encodeURIComponent(filePath)}/start`),
+        () => call('GET', `/files/agent/config?path=${encodeURIComponent(filePath)}`),
+        () => call('POST', '/files/clone', { path: filePath, selectedTables: ['adf_config'] }),
+      ]
+      for (const [i, ask] of answers.entries()) {
+        warn.mockClear()
+        expect(await ask(), String(i)).toEqual({ status: 422, body: { error, code: 'schema_altered' } })
+        expect(warn.mock.calls, String(i)).toEqual([[`[ADF Daemon] ${error}`]])
+      }
+      expect(logged).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+      logged.mockRestore()
+    }
+
+    const { folder, tree, info } = await listing()
+    expect(folder).toMatchObject({ status: 'unreadable', error })
+    expect(tree).toMatchObject({ problem: error })
+    expect(tree).not.toHaveProperty('reviewed')
+    expect(info).toMatchObject({ error, agentId: null })
+    expect(info).not.toHaveProperty('reviewed')
+    expect((await runtime.autostartFromDirectories([dir])).failed).toEqual([{ filePath, name: 'agent-1', error: `Unable to read ADF boot status: ${error}` }])
+  })
+
+  it('an unreviewed agent is refused with where and how to review it', async () => {
+    const { call } = await makeDaemon()
+    const filePath = file('agent-1')
+    expect(await call('POST', `/agents/${encodeURIComponent(filePath)}/start`)).toMatchObject({
+      status: 403,
+      body: { code: 'AGENT_REVIEW_REQUIRED', error: `agent-1.adf has not been reviewed here yet, so it does not run. Review it in ADF Studio (open the file), or in the terminal app: run adf, then /load ${filePath}` },
+    })
+  })
+})
+
 describe('restamping a former owner DID', () => {
   it('skips an unreviewed file that only names it, on open and in tracked folders', async () => {
     const { settings, identity, runtime } = await makeDaemon()

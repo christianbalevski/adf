@@ -172,7 +172,7 @@ export function peekBootStatusCached(filePath: string): PeekResult {
   const result = AdfDatabase.peekBootStatusDetailed(filePath)
   // A failed peek (busy, mid-write) is not cached: keep serving the last good
   // one, like Studio's sidebar, and try again next time.
-  if (!result.status) return hit?.result.status ? hit.result : result
+  if (!result.status) return hit?.result.status && !result.refused ? hit.result : result
   // A peek may create and reap sidecars: stamp after it, so the next poll hits.
   const after = `${statStamp(filePath)}|${statStamp(`${filePath}-wal`)}`
   peekCache.delete(filePath)
@@ -190,7 +190,7 @@ export async function peekBootStatusCachedAsync(filePath: string): Promise<PeekR
   const hit = peekCache.get(filePath)
   if (hit && hit.stamp === before) return hit.result
   const result = AdfDatabase.peekBootStatusDetailed(filePath)
-  if (!result.status) return hit?.result.status ? hit.result : result
+  if (!result.status) return hit?.result.status && !result.refused ? hit.result : result
   const after = await stamps()
   // A write during the asynchronous stat must not stamp an older peek as current.
   if (after !== before) return result
@@ -198,6 +198,12 @@ export async function peekBootStatusCachedAsync(filePath: string): Promise<PeekR
   if (peekCache.size >= PEEK_CACHE_MAX) peekCache.delete(peekCache.keys().next().value as string)
   peekCache.set(filePath, { stamp: after, result })
   return result
+}
+
+/** Why a file without a readable boot status cannot be used. */
+export function unusableReason(peek: PeekResult): string {
+  if (peek.refused && peek.error) return peek.error
+  return peek.error ? `Not a readable .adf: ${peek.error}` : 'Not a readable .adf.'
 }
 
 /** Test hook: forget cached peeks. */
@@ -302,6 +308,8 @@ export interface TrackedTreeEntry {
   did?: string
   /** Reviewed on this machine (the sidebar's "Not reviewed" marker); unset without a readable config. */
   reviewed?: boolean
+  /** Why the file cannot be used, when it cannot. */
+  problem?: string
   isDirectory: boolean
   children?: TrackedTreeEntry[]
 }
@@ -309,7 +317,7 @@ export interface TrackedTreeEntry {
 type MessagingPeek = ReturnType<typeof AdfDatabase.peekMessagingConfig>
 const messagingCache = new Map<string, { stamp: string; value: NonNullable<MessagingPeek> }>()
 
-/** peekMessagingConfig keyed by mtime + size; a failed peek serves the last good value. */
+/** peekMessagingConfig keyed by mtime + size; a failed peek serves the last good value, unless the file is refused. */
 async function peekMessagingCached(filePath: string): Promise<MessagingPeek> {
   let stamp: string
   try {
@@ -327,7 +335,7 @@ async function peekMessagingCached(filePath: string): Promise<MessagingPeek> {
     messagingCache.set(filePath, { stamp, value })
     return value
   }
-  return hit?.value ?? null
+  return hit && !AdfDatabase.peekBootStatusDetailed(filePath).refused ? hit.value : null
 }
 
 /**
@@ -370,6 +378,7 @@ export async function scanTrackedTree(
       if (!e.isFile() || !e.name.endsWith('.adf')) continue
       const fp = join(current, e.name)
       const msg = await peekMessagingCached(fp)
+      const boot = msg ? undefined : await peekBootStatusCachedAsync(fp)
       result.push({
         filePath: fp,
         fileName: e.name,
@@ -382,6 +391,7 @@ export async function scanTrackedTree(
         icon: msg?.icon,
         did: msg?.did,
         reviewed: msg?.id ? reviews.covers(msg, fp) : undefined,
+        problem: boot && !boot.status ? unusableReason(boot) : undefined,
         isDirectory: false,
       })
     }
@@ -435,7 +445,7 @@ async function folderAgents(
         status: 'unreadable',
         autostart: false,
         reviewed: false,
-        error: peek.error ? `Not a readable .adf: ${peek.error}` : 'Not a readable .adf.',
+        error: unusableReason(peek),
       }
     }
     const reviewed = reviews.covers(peek.config, filePath)

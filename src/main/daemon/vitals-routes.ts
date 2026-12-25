@@ -18,6 +18,7 @@ import { canonicalizePath } from '../utils/tracked-paths'
 import { listAdfFilesCached, scanAdfFiles } from '../utils/adf-file-scan'
 import type { MeshAgentStatus } from '../../shared/types/ipc.types'
 import { maxDepthOf, storedDirs, type TrackedDirsSettings } from './tracked-dirs'
+import { serverError } from './routes/route-helpers'
 
 /** The mesh slice vitals reads (MeshManager). */
 export interface DaemonVitalsMesh {
@@ -168,5 +169,5 @@ export function registerVitalsRoutes(
 }
 
 function fail(reply: FastifyReply, err: unknown) {
-  return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
+  return serverError(reply, err)
 }

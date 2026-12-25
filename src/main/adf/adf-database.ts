@@ -24,7 +24,7 @@ import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
-import { enforceAdfSchema, openAdfForWrite } from './schema-guard'
+import { AdfSchemaAlteredError, checkAdfSchema, enforceAdfSchema, openAdfForWrite } from './schema-guard'
 import { hashContent } from './content-digest'
 import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import type { SignShareLineage } from './share-lineage'
@@ -125,8 +125,10 @@ export type AdfBootStatusResult =
       /** The file holds a sign-in of its own for a model provider. */
       providerKey: boolean
       error?: undefined
+      refused?: undefined
     }
-  | { status: null; config?: undefined; error: string }
+  /** `refused`: no open accepts the file (AdfSchemaAlteredError). */
+  | { status: null; config?: undefined; error: string; refused?: true }
 
 export interface AdfOpenOptions {
   /**
@@ -2688,7 +2690,8 @@ export class AdfDatabase {
    * break the "only open databases have sidecars" invariant. Sidecars that
    * already existed before the peek are either live (another connection) or
    * crash leftovers owned by the sweeps — left untouched here. Errors from
-   * `fn` (and the open) propagate to the caller's existing catch.
+   * `fn` (and the open) propagate to the caller's existing catch, as does the
+   * refusal of a file that no open would accept (AdfSchemaAlteredError).
    */
   private static peekReadonly<T>(filePath: string, fn: (db: Database.Database) => T, busyTimeoutMs?: number): T {
     const hadSidecars = existsSync(`${filePath}-wal`) || existsSync(`${filePath}-shm`)
@@ -2696,6 +2699,7 @@ export class AdfDatabase {
     try {
       db = new Database(filePath, { readonly: true })
       if (busyTimeoutMs !== undefined) db.pragma(`busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))}`)
+      checkAdfSchema(db, basename(filePath))
       return fn(db)
     } finally {
       try { db?.close() } catch { /* ignore */ }
@@ -3027,6 +3031,7 @@ export class AdfDatabase {
       return {
         status: null,
         error: err instanceof Error ? err.message : String(err),
+        ...(err instanceof AdfSchemaAlteredError ? { refused: true } : {}),
       }
     }
   }

@@ -52,7 +52,7 @@ import type { DaemonIdentity } from './daemon-identity'
 import { windowsTool } from '../utils/windows-tool'
 import { runAsClientWrite } from './client-sessions'
 import type { TrackedDirWatcher } from './dir-watcher'
-import { forgetTrackedFile, maxDepthOf, peekBootStatusCached, storedDirs, type TrackedDirsSettings } from './tracked-dirs'
+import { forgetTrackedFile, maxDepthOf, peekBootStatusCached, storedDirs, unusableReason, type TrackedDirsSettings } from './tracked-dirs'
 
 /** Caller-visible failure; `statusCode` is the HTTP status to answer with. */
 export class FileOpError extends Error {
@@ -895,7 +895,7 @@ export class AgentFileOps {
       ...(pendingName ? { pendingName } : {}),
       ...(peek.status
         ? { reviewed: !!peek.config && new AgentReviews(this.deps.settings).covers(peek.config, filePath), passwordProtected: peek.status.hasEncryptedIdentity }
-        : { error: peek.error ? `Not a readable .adf: ${peek.error}` : 'Not a readable .adf.' }),
+        : { error: unusableReason(peek) }),
     }
   }
 

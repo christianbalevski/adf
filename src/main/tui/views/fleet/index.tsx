@@ -379,7 +379,7 @@ function StoppedDetails({ entry, errors, busy, width }: { entry: TrackedAgent; e
   const error = stoppedError(entry, errors)
   const action = stoppedAction(entry)
   const glyph = stoppedGlyph(theme, entry, errors)
-  const meta = [a.filePath, `autostart ${a.autostart ? 'on' : 'off'}`, a.reviewed ? '' : 'not reviewed'].filter(Boolean).join(` ${theme.glyph.sep} `)
+  const meta = [a.filePath, `autostart ${a.autostart ? 'on' : 'off'}`, a.reviewed || a.status === 'unreadable' ? '' : 'not reviewed'].filter(Boolean).join(` ${theme.glyph.sep} `)
   const next = a.status === 'needs_review'
     ? 'Not reviewed on this daemon yet. s reviews it: see what it can do, then accept and start it.'
     : a.status === 'password_protected'

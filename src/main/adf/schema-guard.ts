@@ -11,7 +11,8 @@
  *    objects) and is removed.
  *
  * openAdfForWrite is the way to a read-write connection. Only AdfDatabase
- * opens files itself, and calls enforceAdfSchema before its first write.
+ * opens files itself, and calls enforceAdfSchema before its first write and
+ * checkAdfSchema before a read-only peek.
  */
 
 import { basename } from 'path'
@@ -133,20 +134,24 @@ export function openAdfForWrite(filePath: string, label = basename(filePath)): D
   }
 }
 
+/** Refuse a file that breaks rule 1 or 2. Returns what rule 3 names. Writes nothing. */
+export function checkAdfSchema(db: Database.Database, label: string): SchemaRow[] {
+  // One transaction: SQLite's answers and the schema rows are of one state of the file.
+  return db.transaction(() => {
+    const rows = readSchema(db, label)
+    const altered = alteredTables(db, rows)
+    if (altered.length > 0) throw new AdfSchemaAlteredError(label, altered)
+    return rows.filter((r) => r.sql !== null && actsOnSystemTables(r.sql))
+  })()
+}
+
 /**
  * Refuse a file that breaks rule 1 or 2, and remove what rule 3 names. Writes
  * nothing when there is nothing to remove. Throws when an object cannot be
  * removed: the file must not be used.
  */
 export function enforceAdfSchema(db: Database.Database, label: string): void {
-  const foreign = (): SchemaRow[] => {
-    const rows = readSchema(db, label)
-    const altered = alteredTables(db, rows)
-    if (altered.length > 0) throw new AdfSchemaAlteredError(label, altered)
-    return rows.filter((r) => r.sql !== null && actsOnSystemTables(r.sql))
-  }
-  // One transaction: SQLite's answers and the schema rows are of one state of the file.
-  const found = db.transaction(foreign)()
+  const found = checkAdfSchema(db, label)
   if (found.length === 0) return
   db.transaction(() => {
     for (const { name, sql } of found) {
@@ -154,7 +159,7 @@ export function enforceAdfSchema(db: Database.Database, label: string): void {
       // IF EXISTS: dropping a view drops its triggers.
       db.exec(`DROP ${kind} IF EXISTS main."${name.replace(/"/g, '""')}"`)
     }
-    if (foreign().length > 0) {
+    if (checkAdfSchema(db, label).length > 0) {
       throw new Error(`${label} holds database triggers or views on ADF tables that cannot be removed.`)
     }
   }).immediate()

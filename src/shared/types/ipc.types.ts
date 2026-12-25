@@ -376,6 +376,8 @@ export interface TrackedDirEntry {
   did?: string
   /** The owner accepted this agent's review (config.id in reviewedAgents); unset when the file has no readable config. */
   reviewed?: boolean
+  /** Why the file cannot be used, when it cannot. */
+  problem?: string
   isDirectory?: boolean
   children?: TrackedDirEntry[]
 }
