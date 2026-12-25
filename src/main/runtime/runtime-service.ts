@@ -20,7 +20,7 @@ import { canProvisionWorkspaceIdentity, ensureWorkspaceIdentity, unlockWorkspace
 import { encrypt } from '../crypto/identity-crypto'
 import { envelopeFromAlgo } from '../crypto/envelope-crypto'
 import { lockedCredentialWrite, replaceLockedCredential, type LockedCredential } from '../services/locked-credential'
-import { buildConfigSummary, deriveReviewIdentity, isFileReviewed, markConfigReviewed, unlistedFileProviders } from '../services/agent-review'
+import { isFileReviewed, markConfigReviewed, unlistedFileProviders } from '../services/agent-review'
 import { withDeadline } from '../utils/concurrency'
 import type { LLMProvider } from '../providers/provider.interface'
 import {
@@ -91,7 +91,7 @@ import { KILL_IN_PROGRESS_ERROR, RuntimeGate } from './runtime-gate'
 import { currentAgentId, currentTurnId, withSource } from './execution-context'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { getUmbilicalReplayBuffer } from './umbilical-replay-buffer'
-import { issueOwnerAttestation, readAdfAttestations, verifyAttestation } from '../services/attestation.service'
+import { issueOwnerAttestation } from '../services/attestation.service'
 import { mapWithConcurrency } from '../utils/concurrency'
 import { buildToolDiscovery, type ToolDiscoveryEntry } from '../tools/built-in/sys-get-config.tool'
 import { AGENT_LEASED_CODE, processAgentLeases, type AgentLeaseRegistry } from './agent-lease'
@@ -1887,58 +1887,6 @@ export class RuntimeService extends EventEmitter {
     }
 
     return report
-  }
-
-  private buildReviewSummary(workspace: AdfWorkspace, config: AgentConfig): AgentConfigSummary {
-    const owner = this.settings?.getOwnerIdentity?.()
-    const settingsDid = (key: string): string => {
-      const value = this.settings?.get(key)
-      return typeof value === 'string' ? value : ''
-    }
-    const agentDid = workspace.getDid()
-    const ownerAttestation = readAdfAttestations(workspace)
-      .find((attestation) => attestation.role === 'owner' && verifyAttestation(attestation, agentDid ? { expectedSubject: agentDid } : undefined))
-    return buildConfigSummary(config, deriveReviewIdentity({
-      agentDid,
-      fileOwnerDid: ownerAttestation?.issuer ?? workspace.getMeta('adf_owner_did') ?? null,
-      fileRuntimeDid: workspace.getMeta('adf_runtime_did') ?? null,
-      localOwnerDid: owner?.getOwnerDid() ?? settingsDid('ownerDid'),
-      localRuntimeDid: owner?.getRuntimeDid() ?? settingsDid('runtimeDid'),
-      identityEnvelope: workspace.getEnvelopeState('identity'),
-      credentialsEnvelope: workspace.getEnvelopeState('credentials'),
-      sharePasswordSet: (workspace.readEnvelopeSlots('credentials') ?? []).some((slot) => slot.type === 'password'),
-      filePasswordProtected: workspace.isPasswordProtected(),
-      ownerKeyAvailable: owner?.hasOwnerKey?.() ?? false,
-    }), this.settings && { compute: this.settings.get('compute'), mcpServers: this.settings.get('mcpServers'),
-      network: this.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active })
-  }
-
-  getReviewInfo(filePath: string): RuntimeReviewInfo {
-    return this.withAgentFile(filePath, (workspace, canonicalPath) => {
-      const config = workspace.getAgentConfig() as AgentConfig
-      return {
-        agentId: config.id,
-        filePath: canonicalPath,
-        reviewed: isFileReviewed(this.settings?.get('reviewedAgents'), config, canonicalPath),
-        summary: this.buildReviewSummary(workspace, config),
-      }
-    })
-  }
-
-  acceptReview(filePath: string): RuntimeReviewInfo {
-    if (!this.settings?.set) {
-      throw new Error('RuntimeService: settings store is read-only; cannot accept agent review.')
-    }
-    return this.withAgentFile(filePath, (workspace, canonicalPath) => {
-      const config = workspace.getAgentConfig() as AgentConfig
-      this.settings!.set!('reviewedAgents', markConfigReviewed(this.settings!.get('reviewedAgents'), config))
-      return {
-        agentId: config.id,
-        filePath: canonicalPath,
-        reviewed: true,
-        summary: this.buildReviewSummary(workspace, config),
-      }
-    })
   }
 
   /**
