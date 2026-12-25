@@ -6,8 +6,6 @@ import { readFileSync } from 'fs'
 import { basename } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
-import { computeJson, formatCompute, runCompute } from './compute'
-import { runHostBindings } from './host-bindings'
 import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
 import { writeOut } from '../../shared/utils/review-text'
 import { printable } from '../services/peer-text'
@@ -271,6 +269,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
       case 'settings':
         return await printGet(io, options, '/runtime/settings', formatJsonPretty)
       case 'compute': {
+        const { computeJson, formatCompute, runCompute } = await import('./compute')
         const result = await runCompute(args, (method, path, body, timeoutMs) => requestJson(io, options, path, {
           method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
           ...(timeoutMs && { signal: AbortSignal.timeout(timeoutMs) }),
@@ -279,6 +278,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return 0
       }
       case 'host-bindings': {
+        const { runHostBindings } = await import('./host-bindings')
         const result = await runHostBindings(args, (method, path, body) => requestJson(io, options, path, {
           method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
         }), undefined, process.stdout.columns)
