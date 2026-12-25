@@ -28,14 +28,14 @@ const MAX_SESSIONS = Math.max(8, Math.floor(totalmem() / 2 ** 31))
 const IDLE_TTL_MS = 10 * 60_000
 /** Waiting on ADF (tools, approvals) is not idleness. */
 const AWAITING_TTL_MS = 60 * 60_000
-/** A one-shot closes with its turn; this ends one whose turn never does. */
-const ONE_SHOT_TTL_MS = 60_000
+/** For a session that ends with its turn, when the turn never does. */
+const ENDING_TTL_MS = 60_000
 
 const pool = new Set<ClaudeCodeSession>()
 const inUse = new WeakSet<ClaudeCodeSession>()
 
 function ttl(s: ClaudeCodeSession): number {
-  if (s.oneShot) return ONE_SHOT_TTL_MS
+  if (s.endsWithTurn) return ENDING_TTL_MS
   return s.isAwaitingTools ? AWAITING_TTL_MS : IDLE_TTL_MS
 }
 
@@ -63,7 +63,7 @@ process.once('exit', closeAllClaudeSessions)
 export function releaseClaudeSessions(reason: 'superseded' | 'agent stopped' | 'account changed', loopKey?: string): void {
   for (const s of pool) {
     if (loopKey !== undefined && s.loopKey !== loopKey) continue
-    if (inUse.has(s)) s.oneShot = true
+    if (inUse.has(s)) s.endsWithTurn = true
     else { s.close(reason); pool.delete(s) }
   }
 }
@@ -75,15 +75,15 @@ function admit(session: ClaudeCodeSession): void {
   if (victim) { victim.close('evicted'); pool.delete(victim) }
 }
 
-type EvictionCandidate = Pick<ClaudeCodeSession, 'oneShot' | 'isAwaitingTools' | 'idleForMs'>
+type EvictionCandidate = Pick<ClaudeCodeSession, 'endsWithTurn' | 'isAwaitingTools' | 'idleForMs'>
 
 /**
- * The session to close when the pool is full: a one-shot (compaction,
- * model_invoke) first, one an agent is mid-way through (waiting on its tools)
+ * The session to close when the pool is full: one that ends with its
+ * turn first, one an agent is mid-way through (waiting on its tools)
  * last, the least recently used within each.
  */
 export function evictionVictim<T extends EvictionCandidate>(candidates: T[]): T | undefined {
-  const rank = (s: T) => (s.oneShot ? 0 : s.isAwaitingTools ? 2 : 1)
+  const rank = (s: T) => (s.endsWithTurn ? 0 : s.isAwaitingTools ? 2 : 1)
   return candidates.sort((a, b) => rank(a) - rank(b) || b.idleForMs - a.idleForMs)[0]
 }
 
@@ -192,7 +192,7 @@ type Plan =
  */
 function planContinuation(key: string, loopKey: string | undefined, messages: LLMMessage[], fps: string[]): Plan | null {
   for (const session of pool) {
-    if (session.isClosed || session.oneShot || inUse.has(session) || session.loopKey !== loopKey || session.configKey !== key) continue
+    if (session.isClosed || session.endsWithTurn || inUse.has(session) || session.loopKey !== loopKey || session.configKey !== key) continue
     const known = session.fingerprints
     // A session that never completed a turn holds content ADF doesn't know.
     if (known.length === 0 || known.length >= fps.length || !known.every((fp, i) => fp === fps[i])) continue
@@ -270,7 +270,7 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
         if (!oneShot && options.promptCacheKey) releaseClaudeSessions('superseded', options.promptCacheKey)
         const { history, prompt } = splitForColdStart(options.messages)
         session = await ClaudeCodeSession.start(config, key, (sessionId, cwd) => buildTranscript(history, sessionId, cwd, this.modelId))
-        session.oneShot = oneShot
+        session.endsWithTurn = oneShot
         if (!oneShot) session.loopKey = options.promptCacheKey
         inUse.add(session)
         admit(session)
@@ -289,9 +289,13 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
     } finally {
       if (session) {
         inUse.delete(session)
-        if (session.oneShot) session.finish()
+        if (session.endsWithTurn) session.finish()
       }
     }
+  }
+
+  endConversation(promptCacheKey: string): void {
+    releaseClaudeSessions('agent stopped', promptCacheKey)
   }
 
   async validateConfig(): Promise<{ valid: boolean; error?: string }> {
