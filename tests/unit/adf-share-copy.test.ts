@@ -422,6 +422,20 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
     expect(workFolders()).toEqual([])
   })
 
+  it('leaves out tables that refer to each other, in any order', async () => {
+    setup((db) => {
+      db.executeSQL('CREATE TABLE local_parent (id INTEGER PRIMARY KEY)')
+      db.executeSQL('CREATE TABLE local_child (parent INTEGER REFERENCES local_parent(id))')
+      db.executeSQL('INSERT INTO local_parent VALUES (1)')
+      db.executeSQL('INSERT INTO local_child VALUES (1)')
+    })
+    for (const [i, omit] of [['local_parent', 'local_child'], ['local_child', 'local_parent']].entries()) {
+      const copy = join(dir, `copy-${i}.adf`)
+      await AdfDatabase.snapshotForSend(source, copy, 'full', undefined, omit)
+      expect(Object.keys(dump(copy)).filter((name) => omit.includes(name))).toEqual([])
+    }
+  })
+
   it.each(['copy', 'remove', 'write'])('a disk that is full (%s) is said in plain words, and nothing is left behind', async (step) => {
     setup()
     const before = sha(source)

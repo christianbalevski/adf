@@ -759,6 +759,18 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       expect(folder(path)).toEqual(['moved.adf'])
     })
 
+    it('leaves out tables that refer to each other', async () => {
+      const { path } = makeSource()
+      const ws = AdfWorkspace.open(path)
+      ws.executeSQL('CREATE TABLE local_parent (id INTEGER PRIMARY KEY)')
+      ws.executeSQL('CREATE TABLE local_child (parent INTEGER REFERENCES local_parent(id))')
+      ws.executeSQL('INSERT INTO local_parent VALUES (1)')
+      ws.executeSQL('INSERT INTO local_child VALUES (1)')
+      ws.close()
+      const { filePath } = await cloneAdfFile(path, tablesOf(path, ['local_parent', 'local_child']), deps)
+      expect(tablesOf(filePath).filter((name) => name.startsWith('local_'))).toEqual([])
+    })
+
     it.each(['copy', 'remove', 'write'])('a disk that is full (%s) is said in plain words, and nothing is left behind', async (step) => {
       const { path } = makeSource()
       const tables = tablesOf(path, ['adf_loop'])

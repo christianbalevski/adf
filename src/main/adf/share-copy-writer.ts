@@ -139,6 +139,8 @@ async function run() {
     }
     for (const path of extensions) db.loadExtension(path)
     db.transaction(() => {
+      // Tables that refer to each other can go in any order.
+      db.pragma('defer_foreign_keys = ON')
       for (const { sql, params } of statements) {
         proceed()
         db.prepare(sql).run(...params)
