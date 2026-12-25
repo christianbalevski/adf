@@ -1372,10 +1372,15 @@ export class AgentRuntimeBuilder {
     return (registration && this.mcpOAuthAppStore?.forServer(registration.name)) ?? null
   }
 
-  /** Whether an agent's stored sign-in is a copy of the owner's: marked, or stored before copies were marked and the same. */
+  /**
+   * Whether an agent's stored sign-in is a copy of the owner's: marked, or stored
+   * before copies were marked and the same as that of the server in the settings.
+   */
   private async isOwnersSignIn(serverName: string, stored: McpOAuthRecord): Promise<boolean> {
     if (stored.fromSettings) return true
-    const url = stored.serverUrl ?? this.getMcpRegistrations().find(r => r.name === serverName)?.url
+    const registration = this.getMcpRegistrations().find(r => r.name === serverName)
+    if (!registration) return false
+    const url = stored.serverUrl ?? registration.url
     const owned = url ? await this.mcpOAuthAppStore?.forServer(serverName).get(url) : undefined
     return !!owned && sameSignIn(stored, owned)
   }
@@ -1383,7 +1388,7 @@ export class AgentRuntimeBuilder {
   /**
    * An agent's sign-in to one server. A copy of the owner's is there only for
    * the server of the settings, and while the owner allows it (`allowed`):
-   * otherwise it reads as signed out and nothing is written.
+   * otherwise it reads as signed out and nothing of it is written.
    */
   private agentSignInStore(workspace: AdfWorkspace, serverName: string, keyRef: DerivedKeyRef, allowed: () => boolean): McpOAuthStore {
     const store = new AgentKeystoreOAuthStore(workspace, serverName, keyRef.current)
@@ -1397,7 +1402,12 @@ export class AgentRuntimeBuilder {
         return inSettings() && allowed() ? { ...record, fromSettings: true } : undefined
       },
       save: async (url, record) => {
-        if (!forSettings || (inSettings() && allowed())) await store.save(url, record)
+        if (forSettings && !(inSettings() && allowed())) {
+          // Only a refresh of the agent's own sign-in goes on: its provider may have ended the old token.
+          const kept = store.stored()
+          if (record.fromSettings || !kept || await this.isOwnersSignIn(serverName, kept)) return
+        }
+        await store.save(url, record)
       },
       invalidate: (url, scope) => store.invalidate(url, scope),
     }

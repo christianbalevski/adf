@@ -277,7 +277,7 @@ export function accessState(use: AgentServerUse, grants: McpAccessGrants | null,
  *
  * `undecided`: the ids whose record names an identity that cannot be compared
  * now, because the one of a file with that id is not readable, or the file is
- * not (`unchecked`: some could not be read). An identity proves the file
+ * not (`unchecked`: some could not be read), and no file is that agent. An identity proves the file
  * whenever it is read; an id does not.
  */
 export function existingAgents<T extends { config: AgentConfig; filePath: string }>(agents: readonly T[], ids: readonly string[], reviews: AgentReviews, unchecked = false): { existing: T[]; undecided: string[] } {
@@ -294,7 +294,7 @@ export function existingAgents<T extends { config: AgentConfig; filePath: string
     return record?.startsWith('did:') ? didOf(a) === record : accepted.filter(b => b.config.id === a.config.id).length === 1
   })
   const undecided = ids.filter((id) => {
-    if (!reviews.recordOf(id)?.startsWith('did:')) return false
+    if (!reviews.recordOf(id)?.startsWith('did:') || existing.some(a => a.config.id === id)) return false
     const files = agents.filter(a => a.config.id === id)
     return files.length ? files.some(a => didOf(a) === null) : unchecked
   })

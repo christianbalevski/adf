@@ -148,7 +148,7 @@ Until you allow it, that server is off for the agent with the status **Waiting f
 
 A remote HTTP server holds something of yours when it has a token, another value, a header, **Browser sign-in (OAuth)**, or an address with a user name or a query (`?key=…`) in Settings. These parts of an address are not shown. A key in the path of an address is not recognised. Until you allow it, nothing is sent to it for this agent, and your sign-in is not copied into the agent. A server the agent added itself, with a sign-in of its own, never asks.
 
-What you revoke stays revoked until you allow it, or attach the server to the agent yourself. A revoke ends the connection and removes the copy of your sign-in from a running agent. In an agent that does not run, the copy stays in its file. ADF uses it only for the server in your settings and while you allow it. To make it worthless, sign out of the server at its provider.
+What you revoke stays revoked until you allow it, or attach the server to the agent yourself. A revoke ends the connection and removes the copy of your sign-in from a running agent. In an agent that does not run, the copy stays in its file. ADF uses it only for the server in your settings and while you allow it, so not on another computer whose settings do not have that server. To make it worthless, sign out of the server at its provider.
 
 For a server of your settings, an agent cannot choose the sign-in arguments or port: `mcp_install` uses those of the registration.
 

@@ -26,7 +26,7 @@ import { resolveContainerCommand } from '../services/container-command-resolver'
 import { isRoutableMcpServer, mcpConnectionHash } from '../services/mcp-tool-sync'
 import { approvedExactly, restartWays } from '../../shared/utils/mcp-host-approval'
 import { hostSafeEnv } from '../../shared/utils/mcp-host-env'
-import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { mcpUrlProblem, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { materializeCredentialFiles, containerCredentialTarget } from '../services/mcp-credential-files'
 import { inheritableEnv } from '../utils/child-env'
 import { assertPypiSpec } from '../utils/pypi-spec'
@@ -229,7 +229,7 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
     let transportOptions: McpConnectOptions | undefined
     let oauthReadiness: OAuthReadiness | null = null
     if (connCfg.transport === 'http') {
-      if (connCfg.oauth && connCfg.url) {
+      if (connCfg.oauth && connCfg.url && !mcpUrlProblem(connCfg.url)) {
         oauthReadiness = await signIn(connCfg, connCfg.url, registration, connectOpts, signInSignal)
       }
     } else if (podman && willContainerize) {

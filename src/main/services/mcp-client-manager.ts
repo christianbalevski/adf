@@ -1,4 +1,4 @@
-import { shownMcpUrl } from '../../shared/utils/mcp-config'
+import { mcpUrlProblem, shownMcpUrl } from '../../shared/utils/mcp-config'
 import { McpAccessError } from './mcp-access'
 import { join } from 'path'
 import { homedir } from 'os'
@@ -406,6 +406,12 @@ export class McpClientManager extends EventEmitter {
         // Use pre-built transport (e.g. PodmanStdioTransport for container execution)
         transport = managed.connectOptions.externalTransport
       } else if (managed.config.transport === 'http') {
+        const problem = mcpUrlProblem(managed.config.url)
+        if (problem) {
+          managed.autoRestart = false
+          this.recordFailure(managed, problem)
+          return null
+        }
         // OAuth (browser sign-in) and a static bearer are mutually exclusive as
         // the ACTIVE transport auth. When oauth is active the transport attaches
         // Authorization from the stored tokens (and refreshes them transparently

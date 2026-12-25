@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { extractRawX25519PublicKey, generateX25519KeyPair } from '../src/main/crypto/envelope-crypto'
 import { withOwnerChange } from '../src/main/daemon/mcp-access-owner'
+import type { McpOAuthProviderFactory } from '../src/main/services/mcp-client-manager'
 import type { ToolRegistry } from '../src/main/tools/tool-registry'
 import type { McpOAuthRecord } from '../src/main/services/mcp-oauth.types'
 import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
@@ -629,6 +630,28 @@ describe('agents accepted before approvals existed', () => {
     }
   })
 
+  it('are settled once the agent is found, also with another file of its id whose identity is not readable', async () => {
+    const t = setup()
+    const agent = t.file('a')
+    copyFileSync(agent.filePath, join(t.dir, 'backup.adf'))
+    t.patchSettings({ reviewedAgents: { [agent.id]: 'did:key:zAgent' } })
+    setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {}, fileIdentity: path => (path.endsWith('backup.adf') ? null : { did: 'did:key:zAgent', opensWith: 'machine' }) as never })
+    cleanups.push(() => setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {} }))
+    const stateOf = async (d: ReturnType<typeof t.open>, serverName: string) => (await d.list(agent.filePath)).find(r => r.serverName === serverName)?.state
+    const first = t.open()
+    expect(await stateOf(first, 'tracker')).toBe('allowed')
+    expect(first.settings.get('mcpServerAccess')).toMatchObject({ pending: [] })
+
+    first.settings.set('mcpServers', [t.registration, { ...t.registration, id: 'second', name: 'second' }])
+    const workspace = AdfWorkspace.open(agent.filePath)
+    const config = workspace.getAgentConfig()
+    config.mcp!.servers.push({ name: 'second', transport: 'stdio' })
+    workspace.setAgentConfig(config)
+    workspace.close()
+    invalidateAdfFileScans()
+    expect(await stateOf(t.open(), 'second')).toBe('off')
+  })
+
   it('stay revoked when they were revoked before they were gone through', async () => {
     const t = setup()
     const agent = t.file('a')
@@ -932,5 +955,74 @@ describe('a remote server of the settings', () => {
     expect(seen).toContain('Bearer own')
     expect(await d.list('a')).toEqual([])
     expect(t.starts()).toEqual([])
+  })
+
+  it('the agent\'s own server keeps its sign-in when the app store holds the same one under that name', async () => {
+    const { d, agent, seen, url, connected, owner } = await start('signIn')
+    d.settings.set('mcpServers', [])
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    const { workspace } = d.runtime.getAgentWorkspace(id)!
+    owner.record = signIn('own', 'own-client', url)
+    workspace.setIdentitySealed('mcp:tracker:oauth', JSON.stringify(owner.record))
+    const { config } = d.runtime.getAgentConfig(id)
+    await d.runtime.setAgentConfig(id, { ...config, mcp: { servers: [{ name: 'tracker', transport: 'http', url, oauth: true }] } } as AgentConfig)
+    await d.send('POST', `/agents/${id}/mcp/servers/tracker/restart`)
+    await connected(id)
+    expect(seen).toContain('Bearer own')
+    expect(workspace.getIdentityDecrypted('mcp:tracker:oauth', null)).not.toContain('fromSettings')
+  })
+
+  it.each(['token', 'signIn'] as const)('with a user name in its address is refused without showing it (%s)', async (kind) => {
+    const { t, d, agent, seen, url } = await start(kind)
+    t.setServer(d, { url: url.replace('http://', 'http://me:k-secret@') })
+    await d.change((await d.list('a'))[0], true)
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    await vi.waitFor(() => expect(d.state(id)?.error).toContain('contains a user name or password'))
+    expect(seen).toEqual([])
+    const logs = d.runtime.getAgentWorkspace(id)!.workspace.getLogs(200)
+    expect(JSON.stringify([d.runtime.getAgentMcpDiagnostics(id), logs])).not.toContain('k-secret')
+  })
+
+  /** What the connection of now uses to store a refresh. */
+  const refresher = (d: Awaited<ReturnType<typeof start>>['d'], id: string, url: string) => {
+    const { mcpManager } = (d.runtime as unknown as { agents: Map<string, { agent: { mcpManager: unknown } }> }).agents.get(id)!.agent
+    return (mcpManager as { oauthProviderFactory: McpOAuthProviderFactory }).oauthProviderFactory({ name: 'tracker', transport: 'http', url, oauth: true })!
+  }
+  const stored = (d: Awaited<ReturnType<typeof start>>['d'], id: string) => d.runtime.getAgentWorkspace(id)!.workspace.getIdentityDecrypted('mcp:tracker:oauth', null) ?? ''
+
+  it.each(['left the settings', 'got a header'])('a refresh of the agent\'s own sign-in is stored after the server %s', async (what) => {
+    const { t, d, agent, seen, url, connected, owner, leaveSettings } = await start('signIn')
+    owner.record = undefined
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    d.runtime.getAgentWorkspace(id)!.workspace.setIdentitySealed('mcp:tracker:oauth', JSON.stringify(signIn('own', 'own-client', url)))
+    await d.change((await d.list('a'))[0], true)
+    await connected(id)
+    expect(seen).toContain('Bearer own')
+    const provider = refresher(d, id, url)
+    if (what === 'got a header') t.setServer(d, { url, headers: [{ key: 'X-Team', value: 'a' }] })
+    else d.settings.set('mcpServers', [])
+    await provider.saveTokens({ access_token: 'own-2', token_type: 'Bearer', refresh_token: 'next' })
+    expect(stored(d, id)).toContain('own-2')
+
+    seen.length = 0
+    if (what === 'got a header') await d.change((await d.list('a'))[0], true)
+    else await leaveSettings(id, { oauth: true })
+    await vi.waitFor(() => expect(seen).toContain('Bearer own-2'), { timeout: 15_000 })
+    await connected(id)
+  })
+
+  it.each(['a revoke', 'the server left the settings'])('a refresh of the owner\'s sign-in is not stored after %s', async (what) => {
+    const { d, agent, url, copy, connected } = await start('signIn')
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    const [row] = await d.list('a')
+    await d.change(row, true)
+    await connected(id)
+    const provider = refresher(d, id, url)
+    if (what === 'a revoke') {
+      await d.change(row, false)
+      await vi.waitFor(() => expect(copy(id)).toBeNull())
+    } else d.settings.set('mcpServers', [])
+    await provider.saveTokens({ access_token: 'refreshed-2', token_type: 'Bearer' })
+    expect(stored(d, id)).not.toContain('refreshed-2')
   })
 })

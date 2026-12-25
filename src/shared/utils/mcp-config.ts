@@ -477,6 +477,13 @@ export function mcpUrlKeyParts(url: string | undefined): string[] {
   }
 }
 
+/** Why a remote server's address cannot be used, without the address, or null. */
+export function mcpUrlProblem(url: string | undefined): string | null {
+  return mcpUrlKeyParts(url).includes('user')
+    ? 'The address of this server contains a user name or password, which ADF does not send. Remove it from the address and use a token or a header instead.'
+    : null
+}
+
 /** A server's address for people and logs: without what can hold a key. */
 export function shownMcpUrl(url: string | undefined): string {
   if (!url) return '(none)'
