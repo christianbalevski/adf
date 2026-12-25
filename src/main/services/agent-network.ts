@@ -1,3 +1,4 @@
+import type { ContentBlock } from '../../shared/types/provider.types'
 import { limitRefusal, type FetchGuardOptions } from '../utils/ssrf-guard'
 import { pinnedFetch } from '../utils/guarded-fetch'
 import { effectiveNetwork, networkLabel, type NetworkRule, type NetworkSetting } from '../../shared/utils/agent-network'
@@ -114,10 +115,19 @@ export class AgentNetworks {
   }
 
   /** Why this media may not go into a model request, or null. A provider, or
-   * its SDK here, opens an address itself. Inline data names none: it has no second colon. */
-  mediaRefusal(id: string, source: string): string | null {
-    if (!this.get(id) || /^data:[^:]*$/i.test(source)) return null
-    try { return limitRefusal(new URL(source), this.egressGuard(id, {}), 'https:') } catch { return 'This is not an address.' }
+   * its SDK here, opens an address in any of these fields, also behind a data
+   * URL's comma. Inline data has no colon of its own. */
+  mediaRefusal(id: string, { image_url, video_url, input_audio }: ContentBlock): string | null {
+    if (!this.get(id)) return null
+    const guard = this.egressGuard(id, {})
+    for (const source of [image_url?.url, video_url?.url, input_audio?.data]) {
+      if (!source || /^(?:data:[^:]*|[\w+/=\s-]*)$/i.test(source)) continue
+      try {
+        const refusal = limitRefusal(new URL(source), guard, 'https:')
+        if (refusal) return refusal
+      } catch { return 'This is not an address.' }
+    }
+    return null
   }
 
   /** The guard for a connection this runtime opens for the agent. `open` is

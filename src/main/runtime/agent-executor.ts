@@ -2882,8 +2882,7 @@ export class AgentExecutor extends EventEmitter {
         // only; the session keeps the original for a model that can. File
         // references left after that load their bytes from Files.
         const mediaSupport = this.mediaSupport()
-        const media = projectMessageMedia(
-          withoutRefusedMedia(request.messages, url => this.networks.mediaRefusal(this.config.id, url)), mediaSupport)
+        const media = projectMessageMedia(request.messages, mediaSupport)
         const files = await resolveFileRefs(
           media.messages,
           this.fileRefRegistry(),
@@ -4680,7 +4679,10 @@ export class AgentExecutor extends EventEmitter {
   ) {
     if (!provider) throw new Error('Provider unavailable')
     try {
-      const result = await callLlmWithMetadata(provider, options)
+      const result = await callLlmWithMetadata(provider, {
+        ...options,
+        messages: withoutRefusedMedia(options.messages, block => this.networks.mediaRefusal(this.config.id, block)),
+      })
       const eventData = toLlmCallEventData(result.metadata, source, extra)
       this.onLlmCall?.(eventData)
       this.emitLlmCallEvent(eventData)

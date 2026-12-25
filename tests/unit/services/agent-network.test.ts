@@ -8,6 +8,7 @@ import { CreateAdfTool } from '../../../src/main/tools/built-in/sys-create-adf.t
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type { PodmanService } from '../../../src/main/services/podman.service'
+import type { ContentBlock } from '../../../src/shared/types/provider.types'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { computeAgent, includeTrackedAgents } from '../../../src/main/services/compute-inventory'
 import { vmNetwork, isFirecracker } from '../../../src/main/services/firecracker'
@@ -278,10 +279,16 @@ describe('the model of an agent with a limit', () => {
   it('leaves refused media out of a turn and tells the model why', () => {
     const block = (url: string) => ({ type: 'video_url' as const, video_url: { url } })
     const messages = [{ role: 'user' as const, content: [block('https://other.org/v'), block('data:video/mp4;base64,AAAA')] }]
-    const refusal = (networks: AgentNetworks) => (url: string) => networks.mediaRefusal('a', url)
+    const refusal = (networks: AgentNetworks) => (block: ContentBlock) => networks.mediaRefusal('a', block)
     expect(withoutRefusedMedia(messages, refusal(saved('a', rule)))).toEqual([{ role: 'user', content: [
       { type: 'text', text: expect.stringContaining('network limit does not allow this address') }, block('data:video/mp4;base64,AAAA')] }])
     expect(withoutRefusedMedia(messages, refusal(new AgentNetworks()))).toBe(messages)
+    const networks = saved('a', rule)
+    const image = { url: 'data:image/png;base64,AA+/ =\n' }
+    expect(networks.mediaRefusal('a', { type: 'image_url', image_url: image, video_url: { url: 'https://other.org/v' } })).toContain('network limit')
+    expect(networks.mediaRefusal('a', { type: 'input_audio', input_audio: { data: 'https://other.org/a', format: 'wav' } })).toContain('network limit')
+    expect(networks.mediaRefusal('a', { type: 'image_url', image_url: image })).toBeNull()
+    expect(networks.mediaRefusal('a', { type: 'input_audio', input_audio: { data: 'AA+/==', format: 'wav' } })).toBeNull()
   })
 
   it('a file opened without the daemon keeps its limit', () => {

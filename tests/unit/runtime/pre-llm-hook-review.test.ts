@@ -130,6 +130,7 @@ async function startAgent(opts: {
   // exercise hook operation with no LLM-facing code-tool declaration.
   config.tools = opts.tools ?? []
   config.pre_llm_hook = opts.hook
+  if (opts.limit) config.model.multimodal = { image: true, audio: true, video: true }
   config.loops = opts.loops ?? []
   config.limits = { ...config.limits, ...opts.limits }
   config.code_execution = { ...config.code_execution, ...opts.codeExecution }

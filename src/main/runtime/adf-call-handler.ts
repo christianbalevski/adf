@@ -554,9 +554,7 @@ export class AdfCallHandler {
               errorCode: 'INVALID_INPUT'
             }
           }
-          const { image_url, video_url } = block as ContentBlock
-          const url = (image_url ?? video_url)?.url
-          const refusal = url ? this.networks.mediaRefusal(this.config.id, url) : null
+          const refusal = this.networks.mediaRefusal(this.config.id, block as ContentBlock)
           if (refusal) return { error: refusal, errorCode: 'INVALID_INPUT' }
         }
       }
