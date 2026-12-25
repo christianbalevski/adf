@@ -6,7 +6,6 @@
  */
 
 import Database from 'better-sqlite3'
-import * as sqliteVec from 'sqlite-vec'
 import { nanoid as _nanoid } from 'nanoid'
 
 /** Short 10-char IDs — sufficient for per-agent uniqueness */
@@ -16,12 +15,13 @@ import { tmpdir } from 'os'
 import { createHash } from 'crypto'
 import { brotliDecompressSync } from 'zlib'
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
-import { basename, dirname, join, resolve, sep } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
 import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
+import { vecExtensionPath } from './vec-extension'
 import { recordWrites, writeShareCopy, type RecordedWrites } from './share-copy-writer'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
@@ -3217,29 +3217,7 @@ export class AdfDatabase {
     // columns that do not always have a covering index.
     this.db.pragma('temp_store = MEMORY')
     this.db.pragma('mmap_size = 268435456')
-    this.loadVecExtension()
-  }
-
-  /**
-   * Load the sqlite-vec extension.
-   *
-   * sqliteVec.load() resolves the binary via require.resolve() and passes it
-   * straight to loadExtension(). In a packaged Electron app that resolved path
-   * points *inside* app.asar, but loadExtension() ultimately calls native
-   * dlopen(), which cannot read inside the asar archive (it's a single file,
-   * so traversal fails with ENOTDIR / errno 20). electron-builder unpacks
-   * sqlite-vec to app.asar.unpacked (see electron-builder.yml `asarUnpack`),
-   * so we rewrite the path to point there before loading. The rewrite is a
-   * no-op in dev (no `app.asar` segment) and idempotent for the unpacked path.
-   */
-  private loadVecExtension(): void {
-    this.db.loadExtension(AdfDatabase.vecExtensionPath())
-  }
-
-  private static vecExtensionPath(): string {
-    return sqliteVec
-      .getLoadablePath()
-      .replace(`app.asar${sep}`, `app.asar.unpacked${sep}`)
+    this.db.loadExtension(vecExtensionPath())
   }
 
   private statement(name: keyof typeof AdfDatabase.queries): Database.Statement {
@@ -5276,7 +5254,7 @@ export class AdfDatabase {
   ): Promise<DbReadOutcome> {
     const counters = this.db.prepare('SELECT changes(), total_changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[]
     return readElsewhere(AdfDatabase.canonicalKey(this.filePath), {
-      path: this.filePath, sql, params, limit, schemaVersion, counters, vecPath: AdfDatabase.vecExtensionPath(),
+      path: this.filePath, sql, params, limit, schemaVersion, counters, vecPath: vecExtensionPath(),
     }, opts)
   }
 
