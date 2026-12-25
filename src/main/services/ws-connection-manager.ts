@@ -175,6 +175,8 @@ export interface WsRawBindingCallbacks {
 type AuthMessage = { type: 'auth' } & Record<string, unknown>
 
 const AUTH_TIMEOUT_MS = 30_000
+/** Older peers remembered. A client can claim any DID, so the list is bounded. */
+const MAX_OLDER_PEERS = 1000
 const OWN_DID = "The other side uses this agent's own DID"
 const DEFAULT_KEEPALIVE_MS = 30_000
 const DEFAULT_RECONNECT_DELAY_MS = 5_000
@@ -211,6 +213,8 @@ export class WsConnectionManager {
   private stopCount = 0
   /** key = `${agentFilePath}\u0000${lambdaFilePath}` → transpiled source + expiry. */
   private lambdaSourceCache = new Map<string, { code: string; expiresAt: number }>()
+  /** `${agentFilePath}\u0000${did}` of peers that last used version 1 of the handshake, oldest first. */
+  private olderPeers = new Set<string>()
   private delegate: WsManagerDelegate
 
   constructor(delegate: WsManagerDelegate, private readonly networks: AgentNetworks) {
@@ -800,6 +804,7 @@ export class WsConnectionManager {
           // Accept the claimed DID without verification, send auth_result success.
           // Never signed: the client chose every byte a signature would cover.
           conn.remoteDid = msg.did
+          if (msg.version === undefined) this.noteOlderPeer(conn.agentFilePath, msg.did)
           this.sendAuthMessage(conn, { type: 'auth_result', success: true, server_did: this.delegate.getAgentDid(conn.agentFilePath) ?? undefined })
           this.log(conn.agentFilePath, 'info', 'ws_auth', null,
             `Inbound ${conn.id} accepted DID (unsigned)`, { remote_did: conn.remoteDid })
@@ -1059,6 +1064,23 @@ export class WsConnectionManager {
     return best?.id ?? null
   }
 
+  /** True when `remoteDid` last used version 1 of the handshake here, which msg_send cannot use. */
+  needsUpdate(agentFilePath: string, remoteDid: string): boolean {
+    return this.olderPeers.has(`${agentFilePath}\u0000${remoteDid}`)
+  }
+
+  private noteOlderPeer(agentFilePath: string, did: unknown): void {
+    if (!isKeyDid(did)) return
+    this.olderPeers.add(`${agentFilePath}\u0000${did}`)
+    if (this.olderPeers.size > MAX_OLDER_PEERS) this.olderPeers.delete(this.olderPeers.values().next().value!)
+  }
+
+  private setVerified(conn: ManagedConnection, did: string): void {
+    conn.remoteDid = did
+    conn.identityVerified = true
+    this.olderPeers.delete(`${conn.agentFilePath}\u0000${did}`)
+  }
+
   stopAll(): void {
     this.streamBoundConnections.clear()
     for (const state of this.reconnectStates.values()) clearTimeout(state.timer)
@@ -1130,6 +1152,7 @@ export class WsConnectionManager {
         return false
       }
       if (msg.type !== 'auth_result') return false
+      if (!transcript) this.noteOlderPeer(conn.agentFilePath, msg.success === true ? msg.server_did : expectedDid)
       if (msg.success !== true) {
         const reason = typeof msg.error === 'string' ? msg.error : 'Auth rejected'
         throw new Error(transcript ? reason
@@ -1137,8 +1160,7 @@ export class WsConnectionManager {
       }
       if (transcript && msg.signature !== undefined) {
         if (!verifyTranscript('server', transcript, msg.signature)) throw new Error('Invalid server signature')
-        conn.remoteDid = transcript.serverDid
-        conn.identityVerified = true
+        this.setVerified(conn, transcript.serverDid)
       } else if (expectedDid || proofRequired) {
         throw new Error('The server did not prove its identity')
       }
@@ -1200,6 +1222,7 @@ export class WsConnectionManager {
           return
         }
         if (!this.canChallenge(conn, authMsg)) {
+          if (authMsg.version === undefined) this.noteOlderPeer(conn.agentFilePath, authMsg.did)
           refuse(authMsg.version === undefined
             ? `This agent requires a signature, and version 1 of the WebSocket handshake is not accepted for it. Update the connecting runtime`
             : 'Invalid auth message')
@@ -1228,8 +1251,7 @@ export class WsConnectionManager {
         return
       }
 
-      conn.remoteDid = challenge.clientDid
-      conn.identityVerified = true
+      this.setVerified(conn, challenge.clientDid)
 
       // Without a readable key the client learns that this side is unproven.
       const privateKey = this.delegate.getPrivateKey(conn.agentFilePath)

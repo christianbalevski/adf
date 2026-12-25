@@ -135,16 +135,17 @@ const deliverOverHttp = (guard: FetchGuardOptions): typeof fetch => egressFetch(
 /** Whole delivery, large attachments over a slow link included. */
 const DELIVERY_TIMEOUT_MS = 10 * 60_000
 
-/**
- * What the sender can do about a failed HTTP delivery, or ''. A server may
- * close the connection on a body that is too large before its 413 is read, so
- * a delivery without an answer gets the limit too.
- */
-function deliveryHint(body: string, statusCode?: number): string {
+/** What the sender can do about a failed HTTP delivery, or ''. Without a `statusCode` there was no answer. */
+function deliveryHint(body: string, recipientNeedsUpdate: boolean, statusCode?: number): string {
   const size = Buffer.byteLength(body)
-  return statusCode === 413 || (statusCode === undefined && size > MESH_INBOX_BODY_LIMIT)
-    ? `. The message is ${mib(size)}; an ADF inbox accepts up to ${mib(MESH_INBOX_BODY_LIMIT)} over HTTP. Send smaller attachments, or split them over several messages.`
-    : ''
+  // A server may close the connection on a body that is too large before its 413 is read.
+  if (statusCode === 413 || (statusCode === undefined && size > MESH_INBOX_BODY_LIMIT)) {
+    return `. The message is ${mib(size)}; an ADF inbox accepts up to ${mib(MESH_INBOX_BODY_LIMIT)} over HTTP. Send smaller attachments, or split them over several messages.`
+  }
+  if (statusCode === undefined && recipientNeedsUpdate) {
+    return `. The recipient runs an older ADF version, which cannot receive this message over its WebSocket connection. Update ADF on the recipient's computer to the version used here.`
+  }
+  return ''
 }
 
 const RESERVED_IMPORT_ALIASES = new Set(['owner', 'system', 'user'])
@@ -1280,6 +1281,7 @@ export class MeshManager extends EventEmitter {
     }
 
     const body = JSON.stringify(message)
+    const needsUpdate = this.wsConnectionManager?.needsUpdate(fromFilePath, recipient) ?? false
 
     // WebSocket delivery
     if (egressCtx.transport.method === 'ws' && egressCtx.transport.connection_id && this.wsConnectionManager) {
@@ -1327,14 +1329,14 @@ export class MeshManager extends EventEmitter {
         return { success: true, messageId, statusCode }
       } else {
         void response.body?.cancel().catch(() => { /* best effort */ })
-        const hint = deliveryHint(body, statusCode)
+        const hint = deliveryHint(body, needsUpdate, statusCode)
         senderReg.workspace.updateOutboxDeliveryFull(outboxId, 'failed', statusCode, deliveredAt)
         console.warn(`[Mesh] HTTP delivery to ${address} failed: ${statusCode}`)
         try { senderReg.workspace.insertLog('warn', 'egress', 'delivery_failed', recipient, `HTTP ${statusCode} from ${address}${hint}`) } catch { /* non-fatal */ }
         return { success: false, statusCode, error: `HTTP ${statusCode}${hint}` }
       }
     } catch (error) {
-      const hint = deliveryHint(body)
+      const hint = deliveryHint(body, needsUpdate)
       senderReg.workspace.updateOutboxStatus(outboxId, 'failed')
       console.error(`[Mesh] HTTP delivery error:`, error)
       try { senderReg.workspace.insertLog('error', 'egress', 'delivery_failed', recipient, `HTTP delivery failed: ${String(error).slice(0, 200)}${hint}`) } catch { /* non-fatal */ }

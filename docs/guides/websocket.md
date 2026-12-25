@@ -164,6 +164,8 @@ Runtimes from before version 2 of the handshake still connect, without a verifie
 - An older runtime connecting to an agent with `require_signature` on, and the reverse.
 - A connection with `did` set or `auth: "required"` to an older runtime.
 
+`msg_send` does not use a connection to an older runtime, so it sends over HTTP. When the inbox of that runtime cannot be reached, the error of `msg_send` and the agent log say that ADF must be updated on the recipient's computer.
+
 ### Identity Verification
 
 Cold-path messages (ALF over WS without a lambda) are stamped with `meta.identity_verified`:

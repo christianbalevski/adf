@@ -64,9 +64,9 @@ function meshAgent(limit?: { mode: 'offline' }) {
 }
 
 /** An agent here and a peer that is connected to it over a WebSocket. */
-async function connectedPeer() {
+async function connectedPeer(opts: { requireSignature?: boolean } = {}) {
   const local = meshAgent()
-  const connections = new WsConnectionManager(local.mesh.createWsDelegate(), local.networks)
+  const connections = new WsConnectionManager({ ...local.mesh.createWsDelegate(), requiresSignature: () => opts.requireSignature === true }, local.networks)
   local.mesh.setWsConnectionManager(connections)
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: MAX_WS_PAYLOAD_BYTES })
   server.on('connection', (socket: WebSocket) => connections.handleInboundUpgrade(local.filePath, socket, { method: 'WS', path: '/ws' } as never))
@@ -87,7 +87,7 @@ async function connectedPeer() {
   expect((await peer.connectOutbound('peer.adf', { id: 'a', url, enabled: true, auto_reconnect: false })).error).toBeUndefined()
   const send = (address: string, content: string) => local.mesh.sendMessage(local.filePath, did, address, content)
   const outbox = () => local.agent.workspace.getOutbox().map(m => m.status).sort()
-  return { received, send, outbox }
+  return { received, send, outbox, url, local, connections }
 }
 
 describe('msg_send delivery to another runtime', () => {
@@ -172,4 +172,34 @@ describe('msg_send to a peer connected over a WebSocket', () => {
     expect(result).toMatchObject({ success: false, error: expect.stringMatching(/The message is 64 MiB; an ADF inbox accepts up to 34 MiB/) })
     expect(peer.outbox()).toEqual(['failed'])
   }, 60_000)
+  it('an unreachable inbox of a peer with an older ADF version: the error and the log say to update it', async () => {
+    const unreachable = 'http://127.0.0.1:1/inbox'
+    for (const requireSignature of [false, true]) {
+      const { local, url } = await connectedPeer({ requireSignature })
+      const keys = generateEd25519KeyPair()
+      const did = publicKeyToDid(extractRawPublicKey(keys.publicKey))
+      const send = () => local.mesh.sendMessage(local.filePath, did, unreachable, 'hello')
+      expect((await send()).error).not.toMatch(/older ADF/)
+
+      const older = new WebSocket(url)
+      cleanups.push(() => older.terminate())
+      const answer = new Promise(done => older.once('message', done))
+      older.once('open', () => older.send(JSON.stringify({ type: 'auth', did, nonce: 'n', timestamp: Date.now(), signature: 'ed25519:x' })))
+      await answer
+      expect((await send()).error).toMatch(/older ADF version.*Update ADF on the recipient's computer/)
+      expect(local.agent.workspace.getLogs(20).some(l => l.event === 'delivery_failed' && /Update ADF/.test(l.message))).toBe(true)
+
+      // The updated peer connects, and its mail uses the connection again.
+      const updated = new WsConnectionManager({
+        getAgentDid: () => did, getPrivateKey: () => keys.privateKey, processIngressMessage: async () => ({}),
+        getWorkspace: () => ({ getAgentConfig: () => ({ id: 'peer-2' }), insertLog: () => {} }),
+      } as never, new AgentNetworks())
+      cleanups.push(() => updated.stopAll())
+      const { connection_id: id } = await updated.connectOutbound('peer.adf', { id: 'b', url, enabled: true, auto_reconnect: false })
+      expect((await send()).success).toBe(true)
+      updated.disconnect(id!, 'peer.adf')
+      await vi.waitFor(async () => expect((await send()).error).toMatch(/HTTP delivery failed/))
+      expect((await send()).error).not.toMatch(/older ADF/)
+    }
+  }, 30_000)
 })

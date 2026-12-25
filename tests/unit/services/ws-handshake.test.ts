@@ -281,6 +281,17 @@ describe('a version 1 server', () => {
     expect((await connect(agent(identity()).manager, url)).error).toMatch(/older ADF, update it/)
     expect(received.every(m => m.signature === undefined)).toBe(true)
   })
+
+  it('is remembered as one to update, by the DID it stated or the DID that was expected', async () => {
+    for (const requireSignature of [false, true]) {
+      const b = identity()
+      const { url } = await version1Server(b, requireSignature)
+      const { manager } = agent(identity())
+      expect(manager.needsUpdate(FILE, b.did)).toBe(false)
+      await connect(manager, url, requireSignature ? { did: b.did } : {})
+      expect(manager.needsUpdate(FILE, b.did)).toBe(true)
+    }
+  })
 })
 
 describe('a pinned DID', () => {
