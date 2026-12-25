@@ -804,7 +804,7 @@ Example 200 (`application/json`):
 
 **Mark an .adf file's agent as reviewed**
 
-Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`), except while no owner identity is ready or a file password is locked. Move an untracked file into the agents folder afterwards with POST /files/relocate. Refused with 409 `agent_leased` while another runtime runs the file.
+Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. Refused with 409 `agent_leased` while another runtime runs the file.
 
 Operation `acceptAgentReview` · bearer token
 

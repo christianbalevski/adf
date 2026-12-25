@@ -177,7 +177,7 @@ Opening an unreviewed file classifies its identity into one of four scenarios, w
 | **From another owner** | Verified owner attestation (or owner meta) names someone else | Review → Claim & Open |
 | **No identity** | No signing keys at all | Review → Claim & Open |
 
-An identity-less file is **not** treated as trustworthy: anyone can strip a file's identity before sharing it, and `adf_owner_did` meta alone is forgeable (the attestation that would prove ownership can't exist without an agent DID as its subject). It gets the same review-and-claim treatment as a foreign file. Until a file is reviewed and accepted, the runtime never mutates it — no ownership stamp, no envelope provisioning — so rejecting a suspicious file leaves it exactly as it arrived.
+An identity-less file is **not** treated as trustworthy: anyone can strip a file's identity before sharing it, and `adf_owner_did` meta alone is forgeable (the attestation that would prove ownership can't exist without an agent DID as its subject). It gets the same review-and-claim treatment as a foreign file. Until a file is reviewed and accepted, the runtime never mutates it — no ownership stamp, no envelope provisioning — so rejecting a suspicious file leaves it exactly as it arrived. A file whose built-in `adf_*` tables have rules that ADF never adds, such as a foreign key, is not opened at all.
 
 Claiming (whether from the arrival dialog or Config → Security):
 
@@ -189,6 +189,8 @@ Claiming (whether from the arrival dialog or Config → Security):
 - keeps an unlocked credentials envelope, or a locked one with a share password slot, including an empty envelope. A locked foreign envelope without a password slot cannot be recovered on this machine. Claiming drops that envelope and its unreadable rows, then provisions a fresh one under your keys so new credentials can be sealed.
 
 A review covers the agent that was accepted. After a claim, another file with the same agent id is not covered unless your keys open its identity: a copy you make of the claimed file is, a file the sender makes is not. A **Share** copy has an agent id of its own, so it needs a review wherever it is opened, also by you.
+
+While a claim is not possible, because the file's password is locked or your owner identity is not ready, the review cannot be accepted and the refusal says what to do first.
 
 Claiming is always explicit and user-confirmed. An agent arriving on the wrong machine should never silently become someone else's.
 

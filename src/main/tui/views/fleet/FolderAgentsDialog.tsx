@@ -24,7 +24,7 @@ import * as agentNetworkNs from '../../../../shared/utils/agent-network'
 
 const { mcpServerNote } = cjs(reviewMcpNs)
 const { summarizeNetwork } = cjs(agentNetworkNs)
-const { cleanText, shownNames, shownSummary, shownText } = cjs(reviewTextNs)
+const { claimLines, cleanText, shownNames, shownSummary, shownText } = cjs(reviewTextNs)
 
 type Mode =
   | { kind: 'list' }
@@ -47,7 +47,7 @@ export function reviewLines(info: ReviewInfo): string[] {
   const owner = s.identity?.scenario === 'mine' || s.identity?.scenario === 'recognized'
     ? 'yours'
     : s.identity?.scenario === 'foreign' ? 'someone else’s' : 'no owner (unclaimed)'
-  lines.push(`Owner: ${owner}${s.identity?.needsClaim ? '; accepting claims it for you' : ''}`)
+  lines.push(`Owner: ${owner}${s.identity?.needsClaim ? '; accepting claims it for you' : ''}`, ...claimLines(s.identity))
   lines.push(`Autostart: ${s.autostart ? 'yes, loads at every daemon start' : 'no'}`)
   if (s.computeTargets?.length) for (const t of s.computeTargets) lines.push(...computeTargetText(t).map((text, i) => i === 0 ? `Compute: ${text}` : text))
   else if (s.computeTargets) lines.push('Compute: no target')
@@ -111,11 +111,11 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     if (rows[index].status === 'needs_review') openReview(rows[index])
   }, [agents, pendingReview])
 
-  const act = (agent: FolderAgent, accept: boolean, review: ReviewInfo | null = null) => {
+  const act = (agent: FolderAgent, review: ReviewInfo | null = null) => {
     const name = shownText(agent.name)
-    setBusy(accept ? `Accepting the review and loading ${name}…` : `Loading ${name}…`)
+    setBusy(review ? `Accepting the review and loading ${name}…` : `Loading ${name}…`)
     setNote(null)
-    void loadFolderAgent(store, agent, { accept, review }).then(outcome => {
+    void loadFolderAgent(store, agent, review).then(outcome => {
       setBusy(null)
       setMode({ kind: 'list' })
       setNote(outcome.ok ? { text: `${name} is loaded.`, error: false } : { text: `${name}: ${outcome.error}`, error: true })
@@ -141,7 +141,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     if (busy) return true
     if (mode.kind === 'review') {
       if (key.escape || input === 'n' || input === 'N') { setMode({ kind: 'list' }); return true }
-      if ((key.return || input === 'y' || input === 'Y') && !mode.error) { act(mode.agent, true, mode.info); return true }
+      if ((key.return || input === 'y' || input === 'Y') && mode.info) { act(mode.agent, mode.info); return true }
       return true
     }
     if (key.escape || input === 'q' || (key.ctrl && input === 'c')) { close(); return true }
@@ -155,7 +155,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
           return true
         case 'needs_review': openReview(selected); return true
         case 'not_autostart':
-        case 'stopped': act(selected, false); return true
+        case 'stopped': act(selected); return true
         default: return true
       }
     }

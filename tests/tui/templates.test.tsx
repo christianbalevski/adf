@@ -84,6 +84,22 @@ describe('templates model', () => {
     expect(text).toContain('Claiming gives this template a fresh identity')
   })
 
+  it('both reviews tell what a claim does to locked credentials', () => {
+    const identity = { agentDid: null, fileOwnerDid: null, ownerIsYou: false, scenario: 'foreign', needsClaim: true, sharePasswordSet: false, credentialsLocked: true, filePasswordProtected: false, seedUnavailable: false } as const
+    const summary = {
+      name: 'a', description: '', computeTier: 'host', autostart: false, identity,
+      tools: [], mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' }, network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
+    } satisfies Parameters<typeof reviewLines>[0]
+    const texts = (s: Parameters<typeof reviewLines>[0]) => [
+      reviewLines(s, 400).map(l => l.map(x => x.text).join('')).join('\n'),
+      folderReviewLines({ summary: s } as unknown as Parameters<typeof folderReviewLines>[0]).join('\n'),
+    ]
+    for (const text of texts(summary)) expect(text).toContain('claiming clears them')
+    for (const text of texts({ ...summary, identity: { ...identity, sharePasswordSet: true } })) expect(text).toContain("until you enter the sender's password")
+    expect(texts({ ...summary, identity: { ...identity, credentialsLocked: false } }).join()).not.toContain('credentials')
+    expect(texts({ ...summary, identity: { ...identity, scenario: 'mine', needsClaim: false } })[1]).not.toContain('Claiming')
+  })
+
   it('review lines list the compute targets when the daemon sends them', () => {
     const summary = {
       name: 'a', description: '', computeTier: 'host', autostart: false,

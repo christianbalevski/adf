@@ -3,7 +3,7 @@
  * must not hide characters, move other text, or pass for another entry.
  * For display only. Match and store the original values.
  */
-import type { AgentConfigSummary } from '../types/ipc.types'
+import type { AgentConfigSummary, ReviewIdentitySummary } from '../types/ipc.types'
 
 /**
  * Characters that are invisible, blank, or act on the text around them. By
@@ -178,4 +178,26 @@ function numberUnresolved(targets: NonNullable<AgentConfigSummary['computeTarget
     seen.set(key(t), n)
     return { ...t, detail: `${n} of ${count} look-alikes. ${t.detail}` }
   })
+}
+
+/** What claiming does to the agent, for the owner to read before accepting. */
+export function claimEffect(identity: ReviewIdentitySummary, template = false): string {
+  if (template) return 'Claiming gives this template a fresh identity under your ownership. Agents you create from it never carry its identity or history.'
+  return identity.scenario === 'unclaimed'
+    ? 'Claiming mints a brand-new identity for this agent under your ownership. Its files and memory come along as they are.'
+    : 'Claiming gives this agent a fresh identity under your ownership. Its files, memory, and history are kept, and its previous identity is recorded as provenance.'
+}
+
+/** What claiming does to stored credentials that are locked here, or null when none are. */
+export function claimCredentialsEffect(identity: ReviewIdentitySummary): string | null {
+  if (!identity.credentialsLocked) return null
+  return identity.sharePasswordSet
+    ? 'Its stored credentials stay locked until you enter the sender\'s password in the Identity panel of ADF Studio.'
+    : 'Any stored credentials are sealed to the previous owner without a share password, so they can\'t be recovered: claiming clears them. Re-enter API keys afterward if the agent needs them.'
+}
+
+/** Both, as the lines a terminal review shows. None when accepting makes no claim. */
+export function claimLines(identity: ReviewIdentitySummary | undefined, template = false): string[] {
+  if (!identity || !(template || identity.needsClaim)) return []
+  return [claimEffect(identity, template), claimCredentialsEffect(identity)].filter((line) => line !== null)
 }

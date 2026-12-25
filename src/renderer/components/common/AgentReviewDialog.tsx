@@ -11,7 +11,7 @@ import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import type { AgentConfigSummary, ProviderKeyStatus, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
 import { hostCommands, mcpServerNote, mcpServerPlace } from '../../../shared/utils/review-mcp'
 import { summarizeNetwork } from '../../../shared/utils/agent-network'
-import { shownSummary, shownText } from '../../../shared/utils/review-text'
+import { claimCredentialsEffect, claimEffect, shownSummary, shownText } from '../../../shared/utils/review-text'
 import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
 import { keyProblem, keyProblemText } from '../providers/provider-ready'
@@ -525,11 +525,7 @@ export function ClaimContent({
           Claim {name}
         </h3>
         <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 max-w-sm">
-          {templateMode
-            ? 'Claiming gives this template a fresh identity under your ownership. Agents you create from it never carry its identity or history.'
-            : identity.scenario === 'unclaimed'
-              ? 'Claiming mints a brand-new identity for this agent under your ownership. Its files and memory come along as they are.'
-              : 'Claiming gives this agent a fresh identity under your ownership. Its files, memory, and history are kept, and its previous identity is recorded as provenance.'}
+          {claimEffect(identity, templateMode)}
         </p>
         {!templateMode && summary.willRelocate && (
           <p className="text-[11px] text-[var(--adf-ui-text-subtle)] mt-1">
@@ -546,8 +542,7 @@ export function ClaimContent({
                 Claim without password
               </p>
               <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mb-2">
-                Its stored credentials stay locked until you enter the sender's password
-                in the Identity panel. Everything else becomes yours now.
+                {claimCredentialsEffect(identity)} Everything else becomes yours now.
               </p>
               <button
                 type="button"
@@ -607,9 +602,7 @@ export function ClaimContent({
 
       {!identity.sharePasswordSet && identity.credentialsLocked && (
         <p className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-3 py-2 text-[11px] text-[var(--adf-ui-text-muted)]">
-          Any stored credentials are sealed to the previous owner without a share
-          password, so they can't be recovered — claiming clears them. Re-enter API
-          keys afterward if the agent needs them.
+          {claimCredentialsEffect(identity)}
         </p>
       )}
 

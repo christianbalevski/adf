@@ -22,7 +22,7 @@ import { dirname, sep } from 'node:path'
 import { agentFileBusy } from '../services/owner-identity.service'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { readAdfAttestations, verifyAttestation } from '../services/attestation.service'
-import { autoLockFields, buildConfigSummary, claimedReview, deriveReviewIdentity, isFileReviewed, markConfigReviewed, UNCLAIMED, unlistedFileProviders } from '../services/agent-review'
+import { autoLockFields, buildConfigSummary, claimedReview, deriveReviewIdentity, isFileReviewed, markConfigReviewed, unlistedFileProviders } from '../services/agent-review'
 import { didFromPublicKeyRow } from '../adf/clone-fixup'
 import { ProviderChecks } from '../services/provider-checks'
 import type { RuntimeService } from '../runtime/runtime-service'
@@ -258,18 +258,16 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
   const result = withBusyAsReviewError(filePath, () => runtime.withAgentFile(filePath, (workspace, canonicalPath, keyCell) => {
     let how: string | undefined
     let claimed = false
-    // The file is somebody else's or nobody's: its sender may hold its keys.
-    const needsClaim = !input.claim && reviewIdentity(workspace, canonicalPath, deps).needsClaim
     if (input.claim) {
       // Claim & Open: a fresh identity under the local owner. A legacy whole-
       // file password goes first; without its key the claim would wipe the
       // signing keys and then fail at provisioning.
       const derivedKey = keyCell?.current ?? null
       if (workspace.isPasswordProtected() && !derivedKey) {
-        throw new ReviewError('File is password-protected — enter the password before claiming', 409, 'password_required')
+        throw new ReviewError('This file is password-protected, so it cannot be claimed yet. Open it in ADF Studio, enter its password, then accept the review.', 409, 'password_required')
       }
       if (!identity?.isReady() || !identity.service.getEnvelopeRecipients()) {
-        throw new ReviewError('Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely.', 409, 'identity_not_ready')
+        throw new ReviewError('Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely. Set up or unlock your owner identity, then accept the review again.', 409, 'identity_not_ready')
       }
       if (workspace.isPasswordProtected() && derivedKey) {
         workspace.removePassword(derivedKey)
@@ -279,14 +277,9 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
       claimed = true
       const ownerEncPublicKey = identity.service.getOwnerEncPublicKey()
       if (ownerEncPublicKey && workspace.getEnvelopeState('identity') === 'unlocked') how = claimedReview(ownerEncPublicKey)
-    } else if (needsClaim) {
-      const locked = workspace.isPasswordProtected() && !keyCell?.current
-      if (identity?.isReady() && identity.service.getEnvelopeRecipients() && !locked) {
-        throw new ReviewError('This agent is not yours: accepting its review must claim it (claim: true), which gives it a new identity.', 409, 'claim_required')
-      }
-      // No claim is possible now. It is accepted as it is, and never attested as the owner's.
-      how = UNCLAIMED
-      console.warn(`[ADF Daemon] Review of ${canonicalPath} accepted without a claim: ${locked ? 'its file password is not unlocked' : 'the owner identity is not ready'}`)
+    } else if (reviewIdentity(workspace, canonicalPath, deps).needsClaim) {
+      // The file is somebody else's or nobody's: its sender may hold its keys.
+      throw new ReviewError('This agent is not yours: accepting its review must claim it (claim: true), which gives it a new identity.', 409, 'claim_required')
     } else if (identity?.isReady()) {
       // The trust decision that unblocks the provisioning deferred at open.
       identity.service.ensureWorkspaceIdentity(workspace)
