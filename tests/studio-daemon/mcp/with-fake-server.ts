@@ -1,0 +1,26 @@
+import type { Backend } from '../harness/backend'
+import { completeFakeAuthorization, type FakeMcpServer } from './fake-mcp-server'
+import { RELAY_URL_HOST } from '../harness/relay-host'
+
+/**
+ * A backend the fake MCP server (fake-mcp-server.ts) is reachable from: the
+ * run may connect to its port (the daemon child reads its fence ports at
+ * spawn), and an authorization page of it that Studio opens is signed in to,
+ * as a browser would (completeFakeAuthorization).
+ */
+export function withFakeServer(fake: () => FakeMcpServer): (backend: Backend) => Backend {
+  return (backend) => ({
+    name: backend.name,
+    async boot(env, electron) {
+      const server = fake()
+      env.allowPort(server.port)
+      const shell = electron.module.shell as { openExternal(url: string): Promise<void> }
+      const open = shell.openExternal.bind(shell)
+      shell.openExternal = async (url: string) => {
+        await open(url)
+        void completeFakeAuthorization(url, server.port, (p) => env.allowPort(p), backend.name === 'remote' ? RELAY_URL_HOST : undefined)
+      }
+      return backend.boot(env, electron)
+    },
+  })
+}

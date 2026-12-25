@@ -425,7 +425,7 @@ Run with `npm test`. With Studio running, use the `ELECTRON_RUN_AS_NODE` vitest 
 - The route returns 404, 409 `agent_not_running`, 400 and 200 for each outcome. It requires the bearer token. A paired-device token with `authorize: true` runs elevated. A chat body containing `/x !authorize` does not run a command.
 - The embedded handler resolves foreground and background agents and returns the off sentence.
 - The daemon-mode handler maps errors to the embedded sentences.
-- **Parity scenario** `agent-command` (`tests/parity/commands/scenarios.ts`, run through `parityCases`). Fixture `agent-1` gets `commands` and a seeded `lib/commands.ts`; add `commands?` and `files?: Record<string, string>` to `FixtureSpec`. The scenario:
+- **Parity scenario** `agent-command` (`tests/studio-daemon/commands/scenarios.ts`, run through `scenarioTests`). Fixture `agent-1` gets `commands` and a seeded `lib/commands.ts`; add `commands?` and `files?: Record<string, string>` to `FixtureSpec`. The scenario:
   1. Open and start.
   2. `AGENT_RUN_COMMAND` `/echo hi` → ok and its `context_injected` push.
   3. `/cfg`, whose lambda calls `adf.sys_update_config` → denied.
@@ -434,7 +434,7 @@ Run with `npm test`. With Studio running, use the `ELECTRON_RUN_AS_NODE` vitest 
   6. `AGENT_INVOKE` a chat. Its recorded LLM request has the three `[Owner command]` rows as user messages and no `tool_use` or `tool_result` for them.
   7. `DOC_GET_CHAT`, then stop.
 
-  The embedded recording is committed. `daemon.test.ts` diffs the daemon run with no new gap entry.
+  The scenario asserts each answer, the pushes and the stored chat, on a local and on a remote daemon.
 
 **Phase 4:** `tests/unit/renderer/slash-commands.test.ts` (extend), `tests/unit/renderer/owner-command-entry.test.ts`
 - Order is built-ins, then agent, then skills. A built-in-named agent command is dropped. An agent command shadows a same-named skill. Invalid entries are dropped. Usage `<city>` makes `needsArgument` true. Agent rows are muted when the agent is not running.

@@ -624,7 +624,7 @@ runtime.on('agent-loaded', (event) => {
 // --- Boot envelope sweep (spec §8) -------------------------------------------
 // 2 s after boot: boot-envelope-sweep.ts.
 // Test seam ADF_TEST_ENVELOPE_SWEEP (ADF_TEST_SEAMS=1, unpackaged), the
-// daemon side of the parity harness's switch: `off` never runs it, `boot`
+// daemon side of the studio-daemon suite's switch: `off` never runs it, `boot`
 // runs it before the daemon listens.
 const envelopeSweepSeam = testSeamsAllowed() ? process.env.ADF_TEST_ENVELOPE_SWEEP : undefined
 const envelopeSweep = createBootEnvelopeSweep({
