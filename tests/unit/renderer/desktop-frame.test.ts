@@ -52,6 +52,28 @@ describe('messages from the frame', () => {
 })
 
 describe('its page', () => {
+  it('logs why a desktop did not open, once, and answers no ping after that', async () => {
+    const logged = vi.fn()
+    const posted: unknown[] = []
+    const parent = { postMessage: (message: unknown) => posted.push(message) }
+    vi.resetModules()
+    vi.stubGlobal('console', { warn: logged, error: logged })
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { parent }))
+    vi.stubGlobal('location', { ancestorOrigins: ['file://'] })
+    vi.stubGlobal('document', { getElementById: () => ({}) })
+    vi.doMock('@novnc/novnc', () => ({ default: class { constructor() { throw new Error('no canvas') } } }))
+    await import('../../../src/desktop-frame/viewer')
+    const tell = (data: unknown) => window.dispatchEvent(Object.assign(new Event('message'), { data, source: parent, origin: 'null' }))
+    tell({ type: 'ping' })
+    tell({ type: 'open', port: 1, path: '/', matchTab: false })
+    tell({ type: 'ping' })
+    expect(posted).toEqual([{ type: 'ready' }, { type: 'pong' }])
+    expect(logged.mock.calls).toEqual([['The desktop did not open: Error: no canvas']])
+    vi.unstubAllGlobals()
+    vi.doUnmock('@novnc/novnc')
+    vi.resetModules()
+  })
+
   it('logs nothing of what noVNC says', async () => {
     const logged = vi.fn()
     vi.stubGlobal('console', { warn: logged, error: logged })
