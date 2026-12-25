@@ -14,13 +14,13 @@ import type { ShareContents } from '../../src/shared/types/ipc.types'
 
 type ThreadWorker = import('node:worker_threads').Worker
 /** Called with each worker the code under test starts. */
-const onWorker = vi.hoisted(() => ({ fn: null as ((worker: ThreadWorker, options: unknown) => void) | null }))
+const onWorker = vi.hoisted(() => ({ fn: null as ((worker: ThreadWorker, options: { workerData: { state: Int32Array } }) => void) | null }))
 vi.mock('node:worker_threads', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:worker_threads')>()
   class Worker extends actual.Worker {
     constructor(...args: ConstructorParameters<typeof actual.Worker>) {
       super(...args)
-      onWorker.fn?.(this, args[1])
+      onWorker.fn?.(this, args[1] as { workerData: { state: Int32Array } })
     }
   }
   return { ...actual, Worker }
@@ -239,7 +239,7 @@ function dump(path: string): Record<string, unknown[]> {
 async function shareInline(source: string, dest: string, contents: ShareContents, signLineage: SignShareLineage | undefined, omit: string[]): Promise<void> {
   const own = AdfDatabase as unknown as { stripIdentityRows(db: BetterSqlite3.Database): void; hasSharePasswordSlot(db: BetterSqlite3.Database): boolean }
   const working = `${dest}.working`
-  await AdfDatabase.snapshotTo(source, working)
+  await AdfDatabase.copyTo(source, working, () => {})
   const db = new BetterSqlite3(working)
   try {
     const lineage = signLineage?.(db) ?? null
@@ -268,12 +268,16 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
     copyDid: 'did:key:zCopy', sourceDid: 'did:key:zAgent1',
     attestation: { issuer: 'did:key:zAgent1', subject: 'did:key:zCopy', role: 'clone', issued_at: '2026-01-01T00:00:00.000Z', scope: 'did:key:zAgent1', signature: 'sig' },
   }
-  const workFolders = () => readdirSync(tmpdir()).filter((name) => name.startsWith('adf-snapshot-work-')).sort()
+  /** The temp folder of the code under test: other runs on this machine do not show in it. */
+  let temp: string
+  const workFolders = () => readdirSync(temp)
   const setup = (edit?: (db: AdfDatabase) => void) => {
+    temp = mkdtempSync(join(tmpdir(), 'adf-share-temp-'))
     dir = mkdtempSync(join(tmpdir(), 'adf-share-worker-'))
     source = join(dir, 'agent-1.adf')
     dest = join(dir, 'copy.adf')
     seed(source)
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(name, temp)
     if (!edit) return
     const db = AdfDatabase.open(source)
     try { edit(db) } finally { db.close() }
@@ -281,7 +285,8 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
   afterEach(() => {
     onWorker.fn = null
     vi.useRealTimers()
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    vi.unstubAllEnvs()
+    for (const path of [dir, temp]) rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
   const omits: string[][] = [
@@ -326,19 +331,18 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
       expect(written.length).toBeGreaterThan(0)
       expect(written.every(({ db }) => db.readonly)).toBe(true)
     } finally { prepare.mockRestore() }
-    expect(handed).toHaveLength(1)
+    expect(handed).toHaveLength(2)
     expect(JSON.stringify(handed)).toContain('did:key:zCopy')
     expect(JSON.stringify(handed)).not.toContain(KEY)
   })
 
   it('reports an error with its message and code, and leaves neither a copy nor its work folder', async () => {
     setup((db) => { db.executeSQL("CREATE TRIGGER keep_logs BEFORE DELETE ON adf_logs BEGIN SELECT RAISE(ABORT, 'logs are kept'); END") })
-    const before = workFolders()
     const err = await AdfDatabase.snapshotForSend(source, dest, 'agent').catch((e: unknown) => e)
     expect(err).toBeInstanceOf(BetterSqlite3.SqliteError)
     expect(err).toMatchObject({ message: 'logs are kept', code: 'SQLITE_CONSTRAINT_TRIGGER' })
     expect(readdirSync(dir)).toEqual(['agent-1.adf'])
-    expect(workFolders()).toEqual(before)
+    expect(workFolders()).toEqual([])
   })
 
   it('never replaces or removes a file already at the destination', async () => {
@@ -351,32 +355,56 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
     expect(sha(dest)).toBe(before)
   })
 
-  it('a worker that dies fails the copy and leaves nothing behind', async () => {
+  it.each([1, 2])('a worker that dies (number %i) fails the copy and leaves nothing behind', async (nth) => {
     setup()
-    const before = workFolders()
+    let started = 0
     onWorker.fn = (worker) => {
-      writeFileSync(dest, 'half a copy')
+      if (++started !== nth) return
+      if (nth === 2) writeFileSync(dest, 'half a copy')
       void worker.terminate()
     }
     await expect(AdfDatabase.snapshotForSend(source, dest, 'full')).rejects.toThrow('its worker stopped')
     expect(existsSync(dest)).toBe(false)
-    expect(workFolders()).toEqual(before)
+    expect(workFolders()).toEqual([])
   })
 
-  it('a process that exits meanwhile stops the worker and removes the copy and the work folder', async () => {
+  it.each([1, 2])('a process that exits while worker %i runs stops it and removes the copy and the work folder', async (nth) => {
     setup()
-    const before = workFolders()
     const listening = process.listeners('exit')
+    let started = 0
+    let atExit: unknown
     onWorker.fn = () => {
+      if (++started !== nth) return
       queueMicrotask(() => {
         const added = process.listeners('exit').filter((fn) => !listening.includes(fn))
-        expect(added).toHaveLength(1)
-        added[0].call(process, 0)
-        expect(existsSync(dest)).toBe(false)
-        expect(workFolders()).toEqual(before)
+        for (const listener of added) listener.call(process, 0)
+        atExit = { listeners: added.length, copy: existsSync(dest), work: workFolders() }
       })
     }
     await expect(AdfDatabase.snapshotForSend(source, dest, 'full')).rejects.toThrow('The copy was stopped')
+    expect(atExit).toEqual({ listeners: 1, copy: false, work: [] })
     expect(process.listeners('exit')).toEqual(listening)
   })
+
+  it('copies an agent that is written all the while', async () => {
+    setup((db) => {
+      db.executeSQL('CREATE TABLE local_blob (data BLOB)')
+      db.transaction(() => { for (let i = 0; i < 400; i++) db.executeSQL('INSERT INTO local_blob VALUES (?)', [Buffer.alloc(100_000, i % 251)]) })
+    })
+    const live = AdfDatabase.open(source)
+    let n = 0
+    const writer = setInterval(() => live.setMeta('beat', String(++n)), 5)
+    try {
+      await AdfDatabase.snapshotForSend(source, dest, 'full')
+      expect(n).toBeGreaterThan(5)
+    } finally {
+      clearInterval(writer)
+      live.close()
+    }
+    const copy = new BetterSqlite3(dest, { readonly: true })
+    try {
+      expect(copy.pragma('integrity_check', { simple: true })).toBe('ok')
+      expect(copy.prepare('SELECT COUNT(*) FROM local_blob').pluck().get()).toBe(400)
+    } finally { copy.close() }
+  }, 15_000)
 })

@@ -12,7 +12,7 @@ import { nanoid as _nanoid } from 'nanoid'
 
 /** Short 10-char IDs — sufficient for per-agent uniqueness */
 const nanoid = () => _nanoid(10)
-import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, mkdtempSync, promises as fsp } from 'fs'
+import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, mkdtempSync, rmSync, promises as fsp } from 'fs'
 import { tmpdir } from 'os'
 import { createHash } from 'crypto'
 import { brotliDecompressSync } from 'zlib'
@@ -24,7 +24,7 @@ import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
 import { vecExtensionPath } from './vec-extension'
-import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeShareCopy, type RecordedWrites } from './share-copy-writer'
+import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeCopy, type RecordedWrites } from './share-copy-writer'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
@@ -179,14 +179,6 @@ export class AdfSchemaTooOldError extends Error {
  * skipped. See AdfDatabase.open() for the full invariant.
  */
 export const CLEAN_CLOSE_META_KEY = 'adf_clean_close'
-
-/**
- * Wall-clock ceiling for one online backup (AdfDatabase.snapshotTo). SQLite
- * restarts the page transfer whenever a foreign writer commits, so a busy
- * agent could keep a backup running indefinitely; the deadline turns that
- * into a plain, actionable error instead of a hang.
- */
-const SNAPSHOT_DEADLINE_MS = 30_000
 
 /** SQLite VDBE P5 flag: OpenRead/OpenWrite P2 is a register, not a root page. */
 const OPFLAG_P2ISREG = 0x10
@@ -2719,51 +2711,9 @@ export class AdfDatabase {
   }
 
   /**
-   * Write a consistent, self-contained copy of `filePath` to `destPath` —
-   * the file may be open and being written by this process (or another)
-   * at the time. Uses the online backup API from a short-lived READONLY
-   * connection: a WAL reader sees one snapshot, and SQLite restarts the
-   * transfer if a writer lands mid-copy, so the result is never torn the
-   * way a plain fs.copyFile of a live .adf can be. The copy is then switched
-   * to rollback-journal mode: the backup preserves the source's WAL header,
-   * and a WAL-mode file grows -wal/-shm the moment anyone so much as peeks
-   * at it read-only — a dropped file must stay one file. The receiving app
-   * puts it back in WAL mode on open. Sidecars the readonly open of the
-   * SOURCE itself created are reaped, as peekReadonly does.
-   */
-  static async snapshotTo(filePath: string, destPath: string, deadlineMs = SNAPSHOT_DEADLINE_MS): Promise<void> {
-    const hadSidecars = existsSync(`${filePath}-wal`) || existsSync(`${filePath}-shm`)
-    const deadline = Date.now() + deadlineMs
-    let db: Database.Database | null = null
-    try {
-      db = new Database(filePath, { readonly: true, fileMustExist: true })
-      // SQLite RESTARTS the transfer every time a writer lands mid-copy, so a
-      // continuously-written agent would loop forever. The progress callback
-      // runs once per transfer step while pages remain; throwing from it
-      // closes the backup handle and rejects the promise.
-      await db.backup(destPath, {
-        progress: () => {
-          if (Date.now() > deadline) {
-            throw new Error(
-              'Snapshot timed out: the agent is being written to continuously — stop it and try again'
-            )
-          }
-          return 100 // better-sqlite3 defaults to 100 pages per step
-        }
-      })
-    } finally {
-      try { db?.close() } catch { /* ignore */ }
-      if (!hadSidecars) {
-        try { AdfDatabase.reapSidecars(filePath) } catch { /* best-effort */ }
-      }
-    }
-    AdfDatabase.makeSelfContained(destPath)
-  }
-
-  /**
    * Copy the .adf at `filePath`, which may be open and written meanwhile, to
-   * `destPath` (which must not exist) off this thread: see copyAgentFile. The
-   * copy keeps the source's journal mode. `cleanUp` removes it on failure.
+   * `destPath` (which must not exist) off this thread: see copyAgentFile.
+   * `cleanUp` removes it on failure, and when the process exits meanwhile.
    */
   static async copyTo(filePath: string, destPath: string, cleanUp: () => void): Promise<void> {
     try {
@@ -2772,23 +2722,6 @@ export class AdfDatabase {
       // The copy's read-only connection leaves the sidecars it made, and those
       // of a source closed meanwhile. A no-op while anything has the file open.
       try { AdfDatabase.reapSidecars(filePath) } catch { /* best-effort */ }
-    }
-  }
-
-  /**
-   * Put a freshly written copy into rollback-journal mode so it travels as a
-   * single file. Leaving WAL mode drops the sidecars SQLite made for this
-   * connection; nothing else has the copy open.
-   */
-  private static makeSelfContained(destPath: string): void {
-    const copy = new Database(destPath, { fileMustExist: true })
-    try {
-      copy.pragma('journal_mode = DELETE')
-    } finally {
-      try { copy.close() } catch { /* ignore */ }
-    }
-    for (const side of ['-wal', '-shm']) {
-      try { if (existsSync(`${destPath}${side}`)) unlinkSync(`${destPath}${side}`) } catch { /* best-effort */ }
     }
   }
 
@@ -2878,16 +2811,17 @@ export class AdfDatabase {
    * change. A worker makes the changes and writes `destPath`
    * (share-copy-writer.ts).
    *
-   * The copy is one file in rollback-journal mode. adf_clean_close is left as
-   * the backup found it — a missing marker only makes the receiver run
-   * integrity_check on open.
+   * The copy is one file in rollback-journal mode. adf_clean_close says
+   * it passed an integrity check (copyAgentFile); without that marker the
+   * receiver runs one on open.
    */
   static async snapshotForSend(filePath: string, destPath: string, contents: ShareContents, signLineage?: SignShareLineage, omit: string[] = []): Promise<{ lineage: boolean }> {
     // Named for sweepStaleSnapshots (daemon boot), which removes one left by a crash.
     const dir = mkdtempSync(join(tmpdir(), 'adf-snapshot-work-'))
     const working = join(dir, 'working.adf')
+    const discard = (): void => rmSync(dir, { recursive: true, force: true })
     try {
-      await AdfDatabase.snapshotTo(filePath, working)
+      await AdfDatabase.copyTo(filePath, working, discard)
       let signed: boolean
       let writes: RecordedWrites
       const source = new Database(working, { readonly: true, fileMustExist: true })
@@ -2918,7 +2852,7 @@ export class AdfDatabase {
       } finally {
         try { source.close() } catch { /* ignore */ }
       }
-      await writeShareCopy(dir, working, destPath, writes)
+      await writeCopy(working, destPath, writes, discard)
       return { lineage: signed }
     } finally {
       try { await fsp.rm(dir, { recursive: true, force: true }) } catch { /* best-effort */ }

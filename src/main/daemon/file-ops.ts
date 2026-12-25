@@ -20,7 +20,7 @@
  * W2-A/W2-B land, holds the file as a document.
  */
 
-import { constants as fsConstants, createReadStream, createWriteStream, existsSync, type ReadStream } from 'node:fs'
+import { constants as fsConstants, createReadStream, createWriteStream, existsSync, rmSync, type ReadStream } from 'node:fs'
 import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { agentFileNameProblem } from '../../shared/utils/agent-file-name'
@@ -584,7 +584,7 @@ export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts:
     let lineage = false
     if (mode === 'share') ({ lineage } = await AdfDatabase.snapshotForSend(filePath, file, opts.contents ?? 'full', opts.signLineage, opts.omit))
     else {
-      await AdfDatabase.snapshotTo(filePath, file)
+      await AdfDatabase.copyTo(filePath, file, () => rmSync(dir, { recursive: true, force: true }))
       if (!opts.includeSecrets) secretsRemoved = stripPlainSecrets(file)
     }
     return { file, size: (await stat(file)).size, cleanup, secretsRemoved, lineage }

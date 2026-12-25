@@ -8,7 +8,7 @@ import BetterSqlite3 from 'better-sqlite3'
 import { AdfDatabase } from '../../src/main/adf/adf-database'
 
 /**
- * `snapshotTo` is what stands between "share this agent" and a torn file:
+ * `copyTo` is what stands between "share this agent" and a torn file:
  * the .adf is a live WAL database that its own agent may be writing while
  * the user drags it out. A plain fs.copyFile would capture the main file
  * without the WAL pages that complete it. This suite copies WHILE a real
@@ -55,7 +55,7 @@ async function stop(child: ChildProcess): Promise<void> {
   })
 }
 
-describe('AdfDatabase.snapshotTo', () => {
+describe('AdfDatabase.copyTo', () => {
   const dirs: string[] = []
 
   afterEach(() => {
@@ -79,7 +79,7 @@ describe('AdfDatabase.snapshotTo', () => {
       await new Promise((resolve) => setTimeout(resolve, 100))
       before = sidecars(source)
       expect(before).toEqual({ wal: true, shm: true })
-      await AdfDatabase.snapshotTo(source, dest)
+      await AdfDatabase.copyTo(source, dest, () => {})
       // The live sidecars are untouched — reaping them would pull the WAL out
       // from under two open connections.
       expect(sidecars(source)).toEqual(before)
@@ -110,7 +110,7 @@ describe('AdfDatabase.snapshotTo', () => {
     AdfDatabase.create(source, { name: 'idle' }).close()
     expect(sidecars(source)).toEqual({ wal: false, shm: false })
 
-    await AdfDatabase.snapshotTo(source, dest)
+    await AdfDatabase.copyTo(source, dest, () => {})
 
     expect(sidecars(source)).toEqual({ wal: false, shm: false })
     expect(sidecars(dest)).toEqual({ wal: false, shm: false })
