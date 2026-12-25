@@ -449,7 +449,7 @@ describe('db_execute gets large and unusual statements right:', () => {
     w.executeSQL('CREATE TABLE local_a (n)')
     w.executeSQL('INSERT INTO local_a VALUES (1)')
     const logged = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    vi.spyOn(w.getDatabase() as unknown as { tableSize: () => unknown }, 'tableSize').mockImplementation(() => { throw new RangeError('Maximum call stack size exceeded') })
+    vi.spyOn(w.getDatabase() as unknown as { maxRows: () => unknown }, 'maxRows').mockImplementation(() => { throw new RangeError('Maximum call stack size exceeded') })
     const elsewhere = vi.spyOn(w.getDatabase(), 'executeElsewhere')
     expect((await execute(w, 'UPDATE local_a SET n = 2')).content).toBe('{"changes":1}')
     expect(elsewhere).toHaveBeenCalledTimes(1)

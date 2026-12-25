@@ -7,16 +7,14 @@
  * 1. Without a loop a statement is quick, however large its tables: VALUES,
  *    upserts, and writes by primary key.
  * 2. What its loops go over must be small. A loop inside others counts as often
- *    as they can repeat it at most. A recursion, or what this cannot tell, is
- *    not small.
- * 3. The same holds for the triggers and foreign-key actions it sets off, as
- *    often as loops can set them off at most.
- * 4. A loop by itself over the rows with one key of an index, or a range of
+ *    as they can repeat it at most. A recursion, or what this cannot tell, is not
+ *    small. The same holds for the triggers and foreign-key actions it sets off.
+ * 3. A loop by itself over the rows with one key of an index, or a range of
  *    keys, counts as a tenth of the table, and in a trigger or foreign-key
  *    action, where it finds the children of one parent, as nothing.
  *
- * Not covered, and as slow as SQLite is: text made to be slow to search or that
- * doubles itself, a very long JSON column, a parent with very many children.
+ * Not covered: text that is slow to search or doubles itself, a very long JSON
+ * column, a parent with very many children.
  */
 
 export interface Opcode { addr: number; opcode: string; p1: number; p2: number; p4: string | null; p5: number }
@@ -27,10 +25,10 @@ export interface StatementInputs {
   params: unknown[]
   /** Size of the table with this root page, or with this index: an upper bound. */
   table: (rootPage: number) => Size & { ofSqlite: boolean }
-  fileBytes: number
+  /** Size of the FTS, vector and other virtual tables it names. A search in them cannot find more. */
+  virtualTables: () => Size
 }
-/** Not Infinity, which times 0 is not 0. */
-export const UNKNOWN: Size = { rows: 1e15, bytes: 1e15 }
+export const UNKNOWN: Size = { rows: 1e15, bytes: 1e15 } // Infinity times 0 would not be 0.
 const NOTHING: Size = { rows: 0, bytes: 0 }
 
 /** What a statement may go over: some 100 ms. */
@@ -39,24 +37,24 @@ export const MAX_BYTES = 64 * 1024 * 1024
 /** Rows, if each of them sets off triggers or changes an FTS or vector table. */
 const MAX_ROWS_WITH_TRIGGERS = 2000
 const MAX_JSON_BYTES = 256 * 1024
+/** A guess: indexes are made for keys with few rows, and even 400,000 with one key took no more than 0.2 s. */
+const ONE_KEY_PART = 0.1
+/** Fetching the row of a hit takes longer than going on to the next row of a table. */
+const ROWS_PER_HIT = 2
 
-/** Functions that make a value of any size out of a number, and those that check the whole file. */
+/** They make a value of any size out of a number, or check the whole file. */
 const SLOW_FUNCTION = /\b(randomblob|zeroblob)\b(?!\s*\(\s*\d{1,5}\s*\))|\b(printf|format)\b[^]*%[^a-z%]*(\*|\d{5})|pragma_\w+_check/i
 /** Commands to an FTS table that go through all of it. */
 const FTS_COMMAND = /^(rebuild|optimize|integrity-check|delete-all|merge(=.*)?)$/i
 
-export function runsInPlace(program: Opcode[], { text, params, table, fileBytes }: StatementInputs): boolean {
+export function runsInPlace(program: Opcode[], { text, params, table, virtualTables }: StatementInputs): boolean {
   const values = params.flatMap((p) => (p && typeof p === 'object' && !ArrayBuffer.isView(p) ? Object.values(p) : [p]))
   for (const op of program) if (op.opcode === 'String8') values.push(op.p4)
-  let given = 0
-  for (const v of values) given += typeof v === 'string' ? v.length : ArrayBuffer.isView(v) ? v.byteLength : 0
+  const given = values.reduce<number>((n, v) => n + (typeof v === 'string' ? v.length : ArrayBuffer.isView(v) ? v.byteLength : 0), 0)
   const isCommand = program.some((op) => op.opcode === 'VUpdate') && values.some((v) => typeof v === 'string' && FTS_COMMAND.test(v))
-  if (isCommand || SLOW_FUNCTION.test(text)) return false
-
-  const readsJson = /\bjson_(each|tree)\b/i.test(text)
-  // How many rows a search in an FTS or vector table finds is not known.
-  const virtualTable = (plan: string | null): Size =>
-    readsJson && !plan ? (given <= MAX_JSON_BYTES ? NOTHING : UNKNOWN) : { rows: MAX_ROWS / 2, bytes: 2 * fileBytes }
+  const readsJson = /\bjson_(each|tree)\b/i.test(text) && !/\busing\s+(fts[34]|rtree)\b/i.test(text) // These have no plan either.
+  if (isCommand || SLOW_FUNCTION.test(text) || (readsJson && given > MAX_JSON_BYTES)) return false
+  const virtualTable = (plan: string | null): Size => (readsJson && plan === null ? UNKNOWN : virtualTables())
   // EXPLAIN lists the statement, then each trigger and foreign-key action, each from address 0.
   const starts = program.flatMap((op, i) => (op.addr === 0 ? [i] : []))
   const parts = starts.map((start, i) => addUp(program.slice(start, starts[i + 1]), i > 0, table, virtualTable))
@@ -117,11 +115,13 @@ function findLoops(ops: Opcode[], isTrigger: boolean, table: StatementInputs['ta
     if (opcode === 'VNext') {
       const plan = uses.find((op) => op.opcode === 'VFilter')!.p4
       if (plan === '=' || plan?.startsWith('2!')) continue // For one row, in FTS5 and vec0.
-      Object.assign(loop, { size: UNKNOWN, alone: virtualTable(plan) })
+      const { rows, bytes } = virtualTable(plan)
+      loop.size = { rows: rows * ROWS_PER_HIT, bytes }
+      if (rows < UNKNOWN.rows) loop.alone = loop.size // Not JSON.
     } else if (open && /^(OpenRead|OpenWrite|ReopenIdx)$/.test(open.opcode)) {
       const { ofSqlite, rows, bytes } = table(open.p2)
       const oneKey = uses.some((op) => op.opcode.startsWith('IdxG') && op.addr >= from && op.addr < addr)
-      const part = ofSqlite || (oneKey && isTrigger) ? 0 : oneKey ? 0.1 : 1
+      const part = ofSqlite || (oneKey && isTrigger) ? 0 : oneKey ? ONE_KEY_PART : 1
       Object.assign(loop, { size: { rows, bytes }, alone: { rows: rows * part, bytes: bytes * part } })
     }
     loops.push(loop)

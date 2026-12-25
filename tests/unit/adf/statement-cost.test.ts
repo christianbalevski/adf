@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -35,6 +35,14 @@ beforeAll(() => {
   db.executeSQL('CREATE TRIGGER local_tr AFTER INSERT ON local_watched BEGIN DELETE FROM local_small WHERE n = new.v; END')
   db.executeSQL('CREATE VIRTUAL TABLE local_fts USING fts5(body)')
   db.executeSQL('CREATE VIRTUAL TABLE local_vec USING vec0(embedding float[2])')
+  // Larger ones: 6,000 rows, and 60,000 of local_docs_fts below
+  const six = 'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 6000)'
+  db.executeSQL('CREATE VIRTUAL TABLE local_fts6 USING fts5(body)')
+  db.executeSQL(`INSERT INTO local_fts6 (body) ${six} SELECT 'fox ' || x FROM c`)
+  db.executeSQL('CREATE VIRTUAL TABLE local_old6 USING fts4(body)')
+  db.executeSQL(`INSERT INTO local_old6 (body) ${six} SELECT 'fox ' || x FROM c`)
+  db.executeSQL('CREATE VIRTUAL TABLE local_vec6 USING vec0(embedding float[2])')
+  db.executeSQL(`INSERT INTO local_vec6 (rowid, embedding) ${six} SELECT x, '[1, 2]' FROM c`)
   // Triggers and foreign keys
   db.executeSQL('CREATE TABLE local_docs (id INTEGER PRIMARY KEY, body TEXT, at)')
   fillDocs('local_docs', 60_000)
@@ -169,15 +177,35 @@ describe('quick', () => {
     ['DROP TABLE IF EXISTS local_none'],
   ])('%s', (sql, params) => expect(quick(sql, params)).toBe(true))
 
-  it('a search in an FTS or vector table, while the file is small', () => {
-    const small = AdfDatabase.create(join(dir, 'agent-2.adf'), { name: 'agent-2' })
-    small.executeSQL('CREATE TABLE local_small (n)')
-    small.executeSQL('CREATE VIRTUAL TABLE local_fts USING fts5(body)')
-    small.executeSQL('CREATE VIRTUAL TABLE local_vec USING vec0(embedding float[2])')
-    const searches = ["INSERT INTO local_small (n) SELECT rowid FROM local_fts WHERE local_fts MATCH 'fox'", "INSERT INTO local_small (n) SELECT rowid FROM local_vec WHERE embedding MATCH '[1, 2]' AND k = 3"]
-    for (const sql of searches) expect(small.isQuickWrite(sql, undefined, small.analyzeStatement(sql)), sql).toBe(true)
+  it('a search in a small FTS or vector table, whatever the size of the file', () => {
+    const big = AdfDatabase.create(join(dir, 'agent-2.adf'), { name: 'agent-2' })
+    big.executeSQL('CREATE TABLE local_small (n)')
+    big.executeSQL('CREATE TABLE local_blob AS SELECT zeroblob(80000000) AS b')
+    big.executeSQL('CREATE VIRTUAL TABLE local_fts USING fts5(body)')
+    big.executeSQL("INSERT INTO local_fts VALUES ('red fox')")
+    big.executeSQL('CREATE VIRTUAL TABLE local_vec USING vec0(embedding float[2])')
+    // The text of this one is in local_texts.
+    big.executeSQL('CREATE TABLE local_texts AS SELECT zeroblob(80000000) AS body')
+    big.executeSQL("CREATE VIRTUAL TABLE local_ext USING fts5(body, content='local_texts')")
+    const isQuick = (sql: string) => big.isQuickWrite(sql, undefined, big.analyzeStatement(sql))
+    expect(isQuick("INSERT INTO local_small (n) SELECT rowid FROM local_fts WHERE local_fts MATCH 'fox'")).toBe(true)
+    expect(isQuick("INSERT INTO local_small (n) SELECT rowid FROM local_vec WHERE embedding MATCH '[1, 2]' AND k = 3")).toBe(true)
+    expect(isQuick("INSERT INTO local_small (n) SELECT body FROM local_ext WHERE local_ext MATCH 'fox'")).toBe(false)
+    big.close()
+  })
+
+  it('looks at each table once, and at its rows only if that can make a difference', () => {
+    const small = AdfDatabase.create(join(dir, 'agent-3.adf'), { name: 'agent-3' })
+    small.executeSQL('CREATE TABLE local_a (v)')
+    small.executeSQL('CREATE TABLE local_b (n)')
+    small.executeSQL('CREATE TRIGGER local_t AFTER INSERT ON local_a BEGIN UPDATE local_b SET n = 1 WHERE n = 2; UPDATE local_b SET n = 2 WHERE n = 3; DELETE FROM local_b WHERE n = 4; END')
+    const looks = small as unknown as { maxRows: () => number; tableBytes: () => number }
+    const [rows, bytes] = [vi.spyOn(looks, 'maxRows'), vi.spyOn(looks, 'tableBytes')]
+    const sql = 'INSERT INTO local_a VALUES (1)'
+    expect(small.isQuickWrite(sql, undefined, small.analyzeStatement(sql))).toBe(true)
+    expect(rows).toHaveBeenCalledTimes(1)
+    expect(bytes).not.toHaveBeenCalled()
     small.close()
-    for (const sql of searches) expect(quick(sql), sql).toBe(false)
   })
 
   it('many rows of values', () => {
@@ -248,10 +276,13 @@ describe('possibly slow', () => {
     ["INSERT INTO local_docs_fts(local_docs_fts, rowid, body) VALUES (?, 1, 'x')", ['rebuild']],
     ["INSERT INTO local_fts (local_fts) VALUES ('rebuild')"],
     [`INSERT INTO local_fts ("local_fts") VALUES ('optimize')`],
-    ["DELETE FROM local_fts WHERE local_fts MATCH 'fox'"],
-    ["DELETE FROM local_fts WHERE body = 'fox'"],
-    ['DELETE FROM local_vec'],
-    ['DELETE FROM local_vec WHERE rowid IN (1, 2, 3)'], // vec0 goes through all of it for this.
+    ["DELETE FROM local_fts6 WHERE local_fts6 MATCH 'fox'"],
+    ["DELETE FROM local_fts6 WHERE body = 'fox'"],
+    ['DELETE FROM local_fts6 WHERE rowid NOT IN (SELECT value FROM json_each(?))', ['[1, 2]']],
+    ['DELETE FROM local_old6 WHERE rowid NOT IN (SELECT value FROM json_each(?))', ['[1, 2]']],
+    ["INSERT INTO local_small (n) SELECT rowid FROM local_docs_fts WHERE local_docs_fts MATCH 'body'"],
+    ['DELETE FROM local_vec6'],
+    ['DELETE FROM local_vec6 WHERE rowid IN (1, 2, 3)'], // vec0 goes through all of it for this.
   ])('%s', (sql, params) => {
     if (sql.startsWith('WITH')) sql = sql.replace(/^(WITH .*\)) (INSERT INTO local_small \(n\)) /, '$2 $1 ')
     expect(quick(sql, params)).toBe(false)
