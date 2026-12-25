@@ -2,6 +2,7 @@
  * `adf connect`: an agent as an MCP server for other apps. Real MCP clients
  * talk to real servers over one real daemon (RuntimeService + HTTP API).
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -43,7 +44,7 @@ type Seed = { config?: (config: AgentConfig) => AgentConfig; files?: Record<stri
 async function setup(seed: Seed = {}) {
   const dir = realpathSync.native(mkdtempSync(join(process.env.ADF_USER_DATA_DIR!, 'connect-')))
   const filePath = join(dir, 'agent-1.adf')
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath, name: 'agent-1', provider: new MockLLMProvider(),
     createOptions: { handle: 'agent-1', autostart: false, start_in_state: 'hibernate' },
   })
@@ -61,7 +62,7 @@ async function setup(seed: Seed = {}) {
     getAll: () => ({ ...data }),
     update: (values: Record<string, unknown>) => { Object.assign(data, values) },
   }
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   cleanups.push(async () => {
     for (const agent of runtime.listAgents()) await runtime.unloadAgent(agent.id, { mode: 'immediate' })
     for (const doc of runtime.listOpenDocuments()) runtime.closeDocument(doc.filePath, 'released')

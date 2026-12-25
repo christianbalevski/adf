@@ -3,6 +3,7 @@
 // that are not built in, then stub instances of the runtime tools that need
 // per-agent dependencies, then the code-execution-only method schemas. A name
 // already present is never overwritten.
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
@@ -13,7 +14,7 @@ import { ToolRegistry } from '../../../src/main/tools/tool-registry'
 
 function builtIns(): ToolRegistry {
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
+  registerBuiltInTools(registry, new AgentNetworks())
   return registry
 }
 

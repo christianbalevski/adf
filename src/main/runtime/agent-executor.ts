@@ -8,8 +8,8 @@ import { currentToolSignal, outsideToolCall, stripInternalToolFlags } from '../t
 import type { ApprovalSubject } from '../tools/tool.interface'
 import { RECOVERY_DEFAULTS, type AgentConfig, type LoopTokenUsage, type ModelConfig, type TaskApprovalMeta } from '../../shared/types/adf-v02.types'
 import type { AgentSession } from './agent-session'
-import type { NetworkRule } from '../../shared/utils/agent-network'
-import { projectMessageMedia, type MediaOmissions } from './message-media-projection'
+import type { AgentNetworks } from '../services/agent-network'
+import { projectMessageMedia, withoutRefusedMedia, type MediaOmissions } from './message-media-projection'
 import { MEDIA_KINDS, effectiveMediaSupport, mediaOmissionReason, mediaRefusals, unsupportedMediaInput, type MediaKind, type MediaSupport } from '../providers/media-capabilities'
 import type { LoopMedia } from '../../shared/types/media.types'
 import { DEFAULT_MEDIA_SIZE_LIMITS, ingestMessageMedia, makeFileRef, mediaPayloadFromBase64, projectFileRefs, requestMediaLimit, requestMediaLimitText, resolveFileRefs, type FileRefsNotSent, type MediaSizeLimits } from './file-ref-media'
@@ -901,7 +901,7 @@ export class AgentExecutor extends EventEmitter {
     toolPrompts: Record<string, string> = {},
     compactionPrompt: string = DEFAULT_COMPACTION_PROMPT,
     private readonly preLlmHookRunner: PreLlmHookRunner | null = null,
-    private readonly network?: NetworkRule,
+    private readonly networks: AgentNetworks,
   ) {
     super()
     this.config = config
@@ -2882,7 +2882,8 @@ export class AgentExecutor extends EventEmitter {
         // only; the session keeps the original for a model that can. File
         // references left after that load their bytes from Files.
         const mediaSupport = this.mediaSupport()
-        const media = projectMessageMedia(request.messages, mediaSupport)
+        const media = projectMessageMedia(
+          withoutRefusedMedia(request.messages, url => this.networks.mediaRefusal(this.config.id, url)), mediaSupport)
         const files = await resolveFileRefs(
           media.messages,
           this.fileRefRegistry(),
@@ -4663,7 +4664,12 @@ export class AgentExecutor extends EventEmitter {
     if (!this.preLlmHookRunner) {
       return Promise.reject(new PreLlmHookError('runtime has no code-execution bridge for this configured hook'))
     }
-    return this.preLlmHookRunner.transform(this.config, request, signal)
+    return this.preLlmHookRunner.transform(this.config, request, signal).then(transformed => {
+      const model = { ...this.config.model, provider_params: transformed.options.providerParams }
+      const limited = this.networks.configRefusal(this.config.id, this.config, { ...this.config, model })
+      if (limited) throw new PreLlmHookError(limited)
+      return transformed
+    })
   }
 
   private async createMessageWithLlmCall(
@@ -6539,7 +6545,7 @@ export class AgentExecutor extends EventEmitter {
       toolPrompts: this.toolPrompts,
       enabledTools,
       shellEnabled: enabledTools.has('adf_shell'),
-      network: this.network,
+      network: this.networks.get(this.config.id),
     })
     const assembledSections = includeBase ? fullSections : ''
 
@@ -6565,7 +6571,7 @@ export class AgentExecutor extends EventEmitter {
         tools: enabledToolNames,
         autonomous: this.config.autonomous,
         idle_reminder: this.config.context?.dynamic_instructions?.idle_reminder !== false,
-        compute_browser: shouldIsolate(this.config, this.network) && this.config.compute?.browser !== false,
+        compute_browser: shouldIsolate(this.config, this.networks.get(this.config.id)) && this.config.compute?.browser !== false,
         // Loop roster + loop_manage drive the '## Your Loops' section below.
         // `undefined` for the loop-less majority, so JSON.stringify drops the
         // key entirely and their hash is unchanged from before loops existed.

@@ -45,7 +45,7 @@ export class WsConnectTool implements Tool {
   private connectFn: WsConnectFn
   private getSecurityConfig?: () => SecurityConfig | undefined
 
-  constructor(connectFn: WsConnectFn, getSecurityConfig?: () => SecurityConfig | undefined, private readonly networks = new AgentNetworks()) {
+  constructor(connectFn: WsConnectFn, private readonly networks: AgentNetworks, getSecurityConfig?: () => SecurityConfig | undefined) {
     this.connectFn = connectFn
     this.getSecurityConfig = getSecurityConfig
   }

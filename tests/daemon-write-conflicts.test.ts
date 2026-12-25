@@ -6,6 +6,7 @@
  * "changed elsewhere" notice in Studio's editor (Studio's daemon-mode DOC_*
  * handlers and the renderer's save layer, against the real daemon).
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -65,7 +66,7 @@ async function waitFor(check: () => boolean, ms = 8000, what = 'condition'): Pro
 
 function agentFile(dir: string, name: string): { filePath: string; agentId: string } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() })
   const agentId = created.workspace.getAgentConfig().id
   created.dispose()
   return { filePath, agentId }
@@ -74,10 +75,10 @@ function agentFile(dir: string, name: string): { filePath: string; agentId: stri
 async function daemon(opts: { load?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-write-conflicts-'))
   const one = agentFile(dir, 'agent-1')
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings: { get: (k: string) => (k === 'reviewedAgents' ? [one.agentId] : undefined) },
     providerFactory: () => new MockLLMProvider(),
-    agentRuntimeBuilder: new AgentRuntimeBuilder(),
+    agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
   })
   cleanups.push(async () => { for (const agent of runtime.listAgents()) await runtime.unloadAgent(agent.id, { mode: 'immediate' }).catch(() => {}) })
   const server = createDaemonHttpApi(runtime, {})

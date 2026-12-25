@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -68,10 +69,10 @@ describe('mesh unregister keeps non-mesh inbox tools registered', () => {
 
   it('leaves msg_read/msg_list/msg_update in the registry and drops only mesh-bound tools', () => {
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
+    registerBuiltInTools(registry, new AgentNetworks())
     expect(registry.get('msg_read')).toBeDefined()
 
-    const mesh = new MeshManager([])
+    const mesh = new MeshManager([], new AgentNetworks())
     mesh.enableMesh()
     register(mesh, filePath, makeConfig(), registry)
 
@@ -93,9 +94,9 @@ describe('mesh unregister keeps non-mesh inbox tools registered', () => {
 
   it('unregister removes the ws_* tools and connections; a re-register binds fresh instances', () => {
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
+    registerBuiltInTools(registry, new AgentNetworks())
 
-    const mesh = new MeshManager([])
+    const mesh = new MeshManager([], new AgentNetworks())
     // An empty stub is enough: the ws_* tools only touch the manager inside
     // their callbacks.
     const wsUnregister = vi.fn()
@@ -128,9 +129,9 @@ describe('mesh unregister keeps non-mesh inbox tools registered', () => {
 
   it('survives a disableMesh() sweep', () => {
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
+    registerBuiltInTools(registry, new AgentNetworks())
 
-    const mesh = new MeshManager([])
+    const mesh = new MeshManager([], new AgentNetworks())
     mesh.enableMesh()
     register(mesh, join(tmpdir(), 'adf-mesh-inbox', 'agent-2.adf'), makeConfig(), registry)
     mesh.disableMesh()

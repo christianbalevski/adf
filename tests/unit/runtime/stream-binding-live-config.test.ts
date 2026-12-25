@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { spawn } from 'node:child_process'
 import net from 'node:net'
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
@@ -72,7 +73,7 @@ function wsManager(): WsConnectionManager {
     getToolConfig: () => null,
     requiresSignature: () => false,
   }
-  const manager = new WsConnectionManager(delegate)
+  const manager = new WsConnectionManager(delegate, new AgentNetworks())
   cleanups.push(() => manager.stopAll())
   return manager
 }
@@ -80,13 +81,13 @@ function wsManager(): WsConnectionManager {
 async function startAgent(patch: Partial<AgentConfig>, ws: WsConnectionManager | null = null) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-stream-live-'))
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   // 'held' (holdFirstB) must lead somewhere for the owner's switch to cover it.
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), ws_connections: [{ id: 'held', url: 'ws://127.0.0.1:1', enabled: false }], ...patch })
   const config = workspace.getAgentConfig()
   cleanups.push(allowDeclaredHostBindings())
-  const agent = await new AgentRuntimeBuilder({ wsConnectionManager: ws ?? undefined, settings: { get: () => undefined } })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), wsConnectionManager: ws ?? undefined, settings: { get: () => undefined } })
     .build({ workspace, filePath, config, provider: new MockLLMProvider() })
   cleanups.push(() => agent.disposeAsync())
   const { manager } = agent.registry.get('stream_bindings') as unknown as { manager: StreamBindingManager }

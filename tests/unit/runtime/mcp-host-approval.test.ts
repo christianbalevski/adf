@@ -4,6 +4,7 @@
  * small stdio servers that really run.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -84,7 +85,7 @@ async function startAgent(setup: Setup) {
   writeFileSync(script, SERVER)
   writeFileSync(join(dir, 'starts'), '')
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'mcp-approval', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'mcp-approval', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const entry = setup.entry(script)
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), compute: setup.agentCompute, mcp: { servers: [entry] } } as AgentConfig)
@@ -94,7 +95,7 @@ async function startAgent(setup: Setup) {
   const podmanService = new Proxy({ ensureRunning: async () => {}, ensureIsolatedRunning: async () => {}, findPodman: async () => setup.podmanBin ?? null } as Record<string, unknown>, {
     get: (target, key) => key in target ? target[key as string] : () => undefined,
   })
-  const agent = await new AgentRuntimeBuilder({ podmanService, settings: { get: (key: string) => settings[key] }, ...setup.options?.(script) } as never)
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), ...{ podmanService, settings: { get: (key: string) => settings[key] }, ...setup.options?.(script) } as never })
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
   cleanups.push(async () => {
     await agent.disposeAsync()

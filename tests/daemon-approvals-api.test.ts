@@ -1,6 +1,7 @@
 // Approvals hub routes (W1-D). Studio's APPROVALS_LIST / _GET_INPUT /
 // _RESOLVE handlers are one-line calls into the process-wide approvalHub, so
 // the parity reference for each route is that same hub call on the same state.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
@@ -51,7 +52,7 @@ afterEach(async () => {
 })
 
 function setup() {
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }))
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }))
   servers.push(server)
   return server
 }

@@ -1,4 +1,5 @@
 /** The browser transport runs the real Studio handlers against a real daemon. */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,9 +16,9 @@ import { createWebTab } from '../src/main/daemon/web/context'
 it('opens, reads and edits an agent through the shared Studio handlers without Electron', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'adf-web-runtime-'))
   const filePath = join(directory, 'browser.adf')
-  const created = createHeadlessAgent({ filePath, name: 'Browser test', provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'Browser test', provider: new MockLLMProvider() })
   created.dispose()
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const sessions = new ClientSessionRegistry({ log: () => {}, documents: runtimeDocumentHost(runtime), resolveAgentId: id => runtime.getAgentOrDocument(id)?.id ?? null })
   const unwire = wireRuntimeToClientSessions(sessions, runtime)
   let port = 0

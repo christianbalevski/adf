@@ -184,7 +184,7 @@ export class MeshManager extends EventEmitter {
   private mdnsService: MdnsService | null = null
   private directoryFetchCache: DirectoryFetchCache | null = null
 
-  constructor(trackedDirectories: string[] = [], private readonly networks = new AgentNetworks()) {
+  constructor(trackedDirectories: string[], private readonly networks: AgentNetworks) {
     super()
     this.messageBus = new MessageBus()
     this.trackedDirectories = trackedDirectories
@@ -2135,9 +2135,9 @@ export class MeshManager extends EventEmitter {
 
             return result
           },
+          this.networks,
           // Live security config for the SSRF/egress guard on ad-hoc ws URLs.
           () => this.registeredAgents.get(fp)?.workspace.getAgentConfig().security,
-          this.networks,
         ))
       }
       {

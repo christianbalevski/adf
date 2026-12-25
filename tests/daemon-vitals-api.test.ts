@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,7 +45,7 @@ afterEach(async () => {
 function seedAgent(dir: string, n: number, opts: { parentId?: string } = {}): { filePath: string; agentId: string } {
   const handle = `agent-${n}`
   const filePath = join(dir, `${handle}.adf`)
-  const seeded = createHeadlessAgent({
+  const seeded = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name: handle,
     provider: new MockLLMProvider(),
@@ -62,7 +63,7 @@ function setup(opts: { tracked?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-vitals-'))
   const settingsData: Record<string, unknown> = { trackedDirectories: opts.tracked ? [dir] : [], maxDirectoryScanDepth: 0 }
   const settings = { get: (key: string) => settingsData[key] }
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings })
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   // Not shutdownAll: it latches the process-wide teardown gate for later tests.

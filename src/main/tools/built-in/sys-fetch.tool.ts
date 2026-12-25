@@ -95,7 +95,7 @@ const InputSchema = z.object({
 })
 
 export class SysFetchTool implements Tool {
-  constructor(private readonly networks = new AgentNetworks()) {}
+  constructor(private readonly networks: AgentNetworks) {}
 
   readonly name = 'sys_fetch'
   readonly description =

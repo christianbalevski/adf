@@ -7,6 +7,7 @@ import { CARRIED_DISKS } from '../../../src/main/services/container-network'
 import { PodmanImages, environmentRecipe } from '../../../src/main/services/podman-image'
 import { isolatedContainerName, PodmanService } from '../../../src/main/services/podman.service'
 import { FakePodman, installFakePodman } from './fake-podman'
+import type { NetworkRule } from '../../../src/shared/utils/agent-network'
 
 vi.mock('../../../src/main/services/network-relay', () => ({ ensureNetworkRelay: vi.fn() }))
 
@@ -33,13 +34,13 @@ afterEach(async () => {
 function runtime(fake: FakePodman, rule?: unknown) {
   const others = new Map()
   const service = new PodmanService({
-    networks: new AgentNetworks(rule ? { networks: { [id]: rule } } : {}),
+    networks: new AgentNetworks(() => (rule ? { networks: { [id]: rule } } : {})),
     computeUsers: { claim: async () => {}, release: async () => {}, own: () => new Set(), others: async () => ({ claims: others, unreadable: [] }) },
   })
   installFakePodman(service, fake)
   // Building images is podman-image.test.ts.
   ;(service as unknown as { images: { prepare: () => Promise<string> } }).images = { prepare: async () => image }
-  return { service, others, start: () => service.ensureIsolatedRunning('worker', id, [], undefined, false) }
+  return { service, others, crashed: () => service.stopOutdatedLimits(async () => agent => (agent === id ? rule as NetworkRule | undefined : undefined)), start: () => service.ensureIsolatedRunning('worker', id, [], undefined, false) }
 }
 const runs = (fake: FakePodman) => fake.calls.filter(a => a[0] === 'run')
 
@@ -110,6 +111,29 @@ describe('the container of an agent with a network limit', () => {
     others.set(name, ['pid 1'])
     await expect(start()).rejects.toThrow('Another ADF runtime uses this workspace')
     expect(fake.containers.get(name)?.running).toBe(true)
+  })
+
+  it('left running by a crash with an older limit is stopped at the start, also under the agent’s old name', async () => {
+    const old = isolatedContainerName('before', id)
+    const fake = new FakePodman()
+    fake.add({ name, agentId: id, agentName: 'worker' }).add({ name: old, agentId: id, agentName: 'before' })
+      .add({ name: isolatedContainerName('other', 'other'), agentId: 'other', agentName: 'other' })
+    await runtime(fake).crashed()
+    expect(fake.stopped()).toEqual([])
+    const { crashed, others } = runtime(fake, offline)
+    others.set(old, ['pid 1'])
+    await crashed()
+    expect(fake.stopped()).toEqual([name])
+    others.clear()
+    await crashed()
+    expect(fake.running()).toEqual([isolatedContainerName('other', 'other')])
+
+    const right = new FakePodman()
+    await runtime(right, offline).start()
+    await runtime(right, offline).crashed()
+    expect(right.running()).toEqual([name])
+    await runtime(right, sites('a.org')).crashed()
+    expect(right.running()).toEqual([])
   })
 
   it('leaves no disk behind when the owner removes it', async () => {

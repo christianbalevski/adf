@@ -159,7 +159,7 @@ describe('WsConnectionManager hardening', () => {
     vi.useFakeTimers()
     h.instances.length = 0
     h.emitUmbilicalEvent.mockClear()
-    mgr = new WsConnectionManager(makeDelegate())
+    mgr = new WsConnectionManager(makeDelegate(), new AgentNetworks())
   })
 
   afterEach(() => {
@@ -169,7 +169,7 @@ describe('WsConnectionManager hardening', () => {
   })
 
   describe('network restrictions', () => {
-    const limited = (rule: unknown) => new AgentNetworks({ networks: { 'agent-1': rule } })
+    const limited = (rule: unknown) => new AgentNetworks(() => ({ networks: { 'agent-1': rule } }))
     beforeEach(() => { mgr = new WsConnectionManager(makeDelegate(), limited({ mode: 'allowlist', domains: ['exact.example.org', '*.events.example.org'] })) })
 
     it('uses a direct, verified WSS connection on registration and rechecks policy on reconnect', async () => {
@@ -183,7 +183,7 @@ describe('WsConnectionManager hardening', () => {
       expect(socket.options).not.toHaveProperty('headers')
       socket.emit('close', 1006, Buffer.alloc(0))
       expect(mgr.getPendingReconnect(AGENT_PATH, entry.id)).toBe(1)
-      Object.assign(mgr, { networks: new AgentNetworks({ networks: { 'agent-1': { mode: 'offline' } } }) })
+      Object.assign(mgr, { networks: new AgentNetworks(() => ({ networks: { 'agent-1': { mode: 'offline' } } })) })
       await vi.advanceTimersByTimeAsync(100)
       expect(h.instances).toHaveLength(1)
     })

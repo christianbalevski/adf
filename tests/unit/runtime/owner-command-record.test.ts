@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { z } from 'zod'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
@@ -11,7 +12,7 @@ function fixture(hydrated = true) {
   let seq = 0
   const workspace = { getFilePath: () => '/agent.adf', insertLog: vi.fn(), appendToLoop: vi.fn(() => ++seq) }
   const session = { getWorkspace: () => workspace, getMessages: () => messages, addMessage: vi.fn((message: any, _: any, opts: any) => { message.seq = opts?.seq ?? ++seq; messages.push(message) }), flushToLoop: vi.fn() }
-  const executor = new AgentExecutor({ id: 'a', name: 'a', model: { provider: 'anthropic', model_id: 'test' }, tools: [{ name: 'sys_code', enabled: true, visible: true }], triggers: {}, limits: { max_tool_result_tokens: 100, max_tool_result_preview_chars: 100 } } as unknown as AgentConfig, {} as never, { get: () => ({}) } as never, session as never)
+  const executor = new AgentExecutor({ id: 'a', name: 'a', model: { provider: 'anthropic', model_id: 'test' }, tools: [{ name: 'sys_code', enabled: true, visible: true }], triggers: {}, limits: { max_tool_result_tokens: 100, max_tool_result_preview_chars: 100 } } as unknown as AgentConfig, {} as never, { get: () => ({}) } as never, session as never, undefined, undefined, undefined, undefined, new AgentNetworks())
   const events: any[] = []
   executor.on('event', e => events.push(e))
   return { executor, session, workspace, messages, events }
@@ -65,7 +66,7 @@ describe('owner command safe records', () => {
   })
   it('keeps a swept session empty when an active system dispatch releases queued records', async () => {
     const provider = new MockLLMProvider()
-    const agent = createHeadlessAgent({ name: 'system-records', provider, profile: 'benchmark', registerTools() {} })
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), name: 'system-records', provider, profile: 'benchmark', registerTools() {} })
     let release!: () => void
     let started!: () => void
     const entered = new Promise<void>(resolve => { started = resolve })
@@ -98,7 +99,7 @@ describe('owner command safe records', () => {
     const provider = new MockLLMProvider()
     let calls = 0
     vi.spyOn(provider, 'createMessage').mockImplementation(async () => ({ id: 'response', content: ++calls === 1 ? [{ type: 'tool_use', id: 'tool-1', name: 'fs_read', input: { path: 'a.txt' } }] : [{ type: 'text', text: 'done' }], stop_reason: calls === 1 ? 'tool_use' : 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }))
-    const agent = createHeadlessAgent({ name: 'records', provider, profile: 'benchmark', createOptions: { tools: [{ name: 'fs_read', enabled: true, restricted: false }] }, registerTools(registry) {
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), name: 'records', provider, profile: 'benchmark', createOptions: { tools: [{ name: 'fs_read', enabled: true, restricted: false }] }, registerTools(registry) {
       registry.register({ name: 'fs_read', description: 'hold', inputSchema: z.object({ path: z.string() }), toProviderFormat: () => ({ name: 'fs_read', description: 'hold', input_schema: { type: 'object' } }), execute: async () => { started(); await blocked; return { content: 'read', isError: false } } } as any)
     } })
     try {

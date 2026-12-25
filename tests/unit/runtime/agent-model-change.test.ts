@@ -7,6 +7,7 @@
  * the config naming the new model proves nothing.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -116,7 +117,7 @@ afterEach(async () => {
 async function startAgent(edit: (config: AgentConfig) => void = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-model-change-'))
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'model-change', provider: new RecordingProvider('anthropic', 'model-old') }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'model-change', provider: new RecordingProvider('anthropic', 'model-old') }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.model = { ...config.model, provider: 'anthropic', model_id: 'model-old' }
@@ -126,7 +127,7 @@ async function startAgent(edit: (config: AgentConfig) => void = () => {}) {
   }
   edit(config)
   workspace.setAgentConfig(config)
-  const agent = await new AgentRuntimeBuilder({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
     codeSandboxService: new CodeSandboxService(),
     sandboxPackagesService: {} as SandboxPackagesService,
   }).build({

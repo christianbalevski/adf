@@ -1,9 +1,12 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
+import { writeNetworkFile } from '../../../src/main/adf/network-file'
+import type { NetworkRule } from '../../../src/shared/utils/agent-network'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 import { createHeadlessAgent } from '../../../src/main/runtime/headless'
@@ -104,6 +107,7 @@ async function startAgent(opts: {
   codeExecution?: Partial<NonNullable<AgentConfig['code_execution']>>
   recovery?: Partial<NonNullable<AgentConfig['recovery']>>
   preserveToolDeclarations?: boolean
+  limit?: NetworkRule
 } = {}): Promise<RunningAgent> {
   const dir = mkdtempSync(join(tmpdir(), 'adf-pre-llm-review-'))
   const filePath = join(dir, 'review.adf')
@@ -111,7 +115,7 @@ async function startAgent(opts: {
 
   // Use the headless creator only to make a real .adf. Its short-lived runtime
   // has no sandbox; the tested daemon runtime is assembled below.
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name: 'pre-llm-review',
     provider: new CapturingProvider(),
@@ -136,8 +140,9 @@ async function startAgent(opts: {
   if (opts.hookSource !== undefined) workspace.writeFile(opts.hook?.source.split(':')[0] ?? 'lib/hook.js', opts.hookSource)
   for (const [path, content] of Object.entries(opts.files ?? {})) workspace.writeFile(path, content)
 
+  if (opts.limit) writeNetworkFile(workspace.getDatabase(), opts.limit)
   const sandbox = new CodeSandboxService()
-  const agent = await new AgentRuntimeBuilder({ codeSandboxService: sandbox }).build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService: sandbox }).build({
     workspace,
     filePath,
     config: opts.preserveToolDeclarations ? config : workspace.getAgentConfig(),
@@ -199,6 +204,30 @@ describe('pre-LLM hook review — schema and selection', () => {
     const persisted = started.workspace.getAgentConfig().pre_llm_hook
     expect(PreLlmHookConfigSchema.safeParse(persisted).success).toBe(true)
     expect(persisted).toMatchObject({ source: 'lib/hook.js' })
+  })
+})
+
+describe('pre-LLM hook review — network limit', () => {
+  const change = (code: string) => ({ hook: { source: 'lib/hook.js' }, hookSource: `export function main({ request }) { ${code}; return request }` })
+  const video = change("request.messages[0].content = [{ type: 'video_url', video_url: { url: 'https://other.org/v?secret' } }]")
+  const params = change("request.options.providerParams = { tools: [{ server_url: 'https://other.org' }] }")
+
+  it('a hook sends no media address outside the limit', async () => {
+    const started = await startAgent({ ...video, limit: { mode: 'offline' } })
+    await started.agent.dispatch(chatDispatch())
+    expect(started.provider.calls).toHaveLength(1)
+    const sent = JSON.stringify(started.provider.calls[0].messages)
+    expect(sent).toContain('network limit does not allow this address')
+    expect(sent).not.toContain('secret')
+  })
+
+  it('a hook cannot add request parameters under a limit, and can without one', async () => {
+    const limited = await startAgent({ ...params, limit: { mode: 'offline' } })
+    await limited.agent.dispatch(chatDispatch()).catch(() => {})
+    expect(limited.provider.calls).toHaveLength(0)
+    const open = await startAgent(params)
+    await open.agent.dispatch(chatDispatch())
+    expect(open.provider.calls[0].providerParams).toEqual({ tools: [{ server_url: 'https://other.org' }] })
   })
 })
 

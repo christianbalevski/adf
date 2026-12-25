@@ -363,7 +363,7 @@ function childNetwork(parent: NetworkRule | undefined, template: TemplateData | 
  * This tool should require approval since it creates files on disk.
  */
 export class CreateAdfTool implements Tool {
-  constructor(private readonly networks = new AgentNetworks()) {}
+  constructor(private readonly networks: AgentNetworks) {}
 
   readonly name = 'sys_create_adf'
   readonly description =
@@ -455,10 +455,10 @@ export class CreateAdfTool implements Tool {
       // a child on disk without its parent's restriction.
       if (files?.some(file => file.child_path === NETWORK_FILE)) return { content: OWNER_FILE_ERROR, isError: true }
       const { id } = workspace.getAgentConfig()
-      const network = childNetwork(this.networks.get(id), templateData)
+      const network = childNetwork(this.networks.forCopy(id, workspace.readFile(NETWORK_FILE)), templateData)
       // What the owner's template connects stays; the agent adds no way out.
-      const chosen = [configOverrides, template ? templateData?.config : undefined]
-      const refusal = chosen.some(c => Object.keys({ ...c?.adapters, ...c?.providers }).length) && this.networks.refusal(id, 'childRoutes')
+      const own = template ? templateData : null
+      const refusal = this.networks.childRefusal(id, [configOverrides, own?.config ?? {}], own?.identityRows.map(row => row.purpose) ?? [])
       if (refusal) return { content: refusal, isError: true }
 
       // Create the new ADF

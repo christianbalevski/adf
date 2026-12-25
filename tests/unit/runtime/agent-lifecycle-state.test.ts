@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,7 +15,7 @@ import type { LLMResponse } from '../../../src/shared/types/provider.types'
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-lifecycle-state-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() })
   created.dispose()
   return { filePath, workspace: AdfWorkspace.open(filePath) }
 }
@@ -92,7 +93,7 @@ describe('AgentExecutor lifecycle states', () => {
     const { filePath, workspace } = makeWorkspace('legacy-held')
     workspace.setMeta('held', '1')
     const provider = new CountingProvider()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),
@@ -128,7 +129,7 @@ describe('AgentExecutor lifecycle states', () => {
   it('ends an active turn and enters hibernate without stopping the executor', async () => {
     const { filePath, workspace } = makeWorkspace('active-to-hibernate')
     const provider = new BlockingProvider()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),

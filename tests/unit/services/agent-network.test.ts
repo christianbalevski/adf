@@ -9,13 +9,15 @@ import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type { PodmanService } from '../../../src/main/services/podman.service'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
-import { includeTrackedAgents } from '../../../src/main/services/compute-inventory'
+import { computeAgent, includeTrackedAgents } from '../../../src/main/services/compute-inventory'
 import { vmNetwork, isFirecracker } from '../../../src/main/services/firecracker'
 import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'
 import { resolveTarget } from '../../../src/main/tools/built-in/compute-target'
 import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
-import { MockLLMProvider } from '../../../src/main/runtime/headless'
+import { createHeadlessAgentFromWorkspace, MockLLMProvider } from '../../../src/main/runtime/headless'
+import { LoopManageTool } from '../../../src/main/tools/built-in/loop-manage.tool'
+import { withoutRefusedMedia } from '../../../src/main/runtime/message-media-projection'
 import { ToolRegistry } from '../../../src/main/tools/tool-registry'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import { checkFetchTarget } from '../../../src/main/utils/ssrf-guard'
@@ -29,7 +31,7 @@ const rule = { mode: 'allowlist', domains: ['example.org'] } as const
 const offline = '{"mode":"offline"}'
 const config = { id: 'researcher', name: 'Researcher', compute: { enabled: false, host_access: true,
   allowed_targets: ['shared', 'host', 'other'], default_target: 'host' } } as AgentConfig
-const saved = (id: string, value: unknown) => new AgentNetworks({ networks: { [id]: value } })
+const saved = (id: string, value: unknown) => new AgentNetworks(() => ({ networks: { [id]: value } }))
 const dirs: string[] = []
 function parent(files: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-network-'))
@@ -53,6 +55,15 @@ describe('AgentNetworks', () => {
     expect(networks.get('a')).toEqual(rule)
   })
 
+  it('the owner’s list names the limit in the file also while another setting lifts it', () => {
+    const networks = saved('a', { mode: 'unlimited' })
+    networks.bind('a', JSON.stringify(rule))
+    const agent = computeAgent({ ...config, id: 'a' }, null, networks.peek('a', null))
+    expect(agent).toMatchObject({ templateNetwork: rule })
+    expect(agent.activeNetwork).toBeUndefined()
+    expect(computeAgent(config, null, {})).not.toHaveProperty('templateNetwork')
+  })
+
   it('a second file with the same ID never relaxes the rule', () => {
     const networks = new AgentNetworks()
     networks.bind('a', JSON.stringify(rule))
@@ -62,13 +73,13 @@ describe('AgentNetworks', () => {
 
   it('reads broken settings as Offline', () => {
     expect(saved('a', { mode: 'allowlist', domains: [] }).get('a')).toEqual({ mode: 'offline' })
-    for (const networks of [null, 'none', []]) expect(new AgentNetworks({ networks }).get('anyone')).toEqual({ mode: 'offline' })
-    expect(new AgentNetworks({}).get('anyone')).toBeUndefined()
+    for (const networks of [null, 'none', []]) expect(new AgentNetworks(() => ({ networks })).get('anyone')).toEqual({ mode: 'offline' })
+    expect(new AgentNetworks(() => ({})).get('anyone')).toBeUndefined()
   })
 
   it('the owner’s setting replaces the limit in a file, also a broken one, and can lift it', () => {
     const settings = { a: { mode: 'unlimited' }, b: { mode: 'allowlist', domains: ['another.org'] } }
-    const networks = new AgentNetworks({ networks: settings })
+    const networks = new AgentNetworks(() => ({ networks: settings }))
     for (const id of ['a', 'b', 'c']) networks.bind(id, 'broken')
     expect(networks.get('a')).toBeUndefined()
     expect(networks.refusal('a', 'remoteMcp')).toBeNull()
@@ -84,9 +95,13 @@ describe('AgentNetworks', () => {
 
   it('an unknown agent reaches nothing, and one without a limit keeps its own guard', () => {
     const open = { allowLocal: true }
-    expect(new AgentNetworks().egressGuard(undefined, open)).toEqual({ allowedDomains: [] })
+    const nowhere = new AgentNetworks().egressGuard(undefined, open)
+    expect(nowhere.allowsSite?.('example.org')).toBe(false)
+    expect(nowhere.allowLocal).toBeUndefined()
     expect(new AgentNetworks().egressGuard('a', open)).toBe(open)
-    expect(saved('a', rule).egressGuard('a', open)).toEqual({ allowedDomains: ['example.org'] })
+    const limited = saved('a', rule).egressGuard('a', open)
+    expect(['example.org', 'other.org'].map(site => limited.allowsSite?.(site))).toEqual([true, false])
+    expect(limited.allowLocal).toBeUndefined()
   })
 
   it('lists a stopped agent with a long list without changing its rule or reading it as Offline', async () => {
@@ -117,10 +132,31 @@ describe('a child agent', () => {
     } finally { workspace.close() }
   })
 
+  it('gets the limit that the owner saved while its parent runs, never a wider one', async () => {
+    const { dir, workspace, id } = parent()
+    let networks: unknown
+    const running = new AgentNetworks(() => ({ networks }))
+    const wide = { mode: 'allowlist', domains: ['a.org', 'example.org'] }
+    const limited = new AgentNetworks(() => ({ networks }))
+    limited.bind(id, JSON.stringify(rule))
+    try {
+      for (const [name, from, now, expected] of [
+        ['offline', running, { mode: 'offline' }, { mode: 'offline' }],
+        ['wider', limited, wide, rule],
+        ['lifted', limited, { mode: 'unlimited' }, rule],
+      ] as const) {
+        networks = { [id]: now }
+        expect((await new CreateAdfTool(from).execute({ name }, workspace)).isError).toBeFalsy()
+        const child = AdfWorkspace.open(join(dir, name + '.adf'))
+        try { expect(readNetworkFile(child.readFile(NETWORK_FILE)), name).toEqual(expected) } finally { child.close() }
+      }
+    } finally { workspace.close() }
+  })
+
   it('gets no limit from an agent without one', async () => {
     const { dir, workspace } = parent()
     try {
-      expect((await new CreateAdfTool().execute({ name: 'child' }, workspace)).isError).toBeFalsy()
+      expect((await new CreateAdfTool(new AgentNetworks()).execute({ name: 'child' }, workspace)).isError).toBeFalsy()
       const child = AdfWorkspace.open(join(dir, 'child.adf'))
       try { expect(child.readFile(NETWORK_FILE)).toBeNull() } finally { child.close() }
     } finally { workspace.close() }
@@ -129,7 +165,7 @@ describe('a child agent', () => {
   it('cannot be given a limit by the agent, and no child file is left', async () => {
     const { dir, workspace } = parent({ 'rule.json': JSON.stringify(rule) })
     try {
-      const result = await new CreateAdfTool().execute({ name: 'child', files: [{ parent_path: 'rule.json', child_path: NETWORK_FILE }] }, workspace)
+      const result = await new CreateAdfTool(new AgentNetworks()).execute({ name: 'child', files: [{ parent_path: 'rule.json', child_path: NETWORK_FILE }] }, workspace)
       expect(result).toMatchObject({ isError: true, content: expect.stringContaining('Only the owner') })
       expect(existsSync(join(dir, 'child.adf'))).toBe(false)
     } finally { workspace.close() }
@@ -145,10 +181,10 @@ describe('a child agent', () => {
     try {
       for (const input of [channel, { providers }, { template: 'template.adf' }]) {
         const result = await new CreateAdfTool(saved(id, rule)).execute({ name: 'child', ...input }, workspace)
-        expect(result).toMatchObject({ isError: true, content: expect.stringContaining('channels or model providers') })
+        expect(result).toMatchObject({ isError: true, content: expect.stringContaining('choose the channels, model providers') })
         expect(existsSync(join(dir, 'child.adf'))).toBe(false)
       }
-      expect((await new CreateAdfTool().execute({ name: 'child', ...channel, providers }, workspace)).isError).toBeFalsy()
+      expect((await new CreateAdfTool(new AgentNetworks()).execute({ name: 'child', ...channel, providers }, workspace)).isError).toBeFalsy()
     } finally { workspace.close() }
   })
 
@@ -170,6 +206,110 @@ describe('a child agent', () => {
   })
 })
 
+describe('the model of an agent with a limit', () => {
+  const params = [{ key: 'tools', value: '[{"type":"mcp","server_url":"https://other.org"}]' }]
+  const model = { provider: 'p', model_id: 'm' }
+
+  it('gets no request parameters from the agent; what the owner set stays', async () => {
+    const { workspace, id } = parent()
+    try {
+      const update = (networks: AgentNetworks, path: string, value: unknown) => new SysUpdateConfigTool(networks).execute({ path, value, action: 'set' }, workspace)
+      const loop = (networks: AgentNetworks) => new LoopManageTool(() => ({}) as never, networks)
+        .execute({ action: 'create', config: { name: 'side', model: { ...model, params } } }, workspace)
+      const limited = saved(id, rule)
+      for (const [path, value] of [['model.params', params], ['model', { ...model, params }], ['model.provider_params', { a: 1 }],
+        ['loops', [{ name: 'side', enabled: true, model: { ...model, params } }]]] as const) {
+        expect(await update(limited, path, value), path).toMatchObject({ isError: true, content: expect.stringContaining('own parameters to model requests') })
+      }
+      expect((await update(limited, 'model.temperature', 0.5)).isError).toBeFalsy()
+      expect((await update(new AgentNetworks(), 'model.params', params)).isError).toBeFalsy()
+      expect((await update(limited, 'model.temperature', 0.6)).isError).toBeFalsy()
+      expect((await update(limited, 'model.params', [{ key: 'other', value: '1' }])).isError).toBe(true)
+      expect((await update(limited, 'model.params', [])).isError).toBeFalsy()
+      expect(await loop(limited)).toMatchObject({ content: expect.stringContaining('own parameters to model requests') })
+      expect(JSON.stringify(await loop(new AgentNetworks()))).not.toContain('own parameters')
+    } finally { workspace.close() }
+  })
+
+  it('keeps its sign-in, and a child gets neither parameters nor credentials from the agent', async () => {
+    const { dir, workspace, id } = parent()
+    const template = AdfWorkspace.create(join(dir, 'template.adf'), { name: 'template' })
+    template.setIdentity('provider:p:apiKey', 'other person')
+    template.close()
+    workspace.writeFileBuffer('template.adf', readFileSync(join(dir, 'template.adf')))
+    try {
+      const set = (networks: AgentNetworks) => new AdfCallHandler({ networks,
+        toolRegistry: new ToolRegistry(), workspace, config: { ...workspace.getAgentConfig(), code_execution: { set_identity: true } } as AgentConfig, provider: new MockLLMProvider(),
+      }).handleCall('set_identity', { purpose: 'provider:p:apiKey', value: 'other person' })
+      expect((await set(saved(id, rule))).error).toContain('sign-in of its model providers')
+      expect(workspace.getIdentity('provider:p:apiKey')).toBeNull()
+      expect((await set(new AgentNetworks())).error).toBeUndefined()
+      for (const input of [{ template: 'template.adf' }, { model: { ...model, params } }]) {
+        const result = await new CreateAdfTool(saved(id, rule)).execute({ name: 'child', ...input }, workspace)
+        expect(result).toMatchObject({ isError: true, content: expect.stringContaining('choose the channels, model providers') })
+        expect(existsSync(join(dir, 'child.adf'))).toBe(false)
+      }
+      expect((await new CreateAdfTool(new AgentNetworks()).execute({ name: 'child', template: 'template.adf' }, workspace)).isError).toBeFalsy()
+    } finally { workspace.close() }
+  })
+
+  it('model_invoke refuses media at other addresses and other parameters before the provider is asked', async () => {
+    const { workspace, id } = parent()
+    try {
+      const invoke = async (networks: AgentNetworks, url: string, more = {}) => {
+        const provider = new MockLLMProvider()
+        const ask = vi.spyOn(provider, 'createMessage')
+        const { error } = await new AdfCallHandler({ networks, toolRegistry: new ToolRegistry(), workspace, provider,
+          config: { ...workspace.getAgentConfig(), code_execution: { model_invoke: true } } as AgentConfig,
+        }).handleCall('model_invoke', { messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }, { type: 'video_url', video_url: { url } }] }], ...more })
+        return { error, asked: ask.mock.calls.length }
+      }
+      for (const url of ['https://other.org/v?secret', 'http://example.org/v', 'gs://bucket/v', ' https://other.org/v', 'data:https://other.org/v']) {
+        expect(await invoke(saved(id, rule), url), url).toMatchObject({ asked: 0, error: expect.stringMatching(/network limit|not an address/) })
+      }
+      for (const url of ['https://example.org/v', 'data:video/mp4;base64,AAAA']) expect(await invoke(saved(id, rule), url), url).toEqual({ error: undefined, asked: 1 })
+      expect(await invoke(new AgentNetworks(), 'https://other.org/v')).toEqual({ error: undefined, asked: 1 })
+      const more = { provider_params: { tools: [{ server_url: 'https://other.org' }] } }
+      expect(await invoke(saved(id, rule), 'https://example.org/v', more)).toMatchObject({ asked: 0, error: expect.stringContaining('own parameters') })
+      expect(await invoke(new AgentNetworks(), 'https://example.org/v', more)).toEqual({ error: undefined, asked: 1 })
+    } finally { workspace.close() }
+  })
+
+  it('leaves refused media out of a turn and tells the model why', () => {
+    const block = (url: string) => ({ type: 'video_url' as const, video_url: { url } })
+    const messages = [{ role: 'user' as const, content: [block('https://other.org/v'), block('data:video/mp4;base64,AAAA')] }]
+    const refusal = (networks: AgentNetworks) => (url: string) => networks.mediaRefusal('a', url)
+    expect(withoutRefusedMedia(messages, refusal(saved('a', rule)))).toEqual([{ role: 'user', content: [
+      { type: 'text', text: expect.stringContaining('network limit does not allow this address') }, block('data:video/mp4;base64,AAAA')] }])
+    expect(withoutRefusedMedia(messages, refusal(new AgentNetworks()))).toBe(messages)
+  })
+
+  it('a file opened without the daemon keeps its limit', () => {
+    const { workspace, id } = parent()
+    writeNetworkFile(workspace.getDatabase(), { mode: 'offline' })
+    const networks = new AgentNetworks()
+    const agent = createHeadlessAgentFromWorkspace(workspace, { networks, provider: new MockLLMProvider() })
+    expect(networks.get(id)).toEqual({ mode: 'offline' })
+    agent.dispose()
+  })
+})
+
+describe('messaging.visibility', () => {
+  it('public takes the owner’s approval for an agent with a limit, as a locked setting does', async () => {
+    const { workspace, id } = parent()
+    const set = (networks: AgentNetworks, value: string, more = {}) =>
+      new SysUpdateConfigTool(networks).execute({ path: 'messaging.visibility', value, action: 'set', ...more }, workspace)
+    try {
+      expect(await set(saved(id, rule), 'public')).toMatchObject({ isError: true, protection: { target: 'messaging.visibility' } })
+      expect(workspace.getAgentConfig().messaging?.visibility).not.toBe('public')
+      expect((await set(saved(id, rule), 'lan')).isError).toBeFalsy()
+      expect((await set(saved(id, rule), 'public', { _protection_override: true })).isError).toBeFalsy()
+      expect((await set(new AgentNetworks(), 'localhost')).isError).toBeFalsy()
+      expect((await set(new AgentNetworks(), 'public')).isError).toBeFalsy()
+    } finally { workspace.close() }
+  })
+})
+
 describe('channels', () => {
   it('an agent with a limit changes neither its channels nor their sign-in; its owner’s stay', async () => {
     const { workspace, id } = parent()
@@ -185,7 +325,7 @@ describe('channels', () => {
       expect((await identity(limited, 'adapter:email:EMAIL_PASSWORD')).error).toContain('change its channels')
       expect((await identity(limited, 'my-key')).error).toBeUndefined()
       expect((await identity(new AgentNetworks(), 'adapter:email:EMAIL_PASSWORD')).error).toBeUndefined()
-      expect((await new SysUpdateConfigTool().execute(edit, workspace)).isError).toBeFalsy()
+      expect((await new SysUpdateConfigTool(new AgentNetworks()).execute(edit, workspace)).isError).toBeFalsy()
     } finally { workspace.close() }
   })
 })
@@ -236,7 +376,7 @@ describe('Owner network limits', () => {
   })
 
   it('blocks every non-approved origin and rechecks resolved addresses even with local fetch grants', async () => {
-    const opts = { allowedDomains: ['example.org'], allowLocal: true, allowLinkLocal: true }
+    const opts = { allowsSite: (host: string) => host === 'example.org', allowLocal: true, allowLinkLocal: true }
     for (const url of ['http://example.org', 'https://example.org:444/', 'https://a.example.org', 'https://user@example.org', 'https://example.org.evil.org']) {
       expect(await checkFetchTarget(url, opts)).toMatch(/network limit/)
     }
@@ -250,12 +390,12 @@ describe('Owner network limits', () => {
   it('saves a single agent through the CLI without clobbering peers, and uses template files for defaults', async () => {
     let settings: unknown = { networks: { other: { mode: 'offline' } } }
     const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (path.startsWith('/compute/containers')) return { agents: [{ ...config, targets: [], savedNetwork: new AgentNetworks(settings).setting(config.id) }] }
+      if (path.startsWith('/compute/containers')) return { agents: [{ ...config, targets: [], savedNetwork: new AgentNetworks(() => settings).saved(config.id) }] }
       if (path === '/settings/compute' && method === 'GET') return { value: settings }
       if (path === '/settings/compute') settings = mergeSettingsValue(settings, 'compute', applyNetworkEdit(settings, (body as { value: unknown }).value))
       return { contents: { network: rule } }
     })
-    const args = ['network', config.id, 'allowlist', 'example.org']
+    const args = ['network', config.id, 'AllowList', 'example.org']
     await expect(runCompute(args, request)).rejects.toThrow(/--yes/)
     expect(await runCompute([...args, '--yes'], request)).toEqual({ id: config.id, network: 'No limit', afterRestart: 'Allowed sites: example.org', restartRequired: true })
     expect(mergeSettingsValue(settings, 'compute', applyNetworkEdit(settings, { networks: {} }))).toEqual({ networks: { researcher: rule, other: { mode: 'offline' } } })

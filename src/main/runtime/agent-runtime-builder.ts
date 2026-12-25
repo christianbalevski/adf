@@ -86,8 +86,7 @@ const MCP_CONNECT_BUDGET_MS = 25_000
 
 export interface AgentRuntimeBuilderOptions {
   settings?: RuntimeSettingsStore
-  /** Absent: a set of its own, from `settings`. */
-  networks?: AgentNetworks
+  networks: AgentNetworks
   codeSandboxService?: CodeSandboxService | null
   /** Backs npm_install / npm_uninstall. Absent = those tools are not offered. */
   sandboxPackagesService?: SandboxPackagesService | null
@@ -262,9 +261,9 @@ export class AgentRuntimeBuilder {
   /** The same states keyed by workspace, for calls that only carry the workspace. */
   private readonly builtByWorkspace = new WeakMap<AdfWorkspace, BuiltAgentState>()
 
-  constructor(opts: AgentRuntimeBuilderOptions = {}) {
+  constructor(opts: AgentRuntimeBuilderOptions) {
     this.settings = opts.settings
-    this.networks = opts.networks ?? new AgentNetworks(opts.settings?.get('compute'))
+    this.networks = opts.networks
     this.codeSandboxService = opts.codeSandboxService ?? null
     this.sandboxPackagesService = opts.sandboxPackagesService ?? null
     this.podmanService = opts.podmanService ?? null
@@ -285,7 +284,6 @@ export class AgentRuntimeBuilder {
   async build(opts: BuildAgentRuntimeOptions): Promise<AssembledAgent<'daemon'>> {
     const { workspace, filePath, config, provider } = opts
     this.networks.bind(config.id, workspace.readFile(NETWORK_FILE))
-    const network = this.networks.get(config.id)
     const agentId = filePath ?? config.id
     const label = filePath ?? config.id
     // Every credential read below goes through this cell: an unlock after
@@ -404,7 +402,7 @@ export class AgentRuntimeBuilder {
         config,
         provider,
         registry,
-        network,
+        networks: this.networks,
         ...(this.settings ? { effectiveRuntime: { settings: this.settings } } : {}),
         restoreLoop: opts.restoreLoop,
         basePrompt: opts.prompts ? opts.prompts.basePrompt : this.basePrompt,
@@ -596,7 +594,7 @@ export class AgentRuntimeBuilder {
     }
     const packages = this.sandboxPackagesService
     if (packages) {
-      registry.provideDeclared('npm_install', () => new NpmInstallTool(packages, undefined, this.networks), config.tools)
+      registry.provideDeclared('npm_install', () => new NpmInstallTool(packages, this.networks), config.tools)
       registry.provideDeclared('npm_uninstall', () => new NpmUninstallTool(), config.tools)
     }
   }

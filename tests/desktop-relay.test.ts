@@ -1,6 +1,7 @@
 // The Computer tab on a remote runtime, end to end on loopback: a stand-in
 // noVNC server (page + websockify echo), the daemon's desktop routes in front
 // of it, and Studio's loopback relay in front of the daemon.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -26,7 +27,7 @@ async function fakeNovnc(): Promise<number> {
 
 async function setup() {
   const novnc = await fakeNovnc()
-  const api = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
+  const api = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
     computeService: { getNovncHostPort: async (name: string) => (name === 'adf-agent-1-3f1c9a2e' ? novnc : null) } as never,
   })
   await api.listen({ host: '127.0.0.1', port: 0 })

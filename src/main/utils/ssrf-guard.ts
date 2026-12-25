@@ -1,7 +1,6 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
-import { matchesDomain } from '../services/network-rules'
 
 // =============================================================================
 // SSRF / egress guard (shared)
@@ -80,8 +79,8 @@ const ALLOWED_FETCH_PROTOCOLS = new Set(['http:', 'https:'])
 const ALLOWED_CONNECT_PROTOCOLS = new Set(['ws:', 'wss:', 'http:', 'https:'])
 
 export interface FetchGuardOptions {
-  /** HTTPS and WSS domain patterns for restricted agents. Empty means offline. */
-  allowedDomains?: string[]
+  /** An agent's network limit (AgentNetworks.egressGuard): the hosts it may reach, over HTTPS and WSS only. */
+  allowsSite?: (host: string) => boolean
   publicOnly?: boolean
   /** security.allow_local_fetch; default false. Gates private/LAN/CGNAT only — loopback is allowed by default. */
   allowLocal?: boolean
@@ -451,7 +450,7 @@ function applyPolicy(
   overridableMessage: (target: string) => string
 ): string | null {
   // Tier 0 — cloud metadata / credential endpoints: never reachable.
-  if ((opts.publicOnly || opts.allowedDomains) && (cls.anyLinkLocal || cls.anyLoopback ||
+  if ((opts.publicOnly || opts.allowsSite) && (cls.anyLinkLocal || cls.anyLoopback ||
       cls.anyOwnAddress || cls.anyUnspecified || cls.anyNonLoopbackBlocked)) {
     return 'A network limit allows public addresses only.'
   }
@@ -491,9 +490,10 @@ function applyPolicy(
 
 const LIMITED = 'The agent\'s network limit does not allow this address. It allows only HTTPS and WSS on port 443 to its allowed sites.'
 
-function blockedByNetwork(url: URL, domains: readonly string[] | undefined, protocol: 'https:' | 'wss:'): boolean {
-  return !!domains && (url.protocol !== protocol || !!url.username || !!url.password || !!url.port
-    || (protocol === 'wss:' && !!url.hash) || !matchesDomain(url.hostname, domains))
+/** Why an agent's network limit does not allow this address, by its text alone, or null. */
+export function limitRefusal(url: URL, { allowsSite }: FetchGuardOptions, protocol: 'https:' | 'wss:'): string | null {
+  return allowsSite && (url.protocol !== protocol || url.username || url.password || url.port
+    || (protocol === 'wss:' && url.hash) || !allowsSite(url.hostname)) ? LIMITED : null
 }
 
 /**
@@ -515,7 +515,8 @@ export async function checkFetchTarget(
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
-  if (blockedByNetwork(url, opts.allowedDomains, 'https:')) return LIMITED
+  const limited = limitRefusal(url, opts, 'https:')
+  if (limited) return limited
   if (!ALLOWED_FETCH_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the sys_fetch guard: only http and https URLs may be fetched (got "${url.protocol}").`
   }
@@ -525,7 +526,7 @@ export async function checkFetchTarget(
 
   const cls = await classifyHost(host)
   if ('unresolved' in cls) {
-    if (!opts.allowedDomains && PROXY_RESOLVES.has(cls.unresolved) && proxiedHostName(url, host)) return null
+    if (!opts.allowsSite && PROXY_RESOLVES.has(cls.unresolved) && proxiedHostName(url, host)) return null
     return unresolvedMessage(url.hostname, cls.unresolved)
   }
   return applyPolicy(url.hostname, port, url.pathname, cls, opts, blockedMessage)
@@ -545,7 +546,8 @@ export function checkLiteralConnectTarget(rawUrl: string, opts: FetchGuardOption
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
-  if (blockedByNetwork(url, opts.allowedDomains, 'wss:')) return LIMITED
+  const limited = limitRefusal(url, opts, 'wss:')
+  if (limited) return limited
   if (!ALLOWED_CONNECT_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the ws_connect guard: only ws, wss, http and https URLs may be connected (got "${url.protocol}").`
   }
@@ -573,7 +575,8 @@ export async function checkConnectTarget(
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
-  if (blockedByNetwork(url, opts.allowedDomains, 'wss:')) return LIMITED
+  const limited = limitRefusal(url, opts, 'wss:')
+  if (limited) return limited
   if (!ALLOWED_CONNECT_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the ws_connect guard: only ws, wss, http and https URLs may be connected (got "${url.protocol}").`
   }

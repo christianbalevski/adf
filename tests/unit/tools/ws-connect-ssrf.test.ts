@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect } from 'vitest'
 import { WsConnectTool } from '../../../src/main/tools/built-in/ws-connect.tool'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
@@ -20,7 +21,7 @@ function spyConnect() {
 describe('ws_connect SSRF guard', () => {
   it('permits a loopback ws URL by default (no security config)', async () => {
     const { fn, calls } = spyConnect()
-    const tool = new WsConnectTool(fn)
+    const tool = new WsConnectTool(fn, new AgentNetworks())
     const result = await tool.execute({ url: 'ws://127.0.0.1:9999/' }, mockWorkspace())
     expect(result.isError).toBe(false)
     expect(calls.length).toBe(1)
@@ -28,7 +29,7 @@ describe('ws_connect SSRF guard', () => {
 
   it('blocks a private/LAN ws URL by default (no security config)', async () => {
     const { fn, calls } = spyConnect()
-    const tool = new WsConnectTool(fn)
+    const tool = new WsConnectTool(fn, new AgentNetworks())
     const result = await tool.execute({ url: 'ws://192.168.0.10:9999/' }, mockWorkspace())
     expect(result.isError).toBe(true)
     expect(String(result.content)).toMatch(/SSRF guard/)
@@ -37,7 +38,7 @@ describe('ws_connect SSRF guard', () => {
 
   it('blocks the daemon control API by default (no security config)', async () => {
     const { fn, calls } = spyConnect()
-    const tool = new WsConnectTool(fn)
+    const tool = new WsConnectTool(fn, new AgentNetworks())
     const result = await tool.execute({ url: 'ws://127.0.0.1:7385/agents' }, mockWorkspace())
     expect(result.isError).toBe(true)
     expect(String(result.content)).toMatch(/daemon control API/)
@@ -46,7 +47,7 @@ describe('ws_connect SSRF guard', () => {
 
   it('hard-blocks the daemon control API even with allow_local_fetch', async () => {
     const { fn, calls } = spyConnect()
-    const tool = new WsConnectTool(fn, () => ({ allow_local_fetch: true } as SecurityConfig))
+    const tool = new WsConnectTool(fn, new AgentNetworks(), () => ({ allow_local_fetch: true } as SecurityConfig))
     // Default daemonPort is 7385 (process.env.ADF_DAEMON_PORT || 7385).
     const result = await tool.execute({ url: 'ws://127.0.0.1:7385/agents' }, mockWorkspace())
     expect(result.isError).toBe(true)
@@ -56,7 +57,7 @@ describe('ws_connect SSRF guard', () => {
 
   it('permits a non-daemon loopback ws when allow_local_fetch is true', async () => {
     const { fn, calls } = spyConnect()
-    const tool = new WsConnectTool(fn, () => ({ allow_local_fetch: true } as SecurityConfig))
+    const tool = new WsConnectTool(fn, new AgentNetworks(), () => ({ allow_local_fetch: true } as SecurityConfig))
     const result = await tool.execute({ url: 'ws://127.0.0.1:9999/' }, mockWorkspace())
     expect(result.isError).toBe(false)
     expect(String(result.content)).toContain('c1')
@@ -65,7 +66,7 @@ describe('ws_connect SSRF guard', () => {
 
   it('allows a public wss URL', async () => {
     const { fn, calls } = spyConnect()
-    const tool = new WsConnectTool(fn)
+    const tool = new WsConnectTool(fn, new AgentNetworks())
     const result = await tool.execute({ url: 'wss://93.184.216.34:443/' }, mockWorkspace())
     expect(result.isError).toBe(false)
     expect(calls.length).toBe(1)

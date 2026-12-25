@@ -8,6 +8,7 @@
 // the event loop), `exit` (unload and leave).
 // stdout: `READY <pid>`, `REPORT <json>`, `BLOCKED`, `BYE`.
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { createInterface } from 'node:readline'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { RuntimeService } from '../../../src/main/runtime/runtime-service'
@@ -33,7 +34,7 @@ const settings = {
 }
 
 const leases = noLease ? null : new AgentLeaseRegistry({ kind: 'daemon', settingsPath: join(dir, 'adf-settings.json'), controlUrl: 'http://127.0.0.1:1' })
-const runtime = new RuntimeService({
+const runtime = new RuntimeService({ networks: new AgentNetworks(),
   settings,
   providerFactory: () => new MockLLMProvider({ tokensPerResponse: 10 }),
   agentLeases: leases,

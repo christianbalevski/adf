@@ -1,6 +1,7 @@
-import { AgentNetworks } from './agent-network'
+import type { AgentNetworks } from './agent-network'
 import { listAdfFilesCached } from '../utils/adf-file-scan'
 import { maxDepthOf, peekBootStatusCachedAsync, storedDirs, type TrackedDirsSettings } from '../daemon/tracked-dirs'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { ComputeAgent, ComputeInventory } from '../../shared/types/compute.types'
 import { commandTargets, privateWorkspace } from '../../shared/utils/compute-policy'
@@ -8,7 +9,7 @@ import { activePolicy } from './compute-policy'
 import { isolatedContainerName } from './podman.service'
 
 /** Project only compute information. Never send credentials or the full config. */
-export function computeAgent(config: AgentConfig, filePath?: string | null, network: ReturnType<AgentNetworks['peek']> = {}): ComputeAgent {
+export function computeAgent(config: AgentConfig, filePath: string | null | undefined, network: ReturnType<AgentNetworks['peek']>): ComputeAgent {
   const policy = activePolicy()
   const c = config.compute
   const { active: activeNetwork, inherited: templateNetwork } = network
@@ -17,7 +18,8 @@ export function computeAgent(config: AgentConfig, filePath?: string | null, netw
   return {
     id: config.id, name: config.name, filePath, targets,
     workspace: isolated ? isolatedContainerName(config.name, config.id) : 'adf-mcp',
-    ...(activeNetwork && { activeNetwork, templateNetwork }),
+    ...(activeNetwork && { activeNetwork }),
+    ...(templateNetwork && { templateNetwork }),
     defaultTarget: activeNetwork ? 'isolated' : c?.default_target ?? c?.target ?? targets[0],
     locked: !!config.locked_fields?.includes('compute'), host: !activeNetwork && c?.host_access === true,
     compute: { enabled: c?.enabled === true, host_access: c?.host_access, target: c?.target, allowed_targets: c?.allowed_targets, default_target: c?.default_target },
@@ -25,12 +27,19 @@ export function computeAgent(config: AgentConfig, filePath?: string | null, netw
   }
 }
 
+/** The network limit of every agent, loaded or not, by ID. */
+export async function agentLimits(settings: TrackedDirsSettings, networks: AgentNetworks): Promise<(id: string) => NetworkRule | undefined> {
+  const { agents } = await includeTrackedAgents([], [], settings, networks)
+  const tracked = new Map(agents.map(a => [a.id, a.activeNetwork]))
+  return id => networks.get(id) ?? tracked.get(id)
+}
+
 /** Include stopped agents without opening a document, starting an agent or
  * migrating a file. The sidebar's WAL-aware cache keeps refreshes cheap.
  * `locked` are open files that wait for their password. They and every tracked
  * file that cannot be read are only counted. */
 export async function includeTrackedAgents(
-  open: ComputeAgent[], locked: string[], settings?: TrackedDirsSettings, networks = new AgentNetworks(),
+  open: ComputeAgent[], locked: string[], settings: TrackedDirsSettings | undefined, networks: AgentNetworks,
 ): Promise<Required<Pick<ComputeInventory, 'agents' | 'uncheckedAgents'>>> {
   const unchecked = new Set(locked)
   if (!settings) return { agents: open, uncheckedAgents: unchecked.size }

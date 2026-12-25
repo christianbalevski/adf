@@ -2,6 +2,7 @@
  * W1-A: RuntimeService hooks for Studio parity (design daemon-backend.md §6,
  * §6.1 rows 3, 4, 17, 18, 19; tracker W1-A). One describe per deliverable.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { copyFileSync, existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -65,15 +66,15 @@ function tempDir(): string {
 
 function seedAgent(dir: string, name: string, patch: Partial<AgentConfig> = {}): { filePath: string; agentId: string } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() })
   const config = created.workspace.getAgentConfig()
   if (Object.keys(patch).length) created.workspace.setAgentConfig({ ...config, ...patch })
   created.dispose()
   return { filePath: realpathSync.native(filePath), agentId: config.id }
 }
 
-function runtimeWith(opts: RuntimeServiceOptions = {}): RuntimeService {
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider(), ...opts })
+function runtimeWith(opts: Partial<RuntimeServiceOptions> = {}): RuntimeService {
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider(), ...opts })
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }) })
   return runtime
 }
@@ -108,7 +109,7 @@ function chat(text: string) {
 describe('agent-lifecycle events', () => {
   it('load: agent_starting → agent_started before any executor event of the startup turn; unload: agent_stopping → agent_stopped', async () => {
     const { filePath, agentId } = seedAgent(tempDir(), 'agent-1')
-    const runtime = runtimeWith({ agentRuntimeBuilder: new AgentRuntimeBuilder() })
+    const runtime = runtimeWith({ agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }) })
     const seen = record(runtime)
 
     const ref = await runtime.loadAgent(filePath)
@@ -139,7 +140,7 @@ describe('agent-lifecycle events', () => {
   it('delivers even a short streamed reply before its final response metadata', async () => {
     const { filePath } = seedAgent(tempDir(), 'agent-1')
     const runtime = runtimeWith({
-      agentRuntimeBuilder: new AgentRuntimeBuilder(),
+      agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
       providerFactory: () => new MockLLMProvider({ streamDeltas: true }),
     })
     const ref = await runtime.loadAgent(filePath)
@@ -153,7 +154,7 @@ describe('agent-lifecycle events', () => {
 
   it('concurrent loads of one file share one build and one starting/started pair', async () => {
     const { filePath } = seedAgent(tempDir(), 'agent-1')
-    const builder = new AgentRuntimeBuilder()
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks() })
     const build = vi.spyOn(builder, 'build')
     const runtime = runtimeWith({ agentRuntimeBuilder: builder })
     const seen = record(runtime)
@@ -231,7 +232,7 @@ describe('agent-lifecycle events', () => {
 describe('agent off', () => {
   it('an agent that switches itself off is stopped and unloaded (Studio handleAgentOff)', async () => {
     const { filePath } = seedAgent(tempDir(), 'agent-1')
-    const runtime = runtimeWith({ agentRuntimeBuilder: new AgentRuntimeBuilder() })
+    const runtime = runtimeWith({ agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }) })
     const seen = record(runtime)
     const unloaded: string[] = []
     runtime.on('agent-unloaded', ({ agentId }) => unloaded.push(agentId))
@@ -283,7 +284,7 @@ describe('409 duplicate_agent_id', () => {
     const one = seedAgent(dir, 'agent-1')
     const twoPath = join(dir, 'agent-2.adf')
     copyFileSync(one.filePath, twoPath)
-    const builder = new AgentRuntimeBuilder()
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks() })
     const build = vi.spyOn(builder, 'build')
     const leases = new AgentLeaseRegistry({ dir: tempDir(), kind: 'daemon' })
     cleanups.push(() => leases.close())
@@ -332,7 +333,7 @@ describe('config.name follows the file name on load', () => {
     // sys_create_adf writes `${name.replace(/[^a-zA-Z0-9_-]/g, '_')}.adf` and keeps the name inside.
     const dir = tempDir()
     const filePath = join(dir, 'My_Helper.adf')
-    const created = createHeadlessAgent({ filePath, name: 'My Helper', provider: new MockLLMProvider() })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'My Helper', provider: new MockLLMProvider() })
     expect(created.workspace.getAgentConfig().name).toBe('My Helper')
     created.dispose()
     vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -407,7 +408,7 @@ describe('prompt settings are read at each start', () => {
   it('a changed globalSystemPrompt / toolPrompts / compactionPrompt reaches the next start', async () => {
     const { filePath } = seedAgent(tempDir(), 'agent-1')
     const values: Record<string, unknown> = { globalSystemPrompt: 'prompt v1', toolPrompts: { fs_read: 'v1' }, compactionPrompt: 'compact v1' }
-    const builder = new AgentRuntimeBuilder()
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks() })
     const build = vi.spyOn(builder, 'build')
     const runtime = runtimeWith({ agentRuntimeBuilder: builder, basePrompt: 'boot prompt', settings: { get: (k) => values[k] } })
 
@@ -428,7 +429,7 @@ describe('prompt settings are read at each start', () => {
 
   it('falls back to the constructor prompts while the store has no value', async () => {
     const { filePath } = seedAgent(tempDir(), 'agent-1')
-    const builder = new AgentRuntimeBuilder()
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks() })
     const build = vi.spyOn(builder, 'build')
     const runtime = runtimeWith({ agentRuntimeBuilder: builder, basePrompt: 'boot prompt', toolPrompts: { a: 'b' }, settings: { get: () => undefined } })
     await runtime.loadAgent(filePath)
@@ -477,7 +478,7 @@ describe('derived key (password-protected agent)', () => {
     // A code sandbox makes the builder create the AdfCallHandler.
     const sandbox = new CodeSandboxService()
     cleanups.push(() => sandbox.destroyAll())
-    const builder = new AgentRuntimeBuilder({ settings: { get: () => undefined }, codeSandboxService: sandbox })
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings: { get: () => undefined }, codeSandboxService: sandbox })
     const build = vi.spyOn(builder, 'build')
     const runtime = runtimeWith({
       agentRuntimeBuilder: builder,
@@ -529,7 +530,7 @@ describe('derived key (password-protected agent)', () => {
     const { filePath, key } = seedLockedAgent()
     const contexts: Array<Buffer | null> = []
     const runtime = runtimeWith({
-      agentRuntimeBuilder: new AgentRuntimeBuilder({ settings: { get: () => undefined } }),
+      agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings: { get: () => undefined } }),
       providerFactory: (_config, _path, context) => { contexts.push(context?.derivedKey ?? null); return new MockLLMProvider() },
     })
     const ref = await runtime.loadAgent(filePath, { derivedKey: key })

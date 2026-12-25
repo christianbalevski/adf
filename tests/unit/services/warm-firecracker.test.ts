@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,7 +34,7 @@ afterEach(async () => {
 function setup() {
   const own = new Set<string>()
   const others = new Map()
-  const service = new PodmanService({ computeUsers: {
+  const service = new PodmanService({ networks: new AgentNetworks(), computeUsers: {
     claim: async name => { own.add(name) },
     release: async names => { names.forEach(n => own.delete(n)) },
     own: () => own, others: async () => ({ claims: others, unreadable: [] }),

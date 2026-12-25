@@ -190,7 +190,7 @@ describe('sys_fetch: the connection uses the addresses the guard checked', () =>
   it('after: a name only the checked lookup knows is reached, with its Host header', async () => {
     const { port, hits } = await httpServer()
     dnsScript.set('pinned.adf-test.invalid', ['127.0.0.1'])
-    const r = await new SysFetchTool().execute({ url: `http://pinned.adf-test.invalid:${port}/x`, method: 'GET', timeout_ms: 10000 }, workspace)
+    const r = await new SysFetchTool(new AgentNetworks()).execute({ url: `http://pinned.adf-test.invalid:${port}/x`, method: 'GET', timeout_ms: 10000 }, workspace)
     expect(r.isError).toBe(false)
     expect(JSON.parse(r.content)).toMatchObject({ status: 200, body: 'reached' })
     expect(hits).toEqual(['/x'])
@@ -201,7 +201,7 @@ describe('sys_fetch: the connection uses the addresses the guard checked', () =>
     process.env.ADF_DAEMON_PORT = String(port)
     // The tool's check sees a public address; every later answer is loopback on the daemon port.
     dnsScript.set('rebind.adf-test.invalid', ['93.184.216.34', '127.0.0.1'])
-    const r = await new SysFetchTool().execute({ url: `http://rebind.adf-test.invalid:${port}/runtime`, method: 'GET', timeout_ms: 10000 }, workspace)
+    const r = await new SysFetchTool(new AgentNetworks()).execute({ url: `http://rebind.adf-test.invalid:${port}/runtime`, method: 'GET', timeout_ms: 10000 }, workspace)
     expect(r.isError).toBe(true)
     expect(JSON.parse(r.content).error).toMatch(/daemon control API/)
     expect(hits).toEqual([])
@@ -295,7 +295,7 @@ describe('pinnedFetch keeps fetch semantics', () => {
   }, 20000)
 })
 
-function wsManager(security?: { allow_local_fetch?: boolean }, networks?: AgentNetworks): WsConnectionManager {
+function wsManager(security?: { allow_local_fetch?: boolean }, networks = new AgentNetworks()): WsConnectionManager {
   const ws = { getAgentConfig: () => ({ id: 'agent-1', security }), insertLog: () => {} } as unknown as AdfWorkspace
   const delegate = {
     getAgentDid: () => null,
@@ -322,11 +322,11 @@ async function wsServer(): Promise<{ port: number; connections: number[] }> {
 
 describe('ws_connect: the socket uses the addresses the guard checked', () => {
   it('checks names before DNS and blocks a private answer at the WSS socket despite allow_local_fetch', async () => {
-    const networks = new AgentNetworks({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.events.example.org'] } } })
+    const networks = new AgentNetworks(() => ({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.events.example.org'] } } }))
     const mgr = wsManager({ allow_local_fetch: true }, networks)
     const connect = vi.fn(async ({ url, guard }: Parameters<WsConnectFn>[0]) =>
       mgr.connectOutbound('agent-1.adf', { id: 'feed', url: url!, enabled: true, auto_reconnect: false }, undefined, guard))
-    const tool = new WsConnectTool(connect, () => ({ allow_local_fetch: true }) as never, networks)
+    const tool = new WsConnectTool(connect, networks, () => ({ allow_local_fetch: true }) as never)
     try {
       const answers = ['93.184.216.34', '127.0.0.1']
       dnsScript.set('events.example.org', answers)
@@ -370,7 +370,7 @@ describe('ws_connect: the socket uses the addresses the guard checked', () => {
 
   it('the tool hands its policy to the connection with the ad-hoc URL, not with a stored id', async () => {
     const calls: Array<Record<string, unknown>> = []
-    const tool = new WsConnectTool(async (opts) => { calls.push(opts); return { connection_id: 'c1' } }, () => ({ allow_local_fetch: true }) as never)
+    const tool = new WsConnectTool(async (opts) => { calls.push(opts); return { connection_id: 'c1' } }, new AgentNetworks(), () => ({ allow_local_fetch: true }) as never)
     await tool.execute({ url: 'ws://127.0.0.1:9999/' }, workspace)
     await tool.execute({ id: 'stored' }, workspace)
     expect(calls[0].guard).toEqual({ allowLocal: true, daemonPort: Number(process.env.ADF_DAEMON_PORT) || 7385 })

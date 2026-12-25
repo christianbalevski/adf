@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
@@ -8,7 +9,7 @@ function makeHandler(identityStatus = true) {
     isPasswordProtected: () => true,
     insertLog: () => {},
   }
-  const handler = new AdfCallHandler({
+  const handler = new AdfCallHandler({ networks: new AgentNetworks(),
     toolRegistry: { get: () => null } as never,
     workspace: workspace as never,
     config: {

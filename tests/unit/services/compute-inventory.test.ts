@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,19 +26,19 @@ afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); loadComputePolicy({}
 
 describe('runtime compute policy', () => {
   it('keeps shared as the default and aligns the workspace, MCP and commands after opting in', () => {
-    expect(computeAgent(agent).workspace).toBe('adf-mcp')
+    expect(computeAgent(agent, null, {}).workspace).toBe('adf-mcp')
     loadComputePolicy({ policy: { workspace: 'private', backend: 'vm', vmImage: 'f'.repeat(64), vmMonitor: 'qemu', warm: 2 } })
     expect(activePolicy().warm).toBe(2)
-    const c = buildComputeCapabilities(agent, { podmanService: new PodmanService(), runtimeHostAllowed: false, computeSettings: settings })
+    const c = buildComputeCapabilities(agent, { podmanService: new PodmanService({ networks: new AgentNetworks() }), runtimeHostAllowed: false, computeSettings: settings })
     expect(resolveTarget(undefined, c)).toBe('isolated')
     expect(c.isolatedContainerName).toMatch(/^adf-fc-/)
-    expect(computeAgent(agent).workspace).toBe(c.isolatedContainerName)
+    expect(computeAgent(agent, null, {}).workspace).toBe(c.isolatedContainerName)
     expect(shouldIsolate(agent)).toBe(true)
     expect(shouldContainerize('shared', { run_location: 'shared' } as never, agent, { hostAccessEnabled: true, hostApproved: [], mcpOnHost: true })).toBe(true)
     const shared = { ...agent, compute: withWorkspace(agent.compute, 'shared') }
-    expect(computeAgent(shared).workspace).toBe('adf-mcp')
+    expect(computeAgent(shared, null, {}).workspace).toBe('adf-mcp')
     vi.stubEnv('ADF_FIRECRACKER_AGENTS', 'other')
-    expect(computeAgent(agent).workspace).not.toMatch(/^adf-fc-/)
+    expect(computeAgent(agent, null, {}).workspace).not.toMatch(/^adf-fc-/)
   })
 
   it('does not activate a VM with a mutable image reference', () => {
@@ -66,7 +67,7 @@ describe('runtime compute policy', () => {
   })
 
   it('includes a single shared environment, all assignments, and unassigned endpoints', () => {
-    const agents = Array.from({ length: 44 }, (_, i) => computeAgent({ ...agent, id: String(i) }))
+    const agents = Array.from({ length: 44 }, (_, i) => computeAgent({ ...agent, id: String(i) }, null, {}))
     const rows = environmentRows({ agents, containers: [{ name: 'adf-mcp', scope: 'shared' } as ContainerSummary] }, [target])
     expect(rows).toHaveLength(2)
     expect(rows[0].assigned).toHaveLength(44)
@@ -93,7 +94,7 @@ describe('runtime compute policy', () => {
   })
 
   it('reads only the requested inspector tab and never starts a stopped workspace', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const fake = installFakePodman(service)
     fake.add({ name: 'adf-mcp', running: false })
     await service.getContainerDetail('adf-mcp', 'summary')
@@ -106,8 +107,8 @@ it('counts the tracked files it cannot read, and open ones waiting for a passwor
   try {
     for (const name of ['broken.adf', 'locked.adf']) writeFileSync(join(dir, name), 'not a database')
     const settings = { get: (key: string) => key === 'trackedDirectories' ? [dir] : undefined }
-    await expect(includeTrackedAgents([], [join(dir, 'locked.adf')], settings)).resolves.toEqual({ agents: [], uncheckedAgents: 2 })
-    await expect(includeTrackedAgents([], ['/elsewhere.adf'])).resolves.toEqual({ agents: [], uncheckedAgents: 1 })
+    await expect(includeTrackedAgents([], [join(dir, 'locked.adf')], settings, new AgentNetworks())).resolves.toEqual({ agents: [], uncheckedAgents: 2 })
+    await expect(includeTrackedAgents([], ['/elsewhere.adf'], undefined, new AgentNetworks())).resolves.toEqual({ agents: [], uncheckedAgents: 1 })
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
@@ -128,8 +129,8 @@ describe('registered connections', () => {
     const selection = resolveAgentComputeTargetSelection(settings, compute)
     expect(Object.keys(selection.externalTargets)).toEqual(['ssh-lab'])
     expect(() => resolveTarget('reports', { ...selection, hasShared: true } as never)).toThrow('not available')
-    const unassigned = computeAgent({ ...agent, compute })
-    const assigned = computeAgent({ ...agent, id: 'b', name: 'B', compute: { enabled: false, allowed_targets: ['endpoint', id] } })
+    const unassigned = computeAgent({ ...agent, compute }, null, {})
+    const assigned = computeAgent({ ...agent, id: 'b', name: 'B', compute: { enabled: false, allowed_targets: ['endpoint', id] } }, null, {})
     expect(environmentRows({ agents: [unassigned], containers: [] }, [target])).toHaveLength(1)
     const row = environmentRows({ agents: [unassigned, assigned], containers: [] }, [target]).find(r => r.id === id)
     expect(row?.assigned.map(a => a.name)).toEqual(['B'])

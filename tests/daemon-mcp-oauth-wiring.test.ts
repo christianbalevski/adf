@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
@@ -75,7 +76,7 @@ describe('MCP OAuth routes with the daemon wiring', () => {
       mcpAppOAuthStore: identity.mcpOAuth,
     })
     expect(gaps.mcpAppOAuthStore).toBe(identity.mcpOAuth)
-    const server = createDaemonHttpApi(new RuntimeService({ settings }), { settingsStore: settings, identity, routes: { gaps } })
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), settings }), { settingsStore: settings, identity, routes: { gaps } })
     servers.push(server)
 
     const url = 'https://mcp.example.test/mcp'

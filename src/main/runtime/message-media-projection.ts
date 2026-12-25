@@ -18,6 +18,20 @@ export function mediaPlaceholder(kind: MediaKind): string {
 }
 
 /**
+ * The request without media at addresses the agent's network limit refuses
+ * (AgentNetworks.mediaRefusal): the model reads the reason in their place.
+ */
+export function withoutRefusedMedia(messages: LLMMessage[], refusal: (url: string) => string | null): LLMMessage[] {
+  const refused = (block: ContentBlock): string | null => {
+    const url = (block.image_url ?? block.video_url)?.url
+    return url ? refusal(url) : null
+  }
+  if (!messages.some(m => Array.isArray(m.content) && m.content.some(refused))) return messages
+  return messages.map(m => Array.isArray(m.content)
+    ? { ...m, content: m.content.map(block => { const text = refused(block); return text ? { type: 'text', text: `[Media left out: ${text}]` } : block }) } : m)
+}
+
+/**
  * Apply what the current model can take (effectiveMediaSupport) to a request,
  * never to the session. Turning a modality off also covers media acquired
  * before a live model switch; turning it back on reuses the retained payload.

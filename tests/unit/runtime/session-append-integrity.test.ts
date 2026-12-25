@@ -10,6 +10,7 @@
  * H3: compaction must not delete an appended row whose injection has not been
  *     drained yet.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -102,16 +103,16 @@ describe('H3: compaction while an appended row is undrained', () => {
     rootDir = mkdtempSync(join(tmpdir(), 'adf-h3-'))
     ws = AdfWorkspace.create(join(rootDir, 'agent.adf'), { name: 'h3' })
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
+    registerBuiltInTools(registry, new AgentNetworks())
     let live = ws.getAgentConfig()
-    pool = new LoopPool({
+    pool = new LoopPool({ networks: new AgentNetworks(), ...{
       workspace: ws, registry, getProvider: () => provider, basePrompt: '', toolPrompts: {},
       adfCallHandler: null, codeSandboxService: null, mcpManager: null,
       getHostConfig: () => live,
       saveConfig: (next) => { ws.setAgentConfig(next); live = next; pool.reconcile(next) },
       onLoopEvent: () => {},
       main: { session: new AgentSession(ws), isBusy: () => false, dispatch: async () => {}, getState: () => 'idle', modelSeenSeq: () => 0 },
-    } as never)
+    } as never })
   })
   afterEach(() => {
     vi.restoreAllMocks()

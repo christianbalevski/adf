@@ -13,6 +13,7 @@
 // JIT noise on a shared runner (CI: 54 ms), so the bound sits at 100 ms: well
 // under what one blocking pass over 300 files costs, and under the meter's own
 // 120 ms self-check.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,7 +45,7 @@ beforeAll(() => {
     copyFileSync(seed, join(dir, `agent-${i + 1}.adf`))
   }
   const data: Record<string, unknown> = { trackedDirectories: [tracked] }
-  server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), { settingsStore: { get: (k: string) => data[k] } })
+  server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { settingsStore: { get: (k: string) => data[k] } })
 }, 120_000)
 
 afterAll(async () => {

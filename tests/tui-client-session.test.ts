@@ -5,6 +5,7 @@
  * a gap resyncs, and a Studio-like session on the same daemon sees the same
  * state. The old-daemon fallback is in tests/tui/client-session-fallback.test.ts.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -75,7 +76,7 @@ class SlowStreamProvider extends MockLLMProvider {
 
 function agentFile(dir: string, name: string): { filePath: string; agentId: string } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() })
   const agentId = created.workspace.getAgentConfig().id
   created.dispose()
   return { filePath, agentId }
@@ -88,10 +89,10 @@ async function daemon(opts: { ringFrames?: number } = {}) {
   const two = agentFile(dir, 'agent-2')
   const bus = new DaemonEventBus(5000)
   registerDaemonEventBus(bus)
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings: { get: (k: string) => (k === 'reviewedAgents' ? [one.agentId, two.agentId] : undefined) },
     providerFactory: () => new SlowStreamProvider({ tokensPerResponse: 120 }),
-    agentRuntimeBuilder: new AgentRuntimeBuilder(),
+    agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
   })
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }).catch(() => {}) })
   const sessions = new ClientSessionRegistry({ log: () => {}, documents: runtimeDocumentHost(runtime), resolveAgentId: (id) => runtime.getAgentOrDocument(id)?.id ?? null, ...(opts.ringFrames ? { ringFrames: opts.ringFrames } : {}) })

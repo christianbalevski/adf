@@ -8,6 +8,7 @@
  * keychain. ADF_KEYCHAIN=0 stands in for "no keychain"; every store is a temp
  * file or in memory.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -90,7 +91,7 @@ function makeDaemon(opts: { bootPassphrase?: string; backend?: SecretBackend } =
 function makeDaemonApi(opts: { bootPassphrase?: string; backend?: SecretBackend } = {}) {
   const d = makeDaemon(opts)
   setWorkspaceIdentityHooks(d.identity.workspaceHooks())
-  const runtime = new RuntimeService({ settings: d.settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings: d.settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   runtimes.push(runtime)
   const agentFactory = new DaemonAgentFactory({ settings: d.settings, identity: d.identity, runtime })
   const server = createDaemonHttpApi(runtime, { settingsStore: d.settings, identity: d.identity, agentFactory, security: { localProof: PROOF } })

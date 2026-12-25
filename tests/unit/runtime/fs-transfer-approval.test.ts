@@ -2,6 +2,7 @@
  * Every way an agent can call fs_transfer on an external target asks the owner
  * when compute_exec is restricted, on the runtime as it is really assembled.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -75,7 +76,7 @@ type Declaration = { enabled: boolean; restricted?: boolean }
 async function build(tools: Record<string, Declaration>, provider: LLMProvider = new MockLLMProvider()) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-transfer-approval-'))
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   const declared = { fs_transfer: { enabled: true }, adf_shell: { enabled: true }, ...tools }
@@ -86,7 +87,7 @@ async function build(tools: Record<string, Declaration>, provider: LLMProvider =
   config.compute = { ...config.compute, enabled: false, allowed_targets: ['web'] }
   workspace.setAgentConfig(config)
   const codeSandboxService = new CodeSandboxService()
-  const agent = await new AgentRuntimeBuilder({ codeSandboxService, settings: { get: (key: string) => settings[key as keyof typeof settings] } as never })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService, settings: { get: (key: string) => settings[key as keyof typeof settings] } as never })
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
   dispose = async () => {
     await agent.dispose?.()

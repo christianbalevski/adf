@@ -10,6 +10,7 @@
  * stopped and ticks driven by hand. Harness adapted from the old branch's
  * timer-delivery.test.ts.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -68,7 +69,7 @@ afterEach(() => {
 function makeFile(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-delivery-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   const entry = { dir, workspaces: [] as AdfWorkspace[] }
   opened.push(entry)
   const open = () => { const w = AdfWorkspace.open(filePath); entry.workspaces.push(w); return w }
@@ -91,7 +92,7 @@ async function build(filePath: string, workspace: AdfWorkspace, provider: LLMPro
   if (o.loops) (config as unknown as { loops: unknown[] }).loops = o.loops
   workspace.setAgentConfig(config)
   const delay = o.delayMs ?? 60_000
-  const agent = await new AgentRuntimeBuilder().build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
     workspace, filePath, provider,
     config: { ...config, recovery: { auto_retry: o.autoRetry ?? true, max_attempts: o.maxAttempts ?? 5, base_delay_ms: delay, max_delay_ms: delay } },
   })

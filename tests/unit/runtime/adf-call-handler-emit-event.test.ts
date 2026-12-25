@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { withSource } from '../../../src/main/runtime/execution-context'
@@ -7,7 +8,7 @@ import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 const AGENT_ID = 'emit-event-test'
 
 function makeHandler() {
-  return new AdfCallHandler({
+  return new AdfCallHandler({ networks: new AgentNetworks(),
     toolRegistry: { get: () => null } as never,
     workspace: { insertLog: () => {} } as never,
     config: {

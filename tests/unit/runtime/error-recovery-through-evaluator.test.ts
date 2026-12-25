@@ -18,6 +18,7 @@
  *  - ERROR_RECOVERY_COOLDOWN_MS: "How long a capped-out agent waits before a
  *    background trigger may spend itself on another recovery attempt."
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -61,7 +62,7 @@ class FlakyProvider implements LLMProvider {
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-probe-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   return { filePath, workspace: AdfWorkspace.open(filePath) }
 }
 
@@ -95,7 +96,7 @@ async function erroredAgent(name: string, maxAttempts: number, failure: 'structu
   config.triggers = { ...config.triggers, ...extraTriggers } as typeof config.triggers
   if (loops) (config as unknown as { loops: unknown[] }).loops = loops
   workspace.setAgentConfig(config)
-  const agent = await new AgentRuntimeBuilder().build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
     workspace, filePath, provider,
     // Long backoff: the armed retry never fires during the test, so only a
     // background trigger can be the recovery attempt.
@@ -481,7 +482,7 @@ describe('a provider give-up does not wake the agent through its own on_logs tar
     config.triggers = { ...config.triggers, on_logs: { enabled: true, targets: [{ scope: 'agent', filter: opts.filter ?? executorErrors }, ...(opts.extraTargets ?? [])] } } as typeof config.triggers
     if (opts.context) config.context = { ...config.context, ...opts.context } as typeof config.context
     workspace.setAgentConfig(config)
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace, filePath, provider,
       config: { ...config, recovery: { auto_retry: true, max_attempts: 2, base_delay_ms: 20, max_delay_ms: 100 } },
     })

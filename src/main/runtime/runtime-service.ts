@@ -180,8 +180,7 @@ export type RuntimeProviderFactory = (
 
 export interface RuntimeServiceOptions {
   settings?: RuntimeSettingsStore
-  /** The agents' network limits. Default: the builder's, else from `settings`. */
-  networks?: AgentNetworks
+  networks: AgentNetworks
   providerFactory?: RuntimeProviderFactory
   /**
    * Fallback prompts. Each start reads `globalSystemPrompt`, `toolPrompts`
@@ -442,7 +441,7 @@ export interface RuntimeLoadedAgent {
   derivedKey: Buffer | null
 }
 
-export interface RuntimeCreateAgentOptions extends CreateHeadlessAgentOptions {
+export interface RuntimeCreateAgentOptions extends Omit<CreateHeadlessAgentOptions, 'networks'> {
   id?: string
 }
 
@@ -895,10 +894,10 @@ export class RuntimeService extends EventEmitter {
   private readonly documentHoldTtlMs: number
   private childTemplatePath: (() => string | undefined) | null = null
 
-  constructor(opts: RuntimeServiceOptions = {}) {
+  constructor(opts: RuntimeServiceOptions) {
     super()
     this.settings = opts.settings
-    this.networks = opts.networks ?? opts.agentRuntimeBuilder?.networks ?? new AgentNetworks(opts.settings?.get('compute'))
+    this.networks = opts.networks
     this.providerFactory = opts.providerFactory
     this.basePrompt = opts.basePrompt ?? ''
     this.toolPrompts = opts.toolPrompts ?? {}
@@ -1279,6 +1278,7 @@ export class RuntimeService extends EventEmitter {
     const prompts = this.currentPrompts()
     const agent = createHeadlessAgent({
       ...opts,
+      networks: this.networks,
       basePrompt: opts.basePrompt ?? prompts.basePrompt,
       toolPrompts: opts.toolPrompts ?? prompts.toolPrompts,
       compactionPrompt: opts.compactionPrompt ?? prompts.compactionPrompt,
@@ -4796,6 +4796,7 @@ export class RuntimeService extends EventEmitter {
     }
 
     return createHeadlessAgentFromWorkspace(workspace, {
+      networks: this.networks,
       provider,
       ...prompts,
       restoreLoop: true,

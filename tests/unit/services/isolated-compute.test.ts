@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { IsolatedCompute, onlyKeepalive } from '../../../src/main/services/isolated-compute'
 import { PodmanService, isolatedContainerName } from '../../../src/main/services/podman.service'
@@ -25,7 +26,7 @@ type Answer = { code: number; stdout: string; stderr: string } | undefined
 function setup(answer: (args: string[]) => Answer | Promise<Answer> = () => undefined) {
   const own = new Set<string>()
   const others: OtherComputeUsers = { claims: new Map(), unreadable: [] }
-  const service = new PodmanService({ computeUsers: {
+  const service = new PodmanService({ networks: new AgentNetworks(), computeUsers: {
     claim: async n => { own.add(n) },
     release: async names => { for (const n of names) own.delete(n) },
     own: () => own, others: async () => others,

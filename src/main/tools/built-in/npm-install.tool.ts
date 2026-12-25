@@ -44,8 +44,8 @@ export class NpmInstallTool implements Tool {
 
   constructor(
     private packagesService: SandboxPackagesService,
+    private readonly networks: AgentNetworks,
     private onPackageInstalled?: (name: string, version: string) => void,
-    private readonly networks = new AgentNetworks(),
   ) {}
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {

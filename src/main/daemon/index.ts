@@ -61,6 +61,7 @@ import { wireRuntimeToMesh } from './runtime-mesh-wiring'
 import { processAgentLeases } from '../runtime/agent-lease'
 import { createBootEnvelopeSweep } from './boot-envelope-sweep'
 import { sweepMcpSignIns } from './mcp-sign-in-sweep'
+import { agentLimits } from '../services/compute-inventory'
 import { prewarmSharedContainer } from './shared-container-prewarm'
 import { testSeamsAllowed } from '../utils/test-seams'
 import { sweepStaleSnapshots } from './file-ops'
@@ -249,7 +250,7 @@ const sandboxStdlibService = new SandboxStdlibService()
 // ADF_COMPUTE=fake (test seam, never in a packaged app): no podman/wsl at all.
 loadComputePolicy(settings.get('compute'))
 // The agents' network limits, as saved now. A change takes a restart.
-const networks = new AgentNetworks(settings.get('compute'))
+const networks = new AgentNetworks(() => settings.get('compute'))
 const podmanService = createComputeService({ networks })
 // Container MCP servers that attach over CDP ask for the managed browser before spawning.
 setManagedBrowserEnsurer((containerName) => podmanService.ensureManagedBrowserUp(containerName))
@@ -675,7 +676,11 @@ withSource('system:daemon', () => {
       })
 
       // Deferred and fire-and-forget, so it never competes with boot.
-      setTimeout(() => { void prewarmSharedContainer(podmanService) }, 5_000).unref?.()
+      setTimeout(() => {
+        void podmanService.stopOutdatedLimits(() => agentLimits(settings, networks))
+          .catch(err => console.warn('[Compute] Could not check for containers of older network limits:', err instanceof Error ? err.message : err))
+          .then(() => prewarmSharedContainer(podmanService))
+      }, 5_000).unref?.()
 
       const maxDepth = (settings.get('maxDirectoryScanDepth') as number | undefined) ?? 5
       ensureMeshServer()

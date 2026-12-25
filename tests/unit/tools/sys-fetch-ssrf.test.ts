@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, afterAll } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { SysFetchTool, checkFetchTarget, isBlockedIpAddress, parseLooseIPv4 } from '../../../src/main/tools/built-in/sys-fetch.tool'
@@ -145,7 +146,7 @@ describe('sys_fetch SSRF guard', () => {
     it('refuses the daemon control API even with no guard context wired (built-in default port)', async () => {
       // No setMiddlewareDeps at all — the tool must still supply daemonPort
       // itself, because loopback is default-open.
-      const result = await new SysFetchTool().execute(
+      const result = await new SysFetchTool(new AgentNetworks()).execute(
         { url: 'http://127.0.0.1:7385/agents', method: 'GET', timeout_ms: 5000 },
         mockWorkspace()
       )
@@ -154,7 +155,7 @@ describe('sys_fetch SSRF guard', () => {
     })
 
     it('refuses a private-network fetch by default', async () => {
-      const result = await new SysFetchTool().execute(
+      const result = await new SysFetchTool(new AgentNetworks()).execute(
         { url: 'http://192.168.255.253:9/', method: 'GET', timeout_ms: 5000 },
         mockWorkspace()
       )
@@ -171,7 +172,7 @@ describe('sys_fetch SSRF guard', () => {
       await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
       const port = (server.address() as { port: number }).port
 
-      const result = await new SysFetchTool().execute(
+      const result = await new SysFetchTool(new AgentNetworks()).execute(
         { url: `http://127.0.0.1:${port}/`, method: 'GET', timeout_ms: 5000 },
         mockWorkspace()
       )
@@ -195,7 +196,7 @@ describe('sys_fetch SSRF guard', () => {
       await new Promise<void>((resolve) => redirector.listen(0, '127.0.0.1', resolve))
       const port = (redirector.address() as { port: number }).port
 
-      const tool = withSecurity(new SysFetchTool(), { allow_local_fetch: true }, { daemonPort })
+      const tool = withSecurity(new SysFetchTool(new AgentNetworks()), { allow_local_fetch: true }, { daemonPort })
       const result = await tool.execute(
         { url: `http://127.0.0.1:${port}/`, method: 'GET', timeout_ms: 5000 },
         mockWorkspace()

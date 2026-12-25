@@ -72,7 +72,7 @@ function start(declarations: StreamBindingDeclaration[], opts: {
   const logs: string[] = []
   const workspace = { getAgentConfig: () => config, insertLog: (_l: string, _o: string, event: string, _t: unknown, message: string) => { logs.push(`${event}: ${message}`) } }
   const grants = HostBindingGrants.for(settings)
-  const manager = new StreamBindingManager(who.agentId, 'agent', who.filePath, config.stream_bind, null, null, workspace as never, grants.gate(who), opts.networks)
+  const manager = new StreamBindingManager(who.agentId, 'agent', who.filePath, config.stream_bind, null, null, workspace as never, grants.gate(who), opts.networks ?? new AgentNetworks())
   managers.push(manager)
   const context = hostBindingContext(who, id => resolveStreamWs(id, null, config.ws_connections))
   const contentOf = (id: string) => {
@@ -91,7 +91,7 @@ describe('a declared host binding', () => {
   it('keeps approved bindings and new requests subject to the agent network limit', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     {
-      const networks = new AgentNetworks({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.example.org'] } } })
+      const networks = new AgentNetworks(() => ({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.example.org'] } } }))
       const ws = [{ id: 'out', url: 'wss://api.example.org', enabled: false } as WsConnectionConfig]
       const binding = { ...declared(), b: { kind: 'ws', connection_id: 'out' } } as const
       const agent = start([binding], { ws, networks })
@@ -460,7 +460,7 @@ describe('a link that is swapped while the binding starts', () => {
     // As when the owner allowed what the link leads to now; the gate's own first-mismatch rule would end the loop.
     const manager = new StreamBindingManager('agent-1', 'agent', join(dir, 'agent.adf'), WANTS, null, null, null, {
       allowed: (_id, content) => content === pinned.content, keepOnly: () => {}, attach: () => () => {},
-    })
+    }, new AgentNetworks())
     managers.push(manager)
     const worker = new Worker(`
       const { workerData: { root, link } } = require('worker_threads'); const fs = require('fs'); const path = require('path')

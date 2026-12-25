@@ -42,7 +42,7 @@ export class FakeComputeService extends PodmanService {
   }
 }
 
-export function createComputeService(opts: { env?: NodeJS.ProcessEnv; networks?: AgentNetworks } = {}): PodmanService {
+export function createComputeService(opts: { env?: NodeJS.ProcessEnv; networks: AgentNetworks }): PodmanService {
   const env = opts.env ?? process.env
   const requested = env.ADF_COMPUTE
   if (!requested) return new PodmanService({ networks: opts.networks })
@@ -56,5 +56,5 @@ export function createComputeService(opts: { env?: NodeJS.ProcessEnv; networks?:
     return new PodmanService({ networks: opts.networks })
   }
   console.log('[Compute] ADF_COMPUTE=fake: in-memory compute service, Podman and WSL are never run')
-  return new FakeComputeService()
+  return new FakeComputeService({ networks: opts.networks })
 }

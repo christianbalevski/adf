@@ -4,6 +4,7 @@
  * real time, REST writes and HIL reaching every session, slow and dropped
  * readers, delta latency on loopback, and the unchanged GET /events stream.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -63,7 +64,7 @@ async function waitFor(check: () => boolean, ms = 8000, what = 'condition'): Pro
 /** A file-backed agent the daemon builder can load, and its id. */
 function agentFile(dir: string, name: string): { filePath: string; agentId: string } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() })
   const agentId = created.workspace.getAgentConfig().id
   created.dispose()
   return { filePath, agentId }
@@ -115,7 +116,7 @@ describe('client session routes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-client-routes-'))
     const one = agentFile(dir, 'agent-1')
     const two = agentFile(dir, 'agent-2')
-    const runtime = new RuntimeService({ settings: { get: (k: string) => (k === 'reviewedAgents' ? [one.agentId, two.agentId] : undefined) }, providerFactory: () => new MockLLMProvider(), agentRuntimeBuilder: new AgentRuntimeBuilder() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), settings: { get: (k: string) => (k === 'reviewedAgents' ? [one.agentId, two.agentId] : undefined) }, providerFactory: () => new MockLLMProvider(), agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }) })
     cleanups.push(() => unloadAll(runtime))
     const { server, client } = await serve(runtime)
     await runtime.loadAgent(one.filePath)
@@ -161,7 +162,7 @@ describe('client session routes', () => {
   })
 
   it('orphan rule through HTTP: a Studio session that disconnects and expires stops a Studio-started daemon', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const requestShutdown = vi.fn()
     // Long enough for a slow machine to connect the stream before the session expires.
     const expiryMs = 1000
@@ -184,10 +185,10 @@ describe('several clients on one daemon, in real time', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-client-fleet-'))
     const one = agentFile(dir, 'agent-1')
     const two = agentFile(dir, 'agent-2')
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (k: string) => (k === 'reviewedAgents' ? [one.agentId, two.agentId] : undefined) },
       providerFactory: () => new MockLLMProvider({ tokensPerResponse: 60, streamDeltas: true }),
-      agentRuntimeBuilder: new AgentRuntimeBuilder(),
+      agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
     })
     cleanups.push(() => unloadAll(runtime))
     const bus = new DaemonEventBus(5000)
@@ -203,7 +204,7 @@ describe('several clients on one daemon, in real time', () => {
     const one = agentFile(dir, 'agent-1')
     const two = agentFile(dir, 'agent-2')
     // Neither is reviewed: the start is refused and the message is written into the loop.
-    const runtime = new RuntimeService({ settings: { get: () => undefined }, providerFactory: () => new MockLLMProvider(), agentRuntimeBuilder: new AgentRuntimeBuilder() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), settings: { get: () => undefined }, providerFactory: () => new MockLLMProvider(), agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }) })
     cleanups.push(() => unloadAll(runtime))
     const { server, client } = await serve(runtime)
     const watching = await reader(client)
@@ -508,7 +509,7 @@ describe('slow and dropped readers', () => {
   }
 
   function syntheticSetup(sessions: ClientSessionRegistry) {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     cleanups.push(wireRuntimeToClientSessions(sessions, runtime))
     return runtime
   }
@@ -619,7 +620,7 @@ describe('slow and dropped readers', () => {
 describe('delta latency on loopback', () => {
   it('p95 from executor emit to the client is at most 50 ms', async () => {
     const sessions = new ClientSessionRegistry({ log: () => {} })
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     cleanups.push(wireRuntimeToClientSessions(sessions, runtime))
     const { client } = await serve(runtime, { routes: { clientSessions: sessions } })
     const agentId = randomUUID()
@@ -676,10 +677,10 @@ describe('GET /events is unchanged', () => {
     registerDaemonEventBus(bus)
     const events: string[] = []
     cleanups.push(bus.subscribe(envelope => { if (envelope.event.agent_id === agentId) events.push(normalize(envelope.event)) }))
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (key: string) => (key === 'reviewedAgents' ? [agentId] : undefined) },
       providerFactory: () => new MockLLMProvider({ tokensPerResponse: 10 }),
-      agentRuntimeBuilder: new AgentRuntimeBuilder(),
+      agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
     })
     const sessions = new ClientSessionRegistry({ log: () => {}, documents: runtimeDocumentHost(runtime) })
     cleanups.push(wireRuntimeToClientSessions(sessions, runtime))
@@ -703,7 +704,7 @@ describe('GET /events is unchanged', () => {
   it('the SSE bytes of an /events frame are JSON.stringify of the envelope', async () => {
     const bus = new DaemonEventBus(10)
     const envelope = bus.publish({ seq: 3, event_type: 'test.wire', timestamp: 7, source: 'system:test', agent_id: null, payload: { nested: { a: [1, 'two', null] }, empty: {} } })
-    const { port } = await serve(new RuntimeService({ enforceReviewGate: false }), { eventBus: bus })
+    const { port } = await serve(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { eventBus: bus })
     const text = await new Promise<string>((resolve, reject) => {
       const req = httpRequest({ host: '127.0.0.1', port, path: '/events?since=0' }, (res) => {
         let body = ''

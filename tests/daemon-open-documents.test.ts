@@ -5,6 +5,7 @@
  * while held, it is invisible to mesh, timers and autostart, and a session's
  * expiry releases it.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -64,7 +65,7 @@ function tempDir(): string {
 
 function seedAgent(dir: string, name: string, patch: Partial<AgentConfig> = {}): { filePath: string; agentId: string } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -94,7 +95,7 @@ const PROOF = 'test-local-proof-0123456789abcdefghijklmnopqrstuvwxyz'
 
 function setup(opts: { settings?: Record<string, unknown>; runtime?: Partial<RuntimeServiceOptions> } = {}) {
   const settings = memorySettings(opts.settings)
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings: settings.store,
     enforceReviewGate: false,
     providerFactory: () => new MockLLMProvider(),
@@ -601,7 +602,7 @@ describe('open documents: a model change written while the agent starts', () => 
     const { runtime, server } = setup({
       runtime: {
         // The daemon's own host (daemon/index.ts): the AgentRuntimeBuilder.
-        agentRuntimeBuilder: new AgentRuntimeBuilder(),
+        agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
         providerFactory: (c: AgentConfig): LLMProvider | Promise<LLMProvider> => {
           calls++
           if (calls === 1) return gate.then(() => withModel(c.model.model_id)) // the start's provider: hold the build open

@@ -261,7 +261,7 @@ type Segment = string | number
 type LockViolation = { message: string; target: string; level: 'locked' | 'locked_fields' }
 
 export class SysUpdateConfigTool implements Tool {
-  constructor(private readonly networks = new AgentNetworks()) {}
+  constructor(private readonly networks: AgentNetworks) {}
 
   readonly name = 'sys_update_config'
   readonly description =
@@ -360,10 +360,6 @@ export class SysUpdateConfigTool implements Tool {
 
       const config = workspace.getAgentConfig()
 
-      // A channel's address and account are a way out that no site list covers.
-      const limited = segments[0] === 'adapters' && this.networks.refusal(config.id, 'channels')
-      if (limited) return this.err(limited)
-
       // Typo guard: a set/append may not invent a brand-new top-level branch.
       // Known schema keys and keys already present in the config are allowed.
       if (action !== 'remove') {
@@ -381,9 +377,21 @@ export class SysUpdateConfigTool implements Tool {
       const resolved = this.resolveNamedSegments(config, segments)
       if (typeof resolved === 'string') return this.err(resolved)
 
+      // Ways out that no site list covers. Before the owner is asked: approving a lock does not lift a limit.
+      let publicPages = false
+      if (this.networks.get(config.id)) {
+        const after = cloneConfig(config)
+        if (!this.applyChange(after, resolved, value, action, index, true)) {
+          const limited = this.networks.configRefusal(config.id, config, after)
+          if (limited) return this.err(limited)
+          publicPages = after.messaging?.visibility === 'public' && config.messaging?.visibility !== 'public'
+        }
+      }
+
       // Lock check. We compute it even for authorized/override callers so a
       // bypass of a REAL lock can be audited + marked below (No Secrets).
-      let lockViolation = this.checkLocks(config, resolved)
+      let lockViolation = this.checkLocks(config, resolved) ?? (publicPages
+        ? { message: 'This agent has a network limit, so its owner must allow it to be public.', target: 'messaging.visibility', level: 'locked_fields' } : null)
       if (lockViolation && !isAuthorized && !isOverride) {
         const after = cloneConfig(config)
         // One approval covers the lock and the grant, so it names both.

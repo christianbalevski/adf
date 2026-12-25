@@ -1,5 +1,6 @@
 import { ensureNetworkRelay } from './network-relay'
-import { AgentNetworks } from './agent-network'
+import type { AgentNetworks } from './agent-network'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import { carriedDisk, carryDisk, dropCarriedDisk, NETWORK_RULE_LABEL, networkRuleKey, podmanNetworkArgs, readNetworkRuleKey } from './container-network'
 import { activePolicy } from './compute-policy'
 import { startLoopbackTunnel } from './container-loopback'
@@ -871,7 +872,7 @@ export function planContainerShutdown(
 export interface PodmanServiceOptions {
   /** Container user registry; defaults to the process-wide one (compute-users.ts). */
   computeUsers?: ComputeUsers
-  networks?: AgentNetworks
+  networks: AgentNetworks
 }
 
 export class PodmanService extends EventEmitter {
@@ -945,9 +946,9 @@ export class PodmanService extends EventEmitter {
 
   private readonly networks: AgentNetworks
 
-  constructor(opts: PodmanServiceOptions = {}) {
+  constructor(opts: PodmanServiceOptions) {
     super()
-    this.networks = opts.networks ?? new AgentNetworks()
+    this.networks = opts.networks
     this._computeUsers = opts.computeUsers ?? null
   }
 
@@ -1511,7 +1512,7 @@ export class PodmanService extends EventEmitter {
       const state = String(row?.State ?? '').trim() || 'unknown'
       return [{
         id: String(row?.Id ?? name).slice(0, 12),
-        ...(limit !== 'none' && { restrictedNetwork: limit }),
+        ...(limit !== 'none' && { restrictedNetwork: limit, networkRule: labels[NETWORK_RULE_LABEL] }),
         ...(isFirecracker(name) && { vmMonitor: labels['io.adf.backend'], vmNetwork: labels['io.adf.network'] }),
         name,
         status: String(row?.Status ?? '').trim() || state,
@@ -1708,6 +1709,28 @@ export class PodmanService extends EventEmitter {
       await this.computeUsers.release([name])
     }
     return result.code === 0
+  }
+
+  /**
+   * At the start of a runtime: stop what a crashed one left running for an
+   * agent that has another network limit now, also under the agent's old name.
+   * `limits` reads the limits of all agents, loaded or not.
+   */
+  async stopOutdatedLimits(limits: () => Promise<(agentId: string) => NetworkRule | undefined>): Promise<void> {
+    const running = (await this.listContainers()).filter(c => c.running && c.managed && c.agentId)
+    if (!running.length) return
+    const limitOf = await limits()
+    const outdated = running.filter(({ agentId = '', networkRule }) => {
+      const rule = limitOf(agentId)
+      return rule && readNetworkRuleKey(networkRule) !== networkRuleKey(agentId, rule)
+    })
+    // What this runtime uses by now was checked when it started.
+    const own = this.computeUsers.own()
+    const { stop } = planContainerShutdown(outdated.map(c => c.name).filter(name => !own.has(name)), own, await this.computeUsers.others())
+    for (const name of stop) {
+      console.log(`[Compute] Stopping ${name}: made for another network limit`)
+      await this.stopContainer(name)
+    }
   }
 
   async startContainer(name: string): Promise<boolean> {

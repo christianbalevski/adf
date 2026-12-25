@@ -5,6 +5,7 @@
  * attached (via a wrapped factory) before createDaemonHttpApi registers
  * anything, so every route module is covered without hand-maintained lists.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -96,7 +97,7 @@ function resolveRef<T>(value: T): T {
 
 async function routeTable(): Promise<Map<string, { method: string; path: string }>> {
   registered.length = 0
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }))
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }))
   // Routes added inside server.register (the desktop streams) exist only once plugins load.
   await server.ready()
   const table = new Map<string, { method: string; path: string }>()
@@ -221,7 +222,7 @@ describe('OpenAPI response conformance', () => {
     let port = 0
     const token = 'openapi-browser-token'
     const proof = 'openapi-browser-proof'
-    const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
       security: { token, localProof: proof, allowedHosts: () => daemonHostAllowList('127.0.0.1', port) },
       web: { createTab: async () => ({
         invoke: async () => ({ version: 'test' }), readFile: async () => new Response('media'),
@@ -257,7 +258,7 @@ describe('OpenAPI response conformance', () => {
   })
 
   it('sampled responses match their documented status and schema', async () => {
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'agent-1', provider: new MockLLMProvider({ tokensPerResponse: 20 }) })
     const server = createDaemonHttpApi(runtime, { settingsStore: memorySettings() })
     const a = `/agents/${ref.id}`

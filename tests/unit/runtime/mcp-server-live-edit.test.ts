@@ -4,6 +4,7 @@
  * version of an entry wins. mcp-server-edit.test.ts counts the connects.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -53,13 +54,13 @@ async function startAgent(entries: Array<(script: string, agentId: string) => Mc
   const script = join(dir, 'server.cjs')
   writeFileSync(script, SERVER)
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'mcp-live', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'mcp-live', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   if (offline) {
     workspace.getDatabase().writeFile(NETWORK_FILE, Buffer.from('{"mode":"offline"}'), 'application/json', 'read_only')
   }
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: entries.map(entry => entry(script, workspace.getAgentConfig().id)) }, ...(compute ? { compute } : {}) } as AgentConfig)
-  const agent = await new AgentRuntimeBuilder(options as never)
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), ...options as never })
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
   cleanups.push(async () => {
     await agent.disposeAsync()

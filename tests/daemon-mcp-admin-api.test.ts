@@ -3,6 +3,7 @@
 // flag, never a token), sign-out and the Python runtime. The client
 // manager, the OAuth flow and the auth preflight are faked; no process is
 // spawned and no PodmanService is constructed.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -47,7 +48,7 @@ afterEach(async () => {
 
 function setup(opts: Partial<DaemonHttpApiOptions> = {}, settingsData: Record<string, unknown> = {}) {
   const data: Record<string, unknown> = { compute: { hostAccessEnabled: true, hostApproved: [] }, ...settingsData }
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), { settingsStore: { get: (k: string) => data[k] }, ...opts })
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { settingsStore: { get: (k: string) => data[k] }, ...opts })
   cleanups.push(() => server.close())
   return server
 }

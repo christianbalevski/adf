@@ -2,6 +2,7 @@
 // the persist option of /network/server/start|stop (W3-D review fixes):
 // mesh off closes the WebSocket connections, as Studio's MESH_DISABLE does;
 // Studio's server start/stop (persist=0) leave meshServerEnabled alone.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createMeshControls, createMeshServerBinder } from '../src/main/daemon/mesh-controls'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
@@ -71,7 +72,7 @@ describe('/network/server/start|stop?persist=', () => {
   it('passes persist to the network service; default true; anything else is 400', async () => {
     const seen: unknown[] = []
     const settings = { get: () => undefined, set: () => {} }
-    const runtime = new RuntimeService({ settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
     const server = createDaemonHttpApi(runtime, {
       settingsStore: settings,
       networkService: {
@@ -91,7 +92,7 @@ describe('/network/server/start|stop?persist=', () => {
   it('/network/mesh/enable|disable take the same persist query', async () => {
     const seen: unknown[] = []
     const settings = { get: () => undefined, set: () => {} }
-    const runtime = new RuntimeService({ settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
     const server = createDaemonHttpApi(runtime, {
       settingsStore: settings,
       networkService: {

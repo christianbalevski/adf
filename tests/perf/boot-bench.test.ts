@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { performance } from 'perf_hooks'
 import { join } from 'path'
@@ -94,7 +95,7 @@ describe.skipIf(!RUN)('boot bench', () => {
       }
     })
     ws.close()
-    const builder = new AgentRuntimeBuilder()
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks() })
     await time('load_agent_10k_messages', 9, async () => {
       const workspace = AdfWorkspace.open(filePath)
       const agent = await builder.build({

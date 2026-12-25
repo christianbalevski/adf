@@ -216,7 +216,7 @@ export class WsConnectionManager {
   private lambdaSourceCache = new Map<string, { code: string; expiresAt: number }>()
   private delegate: WsManagerDelegate
 
-  constructor(delegate: WsManagerDelegate, private readonly networks = new AgentNetworks()) {
+  constructor(delegate: WsManagerDelegate, private readonly networks: AgentNetworks) {
     this.delegate = delegate
   }
 
@@ -399,7 +399,7 @@ export class WsConnectionManager {
       const socket = new WebSocket(target.href, {
         lookup: guardedLookup(addressCheck(target, pinnedTo, 'connect')),
         followRedirects: false,
-        ...(pinnedTo.allowedDomains && { agent: new HttpsAgent(), servername: target.hostname, rejectUnauthorized: true }),
+        ...(pinnedTo.allowsSite && { agent: new HttpsAgent(), servername: target.hostname, rejectUnauthorized: true }),
       } as WebSocket.ClientOptions)
       const conn: ManagedConnection = {
         id: connectionId,

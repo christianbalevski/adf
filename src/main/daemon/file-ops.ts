@@ -37,7 +37,6 @@ import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { cloneAdfFile } from '../adf/clone-fixup'
 import { isConfigReviewed, markConfigReviewed } from '../services/agent-review'
-import { AgentNetworks } from '../services/agent-network'
 import { HostBindingGrants } from '../services/host-binding-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
@@ -73,7 +72,7 @@ export interface FileOpsSettings extends TrackedDirsSettings {
 
 export type FileOpsRuntime = Pick<RuntimeService,
   | 'listAgents' | 'listLiveAgents' | 'getAgent' | 'getAgentConfig' | 'setAgentConfig' | 'unloadAgent'
-  | 'rekeyAgentPath' | 'syncAgentFileToName' | 'getPendingRename' | 'cancelPendingRename'>
+  | 'rekeyAgentPath' | 'syncAgentFileToName' | 'getPendingRename' | 'cancelPendingRename' | 'networks'>
   // Open documents (D4, W2-A): a file open for editing without a runtime.
   & Partial<Pick<RuntimeService, 'getOpenDocument' | 'getAgentWorkspaceByPath' | 'closeDocument' | 'withDocumentMoved'>>
 
@@ -1085,8 +1084,7 @@ export class AgentFileOps {
         if (svc) svc.ensureWorkspaceIdentity(ws)
         else ensureWorkspaceIdentity(ws)
       },
-      // As saved now, so a limit set since the last restart counts too.
-      network: (id, file) => new AgentNetworks(this.deps.settings?.get('compute')).peek(id, file).active,
+      network: (id, file) => this.deps.runtime.networks.forCopy(id, file),
       onCreated: (fp) => this.fileCreated(fp),
     })
     this.markReviewed(result.config)

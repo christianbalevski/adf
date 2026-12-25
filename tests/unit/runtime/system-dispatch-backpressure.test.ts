@@ -15,6 +15,7 @@
  * and a flat 30 s default would have killed every one of those runs.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 import {
@@ -108,7 +109,7 @@ function makeExecutor() {
   }
   const session = { getWorkspace: () => workspace } as never
   const config = { name: 'agent-1', id: 'agent-1', tools: [], triggers: {}, limits: {} } as unknown as AgentConfig
-  const executor = new AgentExecutor(config, {} as never, { executeTool: vi.fn() } as never, session)
+  const executor = new AgentExecutor(config, {} as never, { executeTool: vi.fn() } as never, session, undefined, undefined, undefined, undefined, new AgentNetworks())
   const handler = new FakeSystemScopeHandler()
   executor.setSystemScopeHandler(handler as never)
   return { executor, handler, logs }

@@ -23,13 +23,14 @@ async function smoke(dir: string) {
   const { ComputeExecTool } = await import('../../src/main/tools/built-in/compute-exec.tool')
   const { buildComputeCapabilities } = await import('../../src/main/tools/built-in/compute-capabilities')
   const settings = new FileSettingsStore(join(dir, 'settings.json'))
-  const service = new PodmanService()
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const networks = new AgentNetworks(() => settings.get('compute'))
+  const service = new PodmanService({ networks })
+  const runtime = new RuntimeService({ networks, enforceReviewGate: false })
   /** What a restart does: read the saved policy and network limits again. */
   const reload = () => {
     const compute = new FileSettingsStore(settings.filePath).get('compute')
     loadComputePolicy(compute)
-    Object.assign(runtime, { networks: new AgentNetworks(compute) })
+    Object.assign(runtime, { networks: new AgentNetworks(() => compute) })
   }
   const token = randomUUID()
   const server = createDaemonHttpApi(runtime, {

@@ -131,6 +131,8 @@ export interface ContainerSummary {
   vmMonitor?: string
   vmNetwork?: string
   restrictedNetwork?: string
+  /** The limit it was made for, as a digest (networkRuleKey). */
+  networkRule?: string
   id: string
   name: string
   status: string

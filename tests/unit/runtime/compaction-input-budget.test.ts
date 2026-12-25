@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createHeadlessAgent, type HeadlessAgent } from '../../../src/main/runtime/headless'
 import { clearAllUmbilicalBuses } from '../../../src/main/runtime/umbilical-bus'
@@ -23,7 +24,7 @@ class CompactionProvider implements LLMProvider {
 
 function build(threshold?: number, override?: ModelConfig) {
   const provider = new CompactionProvider()
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     provider, profile: 'benchmark', basePrompt: '', registerTools: () => {},
     createOptions: { model: { provider: 'openai', model_id: 'main-model' } },
   })

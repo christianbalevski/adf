@@ -4,6 +4,7 @@
  * is left due, not settled, and fires once on the first tick the gate lets it
  * through.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -61,7 +62,7 @@ const opened: { dir: string; workspace: AdfWorkspace }[] = []
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-timerloss-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   opened.push({ dir, workspace })
   return { filePath, workspace }
@@ -93,7 +94,7 @@ describe('a timer due while the agent is in error', { timeout: 20_000 }, () => {
     const { filePath, workspace } = makeWorkspace('heldonce')
     const provider = new FailOnceProvider()
     const config = workspace.getAgentConfig()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace, filePath, provider,
       config: { ...config, recovery: { auto_retry: true, max_attempts: 5, base_delay_ms: 60_000, max_delay_ms: 60_000 } },
     })
@@ -123,7 +124,7 @@ describe('a timer due while the agent is in error', { timeout: 20_000 }, () => {
     const { filePath, workspace } = makeWorkspace('heldretryfail')
     const provider = new FailingRetryProvider()
     const config = workspace.getAgentConfig()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace, filePath, provider,
       config: { ...config, recovery: { auto_retry: true, max_attempts: 5, base_delay_ms: 300, max_delay_ms: 300 } },
     })

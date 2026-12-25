@@ -1,5 +1,6 @@
 // Compute gap routes (W1-D) against a fake compute service: no PodmanService
 // is constructed and no container is touched.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDaemonHttpApi, type DaemonHttpApiOptions } from '../src/main/daemon/http-api'
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
@@ -27,7 +28,7 @@ function fakeCompute() {
 }
 
 function setup(opts: Partial<DaemonHttpApiOptions> = {}) {
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), opts)
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), opts)
   cleanups.push(() => server.close())
   return server
 }
@@ -66,7 +67,7 @@ describe('POST /agents/:id/compute/transfer', () => {
 
   async function withAgent(computeTransfer?: Transfer) {
     const { MockLLMProvider } = await import('../src/main/runtime/headless')
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({ name: 'research', provider: new MockLLMProvider() })
     const server = createDaemonHttpApi(runtime, {
       computeService: fakeCompute(), routes: { ...(computeTransfer && { computeTransfer }) },
@@ -144,7 +145,7 @@ it.each(['PUT', 'PATCH'] as const)('a %s of the compute settings stops, in every
   store.set('compute', { hostApprovals: { files: { source: 'npm:files' } } })
   const seen: unknown[] = []
   const agent = { agent: { mcpManager: { stopRevokedServers: async () => { await Promise.resolve(); seen.push((store.get('compute') as { hostApproved: string[] }).hostApproved) } } } }
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
   const server = createDaemonHttpApi(runtime, { settingsStore: store })
   Object.assign(runtime, { agents: new Map([['a', agent], ['b', agent], ['c', { agent: {} }]]) })
   const write = (key: string, value: unknown) => server.inject({ method, ...(method === 'PUT' ? { url: `/settings/${key}`, payload: { value } } : { url: '/settings', payload: { [key]: value } }) })
@@ -197,7 +198,7 @@ describe('Studio and terminal inventory', () => {
 it('round trips an agent assignment through the terminal and daemon config revision guard', async () => {
   const { MockLLMProvider } = await import('../src/main/runtime/headless')
   const { runCompute } = await import('../src/main/cli/compute')
-  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
   const ref = runtime.createAgent({ name: 'research', provider: new MockLLMProvider() })
   const server = createDaemonHttpApi(runtime, {
     computeService: fakeCompute(),

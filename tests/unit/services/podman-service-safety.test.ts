@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import {
   PodmanService,
@@ -43,7 +44,7 @@ describe('browser container platform compatibility', () => {
 
 describe('PodmanService managed container safety', () => {
   it('returns structured ownership and assignment metadata', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     const exec0 = vi.fn().mockResolvedValue({
       code: 0,
@@ -83,7 +84,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('marks containers created before the managed labels as legacy', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     ;(service as any).exec0 = vi.fn().mockResolvedValue({
       code: 0,
@@ -107,7 +108,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('removes an unlabeled container so it can be recreated as managed', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     const exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: '', stderr: '' })
     ;(service as any).exec0 = exec0
@@ -117,7 +118,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('refuses to remove a container outside the ADF namespace', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     const exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: '', stderr: '' })
     ;(service as any).exec0 = exec0
@@ -127,7 +128,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('creates a native container with the process-local Chromium compatibility wrapper', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'container' && args[1] === 'inspect') {
         return { code: 1, stdout: '', stderr: 'not found' }
@@ -173,7 +174,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('upgrades a preexisting running container in place', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: 'true', stderr: '' })
     ;(service as any).exec0 = exec0
     ;(service as any).requirePodman = vi.fn().mockResolvedValue('/usr/bin/podman')
@@ -197,7 +198,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('runs the renderer probe without inheriting the visible DISPLAY', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: '', stderr: '' })
     ;(service as any).exec0 = exec0
     await (service as any).verifyBrowserRuntime('/usr/bin/podman', 'adf-agent-12345678')
@@ -207,7 +208,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('shares one display readiness gate across concurrent callers', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'getNovncHostPort').mockResolvedValue(36080)
     ;(service as any).requirePodman = vi.fn().mockResolvedValue('/usr/bin/podman')
     ;(service as any).exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: 'yes', stderr: '' })
@@ -221,7 +222,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('provides the Chromium wrapper path to container MCP transports', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     ;(service as any).requirePodman = vi.fn().mockResolvedValue('/usr/bin/podman')
     ;(service as any).getBrowserRuntimeCompatibility = vi.fn().mockResolvedValue({ maskSme: true })
 
@@ -236,7 +237,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('starts ADF-owned Chromium with a persistent profile and loopback-only CDP', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'exec' && args[2] === 'wget') {
         return { code: 1, stdout: '', stderr: 'not ready' }
@@ -269,7 +270,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('opens the managed browser on demand for a CDP consumer and surfaces a hold', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: '', stderr: '' })
     ;(service as any).exec0 = exec0
     ;(service as any).requirePodman = vi.fn().mockResolvedValue('/usr/bin/podman')
@@ -298,7 +299,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('does not fail the desktop stack when the browser cannot open at boot', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'exec' && String(args[4] ?? '').includes("'/usr/local/bin/adf-browser' start")) {
         return { code: 3, stdout: '', stderr: 'held' }
@@ -312,7 +313,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('creates isolation-capable containers with NET_ADMIN and the peer-isolation label', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'container' && args[1] === 'inspect') return { code: 1, stdout: '', stderr: 'no such container' }
       return { code: 0, stdout: '', stderr: '' }
@@ -334,7 +335,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('applyPeerFirewall runs only for labelled (isolation-capable) containers', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const calls: string[][] = []
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       calls.push(args)
@@ -357,7 +358,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('refuses lifecycle changes for unlabeled containers', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     const exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: '', stderr: '' })
     ;(service as any).exec0 = exec0
@@ -368,7 +369,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('installs only declared pip packages without shell interpolation', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: '', stderr: '' })
     ;(service as any).exec0 = exec0
 
@@ -381,7 +382,7 @@ describe('PodmanService managed container safety', () => {
   })
 
   it('redacts environment values from inspect output', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     ;(service as any).exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'inspect') {
@@ -402,7 +403,7 @@ describe('PodmanService managed container safety', () => {
 
 describe('PodmanService lifecycle hardening', () => {
   it('memoizes ensureRunning so repeated calls do no extra podman work', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     const ensureMachine = vi.fn().mockResolvedValue(undefined)
     const ensureContainerRunning = vi.fn().mockResolvedValue(undefined)
@@ -421,7 +422,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('clears the ensureRunning memo on failure so recovery retries', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     ;(service as any).ensureMachine = vi.fn().mockResolvedValue(undefined)
     const ensureContainerRunning = vi.fn()
@@ -437,7 +438,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('clears the ensureRunning memo when the shared container is observed dead', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     ;(service as any).ensureMachine = vi.fn().mockResolvedValue(undefined)
     const ensureContainerRunning = vi.fn().mockResolvedValue(undefined)
@@ -452,7 +453,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('caches ensureWorkspace per container+path until invalidated', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     ;(service as any).requirePodman = vi.fn().mockResolvedValue('/usr/bin/podman')
     const exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: '', stderr: '' })
     ;(service as any).exec0 = exec0
@@ -470,7 +471,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('does not cache a failed ensureWorkspace', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     ;(service as any).requirePodman = vi.fn().mockResolvedValue('/usr/bin/podman')
     const exec0 = vi.fn()
       .mockResolvedValueOnce({ code: 1, stdout: '', stderr: 'exec failed' })
@@ -483,7 +484,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('shares an in-flight mkdir only for the same container run', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     ;(service as any).requirePodman = vi.fn().mockResolvedValue('/usr/bin/podman')
     let releaseFirst!: (result: { code: number; stdout: string; stderr: string }) => void
     const firstExec = new Promise<{ code: number; stdout: string; stderr: string }>(resolve => { releaseFirst = resolve })
@@ -504,7 +505,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('pendingStarts resolves only after in-flight starts settle', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
     ;(service as any).record('adf-agent-12345678').starting = gate
@@ -521,7 +522,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('gives stop calls headroom over the container stop grace period', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'inspect') return { code: 0, stdout: JSON.stringify({ 'io.adf.managed': 'true' }), stderr: '' }
@@ -536,7 +537,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('flags exec timeouts distinctly from real failures', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const timedOut = await (service as any).exec0(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], 500)
     expect(timedOut.timedOut).toBe(true)
     expect(timedOut.code).toBe(1)
@@ -551,7 +552,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('retries a timed-out container inspect with a long timeout instead of recreating', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[], timeout?: number) => {
       if (args[0] === 'container' && args[1] === 'inspect') {
         if (timeout === 7_000) return { code: 1, stdout: '', stderr: '', timedOut: true }
@@ -572,7 +573,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('treats "name already in use" on create as an existing container', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     let created = false
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'container' && args[1] === 'inspect') {
@@ -595,7 +596,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('does not clear a pending ensureRunning memo on dead-container signals', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     ;(service as any).ensureMachine = vi.fn().mockResolvedValue(undefined)
     let release!: () => void
@@ -622,7 +623,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('rejects ensure calls fast after beginShutdown and still resolves pendingStarts', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     service.beginShutdown()
     await expect(service.ensureRunning()).rejects.toThrow('shutting down')
     await expect(
@@ -632,7 +633,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('does not cache a workspace ensured against a previous container run', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     ;(service as any).requirePodman = vi.fn().mockResolvedValue('/usr/bin/podman')
     let calls = 0
     const exec0 = vi.fn().mockImplementation(async () => {
@@ -653,7 +654,7 @@ describe('PodmanService lifecycle hardening', () => {
     const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!
     Object.defineProperty(process, 'platform', { value: 'darwin' })
     try {
-      const service = new PodmanService()
+      const service = new PodmanService({ networks: new AgentNetworks() })
       const exec0 = vi.fn().mockResolvedValue({ code: 0, stdout: 'true', stderr: '', timedOut: false })
       ;(service as any).exec0 = exec0
 
@@ -672,7 +673,7 @@ describe('PodmanService lifecycle hardening', () => {
     const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!
     Object.defineProperty(process, 'platform', { value: 'darwin' })
     try {
-      const service = new PodmanService()
+      const service = new PodmanService({ networks: new AgentNetworks() })
       const hostNow = Math.round(Date.now() / 1000)
       const exec0 = vi.fn(async (_bin: string, args: string[]) => {
         if (args[0] === 'container' && args[1] === 'inspect') {
@@ -704,7 +705,7 @@ describe('PodmanService lifecycle hardening', () => {
     const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!
     Object.defineProperty(process, 'platform', { value: 'darwin' })
     try {
-      const service = new PodmanService()
+      const service = new PodmanService({ networks: new AgentNetworks() })
       const exec0 = vi.fn(async (_bin: string, args: string[]) => {
         if (args[0] === 'machine' && args[1] === 'ssh' && args[2] === 'date +%s') {
           return { code: 0, stdout: String(Math.round(Date.now() / 1000) - 3), stderr: '', timedOut: false }
@@ -720,7 +721,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('records a failed provision so the container list can show and retry it', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'container' && args[1] === 'inspect') {
         return { code: 1, stdout: '', stderr: 'no such container', timedOut: false }
@@ -771,7 +772,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('rebuildContainer recreates a dedicated container from its labels right away', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'inspect' && args[3] === '{{json .Config.Labels}}') {
         return {
@@ -794,7 +795,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('rebuildContainer only removes a legacy container whose owner is unknown', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'inspect' && args[3] === '{{json .Config.Labels}}') return { code: 0, stdout: 'null', stderr: '', timedOut: false }
       if (args[0] === 'inspect') return { code: 0, stdout: '', stderr: '', timedOut: false }
@@ -810,7 +811,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('walks a fresh container through provisioning to ready and tells listeners', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'container' && args[1] === 'inspect') return { code: 1, stdout: '', stderr: 'no such container', timedOut: false }
       return { code: 0, stdout: '', stderr: '', timedOut: false }
@@ -836,7 +837,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('reports failed after a provisioning failure and stopped after a stop', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'container' && args[1] === 'inspect') return { code: 1, stdout: '', stderr: 'no such container', timedOut: false }
       if (args[0] === 'exec' && args.some(arg => arg.includes('apt-get'))) return { code: 1, stdout: '', stderr: 'E: Unable to fetch some archives', timedOut: false }
@@ -859,7 +860,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('learns a container is gone from a dead-container exec', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     const name = 'adf-agent-12345678'
     const missing = { code: 1, stdout: '', stderr: `Error: no container with name or ID "${name}" found: no such container`, timedOut: false }
@@ -874,7 +875,7 @@ describe('PodmanService lifecycle hardening', () => {
   })
 
   it('memoizes browserReady and clears the memo on failure', async () => {
-    const service = new PodmanService()
+    const service = new PodmanService({ networks: new AgentNetworks() })
     ;(service as any).requirePodman = vi.fn().mockResolvedValue('/usr/bin/podman')
     const verify = vi.fn()
       .mockRejectedValueOnce(new Error('probe failed'))

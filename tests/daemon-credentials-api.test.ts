@@ -3,6 +3,7 @@
 // i.e. the shared scan (services/credential-list-files.ts) over the loaded
 // agents and tracked directories. Metadata only: a stored secret never
 // appears in any response.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,7 +45,7 @@ function setup() {
   const appProvider: ProviderConfig = { id: 'anthropic', type: 'anthropic', name: 'Anthropic', baseUrl: '', apiKey: APP_KEY }
   const data: Record<string, unknown> = { trackedDirectories: [tracked], providers: [appProvider] }
   const settings = { get: (key: string) => data[key] }
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings })
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id) })

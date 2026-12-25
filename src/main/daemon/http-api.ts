@@ -1,4 +1,3 @@
-import { AgentNetworks } from '../services/agent-network'
 import { computeAgent, includeTrackedAgents } from '../services/compute-inventory'
 import { activePolicy } from '../services/compute-policy'
 // Imported, not read from disk: bundles (the npm package) carry it inline.
@@ -983,8 +982,7 @@ export function createDaemonHttpApi(
     const locked = runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath)
     const tracked = await includeTrackedAgents([...agents.values()], locked, opts.settingsStore, runtime.networks)
     // What applies after a restart.
-    const saved = new AgentNetworks(opts.settingsStore?.get('compute'))
-    for (const agent of tracked.agents) agent.savedNetwork = saved.setting(agent.id)
+    for (const agent of tracked.agents) agent.savedNetwork = runtime.networks.saved(agent.id)
     return { containers, ...tracked, policy: activePolicy() }
   })
 

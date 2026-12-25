@@ -123,7 +123,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
     const source = AdfWorkspace.open(path)
     const { id } = source.getAgentConfig()
     const offline = { mode: 'offline' } as const
-    const saved = (rule: unknown) => ({ network: (id: string, file: string | null) => new AgentNetworks({ networks: { [id]: rule } }).peek(id, file).active })
+    const saved = (rule: unknown) => ({ network: (id: string, file: string | null) => new AgentNetworks(() => ({ networks: { [id]: rule } })).peek(id, file).active })
     const limitOf = (overrides = {}) => {
       const { ws, result } = cloneVia(path, deselected, overrides)
       expect(result.config.id).not.toBe(id)

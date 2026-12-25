@@ -38,7 +38,7 @@ async function probe(dir: string) {
   const { AgentNetworks } = await import('../../src/main/services/agent-network')
   const { PodmanService, isolatedContainerName } = await import('../../src/main/services/podman.service')
   const name = isolatedContainerName('Probe', id)
-  let service = new PodmanService()
+  let service = new PodmanService({ networks: new AgentNetworks() })
 
   const run = (cmd: string) => service.execInContainer(name, '/workspace', cmd, 240000)
   const check = async (command: string, expected: RegExp) => {
@@ -57,7 +57,7 @@ async function probe(dir: string) {
   const restart = async (step: string, rule?: Rule) => {
     console.log(step, name)
     service.beginShutdown()
-    const networks = new AgentNetworks(rule && { networks: { [id]: rule } })
+    const networks = new AgentNetworks(() => rule && { networks: { [id]: rule } })
     service = new PodmanService({ networks })
     await service.ensureIsolatedRunning('Probe', id, [], undefined, false)
     if (!rule) return networks

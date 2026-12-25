@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -49,7 +50,7 @@ class EmptySummaryProvider implements LLMProvider {
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-compactfail-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -89,7 +90,7 @@ describe('AgentExecutor — compaction summarizer failure', () => {
     const { filePath, workspace } = makeWorkspace('empty')
     const provider = new EmptySummaryProvider()
     const baseConfig = workspace.getAgentConfig()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: { ...baseConfig, context: { ...baseConfig.context, compact_threshold: 200_000 } },
@@ -135,7 +136,7 @@ describe('AgentExecutor — compaction summarizer failure', () => {
     const { filePath, workspace } = makeWorkspace('recover')
     const provider = new EmptySummaryProvider()
     const baseConfig = workspace.getAgentConfig()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: { ...baseConfig, context: { ...baseConfig.context, compact_threshold: 200_000 } },
@@ -180,7 +181,7 @@ describe('AgentExecutor — compaction summarizer failure', () => {
         content: [{ type: 'tool_use', id: `read-${normalCalls}`, name: 'fs_read', input: { path: 'missing.txt' } }],
       }
     }
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace, filePath, provider,
       config: { ...workspace.getAgentConfig(), context: { compact_threshold: 2000 } },
     })
@@ -203,7 +204,7 @@ describe('AgentExecutor — compaction summarizer failure', () => {
         ? { ...response, content: [{ type: 'text' as const, text: 'Incomplete briefing without the unresolved questions' }], stop_reason: stopReason }
         : response
     }
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace, filePath, provider,
       config: { ...workspace.getAgentConfig(), context: { compact_threshold: 200_000 } },
     })

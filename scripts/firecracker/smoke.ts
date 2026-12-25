@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import WebSocket from 'ws'
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { PodmanService, isolatedContainerName } from '../../src/main/services/podman.service'
 import { runMcpAuthPreflight } from '../../src/main/services/mcp-auth-preflight'
 import { PodmanStdioTransport } from '../../src/main/services/podman-stdio-transport'
@@ -79,7 +80,7 @@ async function smoke() {
   process.env.ADF_LEASE_DIR = dir
   process.env.ADF_FIRECRACKER_AGENTS = id
   process.env.ADF_COMPUTE_WARM = '0'
-  const service = new PodmanService()
+  const service = new PodmanService({ networks: new AgentNetworks() })
   let update: string | undefined
   const name = isolatedContainerName('smoke', id)
   const run = async (command: string) => {

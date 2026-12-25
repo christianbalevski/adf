@@ -262,7 +262,7 @@ describe('fs_transfer with network limits', () => {
   afterEach(() => { networks = new AgentNetworks() })
 
   it.each(['offline', 'allowlist'])('only copies between vfs and the private container under %s', async mode => {
-    if (mode === 'offline') networks = new AgentNetworks({ networks: { [config.id]: { mode } } })
+    if (mode === 'offline') networks = new AgentNetworks(() => ({ networks: { [config.id]: { mode } } }))
     else networks.bind(config.id, JSON.stringify({ mode, domains: ['example.org'] }))
     const tool = makeTool()
     expect(shownNames(tool).enum).not.toContain('docker-web')

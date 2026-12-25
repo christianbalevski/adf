@@ -9,6 +9,7 @@
  * Set PROBE_OUT to a file path to also write each scenario's observations as
  * JSON lines, for a base-vs-head diff.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach, afterEach } from 'vitest'
 import { appendFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -58,13 +59,13 @@ async function setup(name: string, targets: Array<{ scope: string }>) {
   const dir = mkdtempSync(join(tmpdir(), `adf-parity-${name}-`))
   dirs.push(dir)
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.triggers = { ...config.triggers, on_timer: { enabled: true, targets } } as typeof config.triggers
   workspace.setAgentConfig(config)
   const provider = new OkProvider()
-  const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, provider, config })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, provider, config })
   await (agent as unknown as { start?: () => Promise<void> }).start?.()
   agent.triggerEvaluator.stopTimerPolling()
   const lambdaRuns: string[] = []

@@ -62,7 +62,7 @@ export interface AdfCallHandlerOptions {
   resolveIdentity?: (purpose: string) => string | null
   /** This agent's Ed25519 signing key (PKCS8 DER) for attestation_issue. Handles envelope/password decryption. */
   getSigningKey?: () => Buffer | null
-  networks?: AgentNetworks
+  networks: AgentNetworks
 }
 
 /** Code-execution-only methods (not regular tools — gated by code_execution config). */
@@ -144,7 +144,7 @@ export class AdfCallHandler {
   private readonly networks: AgentNetworks
 
   constructor(options: AdfCallHandlerOptions) {
-    this.networks = options.networks ?? new AgentNetworks()
+    this.networks = options.networks
     this.toolRegistry = options.toolRegistry
     this.workspace = options.workspace
     this.config = options.config
@@ -554,8 +554,17 @@ export class AdfCallHandler {
               errorCode: 'INVALID_INPUT'
             }
           }
+          const { image_url, video_url } = block as ContentBlock
+          const url = (image_url ?? video_url)?.url
+          const refusal = url ? this.networks.mediaRefusal(this.config.id, url) : null
+          if (refusal) return { error: refusal, errorCode: 'INVALID_INPUT' }
         }
       }
+    }
+
+    if (input.provider_params) {
+      const refusal = this.networks.configRefusal(this.config.id, this.config, { ...this.config, model: { ...this.config.model, provider_params: input.provider_params } })
+      if (refusal) return { error: refusal, errorCode: 'INVALID_INPUT' }
     }
 
     // Extract system messages (must be at the start, before any user/assistant messages)
@@ -1115,7 +1124,7 @@ export class AdfCallHandler {
       }
     }
 
-    const limited = input.purpose.startsWith('adapter:') && this.networks.refusal(this.config.id, 'channels')
+    const limited = this.networks.identityRefusal(this.config.id, input.purpose)
     if (limited) return { error: limited, errorCode: 'IDENTITY_LOCKED' }
 
     // Runtime-owned key material (crypto:signing/envelope/kdf) is never

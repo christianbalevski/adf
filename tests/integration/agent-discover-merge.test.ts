@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -72,7 +73,7 @@ async function standUpRuntime(handle: string, port: number): Promise<RuntimeFixt
   const dir = mkdtempSync(join(tmpdir(), `adf-mdns-merge-${handle}-`))
   const filePath = join(dir, `${handle}.adf`)
 
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name: handle,
     provider: new MockLLMProvider(),
@@ -87,7 +88,7 @@ async function standUpRuntime(handle: string, port: number): Promise<RuntimeFixt
   const did = agent.workspace.getDid()
   if (!did) throw new Error('failed to create DID for test fixture')
 
-  const mesh = new MeshManager([dir])
+  const mesh = new MeshManager([dir], new AgentNetworks())
   mesh.enableMesh()
   mesh.registerServableAgent(
     filePath,

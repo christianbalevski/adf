@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, vi } from 'vitest'
 
 /**
@@ -20,7 +21,7 @@ async function buildSchemaMap(): Promise<Map<string, { safeParse: (v: unknown) =
   const { registerBuiltInTools } = await import('../../../src/main/tools/built-in/register-built-in-tools')
   const bi = await import('../../../src/main/tools/built-in')
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
+  registerBuiltInTools(registry, new AgentNetworks())
   const map = new Map<string, any>()
   for (const t of registry.getAll()) if ((t as any).inputSchema) map.set(t.name, (t as any).inputSchema)
   // Per-agent tools not in the global registry — instantiate with stubs.

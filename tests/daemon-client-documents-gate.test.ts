@@ -6,6 +6,7 @@
  * a holder that is not a session is swept; the session's expiry releases its
  * documents. Removing the documents wiring fails this test.
  */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { mkdtempSync } from 'node:fs'
@@ -51,7 +52,7 @@ async function waitFor(check: () => boolean, ms = 10_000, what = 'condition'): P
 
 function agentFile(dir: string, name: string): { filePath: string; agentId: string } {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() })
   const agentId = created.workspace.getAgentConfig().id
   created.dispose()
   return { filePath, agentId }
@@ -63,10 +64,10 @@ describe('MERGE GATE: session-held documents in the daemon wiring', () => {
     const one = agentFile(dir, 'agent-1')
     const two = agentFile(dir, 'agent-2')
     const ttlMs = 300 // shortened from 60 s
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (k: string) => (k === 'reviewedAgents' ? [one.agentId, two.agentId] : undefined) },
       providerFactory: () => new MockLLMProvider(),
-      agentRuntimeBuilder: new AgentRuntimeBuilder(),
+      agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
       documentHoldTtlMs: ttlMs,
     })
     const installer = { async install() { return {} } }

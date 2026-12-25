@@ -6,6 +6,7 @@
  * every assertion here is about what ends up in (or leaves) the file.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -94,11 +95,11 @@ function buildPool(mutate?: (config: AgentConfig) => void): LoopPool {
   ws.setAgentConfig(config)
 
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
+  registerBuiltInTools(registry, new AgentNetworks())
 
   let live = ws.getAgentConfig()
   events = []
-  return new LoopPool({
+  return new LoopPool({ networks: new AgentNetworks(),
     workspace: ws,
     registry,
     getProvider: () => provider,

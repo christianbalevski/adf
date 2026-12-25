@@ -202,7 +202,7 @@ export class StreamBindingManager {
     private readonly workspace: AdfWorkspace | null = null,
     /** The owner's switches; without them no declared host process starts. */
     private readonly hostGate: HostBindingGate | null = null,
-    private readonly networks = new AgentNetworks(),
+    private readonly networks: AgentNetworks,
   ) {
     this.hostContext = hostBindingContext({ agentId, filePath: agentFilePath }, id => {
       // A pending grant check can race workspace shutdown. An unreadable

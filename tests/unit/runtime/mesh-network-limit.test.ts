@@ -29,7 +29,7 @@ async function setup(rule?: unknown) {
   mesh.enableMesh()
   const agents = ['sender', 'friend'].map(handle => {
     const filePath = join(dir, handle + '.adf')
-    const agent = createHeadlessAgent({ filePath, name: handle, provider: new MockLLMProvider(),
+    const agent = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: handle, provider: new MockLLMProvider(),
       createOptions: { handle, messaging: { mode: 'proactive', visibility: 'localhost', receive: true } as never } })
     mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
     cleanups.push(() => { mesh.unregisterAgent(filePath); agent.dispose() })

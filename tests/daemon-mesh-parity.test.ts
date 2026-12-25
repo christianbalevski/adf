@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -72,11 +73,11 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void
 
 async function buildAgent(dir: string, name: string, provider: LLMProvider, patch: Partial<AgentConfig>) {
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name } }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider(), createOptions: { handle: name } }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), ...patch })
   const config = workspace.getAgentConfig()
-  const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider, restoreLoop: true })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider, restoreLoop: true })
   return { filePath, workspace, config, agent }
 }
 
@@ -99,7 +100,7 @@ afterEach(async () => {
 
 async function runMeshTurnScenario(): Promise<ScenarioResult> {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-parity-'))
-  const mesh = new MeshManager([dir])
+  const mesh = new MeshManager([dir], new AgentNetworks())
   mesh.enableMesh()
   const provider1 = new MessagingProvider('agent-2', 'hello from agent-1')
   const provider2 = new MessagingProvider('agent-1', 'reply from agent-2')
@@ -166,7 +167,7 @@ describe('mesh-triggered turn between agent-1 and agent-2', () => {
 describe('daemon mesh registration', () => {
   it('follows config changes announced by the builder', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-config-'))
-    const mesh = new MeshManager([dir])
+    const mesh = new MeshManager([dir], new AgentNetworks())
     mesh.enableMesh()
     const a1 = await buildAgent(dir, 'agent-1', new MockLLMProvider(), {})
     running.push(async () => { mesh.disableMesh(); await a1.agent.disposeAsync() })
@@ -186,7 +187,7 @@ describe('daemon mesh registration', () => {
 
   it('holds the adapter manager only while the agent is registered', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-adapters-'))
-    const mesh = new MeshManager([dir])
+    const mesh = new MeshManager([dir], new AgentNetworks())
     const adapterManagers = (mesh as unknown as { adapterManagers: Map<string, unknown> }).adapterManagers
     const a1 = await buildAgent(dir, 'agent-1', new MockLLMProvider(), {})
     running.push(async () => { mesh.disableMesh(); await a1.agent.disposeAsync() })
@@ -210,7 +211,7 @@ describe('daemon mesh registration', () => {
 
   it('registers nobody while the mesh is disabled', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-disabled-'))
-    const mesh = new MeshManager([dir])
+    const mesh = new MeshManager([dir], new AgentNetworks())
     const a1 = await buildAgent(dir, 'agent-1', new MockLLMProvider(), {})
     running.push(async () => { await a1.agent.disposeAsync() })
     daemonRegistration(mesh, a1.filePath, a1.config, a1.agent)

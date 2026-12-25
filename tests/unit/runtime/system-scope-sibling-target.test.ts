@@ -13,6 +13,7 @@
  * Agents whose agent target comes first (mik, coo2) never hit it: order is the
  * whole bug.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -38,7 +39,7 @@ async function waitFor(cond: () => boolean, ms = 5_000): Promise<void> {
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-sysscope-sibling-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() })
   created.dispose()
   return { filePath, workspace: AdfWorkspace.open(filePath) }
 }
@@ -72,7 +73,7 @@ function loopTexts(workspace: AdfWorkspace): string[] {
 
 async function buildAgent(name: string) {
   const { filePath, workspace } = makeWorkspace(name)
-  const agent = await new AgentRuntimeBuilder().build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
     workspace,
     filePath,
     config: workspace.getAgentConfig(),
@@ -133,7 +134,7 @@ describe('AgentExecutor — system-scope sibling target before the agent target'
 
   it('two agent-scope dispatches in one tick still serialize (0953ee3 guard intact)', async () => {
     const { filePath, workspace } = makeWorkspace('serialize')
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       config: workspace.getAgentConfig(),

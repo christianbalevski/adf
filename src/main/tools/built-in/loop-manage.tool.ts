@@ -3,6 +3,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
+import type { AgentNetworks } from '../../services/agent-network'
 import { DEFAULT_NEW_LOOP_TOOLS, type LoopConfig } from '../../../shared/types/adf-v02.types'
 import {
   LoopConfigSchema,
@@ -126,11 +127,7 @@ export class LoopManageTool implements Tool {
   readonly category = 'self' as const
   readonly requireApproval = false
 
-  private getPool: LoopPoolAccessor
-
-  constructor(getPool: LoopPoolAccessor) {
-    this.getPool = getPool
-  }
+  constructor(private readonly getPool: LoopPoolAccessor, private readonly networks: AgentNetworks) {}
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
     const parsed = input as z.infer<typeof InputSchema>
@@ -146,6 +143,13 @@ export class LoopManageTool implements Tool {
 
     const pool = resolveLoopPool(this.getPool)
     if (!pool) return errorResult(LOOP_POOL_UNAVAILABLE)
+
+    if (parsed.config?.model) {
+      const config = workspace.getAgentConfig()
+      const added = { name: 'new', enabled: false, model: parsed.config.model }
+      const limited = this.networks.configRefusal(config.id, config, { ...config, loops: [...(config.loops ?? []), added] })
+      if (limited) return errorResult(limited)
+    }
 
     try {
       switch (parsed.action) {

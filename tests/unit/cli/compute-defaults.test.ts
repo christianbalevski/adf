@@ -72,7 +72,7 @@ function world(settings: Partial<ComputeAppSettings>, agents = AGENTS, older = f
   const policy = () => ({ ...POLICY_DEFAULTS, ...state.settings.policy }) as ComputePolicy
   const request = async (method: string, path: string, body?: unknown): Promise<unknown> => {
     if (path.startsWith('/compute/containers?')) {
-      const inventory = Object.values(state.configs).map(c => computeAgent(structuredClone(c)))
+      const inventory = Object.values(state.configs).map(c => computeAgent(structuredClone(c), null, {}))
       if (older) for (const a of inventory) delete a.compute
       return { containers: [{ id: 'c', name: 'adf-agent-x', scope: 'isolated', managed: true, running: false, state: 'exited', status: '', image: 'node' }], agents: inventory, uncheckedAgents, policy: policy() }
     }
@@ -232,6 +232,6 @@ describe('the reported cases', () => {
 
   it('asks on the safe side when an older daemon does not say whether the default is saved', async () => {
     expect(await world(on, AGENTS, true).run('forget', 'docker-box', '--yes')).toContain('boxThenHost')
-    expect(agentCompute({ ...computeAgent({ id: 'a', name: 'a', compute: AGENTS.onBox } as AgentConfig), compute: undefined })).toEqual({ ...AGENTS.onBox, host_access: false })
+    expect(agentCompute({ ...computeAgent({ id: 'a', name: 'a', compute: AGENTS.onBox } as AgentConfig, null, {}), compute: undefined })).toEqual({ ...AGENTS.onBox, host_access: false })
   })
 })

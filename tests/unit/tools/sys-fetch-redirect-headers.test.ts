@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, afterEach } from 'vitest'
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
@@ -25,7 +26,7 @@ async function origin(): Promise<{ url: string; seen: Record<string, IncomingHtt
 }
 
 async function get(url: string, headers: Record<string, string>): Promise<void> {
-  const result = await new SysFetchTool().execute({ url, method: 'GET', headers, timeout_ms: 5000 }, workspace)
+  const result = await new SysFetchTool(new AgentNetworks()).execute({ url, method: 'GET', headers, timeout_ms: 5000 }, workspace)
   expect(result.isError, result.content).toBe(false)
   expect(JSON.parse(result.content).status).toBe(200)
 }

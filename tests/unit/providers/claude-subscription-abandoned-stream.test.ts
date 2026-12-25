@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -267,7 +268,7 @@ const hi = () => createDispatch(createEvent({ type: 'chat', source: 'test', data
 function agentFor(name: string) {
   const p = provider()
   vi.spyOn(p, 'validateConfig').mockResolvedValue({ valid: true })
-  const agent = createHeadlessAgent({ name, provider: p, profile: 'benchmark' })
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(), name, provider: p, profile: 'benchmark' })
   const config = agent.workspace.getAgentConfig()!
   const fast = { ...config, recovery: { auto_retry: true, max_attempts: 5, base_delay_ms: 5, max_delay_ms: 20 } }
   agent.workspace.setAgentConfig(fast)

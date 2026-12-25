@@ -4,6 +4,7 @@
  * test decides whether and how the close frame is answered.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import net from 'node:net'
@@ -44,7 +45,7 @@ function setup(delegate: Partial<WsManagerDelegate> = {}) {
     getToolConfig: () => null,
     requiresSignature: () => false,
     ...delegate,
-  } as never)
+  } as never, new AgentNetworks())
   cleanups.push(() => manager.stopAll())
   return { manager, received, logs }
 }
@@ -198,7 +199,7 @@ describe('inbound connections the saved config no longer accepts', () => {
     cleanups.push(() => sink.close())
     const peer = await silentPeer(manager)
     const port = portOf(sink)
-    const streams = new StreamBindingManager('agent', 'agent', FILE, { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port }] }, manager)
+    const streams = new StreamBindingManager('agent', 'agent', FILE, { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port }] }, manager, null, null, null, new AgentNetworks())
     cleanups.push(() => streams.stopAll())
     await streams.bind({
       a: { kind: 'ws', connection_id: inbound(manager)[0].connection_id },

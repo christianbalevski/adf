@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -46,10 +47,10 @@ const COMPACTION_MODEL: ModelConfig = { provider: 'cheap-provider', model_id: 'c
 async function build(name: string, main: LLMProvider) {
   const dir = mkdtempSync(join(tmpdir(), `adf-compactmodel-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const baseConfig = workspace.getAgentConfig()
-  const agent = await new AgentRuntimeBuilder().build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
     workspace,
     filePath,
     config: { ...baseConfig, context: { ...baseConfig.context, compaction_model: COMPACTION_MODEL } },

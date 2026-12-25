@@ -22,7 +22,7 @@
 
 import type { AgentExecutionEvent, AgentState } from '../../shared/types/ipc.types'
 import type { AgentConfig, LoopConfig, TaskEntry } from '../../shared/types/adf-v02.types'
-import type { NetworkRule } from '../../shared/utils/agent-network'
+import type { AgentNetworks } from '../services/agent-network'
 import { hasLoopGoal } from '../../shared/types/adf-v02.types'
 import type { ContentBlock } from '../../shared/types/provider.types'
 import {
@@ -107,7 +107,7 @@ export interface LoopPoolDeps {
   /** Main's live app system prompt source: loops follow an edit as main does. */
   basePromptSource?: () => unknown
   toolPrompts: Record<string, string>
-  network?: NetworkRule
+  networks: AgentNetworks
   compactionPrompt?: string
   /** Main's call handler — the template every loop handler is forked from. */
   adfCallHandler: AdfCallHandler | null
@@ -1329,7 +1329,7 @@ export class LoopPool implements LoopPoolApi {
         this.deps.toolPrompts,
         this.deps.compactionPrompt,
         preLlmHookRunner,
-        this.deps.network,
+        this.deps.networks,
       )
       if (this.deps.basePromptSource) executor.setBasePromptSource(this.deps.basePromptSource)
       callHandler?.attachSession(session)
@@ -1480,7 +1480,7 @@ export class LoopPool implements LoopPoolApi {
     // A granted loop_manage manages the agent's flat roster (siblings); the
     // tool itself refuses a loop updating or deleting itself.
     if (granted.has('loop_manage')) {
-      runtime.registry.register(new LoopManageTool(() => this))
+      runtime.registry.register(new LoopManageTool(() => this, this.deps.networks))
     } else {
       runtime.registry.unregister('loop_manage')
     }

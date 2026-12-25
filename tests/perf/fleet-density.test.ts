@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,9 +25,9 @@ it.runIf(size > 0)('measures a file-backed fleet across idle and concurrent turn
   let release!: () => void
   let gate: Promise<void>
   let pending = 0
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings,
-    agentRuntimeBuilder: new AgentRuntimeBuilder(),
+    agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
     providerFactory: () => {
       const provider = new MockLLMProvider({ tokensPerResponse: 128, streamDeltas: true })
       const respond = provider.createMessage.bind(provider)
@@ -56,7 +57,7 @@ it.runIf(size > 0)('measures a file-backed fleet across idle and concurrent turn
   try {
     for (let i = 0; i < size; i++) {
       const name = 'fleet' + i
-      const agent = createHeadlessAgent({
+      const agent = createHeadlessAgent({ networks: new AgentNetworks(),
         name, filePath: join(dir, name + '.adf'), provider: new MockLLMProvider(),
         createOptions: { autostart: true, start_in_state: 'idle' },
       })

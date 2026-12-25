@@ -12,6 +12,7 @@
 
 import type { CodeSandboxService } from '../runtime/code-sandbox'
 import { AdfCallHandler } from '../runtime/adf-call-handler'
+import { AgentNetworks } from './agent-network'
 import {
   AgentDiscoverTool,
   ComputeExecTool,
@@ -83,7 +84,7 @@ export function buildToolDescriptions(
     definitions['agent_discover'] = discoverTool.toProviderFormat()
   }
   if (!definitions['npm_install']) {
-    definitions['npm_install'] = new NpmInstallTool(sandboxPackagesService).toProviderFormat()
+    definitions['npm_install'] = new NpmInstallTool(sandboxPackagesService, new AgentNetworks()).toProviderFormat()
   }
   if (!definitions['npm_uninstall']) {
     definitions['npm_uninstall'] = new NpmUninstallTool().toProviderFormat()
@@ -106,7 +107,7 @@ export function buildToolDescriptions(
     definitions['compute_exec'] = new ComputeExecTool(null, stubCaps).toProviderFormat()
   }
   if (!definitions['ws_connect']) {
-    definitions['ws_connect'] = new WsConnectTool(async () => ({ error: 'Not available' })).toProviderFormat()
+    definitions['ws_connect'] = new WsConnectTool(async () => ({ error: 'Not available' }), new AgentNetworks()).toProviderFormat()
   }
   if (!definitions['ws_disconnect']) {
     definitions['ws_disconnect'] = new WsDisconnectTool(async () => ({ success: false })).toProviderFormat()

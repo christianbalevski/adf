@@ -8,6 +8,7 @@
  * built per model by the daemon's providerFactory.
  */
 
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -91,7 +92,7 @@ afterEach(async () => {
 async function daemon(edit: (config: AgentConfig) => void = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-model-change-'))
   const filePath = join(dir, 'agent.adf')
-  const seed = createHeadlessAgent({ filePath, name: 'model-change', provider: new MockLLMProvider() })
+  const seed = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'model-change', provider: new MockLLMProvider() })
   const config = seed.workspace.getAgentConfig()
   config.model = { ...config.model, provider: 'anthropic', model_id: 'model-old' }
   config.recovery = { ...(config.recovery ?? {}), auto_retry: false }
@@ -99,7 +100,7 @@ async function daemon(edit: (config: AgentConfig) => void = () => {}) {
   edit(config)
   seed.workspace.setAgentConfig(config)
   seed.dispose()
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings: { get: (k: string) => (k === 'reviewedAgents' ? [config.id] : undefined) },
     providerFactory: (c: AgentConfig) => {
       built.push(c.model.model_id)
@@ -107,7 +108,7 @@ async function daemon(edit: (config: AgentConfig) => void = () => {}) {
       if (unbuildable.has(c.model.model_id)) throw new Error(`Provider "${c.model.provider}" has no API key. Configure it in Settings → Providers.`)
       return new ModelMock(c.model.model_id)
     },
-    agentRuntimeBuilder: new AgentRuntimeBuilder({ codeSandboxService: new CodeSandboxService(), sandboxPackagesService: {} as never }),
+    agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService: new CodeSandboxService(), sandboxPackagesService: {} as never }),
   })
   cleanups.push(async () => { for (const agent of runtime.listAgents()) await runtime.unloadAgent(agent.id, { mode: 'immediate' }).catch(() => {}) })
   const server = createDaemonHttpApi(runtime, {})

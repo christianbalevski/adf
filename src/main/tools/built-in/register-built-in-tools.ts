@@ -56,7 +56,7 @@ import { AgentNetworks } from '../../services/agent-network'
  * needed for baseline registry construction, and avoids Electron-bound optional
  * tools so unit tests can import it directly under plain Vitest/Node.
  */
-export function registerBuiltInTools(registry: ToolRegistry, networks = new AgentNetworks()): void {
+export function registerBuiltInTools(registry: ToolRegistry, networks: AgentNetworks): void {
   registry.register(new FsReadTool())
   registry.register(new FsWriteTool())
   registry.register(new FsListTool())

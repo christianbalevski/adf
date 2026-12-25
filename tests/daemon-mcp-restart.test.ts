@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -26,10 +27,10 @@ afterEach(async () => { while (servers.length) await servers.pop()!.close() })
 async function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-restart-'))
   const filePath = join(dir, 'agent-1.adf')
-  const created = createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider(), createOptions: { handle: 'agent-1' } })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider(), createOptions: { handle: 'agent-1' } })
   const agentId = created.workspace.getAgentConfig().id
   created.dispose()
-  const runtime = new RuntimeService({
+  const runtime = new RuntimeService({ networks: new AgentNetworks(),
     settings: { get: key => (key === 'reviewedAgents' ? [agentId] : undefined) },
     providerFactory: () => new MockLLMProvider(),
   })
