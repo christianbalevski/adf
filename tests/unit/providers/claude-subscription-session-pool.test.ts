@@ -5,7 +5,8 @@ import type { LLMMessage } from '../../../src/shared/types/provider.types'
 /**
  * Which Claude Code processes stay between requests. A chat keeps its process
  * (a new one sends the whole history again, uncached); a one-shot's ends with
- * its turn. The SDK's query() is faked, and Date is moved by hand.
+ * its turn, and a conversation that was replaced leaves none behind. The SDK's
+ * query() is faked, and Date is moved by hand.
  */
 
 const sdk = vi.hoisted(() => {
@@ -51,6 +52,12 @@ const text = (reply: string) => [
   ev({ type: 'message_start', message: { id: `msg_${reply}` } }),
   ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: reply } }),
   ev({ type: 'message_delta', delta: { stop_reason: 'end_turn' } }),
+  ev({ type: 'message_stop' }),
+]
+const toolUse = (id: string) => [
+  ev({ type: 'message_start', message: { id: `msg_${id}` } }),
+  ev({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id, name: 'mcp__adf__get_weather' } }),
+  ev({ type: 'message_delta', delta: { stop_reason: 'tool_use' } }),
   ev({ type: 'message_stop' }),
 ]
 const user = (content: string): LLMMessage => ({ role: 'user', content })
@@ -114,5 +121,28 @@ describe('claude-subscription processes between requests', () => {
     const chat = await request([user('hi')])
     expect(live()).toEqual([chat.process])
     await chat.answer(...text('hello'), success)
+  })
+
+  it('ends the process a compaction left waiting on tools when its loop starts over', async () => {
+    const old = await request([user('hi')], { promptCacheKey: 'agent-1' })
+    await old.answer(...toolUse('t1'))
+    const other = await request([user('hi')], { promptCacheKey: 'agent-1-side' })
+    await other.answer(...toolUse('t2'))
+    const compaction = await request([user('transcript')], { oneShot: true })
+    await compaction.answer(...text('summary'), success)
+    await pumped()
+    expect(live()).toEqual([old.process, other.process])
+
+    const fresh = await request([user('[Loop Compacted] summary')], { promptCacheKey: 'agent-1' })
+    expect(live()).toEqual([other.process, fresh.process])
+    await fresh.answer(...text('on it'), success)
+  })
+
+  it('never ends a request in flight', async () => {
+    const running = await request([user('one')], { promptCacheKey: 'agent-1' })
+    const second = await request([user('two')], { promptCacheKey: 'agent-1' })
+    expect(live()).toEqual([running.process, second.process])
+    expect((await running.answer(...text('first'), success)).content).toEqual([{ type: 'text', text: 'first' }])
+    await second.answer(...text('second'), success)
   })
 })

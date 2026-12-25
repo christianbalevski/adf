@@ -299,6 +299,8 @@ export class ClaudeCodeSession {
   readonly configKey: string
   /** Holds a request nothing continues (compaction, model_invoke). */
   oneShot = false
+  /** The agent loop this conversation is of (CreateMessageOptions.promptCacheKey). */
+  loopKey: string | undefined
   private state: State = 'idle'
   private query!: Query
   private input = new InputQueue()

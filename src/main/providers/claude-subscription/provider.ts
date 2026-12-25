@@ -205,12 +205,20 @@ function planContinuation(key: string, messages: LLMMessage[], fps: string[]): P
   return null
 }
 
-/** A cold start replaces any session still holding this conversation's past. */
-function retireSuperseded(key: string, fps: string[]): void {
+/**
+ * A cold start replaces any session still holding this conversation's past:
+ * the loop's own (after a compaction it matches nothing any more, and one left
+ * waiting on tools would stay an hour), or one with the same history.
+ */
+function retireSuperseded(key: string, loopKey: string | undefined, fps: string[]): void {
   for (const s of pool) {
-    if (inUse.has(s) || s.configKey !== key || s.fingerprints.length === 0) continue
+    if (inUse.has(s)) continue
     const known = s.fingerprints
-    if (known.length <= fps.length && known.every((fp, i) => fp === fps[i])) { s.close('superseded'); pool.delete(s) }
+    if ((loopKey !== undefined && s.loopKey === loopKey)
+      || (s.configKey === key && known.length > 0 && known.length <= fps.length && known.every((fp, i) => fp === fps[i]))) {
+      s.close('superseded')
+      pool.delete(s)
+    }
   }
 }
 
@@ -258,10 +266,11 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
           ? session.sendToolResults(plan.results, options.dynamicInstructions, plan.followUp, callbacks, options.signal)
           : session.sendUser(plan.content, options.dynamicInstructions, callbacks, options.signal)
       } else {
-        if (!oneShot) retireSuperseded(key, fps)
+        if (!oneShot) retireSuperseded(key, options.promptCacheKey, fps)
         const { history, prompt } = splitForColdStart(options.messages)
         session = await ClaudeCodeSession.start(config, key, (sessionId, cwd) => buildTranscript(history, sessionId, cwd, this.modelId))
         session.oneShot = oneShot
+        if (!oneShot) session.loopKey = options.promptCacheKey
         inUse.add(session)
         admit(session)
         if (prompt === CONTINUE_PROMPT) {
