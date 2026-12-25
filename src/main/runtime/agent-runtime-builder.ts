@@ -56,7 +56,7 @@ import { resolveContainerCommand } from '../services/container-command-resolver'
 import { syncDiscoveredMcpTools, registerMcpTools, storedMcpToolsAreCurrent, resyncServerTools, planMcpReconcile, isRoutableMcpServer, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
 import { McpTool } from '../tools/mcp-tool'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { approvedExactly } from '../../shared/utils/mcp-host-approval'
+import { approvedExactly, restartCommand } from '../../shared/utils/mcp-host-approval'
 import { hostSafeEnv } from '../../shared/utils/mcp-host-env'
 import { mcpToolServer, oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
@@ -764,9 +764,13 @@ export class AgentRuntimeBuilder {
       if (refusal) throw new Error(refusal)
       return { entry, registration, cfg, placement: placeServer(structuredClone(cfg), registration, agentConfig) }
     }
-    // Only a load or a restart takes a server to another place, never a start nobody asked for there.
-    const movedFrom = (place: McpLocation, serverName: string, { location, hostDenied }: ReturnType<typeof placeServer>): string | null =>
-      location === place ? null : (place === 'host' && hostDenied) || `"${serverName}" is now set to run elsewhere (${location}, not ${place}). Restart it to start it there.`
+    // A server that ran in this load moves only with a restart: nobody asked for its other starts there.
+    const movedFrom = (place: McpLocation, serverName: string, { location, hostDenied }: ReturnType<typeof placeServer>): string | null => {
+      if (location === place) return null
+      if (place === 'host' && hostDenied) return hostDenied
+      const byAgent = workspace.getAgentConfig().tools.some(t => t.name === 'mcp_restart' && t.enabled)
+      return `"${serverName}" is now set to run elsewhere (${location}, not ${place}). Restart it in ADF Studio, with /mcp in the terminal app${byAgent ? ', ' : ' or '}with "${restartCommand(config.id, serverName)}"${byAgent ? " or with the agent's tool mcp_restart" : ''} to start it there.`
+    }
     // Right before a host process starts: may the server, and the command checked for it, still run there?
     const hostStartProblem = (checked: McpServerConfig, registration: McpServerRegistration | undefined) => (): string | null => {
       const agentNow = workspace.getAgentConfig()
@@ -831,8 +835,8 @@ export class AgentRuntimeBuilder {
       }
     }
     // Everything a start needs, from the settings, config and credentials of
-    // this moment. Null when `signal` ended it. `place`: throws when the server
-    // no longer runs there.
+    // this moment. Null when `signal` ended it. `place`: where it ran before;
+    // throws when it no longer belongs there.
     const prepareServer = async (
       agentConfig: AgentConfig,
       serverName: string,
@@ -981,7 +985,7 @@ export class AgentRuntimeBuilder {
       }
       return { config: connCfg, options, location, hostDenied, oauthReadiness, appEnvKeys, agentEnvKeys }
     }
-    const startAgain = (serverName: string, place: McpLocation, signal: AbortSignal): NonNullable<McpConnectOptions['again']> => async (attempt) => {
+    const startAgain = (serverName: string, place: McpLocation | undefined, signal: AbortSignal): NonNullable<McpConnectOptions['again']> => async (attempt) => {
       const now = await prepareServer(workspace.getAgentConfig(), serverName, { interactive: false, backgroundRetry: true }, signal, signal, place)
       return now && attempt(now.config, now.options)
     }
@@ -1335,7 +1339,8 @@ export class AgentRuntimeBuilder {
           if (cfg.transport !== 'stdio' || placement.willContainerize) return false
           if (!storedMcpToolsAreCurrent(config, server)) return false
           registerMcpTools(server.name, server.available_tools!, registry, manager)
-          const again = startAgain(server.name, 'host', signal)
+          // It has not run yet: the first call starts it where a load would now.
+          const again = startAgain(server.name, undefined, signal)
           manager.holdUntilCalled(cfg, {
             signal,
             // First calls take their turn like the servers of a load.

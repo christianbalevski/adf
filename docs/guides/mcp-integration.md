@@ -186,7 +186,7 @@ ADF cannot see that a script of your own, or a package that `npx` or `uvx` fetch
 
 A connected server that exits is restarted up to three times, after 2, 4 and 8 seconds. The count starts again once the server has stayed connected for a minute. If it exits again after the third restart, its status is **Error** and it is not restarted by itself any more. The next call to one of its tools starts it once more, and so does **Restart**.
 
-Every start reads the server as it is set up at that moment: its entry in the agent, its registration in Settings, the host approval, the network limit and the credentials. This holds for a load, a first call, a retry, an automatic restart and **Restart**. A server that was removed does not start. One that now belongs in another place (in a container instead of on the host, for example, because its approval was revoked) starts there only at a load or a **Restart**. Any other start is refused, and the status and the call say why.
+Every start reads the server as it is set up at that moment: its entry in the agent, its registration in Settings, the host approval, the network limit and the credentials. This holds for a load, a first call, a retry, an automatic restart and **Restart**. A server that was removed does not start. A load, a first call and **Restart** start it where it belongs now: in a container, for example, when its host approval was revoked. A server that has already run stays where it ran: when it belongs elsewhere now, a retry, an automatic restart or a later call is refused, and the status and the call say why.
 
 ### Adding, removing or editing a server applies at once
 
