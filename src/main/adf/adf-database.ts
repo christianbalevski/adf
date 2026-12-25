@@ -30,7 +30,7 @@ import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
 import { previewRows } from './db-preview'
 import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, maxCopyBytes, memoryNote, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
-import { MAX_BYTES, runsInPlace, type Opcode, type TableSize } from './statement-cost'
+import { runsInPlace, UNKNOWN, type Opcode, type Size } from './statement-cost'
 import { WalMark } from './wal-mark'
 import type {
   AdfProviderConfig,
@@ -5288,8 +5288,8 @@ export class AdfDatabase {
         params: params ?? [],
         fileBytes,
         table: (rootPage) => {
-          const name = schema.find((row) => row.rootpage === rootPage)?.tbl_name
-          return !name || name.startsWith('sqlite_') ? null : this.tableSize(name, fileBytes)
+          const name = rootPage === 1 ? 'sqlite_master' : schema.find((row) => row.rootpage === rootPage)!.tbl_name
+          return { ...this.tableSize(name, fileBytes), ofSqlite: name.startsWith('sqlite_') }
         },
       })
     } catch (err) {
@@ -5299,23 +5299,22 @@ export class AdfDatabase {
   }
 
   /** Upper bounds that take no time to find: exact for a small table, otherwise from what its rowids span and the size of the file. */
-  private tableSize(table: string, fileBytes: number): TableSize {
+  private tableSize(table: string, fileBytes: number): Size {
     const name = `"${table.replace(/"/g, '""')}"`
     const small = 20_000
     const rows = this.db.prepare(`SELECT count(*) FROM (SELECT 1 FROM ${name} LIMIT ${small + 1})`).pluck().get() as number
     const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name)
     if (rows <= small) {
-      if (fileBytes <= MAX_BYTES / 10) return { rows, bytes: fileBytes }
       // octet_length() of a stored value reads its size, not the value. Of a row, the file also stores a header.
       const sums = columns.map((c) => `sum(octet_length("${c.replace(/"/g, '""')}"))`).join(', ')
       const bytes = this.db.prepare(`SELECT ${sums} FROM ${name}`).raw().get() as Array<number | null>
       return { rows, bytes: bytes.reduce<number>((total, n) => total + (n ?? 0), rows * (16 + 9 * columns.length)) }
     }
-    if (columns.some((c) => c.toLowerCase() === '_rowid_')) return { rows: Infinity, bytes: fileBytes }
+    if (columns.some((c) => c.toLowerCase() === '_rowid_')) return { rows: UNKNOWN.rows, bytes: fileBytes }
     try {
       return { rows: this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number, bytes: fileBytes }
     } catch {
-      return { rows: Infinity, bytes: fileBytes } // WITHOUT ROWID
+      return { rows: UNKNOWN.rows, bytes: fileBytes } // WITHOUT ROWID
     }
   }
 

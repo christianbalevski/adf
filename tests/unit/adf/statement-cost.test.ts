@@ -140,6 +140,16 @@ describe('quick', () => {
     ['INSERT INTO local_b0 VALUES (1), (2)'], // Its children, without an index, only matter when a foreign key is violated.
     ["INSERT INTO local_chain1 (v) VALUES ('x'), ('y')"], // Ends in a table with AUTOINCREMENT.
     ['DELETE FROM local_fts WHERE rowid IN (SELECT value FROM json_each(?))', ['[1, 2]']],
+    // Small tables, in any shape
+    ['DELETE FROM local_a1 WHERE id = 1'],
+    ['DELETE FROM local_tree WHERE id = 1'],
+    ['DROP TABLE local_parent'],
+    ['INSERT INTO local_small (n) SELECT count(*) FROM local_small GROUP BY n'],
+    ['DELETE FROM local_small WHERE id NOT IN (SELECT id FROM local_small ORDER BY id DESC LIMIT 100)'],
+    ['INSERT INTO local_small (n) SELECT DISTINCT n FROM local_large ORDER BY n DESC LIMIT 5'],
+    ['INSERT INTO local_auto (v) SELECT n FROM local_small WHERE n > 1 GROUP BY n HAVING count(*) > (SELECT count(*) FROM local_kv)'],
+    ['DELETE FROM local_large WHERE n NOT IN (SELECT n FROM local_small)'],
+    ['UPDATE local_small SET n = (SELECT count(*) FROM local_a1 WHERE id < local_small.n)'],
     // Scans
     ['UPDATE local_large SET n = 2 WHERE n = 1'],
     ['INSERT INTO local_small (n) SELECT n FROM local_large'],
@@ -195,12 +205,13 @@ describe('possibly slow', () => {
     ['UPDATE local_small SET n = (SELECT count(*) FROM local_small a, local_large b WHERE a.n < b.n) WHERE id = 1'],
     ['WITH m AS MATERIALIZED (SELECT * FROM local_small) INSERT INTO local_small (n) SELECT a.n FROM m a, m b, m c'],
     ['INSERT INTO local_small (n) SELECT a.value FROM json_each(@j) a, json_each(@j) b, json_each(@j) c', [{ j: JSON.stringify(Array.from({ length: 300 }, () => 1)) }]],
-    // Small, but one loop in another
-    ['DELETE FROM local_a1 WHERE id = 1'],
-    ['DELETE FROM local_tree WHERE id = 1'],
-    ['DROP TABLE local_parent'],
-    ['INSERT INTO local_small (n) SELECT count(*) FROM local_small GROUP BY n'],
-    ['DELETE FROM local_small WHERE id NOT IN (SELECT id FROM local_small ORDER BY id DESC LIMIT 100)'],
+    // Small tables, but each row of one goes through another
+    ['UPDATE local_small SET n = (SELECT count(*) FROM local_small b WHERE b.n < local_small.n)'],
+    ['INSERT INTO local_auto (v) SELECT n FROM local_small a GROUP BY id HAVING count(*) > (SELECT count(*) FROM local_small b WHERE b.n < a.n)'],
+    ['INSERT INTO local_auto (v) SELECT (SELECT count(*) FROM local_small b WHERE b.n < q.c) FROM (SELECT count(*) AS c FROM local_small GROUP BY id) q'],
+    ['INSERT INTO local_auto (v) SELECT a.n FROM (SELECT DISTINCT n, id FROM local_small) a, (SELECT DISTINCT n, id FROM local_small) b'],
+    ['INSERT INTO local_small (n) SELECT a.name FROM sqlite_master a, sqlite_master b, sqlite_master c, sqlite_master d'],
+    ['INSERT INTO local_small (n) SELECT count(*) FROM local_huge GROUP BY n % 3'],
     ['INSERT INTO local_watched SELECT 1 FROM local_small'],
     ['INSERT INTO local_small (n) SELECT * FROM pragma_integrity_check'],
     // Many rows, each with a trigger or a change to an index
