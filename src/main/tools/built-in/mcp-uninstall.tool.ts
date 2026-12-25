@@ -40,7 +40,7 @@ export class McpUninstallTool implements Tool {
 
     // Remove associated tool declarations (mcp_{serverName}_*), not those of a
     // server whose longer name starts the same
-    config.tools = config.tools.filter((t) => mcpToolServer(t.name, servers) !== serverName)
+    config.tools = config.tools.filter((t) => mcpToolServer(t.name, servers)?.name !== serverName)
 
     // Remove server
     servers.splice(idx, 1)

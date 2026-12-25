@@ -215,7 +215,7 @@ export function syncDiscoveredMcpTools(
 
   for (let i = 0; i < config.tools.length; i++) {
     const declaration = config.tools[i]
-    if (mcpToolServer(declaration.name, servers) !== serverCfg.name) continue
+    if (mcpToolServer(declaration.name, servers)?.name !== serverCfg.name) continue
     if (discoveredNames.has(declaration.name)) continue
     if (declaration.mcp_tool_status === 'removed' && !declaration.enabled && !declaration.visible) continue
     config.tools[i] = {

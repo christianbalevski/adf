@@ -16,7 +16,7 @@ import type {
 } from '@modelcontextprotocol/sdk/shared/auth.js'
 import type { McpOAuthStore, McpOAuthRecord } from './mcp-oauth.types'
 import { canonicalizeServerUrl } from './mcp-oauth.types'
-import { egressFetch, MCP_HTTP_EGRESS } from '../utils/guarded-fetch'
+import { egressFetch, MCP_HTTP_EGRESS, RedirectRefusedError } from '../utils/guarded-fetch'
 import type { McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 
 /**
@@ -69,6 +69,13 @@ function urlWithoutQuery(url: string | URL): string {
   } catch {
     return '<url>'
   }
+}
+
+/** What the owner can do about a redirect that was refused: only the MCP server's own address is theirs to change. */
+export function refusedRedirectAdvice(refused: RedirectRefusedError, serverUrl: string): string {
+  return new URL(refused.requested).href === new URL(serverUrl).href
+    ? `This MCP server has moved to ${refused.target}. Nothing was sent there. If you trust that address, set it as the server's URL.`
+    : `The sign-in service at ${urlWithoutQuery(refused.requested)} redirects to ${refused.target}. No credentials were sent there. Changing the server's URL does not help: its provider has to publish the new sign-in address.`
 }
 
 /** The server's owner client is not stored or was rejected; only the owner can fix it. */
@@ -401,9 +408,11 @@ export async function runMcpHttpOAuthFlow(
   // fetchFn threaded into auth() so its discovery/DCR/token fetches share the
   // deadline signal. They go out as the MCP transport's do: each hop checked
   // by the egress guard and connected to a checked address (MCP_HTTP_EGRESS).
+  // Redirects are followed there, not by the SDK, which stops at the origin:
+  // discovery may move to another one, credentials may not.
   const send = egressFetch(MCP_HTTP_EGRESS)
   const fetchFn = (input: string | URL, init?: RequestInit): Promise<Response> =>
-    send(input, { ...(init ?? {}), signal: controller.signal })
+    send(input, { ...init, redirect: 'follow', signal: controller.signal })
 
   let provider: AdfOAuthClientProvider | undefined
   const server = await startOAuthCallbackServer(() => provider?.lastState, timeoutMs)
@@ -445,7 +454,9 @@ export async function runMcpHttpOAuthFlow(
       ? 'OAuth authorization was cancelled'
       : controller.signal.aborted
         ? `OAuth authorization timed out after ${Math.round(timeoutMs / 1000)}s`
-        : (err instanceof Error ? err.message : String(err))
+        : err instanceof RedirectRefusedError
+          ? refusedRedirectAdvice(err, serverUrl)
+          : (err instanceof Error ? err.message : String(err))
     log(`[MCP][oauth] Authorization failed: ${message}`)
     return { authorized: false, error: message }
   } finally {

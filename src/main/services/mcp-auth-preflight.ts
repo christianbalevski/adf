@@ -214,7 +214,7 @@ export async function runMcpAuthPreflight(
       }
       const line = [quoteArg(spawnCmd), ...preflightArgs.map(quoteArg)].join(' ')
       spawnArgs = ['/d', '/s', '/c', `"${line}"`]
-      spawnCmd = process.env.comspec || 'cmd.exe'
+      spawnCmd = process.env.comspec || windowsTool('cmd')
       verbatim = true
     }
   }

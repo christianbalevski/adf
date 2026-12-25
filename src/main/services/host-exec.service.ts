@@ -12,6 +12,7 @@ import { release } from 'os'
 import { join } from 'path'
 import { getUserDataPath } from '../utils/user-data-path'
 import { trackChild, killTree } from '../utils/child-registry'
+import { findOnPathCommand, windowsTool } from '../utils/windows-tool'
 
 const MAX_OUTPUT_BYTES = 512 * 1024 // 512 KB per stream — same as compute_exec
 const TIMEOUT_EXIT_CODE = 124       // GNU timeout convention
@@ -73,9 +74,9 @@ function detectShell(): HostShellInfo {
     if (bashOnPath) return { path: bashOnPath, args: ['-c'], label: 'bash', family: 'posix' }
     const pwsh = whichWindows('pwsh.exe')
     if (pwsh) return { path: pwsh, args: ['-NoProfile', '-Command'], label: 'pwsh (PowerShell Core)', family: 'powershell' }
-    const powershell = whichWindows('powershell.exe')
-    if (powershell) return { path: powershell, args: ['-NoProfile', '-Command'], label: 'powershell (Windows PowerShell)', family: 'powershell' }
-    const cmd = process.env.ComSpec || 'C:\\Windows\\System32\\cmd.exe'
+    const powershell = windowsTool('powershell')
+    if (existsSync(powershell)) return { path: powershell, args: ['-NoProfile', '-Command'], label: 'powershell (Windows PowerShell)', family: 'powershell' }
+    const cmd = process.env.ComSpec || windowsTool('cmd')
     return { path: cmd, args: ['/d', '/s', '/c'], label: 'cmd.exe', family: 'cmd' }
   }
 
@@ -87,7 +88,7 @@ function detectShell(): HostShellInfo {
 
 function whichWindows(binary: string): string | null {
   try {
-    const out = execFileSync('where', [binary], { encoding: 'utf-8', timeout: 3000, windowsHide: true }).toString()
+    const out = execFileSync(...findOnPathCommand(binary), { encoding: 'utf-8', timeout: 3000, windowsHide: true }).toString()
     const first = out.split(/\r?\n/).map(line => line.trim()).find(line => line.length > 0)
     if (first && existsSync(first)) return first
   } catch { /* not on PATH */ }

@@ -1,4 +1,5 @@
 import { resolve } from 'node:path'
+import { isWindowsDeviceName } from '../../shared/utils/agent-file-name'
 
 /**
  * Which `.adf` paths this computer itself handed to the renderer to open: a
@@ -36,7 +37,6 @@ export function hasLocalOpenGrant(filePath: string, now = Date.now()): boolean {
   return expires !== undefined && expires > now
 }
 
-const DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
 
 /**
  * Why `filePath` must not reach a file-system call, or null: a network
@@ -50,7 +50,7 @@ export function unsafeLocalPath(filePath: string, platform: NodeJS.Platform = pr
   if (/^[\\/]{2}/.test(filePath)) return 'it is a network or device path'
   if (platform === 'win32') {
     if (!/^[A-Za-z]:[\\/]/.test(filePath)) return 'it is not an absolute path on this computer'
-    if (filePath.split(/[\\/]/).some((part) => DEVICE_NAME.test(part))) return 'it names a device'
+    if (filePath.split(/[\\/]/).some(isWindowsDeviceName)) return 'it names a device'
   } else if (!filePath.startsWith('/')) {
     return 'it is not an absolute path on this computer'
   }

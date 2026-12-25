@@ -53,6 +53,7 @@ import { classifyRemote, permits, denialReason } from '../runtime/scope-resolver
 import { withSource } from '../runtime/execution-context'
 import { withAuthorization } from '../runtime/authorization-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
+import { hasProxyHeaders } from '../daemon/local-access'
 import { LanListeners, LanReach, type LanReachSnapshot } from './lan-reach'
 import { isLoopbackIp, isOwnInterfaceIp } from '../utils/ssrf-guard'
 import { serialQueue } from '../utils/concurrency'
@@ -152,9 +153,6 @@ function advertisedHosts(meshManager: MeshManager | null): Set<string> {
   return hosts
 }
 
-/** Headers a proxy adds. A page cannot set any header on a WebSocket upgrade, so there they prove a proxy. */
-const PROXY_HEADERS = ['forwarded', 'via', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'cf-connecting-ip']
-
 /**
  * The network scope a request counts for. The socket address decides, except
  * that a website open in a browser on this computer also connects from
@@ -193,7 +191,8 @@ function isTrustedOrigin(origin: string, request: Pick<FastifyRequest, 'headers'
   if (url.host === request.headers.host?.toLowerCase()) return true
   const name = url.hostname.replace(/^\[|\]$/g, '')
   if (isIP(name) ? isLoopbackIp(name) || isOwnInterfaceIp(name) : isPrivateName(name)) return true
-  return PROXY_HEADERS.some((header) => request.headers[header] !== undefined) || advertisedHosts(meshManager).has(url.host)
+  // A page cannot set any header on an upgrade, so a proxy's headers prove a proxy.
+  return hasProxyHeaders(request.headers) || advertisedHosts(meshManager).has(url.host)
 }
 
 /**

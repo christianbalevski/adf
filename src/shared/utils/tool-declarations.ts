@@ -10,6 +10,8 @@
  * lives here, imported by both, and is never re-implemented.
  */
 
+import { mcpToolServer } from './mcp-config'
+
 /** The subset of `ToolDeclaration` this collapse actually reads. */
 export interface DedupableToolDeclaration {
   name: string
@@ -50,24 +52,21 @@ export function dedupeToolDeclarations<T extends DedupableToolDeclaration>(
   return { deduped: [...byName.values()], duplicateNames: [...duplicateNames] }
 }
 
-/** The part of a config that `mcpServerOf` reads. */
-type McpServersConfig<S> = { mcp?: { servers?: S[] } }
-
-/**
- * The configured server an `mcp_<server>_<tool>` name belongs to. Server names
- * can contain underscores, so `mcp_git_hub_x` matches both `git` and `git_hub`:
- * the longest matching name is the owner.
- */
-export function mcpServerOf<S extends { name: string }>(toolName: string, config: McpServersConfig<S>): S | undefined {
-  if (!toolName.startsWith('mcp_')) return undefined
-  let owner: S | undefined
-  for (const server of config.mcp?.servers ?? []) {
-    if (toolName.startsWith(`mcp_${server.name}_`) && (!owner || server.name.length > owner.name.length)) owner = server
-  }
-  return owner
+interface RestrictionConfig {
+  tools?: DedupableToolDeclaration[]
+  mcp?: { servers?: Array<{ name: string; restricted?: boolean }> }
 }
 
 /** Whether the server an `mcp_*` tool belongs to is restricted (`mcp.servers[].restricted`). */
-export function mcpServerIsRestricted(toolName: string, config: McpServersConfig<{ name: string; restricted?: boolean }>): boolean {
-  return mcpServerOf(toolName, config)?.restricted === true
+export function mcpServerIsRestricted(toolName: string, config: RestrictionConfig): boolean {
+  return mcpToolServer(toolName, config.mcp?.servers ?? [])?.restricted === true
+}
+
+/**
+ * Whether calls to a tool need the owner: by any declaration of it, or by its
+ * MCP server, which its own declaration cannot loosen. The turn, code calls,
+ * the shell and the agent's config changes all ask this.
+ */
+export function toolIsRestricted(toolName: string, config: RestrictionConfig): boolean {
+  return !!config.tools?.some((t) => t.name === toolName && t.restricted === true) || mcpServerIsRestricted(toolName, config)
 }

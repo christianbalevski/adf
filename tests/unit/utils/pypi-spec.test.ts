@@ -17,4 +17,17 @@ describe('assertPypiSpec', () => {
       ['pkg\n--with'], ['x', '--with'], ['x', '../y'], ['x', '1 --with y'],
     ]) expect(() => assertPypiSpec(p, v), p).toThrow(/Invalid Python package/)
   })
+
+  it('says what is wrong and what works', () => {
+    const works = /Use a name on PyPI, .* https:\/\/ or git\+https:\/\//
+    for (const path of ['C:\\pkg', 'C:/pkg', '/tmp/pkg', './pkg', '..', '~/pkg', 'file:///tmp/pkg', 'pkg @ file:///tmp/pkg', 'pkg.tar.gz']) {
+      expect(() => assertPypiSpec(path), path).toThrow(/local paths are not supported/)
+      expect(() => assertPypiSpec(path), path).toThrow(works)
+    }
+    expect(() => assertPypiSpec('http://example.com/pkg.whl')).toThrow(/this kind of address is not supported/)
+    expect(() => assertPypiSpec('my pkg')).toThrow(works)
+    for (const named of ['pkg @ https://example.com/pkg.whl', 'pkg[cli]@git+https://example.com/org/repo']) {
+      expect(() => assertPypiSpec(named), named).toThrow(/a name together with an address is not supported\. Give the address alone/)
+    }
+  })
 })

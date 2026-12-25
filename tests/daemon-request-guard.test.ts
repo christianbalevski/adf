@@ -247,7 +247,7 @@ describe('local-only routes behind a reverse proxy', () => {
   it('forwarded headers make a loopback request non-local (they never grant local)', async () => {
     const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { identity: identity as never, requestShutdown: () => {} })
     try {
-      for (const header of ['x-forwarded-for', 'forwarded', 'x-real-ip', 'x-forwarded-host', 'via']) {
+      for (const header of ['x-forwarded-for', 'forwarded', 'x-real-ip', 'x-forwarded-host', 'x-forwarded-proto', 'via', 'cf-connecting-ip']) {
         for (const url of LOCAL_ROUTES) {
           const res = await server.inject({ method: 'POST', url, headers: { [header]: '127.0.0.1' } })
           expect(res.statusCode, `${header} ${url}`).toBe(403)

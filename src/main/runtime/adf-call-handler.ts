@@ -21,7 +21,7 @@ import { contextInjectedEvent, type AgentSession, type QueuedContextInjection } 
 import type { AgentExecutionEvent } from '../../shared/types/ipc.types'
 import { currentSourceOrUnknown } from './execution-context'
 import { LOOP_RESET_TOOLS, TURN_ONLY_TOOLS, loopResetRefusal } from '../tools/built-in/loop-reset-tools'
-import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
+import { dedupeToolDeclarations, toolIsRestricted } from '../../shared/utils/tool-declarations'
 import { authorizedCodeIn } from './authorized-code-binding'
 
 /** Raw message from sandbox input — supports system role unlike LLMMessage. */
@@ -373,7 +373,7 @@ export class AdfCallHandler {
       // Authorized code bypasses disabled and HIL checks
       const authorizedBypass = !!toolDecl.restricted && authorized
 
-      if (toolDecl.restricted && !authorized) {
+      if (toolIsRestricted(method, this.config) && !authorized) {
         this.logCall('warn', 'call_rejected', method, `Tool "${method}" requires authorized code`)
         return {
           error: `"${method}" can only be called from authorized code. Ask the owner to authorize the source file.`,
@@ -1398,7 +1398,7 @@ export class AdfCallHandler {
   /** Get the list of HIL tool names for proxy fast-fail (enabled + restricted = HIL from code) */
   getHilToolNames(): string[] {
     return this.config.tools
-      .filter(t => t.enabled && t.restricted)
+      .filter(t => t.enabled && toolIsRestricted(t.name, this.config))
       .map(t => t.name)
   }
 

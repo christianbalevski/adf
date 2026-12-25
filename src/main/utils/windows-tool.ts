@@ -9,6 +9,11 @@ export function windowsTool(name: string): string {
   return name === 'powershell' ? win32.join(system, 'WindowsPowerShell', 'v1.0', 'powershell.exe') : win32.join(system, `${name}.exe`)
 }
 
+/** The command that finds a program on PATH, without the current folder, where `where` would look first. */
+export function findOnPathCommand(program: string, platform: NodeJS.Platform = process.platform): [command: string, args: string[]] {
+  return platform === 'win32' ? [windowsTool('where'), [`$PATH:${program}`]] : ['which', [program]]
+}
+
 /** While this variable exists, Windows does not look for programs in the current folder. Its value has no meaning. */
 const LOOKUP_KEY = 'NoDefaultCurrentDirectoryInExePath'
 /** Studio's own value, so that a daemon it starts can go without: commands of agents and builds run there. */

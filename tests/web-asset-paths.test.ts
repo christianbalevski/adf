@@ -64,6 +64,10 @@ describe('GET /studio/* paths', () => {
     expect(await get('/studio/assets/missing.js')).toBe(404)
   })
 
+  it('refuses control characters, backslashes and colons', () => {
+    for (const path of ['a\u0000b', 'a\u001fb', 'a\u007fb', 'a\\b', 'C:b']) expect(isWebAssetPath(path), JSON.stringify(path)).toBe(false)
+  })
+
   it('takes the names a build has', () => {
     for (const path of ['manifest.webmanifest', 'sw.js', 'icons/icon-192@2x.png', 'assets/console-abcdefgh.js', 'assets/nullable-abcdefgh.js', 'assets/com-abcdefgh.js', 'fonts/A B.woff2']) {
       expect(isWebAssetPath(path), path).toBe(true)

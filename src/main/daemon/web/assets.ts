@@ -1,8 +1,6 @@
 import { existsSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
-
-/** Names Windows opens as a device whatever folder they are in, with or without an extension. */
-const DEVICE_NAME = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])\s*(?:\.|$)/i
+import { isWindowsDeviceName } from '../../../shared/utils/agent-file-name'
 
 /**
  * Whether a requested path names a file below the web root. Decided on the
@@ -10,9 +8,8 @@ const DEVICE_NAME = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u0
  * drive, UNC or device path can reach another machine.
  */
 export function isWebAssetPath(path: string): boolean {
-  // eslint-disable-next-line no-control-regex
-  if (/[\\:\x00-\x1f]/.test(path)) return false
-  return path.split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..' && !DEVICE_NAME.test(segment))
+  if (/[\\:]|\p{Cc}/u.test(path)) return false
+  return path.split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..' && !isWindowsDeviceName(segment))
 }
 
 /** Locate built assets in source checkouts, Electron bundles and npm installs. */
