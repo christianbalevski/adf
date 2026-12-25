@@ -18,6 +18,8 @@ import { createDispatch, createEvent } from '../../../src/shared/types/adf-event
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { mcpConnectorFor } from '../../../src/main/runtime/mcp-connectors'
 import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
+import { missingMcpTool } from '../../../src/main/services/mcp-tool-sync'
+import { ToolRegistry } from '../../../src/main/tools/tool-registry'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { PodmanStdioTransport } from '../../../src/main/services/podman-stdio-transport'
 import { McpClientManager, type McpConnectOptions } from '../../../src/main/services/mcp-client-manager'
@@ -790,8 +792,9 @@ describe('a server that is not set up: its entry was written by hand, or its reg
       expect(declarations(env)).toEqual(kept)
       await env.unload()
     }
+    const save = vi.spyOn(AdfWorkspace.prototype, 'setAgentConfig')
+    cleanups.push(() => save.mockRestore())
     const env = await file.load()
-    const save = vi.spyOn(env.workspace, 'setAgentConfig')
     expect(await mcpConnectorFor(env.manager)!('one')).toMatchObject({ toolsDiscovered: 2 })
     expect(save).not.toHaveBeenCalled()
     expect(offered(env)).toEqual(['mcp_one_who'])
@@ -867,7 +870,7 @@ describe('a server that is not set up: its entry was written by hand, or its reg
     const { chat, asked, answers } = model(env, file)
     await chat()
     expect(asked).toEqual([])
-    expect(answers).toEqual([expect.stringMatching(/its MCP server "one" is not started\..* can be restarted in ADF Studio, with \/mcp in the terminal app or with "adf mcp \S+ restart one"/)])
+    expect(answers).toEqual([expect.stringMatching(/its MCP server "one" is not started, or does not have this tool\..* can be restarted in ADF Studio, with \/mcp in the terminal app or with "adf mcp \S+ restart one"/)])
     await mcpConnectorFor(env.manager)!('one')
     await chat()
     expect(asked).toEqual([{ name: 'mcp_one_who', ran: [] }])
@@ -877,6 +880,29 @@ describe('a server that is not set up: its entry was written by hand, or its reg
     await chat()
     expect(asked).toHaveLength(1)
     expect(answers[2]).toMatch(/has no MCP server for it/)
+  })
+
+  it.each(['mcp one who --b x', `adf mcp_one_who '{"b":"x"}'`])('the same holds in the shell: %s', async (command) => {
+    const { file } = await usedOnce(cases['written by hand'], config => {
+      allowWho(config)
+      Object.assign(config.tools.find(t => t.name === 'adf_shell')!, { enabled: true, visible: true, restricted: false })
+    })
+    writeFileSync(file.callsFile, '')
+    const env = await file.load(ON_HOST, {}, { autostart: true })
+    const { chat, asked, answers } = model(env, file, 'adf_shell', { command })
+    await chat()
+    expect(asked).toEqual([])
+    expect(answers).toEqual([expect.stringMatching(/its MCP server \\"one\\" is not started/)])
+    await mcpConnectorFor(env.manager)!('one')
+    await chat()
+    expect(asked).toEqual([{ name: 'mcp_one_who', ran: [] }])
+    expect(answers[1]).toContain('one')
+  })
+
+  it('a built-in mcp tool that this runtime does not offer is not taken for one of a server', () => {
+    const config = { id: 'agent-1', tools: [], mcp: { servers: [] } } as unknown as AgentConfig
+    expect(missingMcpTool('mcp_restart', config, new ToolRegistry())).toBeNull()
+    expect(missingMcpTool('mcp_one_who', config, new ToolRegistry())).toMatch(/has no MCP server for it/)
   })
 
   it.each([['mcp_restart', { name: 'one' }, /2 tools discovered/], ['sys_get_config', {}, /agent-1/]] as const)('a built-in tool that needs approval still asks: %s', async (name, input, answer) => {

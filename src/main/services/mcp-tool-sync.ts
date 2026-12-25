@@ -79,15 +79,16 @@ export function restrictToolsOfServersNotSetUp(config: AgentConfig, registration
 }
 
 /**
- * Why a call to a declared MCP tool cannot run: its server has not started, so
- * the registry does not have it. The tools of a server that starts at its first
- * call, or that exited, are in the registry. Null for every other tool.
+ * Why a call to a declared MCP tool cannot run: the registry does not have it,
+ * mostly because its server has not started. The tools of a server that starts at its first
+ * call, or that exited, are in the registry. Null for every other tool, also for
+ * the built-in mcp_install, mcp_restart and mcp_uninstall.
  */
 export function missingMcpTool(name: string, config: AgentConfig, registry: ToolRegistry): string | null {
   if (!name.startsWith('mcp_') || registry.get(name) || DEFAULT_TOOLS.some(t => t.name === name)) return null
   const server = mcpToolServer(name, config.mcp?.servers ?? [])?.name
   return server
-    ? `Tool "${name}" did not run, and nobody was asked to approve it: its MCP server "${server}" is not started. If it is starting now, call the tool again later. If not, it can be restarted ${restartWays(config, server)}.`
+    ? `Tool "${name}" did not run, and nobody was asked to approve it: its MCP server "${server}" is not started, or does not have this tool. If it is starting now, call the tool again later. If not, it can be restarted ${restartWays(config, server)}.`
     : `Tool "${name}" did not run, and nobody was asked to approve it: this agent has no MCP server for it.`
 }
 

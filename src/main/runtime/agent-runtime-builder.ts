@@ -1045,8 +1045,9 @@ export class AgentRuntimeBuilder {
       // queued, failed or slow connection must not change the tools' settings.
       const eligible = config.mcp.servers.filter(server => isRoutableMcpServer(server, [...registrations.values()]))
 
-      // Saved onto a fresh read: the start-time config must not overwrite a
-      // config write made during the start (design §6.1 row 24).
+      // In the config that this start uses, and saved onto a fresh read: the
+      // start-time config must not overwrite a config write made during the
+      // start (design §6.1 row 24).
       restrictToolsOfServersNotSetUp(config, [...registrations.values()])
       const fresh = workspace.getAgentConfig()
       if (restrictToolsOfServersNotSetUp(fresh, [...registrations.values()])) workspace.setAgentConfig(fresh)

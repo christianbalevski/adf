@@ -28,6 +28,8 @@ export interface ShellGate {
    *  scripts and xargs rebuild the executor context from CommandContext but
    *  forward the gate — freshness must survive re-entry. */
   getConfig?: () => AgentConfig
+  /** Why a tool that is on cannot run at all, so that nobody is asked to approve it. */
+  missingTool?: (toolName: string, config: AgentConfig) => string | null
   /** HIL approval callback; absent → restricted tools fail closed (exit 130).
    *  `input` is the tool input when the gate knows it (a call that runs
    *  authorized code, or one whose question names where it runs), so the owner

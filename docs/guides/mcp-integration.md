@@ -418,7 +418,7 @@ After registering a server globally, you attach it to individual agents in their
 
 Only servers registered in Settings, or installed by the agent (the entry has a `source`), are connected during agent start. The tools of any other server in an agent's config, such as one whose entry you wrote by hand, are not offered to the LLM until you **Restart** the server.
 
-At each load, the tools that are on of such a server are set to need approval (`restricted: true`). After a restart, or when a server is registered under that name later, they are on again and every call asks you, until you turn the approval of the tool off. The reason is that it may be another server than the one you allowed them for: the agent file can come from someone else, and a server that is deleted in Settings and added again can have another command. A tool that you turned off stays off. To keep a tool without approval over a reload, register the server in Settings.
+At each load, the tools that are on of such a server are set to need approval (`restricted: true`). After a restart, or when a server is registered under that name later, they are on again and every call by the model asks you, until you turn the approval of the tool off. Code that you authorized can call them without asking, as with every tool that needs approval. The reason is that it may be another server than the one you allowed them for: the agent file can come from someone else, and a server that is deleted in Settings and added again can have another command. A tool that you turned off stays off. To keep a tool without approval over a reload, register the server in Settings.
 
 ## Using MCP Tools
 
@@ -486,7 +486,7 @@ If an agent attempts to call a tool that is not in its enabled set (including di
 
 ### Unavailable Servers
 
-While an MCP server has not started since the agent was loaded (it failed to start, or it is not set up), its tools are **not offered**. When the agent calls one all the same, the call is refused without asking you, and the answer says that the server is not started and how to restart it. The tools of a server that is Idle, or that started and then exited, are still offered: the next call [starts it](#when-a-server-starts).
+While an MCP server has not started since the agent was loaded (it failed to start, or it is not set up), its tools are **not offered**. When the agent calls one all the same, the call is refused without asking you, and the answer says why and how to restart the server. The same holds for `adf_shell`. The tools of a server that is Idle, or that started and then exited, are still offered: the next call [starts it](#when-a-server-starts).
 
 ### Media and Resource Content
 
