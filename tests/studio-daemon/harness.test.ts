@@ -13,7 +13,7 @@ import { waitForLog, waitHealthy } from './harness/daemon-child'
 import { createFakeElectron } from './harness/electron-fake'
 import { createTestEnv, removeTreeWithoutLinks, type TestEnv } from './harness/env'
 import { createComputeLog, createFakePodmanServiceClass } from './harness/fake-compute'
-import { freePort, listenOnNewPort } from './harness/ports'
+import { freePort, listenOnNewPort, shareOf, SHARES } from './harness/ports'
 import { runScenario, SLICE_DELTA_BOUND_MS, streamingProblems, streamingReport, type Scenario } from './harness/scenario'
 import { verifySignatures } from './harness/signatures'
 import { APP_API_KEY, IDENTITY } from './harness/fixtures'
@@ -66,7 +66,10 @@ describe('studio-daemon harness: isolation', () => {
 
   it('takes only this worker\'s share of the ports', async () => {
     const ports = await Promise.all(Array.from({ length: 5 }, () => freePort()))
-    expect(new Set(ports.map((port) => port % 16))).toEqual(new Set([Number(process.env.VITEST_POOL_ID) % 16]))
+    expect(new Set(ports.map(shareOf))).toEqual(new Set([Number(process.env.VITEST_POOL_ID) % SHARES]))
+    // Linux offers odd ports only: every worker must find some among them.
+    const odd = Array.from({ length: SHARES }, (_, i) => 40_001 + 2 * i)
+    expect(new Set(odd.map(shareOf)).size).toBe(SHARES)
   })
 
   it('a daemon that finds its port taken by another one fails at once, with its log', async () => {
