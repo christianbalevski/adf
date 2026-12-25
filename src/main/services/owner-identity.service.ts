@@ -23,9 +23,9 @@ import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../
 import { generateMnemonic, validateMnemonic, deriveOwnerIdentity, deriveOwnerEncryptionKey } from '../crypto/mnemonic-identity'
 import { envelopeForPurpose, generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
 import { appendAdfAttestation, createAttestation, issueOwnerAttestation, readAdfAttestations, upgradeOwnAttestations, verifyAttestation } from './attestation.service'
-import { AgentReviews, claimedReview } from './agent-review'
-import type { FileSeal } from '../runtime/identity-provisioner'
-import { openIdentityDek, readSigningIdentity } from '../adf/share-lineage'
+import { AgentReviews } from './agent-review'
+import type { FileIdentity } from '../runtime/identity-provisioner'
+import { identitySlots, openIdentityDek, readSigningIdentity } from '../adf/share-lineage'
 
 /** `locked`: a value is stored but cannot be decrypted here (keychain denied or changed). */
 export type SecretStatus = 'absent' | 'ok' | 'locked'
@@ -445,14 +445,22 @@ export class OwnerIdentityService {
     return proof ?? (this.hasOwnerKey() ? 'none' : 'unknown')
   }
 
-  /** Read-only; see FileSeal. */
-  fileSeal(filePath: string): FileSeal {
-    let opens = false
+  /** Read-only; see FileIdentity. `otherMachineKey`: a further encryption key of this machine. */
+  fileIdentity(filePath: string, otherMachineKey?: Buffer): FileIdentity {
     try {
-      opens = AdfDatabase.peek(filePath, (db) => openIdentityDek(db, this) !== null)
-    } catch { /* unreadable: not proven */ }
-    const ownerEncPublicKey = this.getOwnerEncPublicKey()
-    return { opens, review: ownerEncPublicKey && (opens || this.hasOwnerKey()) ? claimedReview(ownerEncPublicKey) : null }
+      return AdfDatabase.peek(filePath, (db) => {
+        const machine = [this.getRuntimeEncPrivateKey(), otherMachineKey ?? null]
+          .map((key) => ({ getRuntimeEncPrivateKey: () => key, getOwnerEncPrivateKey: () => null }))
+          .find((keys) => openIdentityDek(db, keys))
+        const opensWith = machine ? 'machine' : openIdentityDek(db, this) ? 'owner' : null
+        return {
+          did: readSigningIdentity(db, machine ?? this)?.did ?? null,
+          opensWith,
+          ownerKeyMissing: !opensWith && !this.hasOwnerKey() && identitySlots(db).some((slot) => slot.type === 'owner'),
+        }
+      })
+    } catch { /* unreadable: nothing proven */ }
+    return { did: null, opensWith: null, ownerKeyMissing: false }
   }
 
   /** Runtime X25519 encryption private key (PKCS8 DER) — day-to-day envelope unwrapping. */

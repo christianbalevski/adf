@@ -926,7 +926,8 @@ export class DaemonIdentity {
       },
       unlockEnvelopes: (workspace) => this.unlockWorkspaceEnvelopes(workspace),
       canProvision: () => this.isReady(),
-      fileSeal: (filePath) => this.service.fileSeal(filePath),
+      // The keys of unlockWithLocalRuntimeKeys: the runtime key in use, and the daemon's own while Studio's is adopted.
+      fileIdentity: (filePath) => this.service.fileIdentity(filePath, this.adoptedRuntime ? this.encKey?.privateKeyPkcs8 : undefined),
     }
   }
 

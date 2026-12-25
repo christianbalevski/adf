@@ -82,10 +82,16 @@ export interface TrackedState {
 
 export const EMPTY_TRACKED: TrackedState = { folders: [], stopped: [], errors: {}, busy: {}, at: 0 }
 
+/** The daemon cannot load this file now, and `error` is why. */
+export function cannotLoad(a: FolderAgent): boolean {
+  return a.status === 'unreadable' || a.status === 'owner_locked'
+}
+
 /** Where a not-loaded agent stands, in two words (sidebar / table state column). */
 export function stoppedLabel(entry: TrackedAgent, errors: Record<string, string> = {}): string {
   const a = entry.agent
   if (a.status === 'unreadable') return 'unreadable'
+  if (a.status === 'owner_locked') return 'waits for unlock'
   if (a.error || errors[a.filePath]) return 'load error'
   switch (a.status) {
     case 'needs_review': return 'needs review'

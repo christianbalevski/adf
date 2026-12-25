@@ -49,6 +49,7 @@ import {
   type AgentLeaseRegistry,
 } from '../runtime/agent-lease'
 import type { DaemonIdentity } from './daemon-identity'
+import { OWNER_LOCKED_TEXT } from '../../shared/utils/review-text'
 import { windowsTool } from '../utils/windows-tool'
 import { runAsClientWrite } from './client-sessions'
 import type { TrackedDirWatcher } from './dir-watcher'
@@ -817,7 +818,7 @@ export interface PathAgentInfo {
   tracked: boolean
   /** A rename waiting for the agent to stop. */
   pendingName?: string
-  /** Not loaded: whether its config id is in reviewedAgents (Studio's background-start review gate). */
+  /** Not loaded: whether it is a reviewed agent. Unset when that cannot be told (`error`). */
   reviewed?: boolean
   /** Not loaded: the file has a legacy whole-file password (Studio's background-start password gate). */
   passwordProtected?: boolean
@@ -886,6 +887,7 @@ export class AgentFileOps {
     const pendingName = this.pendingName(filePath)
     if (loaded) return { filePath, agentId: loaded.id, name: loaded.name, loaded: true, tracked, ...(pendingName ? { pendingName } : {}) }
     const peek = peekBootStatusCached(filePath)
+    const state = peek.config && new AgentReviews(this.deps.settings).stateOf(peek.config, filePath)
     return {
       filePath,
       agentId: peek.status?.agentId ?? null,
@@ -893,8 +895,8 @@ export class AgentFileOps {
       loaded: false,
       tracked,
       ...(pendingName ? { pendingName } : {}),
-      ...(peek.status
-        ? { reviewed: !!peek.config && new AgentReviews(this.deps.settings).covers(peek.config, filePath), passwordProtected: peek.status.hasEncryptedIdentity }
+      ...(peek.status && peek.config
+        ? { passwordProtected: peek.status.hasEncryptedIdentity, ...(state === 'owner_locked' ? { error: OWNER_LOCKED_TEXT } : { reviewed: state === 'reviewed' }) }
         : { error: unusableReason(peek) }),
     }
   }

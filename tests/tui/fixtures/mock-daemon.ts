@@ -59,6 +59,8 @@ export interface MockFolderFile {
   reviewed: boolean
   loadError?: string
   unreadable?: boolean
+  /** Reviewed, but only the locked owner key can check it: the reason. */
+  ownerLocked?: string
   /** Its review shows this text; an accept of another one is refused. */
   description?: string
 }
@@ -401,6 +403,7 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
       ...agentsUnder(dir).map(a => ({ filePath: `/agents/${a.handle}.adf`, name: a.name, agentId: a.id, status: 'loaded', autostart: true, reviewed: true })),
       ...filesUnder(dir).map(f => {
         const id = loadedFile(f)
+        if (f.ownerLocked) return { filePath: f.filePath, name: f.name, status: 'owner_locked', autostart: f.autostart, reviewed: false, error: f.ownerLocked }
         if (f.unreadable) return { filePath: f.filePath, name: f.name, status: 'unreadable', autostart: false, reviewed: false, error: 'Not a readable .adf: file is not a database' }
         const base = { filePath: f.filePath, name: f.name, agentId: id ?? `mock-${f.name}`, autostart: f.autostart, reviewed: f.reviewed }
         if (id) return { ...base, status: 'loaded' }

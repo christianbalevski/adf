@@ -10,7 +10,7 @@ import { getPrefs, savePrefs } from '../../app/prefs'
 import { useStore } from '../../state/store'
 import { useTracked, useViewState } from '../../state/hooks'
 import { Spinner } from '../../ui/Spinner'
-import { folderName, stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
+import { cannotLoad, folderName, stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
 import { FILE_PASSWORD_TEXT } from './folders'
@@ -54,7 +54,8 @@ export function stoppedAction(entry: TrackedAgent): string {
   switch (entry.agent.status) {
     case 'needs_review': return 'review'
     case 'password_protected': return ''
-    case 'unreadable': return ''
+    case 'unreadable':
+    case 'owner_locked': return ''
     default: return 'start'
   }
 }
@@ -67,7 +68,7 @@ export function startStopped(store: TuiStore, entry: TrackedAgent): void {
 export function stoppedGlyph(theme: Theme, entry: TrackedAgent, errors: Record<string, string>): { glyph: string; color: string | undefined } {
   const label = stoppedLabel(entry, errors)
   if (label === 'load error' || label === 'unreadable') return { glyph: theme.glyph.cross, color: theme.color.error }
-  if (label === 'needs review') return { glyph: theme.glyph.warn, color: theme.color.warn }
+  if (label === 'needs review' || label === 'waits for unlock') return { glyph: theme.glyph.warn, color: theme.color.warn }
   return { glyph: theme.glyph.ring, color: theme.color.dim }
 }
 
@@ -99,6 +100,8 @@ export function StoppedAgentPanel({ entry, width, height, focused, what }: { ent
       ? FILE_PASSWORD_TEXT
       : a.status === 'unreadable'
         ? 'Not a loadable agent file.'
+        : a.status === 'owner_locked'
+          ? 'Reviewed, but it cannot run yet.'
         : a.status === 'not_autostart'
           ? NOT_AUTOSTART_TEXT
           : 'Set to autostart, but not running in the daemon now.'
@@ -113,14 +116,14 @@ export function StoppedAgentPanel({ entry, width, height, focused, what }: { ent
       <Text> </Text>
       <Text color={theme.color.muted} wrap="wrap">This agent is not running, so it has no {what} to show yet.</Text>
       <Text color={theme.color.muted} wrap="wrap">{why}</Text>
-      {error ? <><Text> </Text><Text color={theme.color.error} wrap="wrap">{a.status === 'unreadable' ? '' : 'Last load failed: '}{error}</Text></> : null}
+      {error ? <><Text> </Text><Text color={theme.color.error} wrap="wrap">{cannotLoad(a) ? '' : 'Last load failed: '}{error}</Text></> : null}
       <Text> </Text>
       {busy
         ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} />
         : action
           ? <Text wrap="wrap"><Text bold color={theme.color.accent}>s</Text><Text color={theme.color.muted}> or </Text><Text bold color={theme.color.accent}>Enter</Text><Text color={theme.color.text}> {action === 'review' ? 'reviews it' : 'starts it (loads it into the daemon, then starts it)'}</Text>{focused ? null : <Text color={theme.color.dim}> · focus this pane first (Shift+Tab / click)</Text>}</Text>
           : null}
-      <Text color={theme.color.dim} wrap="wrap">Tracked folder {folderName(entry.folder)} · {a.autostart ? 'autostart on' : 'autostart off'}{a.reviewed || a.status === 'unreadable' ? '' : ' · not reviewed'}</Text>
+      <Text color={theme.color.dim} wrap="wrap">Tracked folder {folderName(entry.folder)} · {a.autostart ? 'autostart on' : 'autostart off'}{a.reviewed || cannotLoad(a) ? '' : ' · not reviewed'}</Text>
     </Box>
   )
 }

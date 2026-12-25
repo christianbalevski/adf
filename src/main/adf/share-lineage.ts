@@ -39,7 +39,8 @@ export type SignShareLineage = (db: Database.Database) => ShareLineage | null
 export function shareLineageSigner(keys: ShareLineageKeys | null | undefined): SignShareLineage {
   return (db) => {
     const source = readSigningIdentity(db, keys ?? null)
-    if (!source) return null
+    // A file from before the attestations table has nowhere to keep the proof.
+    if (!source || !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_attestations'").get()) return null
     const copyDid = publicKeyToDid(extractRawPublicKey(generateEd25519KeyPair().publicKey))
     return {
       copyDid,
@@ -58,8 +59,7 @@ export function readSigningIdentity(db: Database.Database, keys: ShareLineageKey
     const row = db.prepare("SELECT value, encryption_algo FROM adf_identity WHERE purpose = 'crypto:signing:private_key'")
       .get() as { value: Buffer; encryption_algo: string } | undefined
     const did = (db.prepare("SELECT value FROM adf_meta WHERE key = 'adf_did'").get() as { value: string } | undefined)?.value
-    // A file from before the attestations table has nowhere to keep the proof.
-    if (!row || !did || !db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_attestations'").get()) return null
+    if (!row || !did) return null
     let privateKey: Buffer | null = null
     if (row.encryption_algo === 'plain') privateKey = row.value
     else if (envelopeFromAlgo(row.encryption_algo) === 'identity') {
@@ -75,11 +75,17 @@ export function readSigningIdentity(db: Database.Database, keys: ShareLineageKey
   }
 }
 
+/** The key slots of the file's identity envelope, none without one. */
+export function identitySlots(db: Database.Database): EnvelopeSlot[] {
+  const row = db.prepare("SELECT value FROM adf_identity WHERE purpose = 'crypto:envelope:identity'").get() as { value: Buffer | string } | undefined
+  if (!row) return []
+  return (JSON.parse(row.value.toString('utf-8')) as { slots?: EnvelopeSlot[] }).slots ?? []
+}
+
 /** The key of the file's identity envelope, when one of `keys` opens it. */
 export function openIdentityDek(db: Database.Database, keys: ShareLineageKeys | null): Buffer | null {
-  const row = db.prepare("SELECT value FROM adf_identity WHERE purpose = 'crypto:envelope:identity'").get() as { value: Buffer | string } | undefined
-  if (!row || !keys) return null
-  const { slots = [] } = JSON.parse(row.value.toString('utf-8')) as { slots?: EnvelopeSlot[] }
+  if (!keys) return null
+  const slots = identitySlots(db)
   for (const [type, read] of [['runtime', () => keys.getRuntimeEncPrivateKey()], ['owner', () => keys.getOwnerEncPrivateKey()]] as const) {
     const candidates = slots.filter((slot) => slot.type === type)
     const key = candidates.length > 0 ? read() : null

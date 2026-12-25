@@ -56,7 +56,7 @@ export interface DirWatchHandle {
 export type DirWatchFactory = (paths: string[], options: ChokidarOptions) => DirWatchHandle
 
 export interface TrackedDirWatcherOptions {
-  runtime: Pick<RuntimeService, 'listAgents' | 'loadAgent' | 'startAgent'>
+  runtime: Pick<RuntimeService, 'autostartFiles'>
   settings: TrackedDirsSettings
   /** Tell the live daemon about a changed tracked list (mesh tracked roots). */
   onTrackedDirectoriesChanged?: (dirs: string[]) => void
@@ -376,7 +376,7 @@ export class TrackedDirWatcher extends EventEmitter {
     }
     let result: TrackedFileAutostart
     try {
-      result = await autostartTrackedFile(this.opts.runtime, this.opts.settings, filePath)
+      result = await autostartTrackedFile(this.opts.runtime, filePath)
     } catch (err) {
       console.warn(`[DirWatcher] Autostart of ${basename(filePath)} failed:`, err)
       return

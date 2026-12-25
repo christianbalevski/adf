@@ -11,7 +11,7 @@ import { KeyHints, type KeyHintSpec } from '../../ui/KeyHint'
 import { useKeys } from '../../app/keys'
 import { useStore } from '../../state/store'
 import { useAgents, useConnection, useIdentity, useSelectedAgent, useSelectedAgentId, useSelectedLoop, useTracked, useViewState } from '../../state/hooks'
-import { stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
+import { cannotLoad, stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
 import { setAgentsFilter, startStopped, stoppedAction, stoppedGlyph, useAgentsFilter } from './stopped'
 import { IDENTITY_BANNER_KEY } from '../../identity/model'
 import { authNeedOf, authNeedText } from '../../auth/model'
@@ -379,14 +379,16 @@ function StoppedDetails({ entry, errors, busy, width }: { entry: TrackedAgent; e
   const error = stoppedError(entry, errors)
   const action = stoppedAction(entry)
   const glyph = stoppedGlyph(theme, entry, errors)
-  const meta = [a.filePath, `autostart ${a.autostart ? 'on' : 'off'}`, a.reviewed || a.status === 'unreadable' ? '' : 'not reviewed'].filter(Boolean).join(` ${theme.glyph.sep} `)
+  const meta = [a.filePath, `autostart ${a.autostart ? 'on' : 'off'}`, a.reviewed || cannotLoad(a) ? '' : 'not reviewed'].filter(Boolean).join(` ${theme.glyph.sep} `)
   const next = a.status === 'needs_review'
     ? 'Not reviewed on this daemon yet. s reviews it: see what it can do, then accept and start it.'
     : a.status === 'password_protected'
       ? FILE_PASSWORD_TEXT
       : a.status === 'unreadable'
         ? 'Not a loadable agent file.'
-        : `Not running. s (or Enter) loads it into the daemon and starts it.`
+        : a.status === 'owner_locked'
+          ? 'Reviewed, but it cannot run yet.'
+          : `Not running. s (or Enter) loads it into the daemon and starts it.`
   return (
     <Box flexDirection="column" width={width}>
       <Text wrap="truncate-end">
@@ -394,7 +396,7 @@ function StoppedDetails({ entry, errors, busy, width }: { entry: TrackedAgent; e
         <Text color={glyph.color}>  {busy ?? label}</Text>
         <Text color={theme.color.dim}>  {meta}</Text>
       </Text>
-      {error ? <Text color={theme.color.error} wrap="truncate-end">{a.status === 'unreadable' ? '' : 'last load failed: '}{error}</Text> : null}
+      {error ? <Text color={theme.color.error} wrap="truncate-end">{cannotLoad(a) ? '' : 'last load failed: '}{error}</Text> : null}
       {busy ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} /> : <Text color={action ? theme.color.info : theme.color.muted} wrap="truncate-end">{next}</Text>}
       <Text color={theme.color.dim} wrap="truncate-end">tracked folder {entry.folder}</Text>
     </Box>

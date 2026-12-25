@@ -64,7 +64,7 @@ import {
   type WebState,
 } from './types'
 import { bindsAll, parseLan, parseMeshAgents, parseServer, serverText } from '../web/model'
-import { findTracked, isTrackedKey, loadedIdForPath, trackedPath } from './tracked'
+import { cannotLoad, findTracked, isTrackedKey, loadedIdForPath, trackedPath } from './tracked'
 
 export interface ConfirmOptions {
   title: string
@@ -542,7 +542,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       const { agent, folder } = entry
       const filePath = agent.filePath
       if (state.tracked?.busy[filePath]) return null
-      if (agent.status === 'unreadable') {
+      if (cannotLoad(agent)) {
         toast(`${agent.name}: ${agent.error ?? 'not a readable .adf'}`, 'error', 6000)
         return null
       }

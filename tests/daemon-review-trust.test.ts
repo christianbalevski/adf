@@ -28,7 +28,8 @@ import { ensureDaemonEncKey } from '../src/main/daemon/daemon-enc-key'
 import { DaemonIdentity } from '../src/main/daemon/daemon-identity'
 import { DaemonAgentFactory } from '../src/main/daemon/daemon-agent-factory'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
-import { autostartTrackedFile, clearPeekCache } from '../src/main/daemon/tracked-dirs'
+import { autostartTrackedFile, autostartWaitingAgents, clearPeekCache } from '../src/main/daemon/tracked-dirs'
+import { AgentReviews } from '../src/main/services/agent-review'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { MockLLMProvider } from '../src/main/runtime/headless'
 import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
@@ -38,8 +39,10 @@ import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { templateFilePath } from '../src/main/adf/agent-templates'
 import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../src/main/crypto/identity-crypto'
 import { generateX25519KeyPair, extractRawX25519PublicKey } from '../src/main/crypto/envelope-crypto'
-import { KeychainSecretBackend } from '../src/main/services/owner-secret-store'
+import { FileSecretBackend, KeychainSecretBackend } from '../src/main/services/owner-secret-store'
 import { issueOwnerAttestation, readAdfAttestations } from '../src/main/services/attestation.service'
+import { generateMnemonic } from '../src/main/crypto/mnemonic-identity'
+import { OWNER_LOCKED_TEXT } from '../src/shared/utils/review-text'
 import type { AgentConfig } from '../src/shared/types/adf-v02.types'
 
 const HOLDER = '00000000-0000-4000-8000-000000000001'
@@ -91,12 +94,14 @@ interface Body {
   templates: Array<{ id: string; reviewed: boolean }>
 }
 
-async function makeDaemon(opts: { owner?: boolean } = {}) {
+const PASSPHRASE = 'correct horse battery'
+
+async function makeDaemon(opts: { owner?: boolean; passphrase?: boolean } = {}) {
   const settingsPath = join(h.userDataDir, 'adf-settings.json')
   const settings = new FileSettingsStore(settingsPath)
   settings.set('providerChecksEnabled', false)
   settings.set('trackedDirectories', [dir])
-  const identity = new DaemonIdentity({ settings, settingsPath, encKey: ensureDaemonEncKey(h.userDataDir), backend: fakeKeychain() })
+  const identity = new DaemonIdentity({ settings, settingsPath, encKey: ensureDaemonEncKey(h.userDataDir), backend: opts.passphrase ? new FileSecretBackend(join(h.userDataDir, 'owner-secrets.json')) : fakeKeychain() })
   setWorkspaceIdentityHooks(identity.workspaceHooks())
   const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory: new DaemonAgentFactory({ settings, identity, runtime }) })
@@ -109,7 +114,7 @@ async function makeDaemon(opts: { owner?: boolean } = {}) {
     const res = await server.inject({ method, url, ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}) })
     return { status: res.statusCode, body: res.json() as Body }
   }
-  if (opts.owner !== false) expect((await call('POST', '/identity/create', {})).status).toBeLessThan(300)
+  if (opts.owner !== false) expect((await call('POST', '/identity/create', opts.passphrase ? { passphrase: PASSPHRASE } : {})).status).toBeLessThan(300)
   const review = async (filePath: string) => (await call('GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`)).body
   /** Accept what the review shows now. */
   const accept = async (body: { filePath: string; claim?: boolean; model?: unknown }) =>
@@ -153,7 +158,7 @@ describe('a review covers the agent that was accepted', () => {
   })
 
   it('a second file with the id of a claimed agent needs its own review, everywhere it is asked', async () => {
-    const { settings, runtime, call, review, accept } = await makeDaemon()
+    const { runtime, call, review, accept } = await makeDaemon()
     const received = file('agent-1')
     const id = idOf(received)
     const resent = file('resent', { id })
@@ -161,27 +166,21 @@ describe('a review covers the agent that was accepted', () => {
 
     expect((await review(received)).reviewed).toBe(true)
     expect((await review(resent)).reviewed).toBe(false)
-    expect(await autostartTrackedFile(runtime, settings, resent)).toMatchObject({ outcome: 'skipped', reason: 'unreviewed' })
+    expect(await autostartTrackedFile(runtime, resent)).toMatchObject({ outcome: 'skipped', reason: 'unreviewed' })
     expect((await runtime.autostartFromDirectories([dir])).skipped).toContainEqual(expect.objectContaining({ filePath: resent, reason: 'unreviewed' }))
     expect((await call('POST', '/agents/load', { filePath: resent, requireReview: true })).status).toBe(403)
     const listed = (await call('GET', `/tracked-dirs/agents?path=${encodeURIComponent(dir)}`)).body.agents
     expect(Object.fromEntries(listed.map(a => [a.name, a.reviewed]))).toEqual({ 'agent-1': true, resent: false })
   })
 
-  it('a claimed agent stays reviewed when it is copied, renamed, re-keyed or wiped, and while the owner key is locked', async () => {
-    const { identity, runtime, call, review, accept } = await makeDaemon()
+  it('a claimed agent stays reviewed when it is copied, renamed, re-keyed or wiped', async () => {
+    const { runtime, review, accept } = await makeDaemon()
     const filePath = file('agent-1')
     const { did } = (await accept({ filePath, claim: true })).body
     expect(did).toMatch(/^did:key:z/)
     const backup = join(root, 'backup.adf')
     copyFileSync(filePath, backup)
     expect((await review(backup)).reviewed).toBe(true)
-
-    const locked = vi.spyOn(identity.service, 'hasOwnerKey').mockReturnValue(false)
-    const noOwner = vi.spyOn(identity.service, 'getOwnerEncPrivateKey').mockReturnValue(null)
-    const noRuntime = vi.spyOn(identity.service, 'getRuntimeEncPrivateKey').mockReturnValue(null)
-    expect((await review(backup)).reviewed).toBe(true)
-    for (const spy of [locked, noOwner, noRuntime]) spy.mockRestore()
 
     const { agentId } = await runtime.openDocument(filePath, { holder: HOLDER })
     runtime.generateAgentIdentityKeys(agentId)
@@ -453,6 +452,192 @@ describe('accepting a review never vouches for keys the sender holds', () => {
     settings.set('reviewedAgents', [])
     expect((await review(filePath)).summary.identity).toMatchObject({ scenario: 'recognized', needsClaim: false, ownerIsYou: true })
     expect((await accept({ filePath })).status).toBe(200)
+  })
+})
+
+describe('while the owner key is locked, or after another owner was imported', () => {
+  /** An agent made here and set to autostart. */
+  async function made({ call }: Pick<Awaited<ReturnType<typeof makeDaemon>>, 'call'>, name: string): Promise<string> {
+    const { filePath } = (await call('POST', '/agents/create', { name, directory: dir, load: false })).body
+    read(filePath, ws => ws.setAgentConfig({ ...ws.getAgentConfig(), autostart: true }))
+    return filePath
+  }
+  /** Its identity then opens only with an owner key. */
+  const ownerSlotOnly = (filePath: string) => read(filePath, (ws) => {
+    for (const slot of ws.readEnvelopeSlots('identity') ?? []) if (slot.type === 'runtime') ws.removeEnvelopeKeySlot('identity', slot.recipient_did)
+  })
+  /** A file with this id, sealed to somebody else. */
+  function sealedElsewhere(name: string, id: string): string {
+    const filePath = file(name, { id, keys: false })
+    const pub = extractRawX25519PublicKey(generateX25519KeyPair().publicKey)
+    read(filePath, (ws) => {
+      ws.provisionEnvelopes({ ownerDid: LEGACY_OWNER, ownerEncPublicKey: pub, runtimeDid: LEGACY_OWNER, runtimeEncPublicKey: pub })
+      ws.generateIdentityKeys(null)
+    })
+    return filePath
+  }
+  const unloadAll = async (runtime: RuntimeService) => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }) }
+
+  it('runs what this machine\'s key can check, lists the rest as waiting, and starts it after the unlock', async () => {
+    const daemon = await makeDaemon({ passphrase: true })
+    const { settings, identity, runtime, call } = daemon
+    const mine = await made(daemon, 'mine')
+    const waiting = await made(daemon, 'waiting')
+    ownerSlotOnly(waiting)
+    const other = sealedElsewhere('other', idOf(mine))
+    const plain = file('plain', { id: idOf(mine) })
+    identity.lock()
+
+    const report = await runtime.autostartFromDirectories([dir])
+    expect(report.started.map(s => s.filePath)).toEqual([mine])
+    const reasons = () => Object.fromEntries(report.skipped.map(s => [s.name, s.reason]))
+    expect(reasons()).toEqual({ waiting: 'owner_locked', other: 'owner_locked', plain: 'unreviewed' })
+
+    const message = `waiting.adf does not run yet. ${OWNER_LOCKED_TEXT}`
+    const refusal = { status: 409, body: { code: 'owner_locked', error: message } }
+    expect(await call('POST', '/agents/load', { filePath: waiting })).toMatchObject(refusal)
+    expect(await call('POST', `/agents/${encodeURIComponent(waiting)}/start`)).toMatchObject(refusal)
+    const shown = { status: 409, body: { code: 'owner_locked', error: OWNER_LOCKED_TEXT } }
+    expect(await call('GET', `/agents/review?filePath=${encodeURIComponent(waiting)}`)).toMatchObject(shown)
+    expect(await call('POST', '/agents/review/accept', { filePath: waiting, digest: 'x' })).toMatchObject(shown)
+
+    const listed = (await call('GET', `/tracked-dirs/agents?path=${encodeURIComponent(dir)}`)).body.agents
+    expect(listed).toEqual(expect.arrayContaining([
+      expect.objectContaining({ filePath: mine, status: 'loaded' }),
+      expect.objectContaining({ filePath: waiting, status: 'owner_locked', error: OWNER_LOCKED_TEXT }),
+      expect.objectContaining({ filePath: plain, status: 'needs_review' }),
+    ]))
+    const { files } = (await call('GET', `/tracked-dirs/tree?path=${encodeURIComponent(dir)}`)).body as unknown as { files: Array<{ filePath: string }> }
+    const entry = files.find(f => f.filePath === waiting)!
+    expect(entry).toMatchObject({ problem: OWNER_LOCKED_TEXT })
+    expect(entry).not.toHaveProperty('reviewed')
+    const info = (await call('GET', `/files/agent?path=${encodeURIComponent(waiting)}`)).body
+    expect(info).toMatchObject({ error: OWNER_LOCKED_TEXT })
+    expect(info).not.toHaveProperty('reviewed')
+
+    await unloadAll(runtime)
+    expect((await call('POST', '/identity/unlock', { passphrase: PASSPHRASE })).status).toBe(200)
+    await autostartWaitingAgents(runtime, settings)
+    // Only what waited, and only the agent that the owner reviewed.
+    expect(runtime.listAgents().map(a => a.filePath)).toEqual([waiting])
+    expect(runtime.hasWaitingAgents()).toBe(false)
+    expect((await daemon.review(other)).reviewed).toBe(false)
+  }, 60_000)
+
+  it('keeps running what it ran before: an agent recorded by id alone, and one that opens with the daemon\'s own key', async () => {
+    const daemon = await makeDaemon({ passphrase: true })
+    const { settings, identity, runtime } = daemon
+    const byId = await made(daemon, 'by-id')
+    ownerSlotOnly(byId)
+    settings.set('reviewedAgents', { ...settings.get('reviewedAgents') as object, [idOf(byId)]: 'accepted' })
+    // A check that only the owner key can repeat does not settle the record.
+    expect(new AgentReviews(settings).stateOf({ id: idOf(byId) }, byId)).toBe('reviewed')
+    const ownKey = await made(daemon, 'own-key')
+    identity.lock()
+    clearPeekCache()
+    // As while Studio's runtime identity is in use: its key is another one.
+    const adopted = identity as unknown as { adoptedRuntime: object | null }
+    adopted.adoptedRuntime = {}
+    const other = vi.spyOn(identity.service, 'getRuntimeEncPrivateKey').mockReturnValue(generateX25519KeyPair().privateKey)
+    try {
+      for (const filePath of [byId, ownKey]) expect(new AgentReviews(settings).stateOf({ id: idOf(filePath) }, filePath)).toBe('reviewed')
+    } finally {
+      adopted.adoptedRuntime = null
+      other.mockRestore()
+    }
+    expect((await runtime.autostartFromDirectories([dir])).started.map(s => s.name).sort()).toEqual(['by-id', 'own-key'])
+  }, 60_000)
+
+  it('starts nothing that a Kill stopped since, or whose folder is no longer tracked', async () => {
+    const daemon = await makeDaemon({ passphrase: true })
+    const { settings, identity, runtime, call } = daemon
+    ownerSlotOnly(await made(daemon, 'waiting'))
+    for (const change of [() => RuntimeGate.beginKill()(), () => settings.set('trackedDirectories', [])]) {
+      identity.lock()
+      clearPeekCache()
+      await runtime.autostartFromDirectories([dir])
+      expect(runtime.hasWaitingAgents()).toBe(true)
+      change()
+      expect((await call('POST', '/identity/unlock', { passphrase: PASSPHRASE })).status).toBe(200)
+      await autostartWaitingAgents(runtime, settings)
+      expect(runtime.listAgents()).toEqual([])
+    }
+  }, 60_000)
+
+  it('counts an agent as before under a new owner, also one whose file was elsewhere, and no other file with its id', async () => {
+    const daemon = await makeDaemon()
+    const { identity, review } = daemon
+    const filePath = await made(daemon, 'agent-1')
+    const elsewhere = join(root, 'elsewhere.adf')
+    copyFileSync(filePath, elsewhere)
+    identity.importOwner({ mnemonic: generateMnemonic(), switchOwner: true, previousOwnerBackupConfirmed: true })
+    clearPeekCache()
+    expect((await review(filePath)).reviewed).toBe(true)
+    expect((await review(elsewhere)).reviewed).toBe(true)
+    expect((await review(sealedElsewhere('other', idOf(filePath)))).reviewed).toBe(false)
+  })
+
+  it('counts a backup from before the agent was sealed: it holds the same private key', async () => {
+    const daemon = await makeDaemon()
+    const { settings, identity, runtime, review } = daemon
+    const mine = file('agent-1')
+    const backup = join(root, 'backup.adf')
+    copyFileSync(mine, backup)
+    settings.set('reviewedAgents', [idOf(mine)])
+    await identity.service.sweepEnvelopeMigration()
+    const did = read(mine, ws => ws.getDid())
+    expect(settings.get('reviewedAgents')).toEqual({ [idOf(mine)]: did })
+    // Also one from a release that had no table for certificates.
+    const older = join(root, 'older.adf')
+    copyFileSync(backup, older)
+    const db = new Database(older)
+    db.exec('DROP TABLE adf_attestations')
+    db.close()
+    expect(identity.service.fileIdentity(older)).toMatchObject({ did })
+    rmSync(mine)
+    copyFileSync(backup, mine)
+    clearPeekCache()
+    expect((await review(mine)).reviewed).toBe(true)
+    expect((await runtime.autostartFromDirectories([dir])).started.map(s => s.filePath)).toEqual([mine])
+    await unloadAll(runtime)
+    expect(read(mine, ws => ws.getDid())).toBe(did)
+    // Another agent's key, or this DID without its key, is not that agent.
+    expect((await review(file('other', { id: idOf(mine) }))).reviewed).toBe(false)
+    expect((await review(file('named', { id: idOf(mine), keys: false, meta: { adf_did: did! } }))).reviewed).toBe(false)
+  })
+
+  it('a reviewed agent without an owner stays reviewed when the owner gives it new keys', async () => {
+    const { settings, runtime, review } = await makeDaemon({ owner: false })
+    const filePath = file('agent-1')
+    settings.set('reviewedAgents', { [idOf(filePath)]: read(filePath, ws => ws.getDid()) })
+    expect((await review(filePath)).reviewed).toBe(true)
+    const { agentId } = await runtime.openDocument(filePath, { holder: HOLDER })
+    const { did } = runtime.generateAgentIdentityKeys(agentId)
+    expect(settings.get('reviewedAgents')).toEqual({ [agentId]: did })
+    clearPeekCache()
+    expect((await review(filePath)).reviewed).toBe(true)
+  })
+
+  it('autostart runs only the file it checked: the load asks again', async () => {
+    const { runtime, settings } = await makeDaemon()
+    const filePath = file('agent-1')
+    settings.set('reviewedAgents', [idOf(filePath)])
+    const load = runtime.loadAgent.bind(runtime)
+    vi.spyOn(runtime, 'loadAgent').mockImplementation((path, opts) => {
+      rmSync(path)
+      copyFileSync(file('swapped', { path: join(root, 'swapped.adf') }), path)
+      return load(path, opts)
+    })
+    expect(await autostartTrackedFile(runtime, filePath)).toMatchObject({ outcome: 'skipped', reason: 'unreviewed' })
+    expect(runtime.listAgents()).toEqual([])
+  })
+
+  it('POST /agents/load loads an unreviewed file only when the caller says so', async () => {
+    const { runtime, call } = await makeDaemon()
+    const filePath = file('agent-1')
+    expect(await call('POST', '/agents/load', { filePath })).toMatchObject({ status: 403, body: { code: 'AGENT_REVIEW_REQUIRED' } })
+    expect((await call('POST', '/agents/load', { filePath, requireReview: false })).status).toBe(200)
+    expect(runtime.listAgents()).toHaveLength(1)
   })
 })
 

@@ -505,7 +505,7 @@
             "$ref": "#/components/responses/ReviewRequired"
           },
           "409": {
-            "description": "Not loaded: another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own)",
+            "description": "Not loaded: the review of the agent can only be checked with the owner key, which is locked (`owner_locked`), another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1066,7 +1066,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`)",
+            "description": "The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), its review can only be checked with the locked owner key (`owner_locked`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8566,7 +8566,7 @@
           "Tracked folders"
         ],
         "summary": "The agents of one tracked folder and what each needs",
-        "description": "`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).",
+        "description": "`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); owner_locked (reviewed, but only the locked owner key can check it: `error` says what to do); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).",
         "operationId": "listTrackedDirAgents",
         "parameters": [
           {
@@ -21768,6 +21768,7 @@
                     "not_autostart",
                     "password_protected",
                     "unreviewed",
+                    "owner_locked",
                     "leased_elsewhere"
                   ]
                 },
@@ -21776,7 +21777,7 @@
                 },
                 "message": {
                   "type": "string",
-                  "description": "leased_elsewhere: which process on this machine runs the agent and what to do."
+                  "description": "leased_elsewhere: which process on this machine runs the agent and what to do. owner_locked: what it waits for; it starts by itself once the owner identity is unlocked."
                 }
               }
             }
@@ -23324,6 +23325,7 @@
             "enum": [
               "loaded",
               "needs_review",
+              "owner_locked",
               "not_autostart",
               "stopped",
               "password_protected",
@@ -23338,7 +23340,7 @@
           },
           "error": {
             "type": "string",
-            "description": "Load error or why the file is unreadable"
+            "description": "Load error, or why the file is unreadable or waits"
           }
         },
         "example": {

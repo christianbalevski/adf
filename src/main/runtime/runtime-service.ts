@@ -66,6 +66,7 @@ import {
   createDispatch,
   createEvent,
 } from '../../shared/types/adf-event.types'
+import { OWNER_LOCKED_TEXT } from '../../shared/utils/review-text'
 import { parseLoopToDisplay } from '../../shared/utils/loop-parser'
 import {
   createHeadlessAgent,
@@ -777,6 +778,7 @@ export type RuntimeAutostartSkipReason =
   | 'not_autostart'
   | 'password_protected'
   | 'unreviewed'
+  | 'owner_locked'
   | 'leased_elsewhere'
 
 export interface RuntimeAutostartSkipped {
@@ -784,7 +786,7 @@ export interface RuntimeAutostartSkipped {
   name: string
   reason: RuntimeAutostartSkipReason
   agentId?: string
-  /** leased_elsewhere: which process runs it and what to do. */
+  /** leased_elsewhere: which process runs it and what to do. owner_locked: what it waits for. */
   message?: string
 }
 
@@ -840,6 +842,9 @@ interface AgentTarget {
   readonly config: AgentConfig
 }
 
+/** The review of this file waits for the owner key (AgentReviews.stateOf). */
+export const OWNER_LOCKED_CODE = 'owner_locked'
+
 export class RuntimeReviewRequiredError extends Error {
   readonly code = 'AGENT_REVIEW_REQUIRED'
   constructor(readonly agentId: string, readonly filePath: string) {
@@ -865,6 +870,8 @@ export class RuntimeService extends EventEmitter {
   private readonly compactionPrompt?: string
   private readonly agentRuntimeBuilder?: AgentRuntimeBuilder
   private readonly enforceReviewGate: boolean
+  /** Autostart files that wait for the owner key, with the Kills begun when they were found. */
+  private readonly waitingForOwner = new Map<string, number>()
   private readonly agents = new Map<string, ManagedRuntimeAgent>()
   private readonly filePathToAgentId = new Map<string, string>()
   /**
@@ -1783,10 +1790,26 @@ export class RuntimeService extends EventEmitter {
   ): Promise<RuntimeAutostartReport> {
     // A scan requested during a Kill must still refuse to start agents if
     // the Kill finishes before the scan does. Later Kills change the epoch.
-    const killEpoch = RuntimeGate.killEpoch
-    const requestedDuringKill = RuntimeGate.killing
+    const killEpoch = RuntimeGate.killing ? null : RuntimeGate.killEpoch
     RuntimeGate.resume()
-    const files = await this.scanAdfFilesAsync(trackedDirs, opts.maxDepth ?? 5)
+    return this.autostartFiles(await this.scanAdfFilesAsync(trackedDirs, opts.maxDepth ?? 5), killEpoch)
+  }
+
+  /** Whether an agent set to autostart waits for the owner key. */
+  hasWaitingAgents(): boolean {
+    return this.waitingForOwner.size > 0
+  }
+
+  /** Start what waited for the owner key, now that it is readable. What a Kill stopped since stays stopped, as does what `wanted` leaves out. */
+  async autostartWaiting(wanted: (filePath: string) => boolean): Promise<RuntimeAutostartReport> {
+    const files = [...this.waitingForOwner].filter(([filePath, epoch]) => !RuntimeGate.killedSince(epoch) && wanted(filePath)).map(([filePath]) => filePath)
+    this.waitingForOwner.clear()
+    return this.autostartFiles(files)
+  }
+
+  /** Load and start each file that is set to autostart and may run. `killEpoch`: the Kills begun when the start was asked for, null during one. */
+  async autostartFiles(files: string[], killEpoch: number | null = RuntimeGate.killEpoch): Promise<RuntimeAutostartReport> {
+    const killed = () => killEpoch === null || RuntimeGate.killedSince(killEpoch)
     const report: RuntimeAutostartReport = {
       scanned: files.length,
       started: [],
@@ -1801,13 +1824,8 @@ export class RuntimeService extends EventEmitter {
 
     const evaluate = async (filePath: string): Promise<AutostartOutcome> => {
       const name = basename(filePath, '.adf')
-
-      if (this.filePathToAgentId.has(filePath)) {
-        return {
-          kind: 'skipped',
-          entry: { filePath, name, reason: 'already_loaded', agentId: this.filePathToAgentId.get(filePath) },
-        }
-      }
+      const loadedId = this.filePathToAgentId.get(this.canonicalFilePath(filePath))
+      if (loadedId) return { kind: 'skipped', entry: { filePath, name, reason: 'already_loaded', agentId: loadedId } }
 
       const bootResult = AdfDatabase.peekBootStatusDetailed(filePath)
       const boot = bootResult.status
@@ -1832,21 +1850,10 @@ export class RuntimeService extends EventEmitter {
         return { kind: 'skipped', entry: { filePath, name, reason: 'password_protected', agentId: boot.agentId } }
       }
 
-      // Review check happens exactly once, from the config the boot peek
-      // already parsed in the same readonly open.
-      const reviewed = bootResult.config && this.reviews.covers(bootResult.config, filePath)
-      if (!reviewed) {
-        return { kind: 'skipped', entry: { filePath, name, reason: 'unreviewed', agentId: boot.agentId } }
-      }
-
       try {
-        if (requestedDuringKill || RuntimeGate.killedSince(killEpoch)) {
-          throw new RuntimeLoopError(KILL_STOPPED_AUTOSTART, 409, 'kill_in_progress')
-        }
-        // Review verified above — disable loadAgent's own gate so the file is
-        // opened exactly once more (the real open): 2 opens per candidate.
-        const ref = await this.loadAgent(filePath, { enforceReviewGate: false, autostart: true })
-        if (RuntimeGate.killedSince(killEpoch)) {
+        if (killed()) throw new RuntimeLoopError(KILL_STOPPED_AUTOSTART, 409, 'kill_in_progress')
+        const ref = await this.loadAgent(filePath, { enforceReviewGate: true, autostart: true })
+        if (killed()) {
           await this.unloadAgent(ref.id, { mode: 'immediate' })
           throw new RuntimeLoopError(KILL_STOPPED_AUTOSTART, 409, 'kill_in_progress')
         }
@@ -1857,6 +1864,11 @@ export class RuntimeService extends EventEmitter {
       } catch (err) {
         if (err instanceof RuntimeReviewRequiredError) {
           return { kind: 'skipped', entry: { filePath, name, reason: 'unreviewed', agentId: err.agentId } }
+        }
+        if (err instanceof RuntimeLoopError && err.code === OWNER_LOCKED_CODE) {
+          this.waitingForOwner.set(filePath, RuntimeGate.killEpoch)
+          console.warn(`[RuntimeService] Autostart waits: ${err.message}`)
+          return { kind: 'skipped', entry: { filePath, name, reason: 'owner_locked', agentId: boot.agentId, message: err.message } }
         }
         if (err instanceof RuntimeLoopError && err.code === AGENT_LEASED_CODE) {
           console.warn(`[RuntimeService] Autostart skipped: ${err.message}`)
@@ -3560,12 +3572,17 @@ export class RuntimeService extends EventEmitter {
 
   wipeAgentIdentity(agentId: string): { agentId: string; success: true } {
     const target = this.requireTarget(agentId)
-    const reviewed = target.filePath !== null && this.reviews.covers(target.config, target.filePath)
-    target.workspace.wipeAllIdentity()
-    // The owner's own act: a claimed agent stays reviewed without the identity its claim gave it.
-    if (reviewed) this.reviews.accept(target.config, target.filePath!)
+    this.keepingReview(target, () => target.workspace.wipeAllIdentity())
     this.dropDerivedKey(target)
     return { agentId: target.id, success: true }
+  }
+
+  /** The owner's own change of the agent's identity: a reviewed agent stays reviewed. */
+  private keepingReview<T>(target: AgentTarget, change: () => T): T {
+    const reviewed = target.filePath !== null && this.reviews.covers(target.config, target.filePath)
+    const result = change()
+    if (reviewed) this.reviews.accept(target.config, target.filePath!)
+    return result
   }
 
   getAgentDid(agentId: string): { agentId: string; did: string | null } {
@@ -3587,7 +3604,7 @@ export class RuntimeService extends EventEmitter {
       const provisioned = workspace.getDid()
       if (provisioned) return { agentId: target.id, success: true, did: provisioned }
     }
-    const result = workspace.generateIdentityKeys(target.keyCell.current)
+    const result = this.keepingReview(target, () => workspace.generateIdentityKeys(target.keyCell.current))
     // Fresh agent DID under this app's ownership → issue delegation attestations.
     const ownerIdentity = this.settings?.getOwnerIdentity?.()
     if (ownerIdentity) {
@@ -4782,11 +4799,12 @@ export class RuntimeService extends EventEmitter {
     }
   }
 
-  /** Refuses the config of an opened file whose review was never accepted. */
+  /** Refuses the config of an opened file that is not a reviewed agent. */
   private assertConfigReviewed(config: AgentConfig, filePath: string, enforce: boolean): void {
-    if (enforce && !this.reviews.covers(config, filePath)) {
-      throw new RuntimeReviewRequiredError(config.id, filePath)
-    }
+    if (!enforce) return
+    const state = this.reviews.stateOf(config, filePath)
+    if (state === 'unreviewed') throw new RuntimeReviewRequiredError(config.id, filePath)
+    if (state === 'owner_locked') throw new RuntimeLoopError(`${basename(filePath)} does not run yet. ${OWNER_LOCKED_TEXT}`, 409, OWNER_LOCKED_CODE)
   }
 
   /**
@@ -4795,23 +4813,8 @@ export class RuntimeService extends EventEmitter {
    * checks what the open then returns.
    */
   private assertReviewGate(filePath: string, enforce: boolean): void {
-    if (!enforce) return
-    const boot = AdfDatabase.peekBootStatus(filePath)
-    if (!boot) return
-
-    if (!this.isFileConfigReviewed(filePath)) {
-      throw new RuntimeReviewRequiredError(boot.agentId, filePath)
-    }
-  }
-
-  private isFileConfigReviewed(filePath: string): boolean {
-    const workspace = AdfWorkspace.open(filePath)
-    try {
-      const config = workspace.getAgentConfig() as AgentConfig
-      return this.reviews.covers(config, filePath)
-    } finally {
-      workspace.dispose()
-    }
+    const config = enforce && AdfDatabase.peekBootStatusDetailed(filePath).config
+    if (config) this.assertConfigReviewed(config, filePath, enforce)
   }
 
   /** The .adf files under `dirs` (see utils/adf-file-scan). */

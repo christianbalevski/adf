@@ -1,4 +1,3 @@
-import { createHash } from 'crypto'
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
 import type {
   AgentConfigSummary,
@@ -19,23 +18,21 @@ import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities
 import { availableTargets } from '../tools/built-in/compute-target'
 import { computeRoutingSettings, needsHostApproval, shouldContainerize, type ComputeSettings } from './container-routing'
 import type { PodmanService } from './podman.service'
-import { fileSeal } from '../runtime/identity-provisioner'
+import { readFileIdentity } from '../runtime/identity-provisioner'
 import type { NetworkRule } from '../../shared/utils/agent-network'
 
 /**
- * How a review was accepted, kept as the map's value.
- * `claimed:<owner key>`: the agent's identity is sealed to that owner key. An
- * id is no secret, so it counts only in a file whose identity the key opens.
+ * How a review was accepted, kept as the map's value: the DID of the agent.
+ * An id is no secret, so it then counts only in a file that holds that DID's
+ * private key, or whose identity is sealed to this install.
  * Any other value (a hash from an old build, the array form) reads as
- * 'accepted': the agent had no sealed identity yet. Its id alone counts until
- * a file with that id is sealed to the owner's key, which settles the record.
+ * 'accepted': the agent had no such identity yet. Its id alone counts until a
+ * file with that id opens with this machine's key, which settles the record.
  */
-const CLAIMED = 'claimed:'
+const namesAgent = (record: string): boolean => record.startsWith('did:')
 
-/** The value of a sealed agent's review: the owner encryption key its identity was sealed to, as a fingerprint. */
-export function claimedReview(ownerEncPublicKey: Buffer): string {
-  return `${CLAIMED}${createHash('sha256').update(ownerEncPublicKey).digest('base64url').slice(0, 22)}`
-}
+/** 'owner_locked': reviewed, but only the owner key, which is not readable now, can tell whether this file is that agent. */
+export type ReviewState = 'reviewed' | 'unreviewed' | 'owner_locked'
 
 /** Configs whose file was already checked against a record: folder listings reuse a peek while its file is unchanged. */
 const checked = new WeakMap<object, string>()
@@ -59,23 +56,30 @@ export class AgentReviews {
 
   /** Whether the file at `filePath`, whose config was just read, is a reviewed agent. */
   covers(config: Pick<AgentConfig, 'id'>, filePath: string): boolean {
+    return this.stateOf(config, filePath) === 'reviewed'
+  }
+
+  /** Where the file at `filePath`, whose config was just read, stands. */
+  stateOf(config: Pick<AgentConfig, 'id'>, filePath: string): ReviewState {
     const record = this.recordOf(config.id)
-    if (record === null) return false
-    if (checked.get(config) === record) return true
-    const seal = fileSeal(filePath)
-    if (seal?.opens) {
-      if (seal.review && seal.review !== record) this.record(config.id, seal.review)
-    } else if (record.startsWith(CLAIMED) && (!seal || seal.review === record)) {
-      return false
+    if (record === null) return 'unreviewed'
+    if (checked.get(config) === record) return 'reviewed'
+    const identity = readFileIdentity(filePath)
+    if (namesAgent(record)) {
+      const isAgent = !!identity && (identity.opensWith !== null || identity.did === record)
+      if (!isAgent) return identity?.ownerKeyMissing ? 'owner_locked' : 'unreviewed'
+    } else if (identity?.opensWith === 'machine' && identity.did) {
+      // Only then can a later start without the owner key check it too.
+      this.record(config.id, identity.did)
     }
     checked.set(config, this.recordOf(config.id) ?? record)
-    return true
+    return 'reviewed'
   }
 
   /** Record the owner's review of this agent, held by the file at `filePath`. */
   accept(config: Pick<AgentConfig, 'id'>, filePath: string): void {
-    const seal = fileSeal(filePath)
-    this.record(config.id, (seal?.opens && seal.review) || 'accepted')
+    const identity = readFileIdentity(filePath)
+    this.record(config.id, (identity?.opensWith !== 'owner' && identity?.did) || 'accepted')
   }
 
   /** Nothing is kept in a read-only store. */

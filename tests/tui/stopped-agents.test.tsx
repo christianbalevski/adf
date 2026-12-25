@@ -14,6 +14,7 @@ import { isTrackedKey, trackedKey } from '../../src/main/tui/state/tracked'
 import fleet from '../../src/main/tui/views/fleet/index'
 import chat from '../../src/main/tui/views/chat/index'
 import files from '../../src/main/tui/views/files/index'
+import { OWNER_LOCKED_TEXT } from '../../src/shared/utils/review-text'
 import { MOCK_AGENTS_DIR, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { renderTui, type RenderedTui } from './fixtures/render'
 
@@ -95,6 +96,19 @@ describe('stopped tracked agents', () => {
       const frame = await tui.waitFor(f => f.includes('Not a loadable agent file.') && f.includes('Not a readable .adf') && f.includes(mark))
       expect(frame, view).not.toMatch(/not reviewed/i)
     }
+  })
+
+  it('says what an agent waits for that only the locked owner key can check', async () => {
+    mock.folderFiles.push({ filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: true, reviewed: true, ownerLocked: OWNER_LOCKED_TEXT })
+    const tui = await mount()
+    store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
+    for (const [view, mark] of [['fleet', `${LAB}/agent-6.adf`], ['chat', 'Tracked folder']] as const) {
+      store.actions.setView(view)
+      const frame = await tui.waitFor(f => f.includes('waits for unlock') && f.includes('Unlock the owner identity first (adf identity unlock') && f.includes(mark))
+      expect(frame, view).not.toMatch(/not reviewed|last load failed: Unlock/i)
+    }
+    expect(await store.actions.startTracked(trackedKey(`${LAB}/agent-6.adf`))).toBeNull()
+    await tui.waitFor('agent-6: Unlock the owner identity first')
   })
 
   it('keeps a row the owner picks while a started agent is still being read', async () => {
