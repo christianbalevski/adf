@@ -734,7 +734,7 @@ export class MeshManager extends EventEmitter {
     const targetLoop = inboxPreAppendLoop(reg.config)
     const loopSeq = targetLoop === null
       ? undefined
-      : after('loop entry', () => reg.workspace.forLoop(targetLoop).appendToLoop('user', [{ type: 'text', text: content }]))
+      : reg.workspace.forLoop(targetLoop).appendToLoop('user', [{ type: 'text', text: content }])
 
     // Fire on_inbox trigger so the agent wakes on the message
     after('on_inbox', () => reg.triggerEvaluator?.onInbox(ownerDid, content, {
@@ -742,8 +742,7 @@ export class MeshManager extends EventEmitter {
       source: 'user',
       messageId: inboxId,
       loopSeq,
-      // Without the row, the woken loop writes it itself.
-      ...(targetLoop !== null && loopSeq !== undefined ? { preAppendedLoop: targetLoop } : {})
+      ...(targetLoop !== null ? { preAppendedLoop: targetLoop } : {})
     }))
 
     return { success: true, messageId: inboxId }

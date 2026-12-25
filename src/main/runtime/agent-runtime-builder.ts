@@ -52,7 +52,7 @@ import type { UvManager } from '../services/uv-manager'
 import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { computeRoutingSettings, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
-import { syncDiscoveredMcpTools, registerMcpTools, storedMcpToolsAreCurrent, resyncServerTools, planMcpReconcile, isRoutableMcpServer, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, registerMcpTools, storedMcpToolsAreCurrent, resyncServerTools, planMcpReconcile, isRoutableMcpServer, restrictToolsOfServersNotSetUp, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
 import { McpTool } from '../tools/mcp-tool'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { oauthClientOpts, ownerClientFile, ownerClientResolver, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
@@ -1041,9 +1041,15 @@ export class AgentRuntimeBuilder {
     try {
       const registrations = new Map(this.getMcpRegistrations().map(r => [r.name, r]))
 
-      // The tools of the others are not registered, so nothing offers them.
-      // Their declarations stay as they are: a restart brings back what was on.
+      // The tools of the others are not registered, so nothing offers them. A
+      // queued, failed or slow connection must not change the tools' settings.
       const eligible = config.mcp.servers.filter(server => isRoutableMcpServer(server, [...registrations.values()]))
+
+      // Saved onto a fresh read: the start-time config must not overwrite a
+      // config write made during the start (design §6.1 row 24).
+      restrictToolsOfServersNotSetUp(config, [...registrations.values()])
+      const fresh = workspace.getAgentConfig()
+      if (restrictToolsOfServersNotSetUp(fresh, [...registrations.values()])) workspace.setAgentConfig(fresh)
 
       const start = (server: McpServerConfig, reason: string, queued: boolean): Promise<void> => {
         const pending = new AbortController()

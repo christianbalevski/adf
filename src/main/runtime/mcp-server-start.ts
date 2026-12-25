@@ -23,7 +23,7 @@ import { containerLinkedFileReader, hostLinkedFileReader } from '../services/mcp
 import { computeRoutingSettings, shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, needsHostApproval, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { isRoutableMcpServer, mcpConnectionHash } from '../services/mcp-tool-sync'
-import { approvedExactly, restartCommand } from '../../shared/utils/mcp-host-approval'
+import { approvedExactly, restartWays } from '../../shared/utils/mcp-host-approval'
 import { hostSafeEnv } from '../../shared/utils/mcp-host-env'
 import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { materializeCredentialFiles, containerCredentialTarget } from '../services/mcp-credential-files'
@@ -146,9 +146,7 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
   const movedFrom = (place: McpLocation, serverName: string, { location, hostDenied }: ReturnType<typeof placeServer>): string | null => {
     if (location === place) return null
     if (place === 'host' && hostDenied) return hostDenied
-    const { id, tools } = workspace.getAgentConfig()
-    const byAgent = tools.some(t => t.name === 'mcp_restart' && t.enabled)
-    return `"${serverName}" is now set to run elsewhere (${location}, not ${place}). Restart it in ADF Studio, with /mcp in the terminal app${byAgent ? ', ' : ' or '}with "${restartCommand(id, serverName)}"${byAgent ? " or with the agent's tool mcp_restart" : ''} to start it there.`
+    return `"${serverName}" is now set to run elsewhere (${location}, not ${place}). Restart it ${restartWays(workspace.getAgentConfig(), serverName)} to start it there.`
   }
   /** What the owner and the agent can edit of a server, comparable, without what only Settings shows. */
   const setupOf = ({ entry, registration }: Pick<ReturnType<typeof resolveServer>, 'entry' | 'registration'>): string =>

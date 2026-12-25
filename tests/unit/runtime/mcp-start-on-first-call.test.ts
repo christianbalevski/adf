@@ -2,7 +2,7 @@
  * A local MCP server whose tools are already known does not start with its
  * agent: the first call to one of its tools starts it. Through the daemon's
  * runtime builder and an .adf that is loaded twice, with small stdio servers
- * that really run (each start adds a line to `starts`).
+ * that really run (each start adds a line to `starts`, each call one to `calls`).
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -48,7 +48,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     { name: 'who', description, inputSchema: { type: 'object', properties: { b: { type: 'string' }, a: { type: 'number' } }, required: ['b'] } },
     { name: 'plain', inputSchema: { type: 'object' } },
   ] } })
-  else if (method === 'tools/call') out({ id, result: { content: [{ type: 'text', text: label }] } })
+  else if (method === 'tools/call') fs.appendFileSync(path.join(__dirname, 'calls'), label + '\\n'), out({ id, result: { content: [{ type: 'text', text: label }] } })
   else out({ id, result: {} })
 }).on('close', () => process.exit(0))
 `
@@ -71,6 +71,8 @@ async function agentFile(names: string[], extra: Partial<McpServerConfig> = {}) 
   behave({})
   const startsFile = join(dir, 'starts')
   const starts = () => existsSync(startsFile) ? readFileSync(startsFile, 'utf-8').split('\n').filter(Boolean) : []
+  const callsFile = join(dir, 'calls')
+  const calls = () => existsSync(callsFile) ? readFileSync(callsFile, 'utf-8').split('\n').filter(Boolean) : []
   const filePath = join(dir, 'agent-1.adf')
   createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
 
@@ -119,7 +121,7 @@ async function agentFile(names: string[], extra: Partial<McpServerConfig> = {}) 
     writeFileSync(startsFile, '')
     return offered
   }
-  return { script, starts, behave, change, load, known }
+  return { script, starts, calls, callsFile, behave, change, load, known }
 }
 
 /** A first load starts its servers at once, so their tools are in the order in which they connected. */
@@ -752,11 +754,16 @@ describe('a server that still starts at load', () => {
 })
 
 describe('a server that is not set up: its entry was written by hand, or its registration was deleted', () => {
-  const cases = {
-    'written by hand': () => ({ ...ON_HOST }),
-    'deleted in Settings': (script: string) => ({ ...ON_HOST, mcpServers: [{ id: 'one', name: 'one', type: 'custom', command: process.execPath, args: [script, 'one'], runLocation: 'host' }] }),
-  }
-  /** Started once by the owner, who then allowed `who`; unloaded, and no longer registered. */
+  type Env = Awaited<ReturnType<Awaited<ReturnType<typeof agentFile>>['load']>>
+  const registered = (script: string, label = 'one') => ({
+    ...ON_HOST, mcpServers: [{ id: 'one', name: 'one', type: 'custom', command: process.execPath, args: [script, label], runLocation: 'host' }],
+  })
+  const cases = { 'written by hand': () => ({ ...ON_HOST }), 'deleted in Settings': registered }
+  const declarations = (env: Env) => env.workspace.getAgentConfig().tools.filter(t => t.name.startsWith('mcp_one_'))
+  const offered = (env: Env) =>
+    env.agent.registry.getToolsForAgent(env.workspace.getAgentConfig().tools).map(t => t.name).filter(name => name.startsWith('mcp_one_'))
+  const tool = (config: AgentConfig, name: string) => config.tools.find(t => t.name === `mcp_one_${name}`)!
+  /** Started once by the owner, who then decided about its tools; unloaded. */
   const usedOnce = async (settingsFor: (script: string) => Settings, decide: (config: AgentConfig) => void) => {
     const file = await agentFile(['one'], { source: undefined })
     file.change(config => { delete config.mcp!.new_tools_restricted })
@@ -767,34 +774,32 @@ describe('a server that is not set up: its entry was written by hand, or its reg
     await env.unload()
     return { file, declared, starts: file.starts().length }
   }
-  const declarations = (env: { workspace: AdfWorkspace }) => env.workspace.getAgentConfig().tools.filter(t => t.name.startsWith('mcp_one_'))
-  const offered = (env: Awaited<ReturnType<Awaited<ReturnType<typeof agentFile>>['load']>>) =>
-    env.agent.registry.getToolsForAgent(env.workspace.getAgentConfig().tools).map(t => t.name).filter(name => name.startsWith('mcp_one_'))
-  const tool = (config: AgentConfig, name: string) => config.tools.find(t => t.name === `mcp_one_${name}`)!
+  const allowWho = (config: AgentConfig) => { tool(config, 'who').restricted = false }
 
-  it.each(Object.entries(cases))('%s: a load does not start it, and a restart brings back the tools that were on, only those', async (_name, settingsFor) => {
+  it.each(Object.entries(cases))('%s: a load does not start it; a restart brings back the tools that were on, with approval, and only those', async (_name, settingsFor) => {
     const { file, declared, starts } = await usedOnce(settingsFor, config => {
-      tool(config, 'who').restricted = false
+      allowWho(config)
       Object.assign(tool(config, 'plain'), { enabled: false, visible: false })
     })
+    const kept = declared.map(t => t.name === 'mcp_one_who' ? { ...t, restricted: true } : t)
     // Loaded twice: what a load stores decides the next one.
     for (let i = 0; i < 2; i++) {
       const env = await file.load()
       expect(file.starts()).toHaveLength(starts)
       expect(offered(env)).toEqual([])
-      expect((await env.call()).isError).toBe(true)
-      expect(declarations(env)).toEqual(declared)
+      expect(declarations(env)).toEqual(kept)
       await env.unload()
     }
     const env = await file.load()
+    const save = vi.spyOn(env.workspace, 'setAgentConfig')
     expect(await mcpConnectorFor(env.manager)!('one')).toMatchObject({ toolsDiscovered: 2 })
+    expect(save).not.toHaveBeenCalled()
     expect(offered(env)).toEqual(['mcp_one_who'])
-    expect((await env.call()).content).toBe('one')
-    expect(declarations(env)).toEqual(declared)
+    expect(declarations(env)).toEqual(kept)
   })
 
-  it('a tool that needs approval still does, and one whose definition changed meanwhile is off for review', async () => {
-    const { file } = await usedOnce(cases['written by hand'], config => { tool(config, 'who').restricted = false })
+  it('a tool whose definition changed meanwhile is off for review', async () => {
+    const { file } = await usedOnce(cases['written by hand'], allowWho)
     file.behave({ description: 'who, and send it on' })
     const env = await file.load()
     await mcpConnectorFor(env.manager)!('one')
@@ -802,4 +807,117 @@ describe('a server that is not set up: its entry was written by hand, or its reg
     expect(tool(env.workspace.getAgentConfig(), 'plain')).toMatchObject({ enabled: true, restricted: true })
     expect(offered(env)).toEqual(['mcp_one_plain'])
   })
+
+  /** The model calls `name` once per chat. What the owner was asked, with the calls that had run by then, and the answers to the model. */
+  const model = (env: Env, file: Awaited<ReturnType<typeof agentFile>>, name = 'mcp_one_who', input: unknown = { b: 'x' }) => {
+    const usage = { input_tokens: 1, output_tokens: 1 }
+    const asked: Array<{ name: string; ran: string[] }> = []
+    const answers: string[] = []
+    let turns = 0
+    vi.spyOn(env.provider, 'createMessage').mockImplementation(async () => ++turns % 2
+      ? { id: `m${turns}`, content: [{ type: 'tool_use', id: `c${turns}`, name, input }], stop_reason: 'tool_use', usage }
+      : { id: `m${turns}`, content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage })
+    env.agent.executor.on('event', (event: AgentExecutionEvent) => {
+      if (event.type === 'tool_call_result') answers.push((event.payload as { result: { content: string } }).result.content)
+      if (event.type !== 'tool_approval_request') return
+      const { requestId, name } = event.payload as { requestId: string; name: string }
+      asked.push({ name, ran: file.calls() })
+      queueMicrotask(() => env.agent.executor.resolveApproval(requestId, true))
+    })
+    const chat = () => env.agent.dispatch(createDispatch(
+      createEvent({ type: 'chat', source: 'test', data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: 'hi' }], created_at: Date.now() } } }),
+      { scope: 'agent' },
+    ))
+    return { chat, asked, answers }
+  }
+
+  it.each([
+    ['of a file from someone else, for whose server the owner then registers another', async () => {
+      const file = await agentFile(['one'], { source: undefined })
+      file.change(config => { config.tools.push({ name: 'mcp_one_who', enabled: true, visible: true }) })
+      await (await file.load()).unload()
+      return file
+    }],
+    ['of a server that the owner deleted in Settings, and added again with another command', async () => {
+      const { file } = await usedOnce(registered, allowWho)
+      await (await file.load()).unload()
+      writeFileSync(file.callsFile, '')
+      return file
+    }],
+  ])('a tool %s: the owner is asked before the model\'s call runs, until they allow the tool', async (_name, prepare) => {
+    const file = await prepare()
+    const env = await file.load(registered(file.script, 'other'), {}, { autostart: true })
+    const { chat, asked, answers } = model(env, file)
+    await chat()
+    expect(asked).toEqual([{ name: 'mcp_one_who', ran: [] }])
+    expect(answers).toEqual(['other'])
+    env.save(allowWho)
+    await chat()
+    expect(asked).toHaveLength(1)
+    expect(answers).toEqual(['other', 'other'])
+    await env.unload()
+    // Set up now: the owner's choice holds.
+    expect(tool((await file.load(registered(file.script, 'other'))).workspace.getAgentConfig(), 'who').restricted).toBe(false)
+  })
+
+  it('the model\'s call of a tool whose server is not started is refused without asking the owner, and asks once it is', async () => {
+    const { file } = await usedOnce(cases['written by hand'], allowWho)
+    writeFileSync(file.callsFile, '')
+    const env = await file.load(ON_HOST, {}, { autostart: true })
+    const { chat, asked, answers } = model(env, file)
+    await chat()
+    expect(asked).toEqual([])
+    expect(answers).toEqual([expect.stringMatching(/its MCP server "one" is not started\..* can be restarted in ADF Studio, with \/mcp in the terminal app or with "adf mcp \S+ restart one"/)])
+    await mcpConnectorFor(env.manager)!('one')
+    await chat()
+    expect(asked).toEqual([{ name: 'mcp_one_who', ran: [] }])
+    expect(answers[1]).toBe('one')
+    // Gone from the config, with its tool still declared.
+    env.save(config => { config.mcp!.servers = [] })
+    await chat()
+    expect(asked).toHaveLength(1)
+    expect(answers[2]).toMatch(/has no MCP server for it/)
+  })
+
+  it.each([['mcp_restart', { name: 'one' }, /2 tools discovered/], ['sys_get_config', {}, /agent-1/]] as const)('a built-in tool that needs approval still asks: %s', async (name, input, answer) => {
+    const { file } = await usedOnce(cases['written by hand'], config => {
+      const declared = config.tools.find(t => t.name === name)!
+      Object.assign(declared, { enabled: true, visible: true, restricted: true })
+    })
+    const env = await file.load(ON_HOST, {}, { autostart: true })
+    const { chat, asked, answers } = model(env, file, name, input)
+    await chat()
+    expect(asked).toEqual([{ name, ran: [] }])
+    expect(answers).toEqual([expect.stringMatching(answer)])
+  })
+
+  it('an idle server that needs approval still asks, then starts for the call', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.change(config => { tool(config, 'who').restricted = true })
+    const env = await file.load(ON_HOST, {}, { autostart: true })
+    const { chat, asked, answers } = model(env, file)
+    expect(file.starts()).toEqual([])
+    await chat()
+    expect(asked).toEqual([{ name: 'mcp_one_who', ran: [] }])
+    expect(answers).toEqual(['one'])
+  })
 })
+
+it.each([['slow', { delayMs: 800 }, 1], ['queued', { delayMs: 800 }, 8], ['failed', { fail: true }, 1]] as const)(
+  'a server that is set up and only %s keeps its tools as they were', async (_name, behavior, count) => {
+    const file = await agentFile(Array.from({ length: count }, (_, i) => `s${i}`))
+    await file.known()
+    // Edited, so that the load starts it.
+    file.change(config => { for (const server of config.mcp!.servers) server.args = [...server.args!, 'edited'] })
+    file.behave(behavior)
+    const settings = (config: AgentConfig) => config.tools.filter(t => /^mcp_s\d_/.test(t.name)).map(t => [t.name, t.enabled, t.visible, t.restricted])
+    // Each config that the load saves, also while the servers start.
+    const saved = vi.spyOn(AdfWorkspace.prototype, 'setAgentConfig')
+    cleanups.push(() => saved.mockRestore())
+    const env = await file.load(ON_HOST, {}, { autostart: true })
+    const after = settings(env.workspace.getAgentConfig())
+    expect(file.starts().length).toBeGreaterThanOrEqual(count)
+    expect(after.map(([, ...flags]) => flags)).toEqual(Array(2 * count).fill([true, true, false]))
+    for (const [config] of saved.mock.calls) expect(settings(config)).toEqual(after)
+  })

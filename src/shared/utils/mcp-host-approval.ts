@@ -138,6 +138,12 @@ export function restartCommand(agentId: string, serverName: string): string {
   return `adf mcp ${plain(agentId, 'AGENT_ID')} restart ${plain(serverName, 'SERVER')}`
 }
 
+/** Where a server can be restarted, for a message: "Restart it …". */
+export function restartWays({ id, tools }: { id: string; tools: ReadonlyArray<{ name: string; enabled: boolean }> }, serverName: string): string {
+  const byAgent = tools.some(t => t.name === 'mcp_restart' && t.enabled)
+  return `in ADF Studio, with /mcp in the terminal app${byAgent ? ', ' : ' or '}with "${restartCommand(id, serverName)}"${byAgent ? " or with the agent's tool mcp_restart" : ''}`
+}
+
 /** `name` or `name@version` of a registry package. npm and uv also read paths, archives, URLs and git here. */
 const NPM_SPEC = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*(?:@(?:\d+\.\d+\.\d+(?:[-+][\w.+-]+)?|[a-z][a-z0-9-]*))?$/i
 const PYPI_SPEC = /^[a-z0-9](?:[\w.-]*[a-z0-9])?(?:@(?:\d[a-z0-9.]*|latest))?$/i

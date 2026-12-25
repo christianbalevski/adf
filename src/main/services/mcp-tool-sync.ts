@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import type { AgentConfig, McpServerConfig, McpToolInfo, ToolDeclaration } from '../../shared/types/adf-v02.types'
+import { DEFAULT_TOOLS, type AgentConfig, type McpServerConfig, type McpToolInfo, type ToolDeclaration } from '../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { mcpToolServer, pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
+import { restartWays } from '../../shared/utils/mcp-host-approval'
 import { McpTool, mcpToolName } from '../tools/mcp-tool'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from './mcp-client-manager'
@@ -56,6 +57,38 @@ export function mcpConnectionHash(entry: McpServerConfig, registration: McpServe
 /** The one skip rule: a host can route a server registered in Settings or one with a `source`. */
 export function isRoutableMcpServer(server: McpServerConfig, registrations: readonly McpServerRegistration[]): boolean {
   return !!server.source || registrations.some(r => r.name === server.name)
+}
+
+/**
+ * At load, the tools that are on of a server that is not set up need approval
+ * from now on. A restart, or a server set up under that name later, brings them
+ * back, and it need not be the server they were allowed for: the file may be
+ * someone else's, or the command another. Whether `config` changed.
+ */
+export function restrictToolsOfServersNotSetUp(config: AgentConfig, registrations: readonly McpServerRegistration[]): boolean {
+  const servers = config.mcp?.servers ?? []
+  let changed = false
+  for (const declaration of config.tools) {
+    if (!declaration.enabled || declaration.restricted) continue
+    const server = mcpToolServer(declaration.name, servers)
+    if (!server || isRoutableMcpServer(server, registrations)) continue
+    declaration.restricted = true
+    changed = true
+  }
+  return changed
+}
+
+/**
+ * Why a call to a declared MCP tool cannot run: its server has not started, so
+ * the registry does not have it. The tools of a server that starts at its first
+ * call, or that exited, are in the registry. Null for every other tool.
+ */
+export function missingMcpTool(name: string, config: AgentConfig, registry: ToolRegistry): string | null {
+  if (!name.startsWith('mcp_') || registry.get(name) || DEFAULT_TOOLS.some(t => t.name === name)) return null
+  const server = mcpToolServer(name, config.mcp?.servers ?? [])?.name
+  return server
+    ? `Tool "${name}" did not run, and nobody was asked to approve it: its MCP server "${server}" is not started. If it is starting now, call the tool again later. If not, it can be restarted ${restartWays(config, server)}.`
+    : `Tool "${name}" did not run, and nobody was asked to approve it: this agent has no MCP server for it.`
 }
 
 /**

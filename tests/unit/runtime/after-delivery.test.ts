@@ -83,8 +83,9 @@ describe('a message in the inbox is delivered, whatever its trigger does', () =>
     expect(events).toEqual(['inbox_updated', 'message_routed'])
     const [row] = failures(to.agent.workspace)
     expect(row).toMatchObject({ level: 'error', target: 'on_inbox', message: expect.stringContaining('trigger broke') })
-    expect(JSON.stringify(row.data)).toContain(result.messageId!)
-    expect(JSON.stringify(row.data)).toContain('after-delivery.test')
+    expect(row.message).toContain(result.messageId!)
+    // The log is part of the agent's file: no stack, which names this computer's folders.
+    expect(JSON.stringify(row)).not.toContain('after-delivery.test')
   })
 
   it('from another runtime', async () => {
@@ -103,14 +104,11 @@ describe('a message in the inbox is delivered, whatever its trigger does', () =>
     expect(steps(to.agent.workspace)).toEqual(['on_inbox'])
   })
 
-  it('from the owner, also when its entry in the loop fails: the woken loop writes it instead', () => {
-    const { mesh, to, onInbox } = pair()
+  it('from the owner', () => {
+    const { mesh, to } = pair()
     expect(mesh.deliverOwnerMessage(to.filePath, 'hello', 'did:owner')).toMatchObject({ success: true })
-    expect(onInbox.mock.lastCall![2]).toMatchObject({ loopSeq: expect.any(Number), preAppendedLoop: 'main' })
-    vi.spyOn(to.agent.workspace, 'forLoop').mockImplementation(fail)
-    expect(mesh.deliverOwnerMessage(to.filePath, 'again', 'did:owner')).toMatchObject({ success: true })
-    expect(onInbox.mock.lastCall![2]).not.toHaveProperty('preAppendedLoop')
-    expect(steps(to.agent.workspace).sort()).toEqual(['loop entry', 'on_inbox', 'on_inbox'])
+    expect(inbox(to.agent.workspace)).toHaveLength(1)
+    expect(steps(to.agent.workspace)).toEqual(['on_inbox'])
   })
 
   it('from the message bus', () => {
