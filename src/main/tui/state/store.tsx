@@ -935,14 +935,14 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       try {
         const identity = await c.identity()
         if (stale(c)) return state.identity
-        dispatch({ type: 'identity/set', identity })
+        setIdentity(identity)
         return identity
       } catch (err) {
         if (stale(c)) return state.identity
         // Unreachable: keep what we knew (the connection dot says offline).
         // 404/503: a daemon without identity routes — show no identity UI.
         if (err instanceof DaemonError && err.unreachable) return state.identity
-        dispatch({ type: 'identity/set', identity: null })
+        setIdentity(null)
         return null
       }
     },
@@ -950,7 +950,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async createIdentity(passphrase) {
       const result = await attempt(c => c.createIdentity(passphrase))
       if (result.ok) {
-        dispatch({ type: 'identity/set', identity: result.value.identity })
+        setIdentity(result.value.identity)
         toast('Owner identity created', 'success')
       }
       return result
@@ -959,7 +959,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async restoreIdentity(mnemonic, passphrase) {
       const result = await attempt(c => c.restoreIdentity(mnemonic, passphrase))
       if (!result.ok) return result
-      dispatch({ type: 'identity/set', identity: result.value.identity })
+      setIdentity(result.value.identity)
       toast('Owner identity restored', 'success')
       return { ok: true, value: result.value.identity }
     },
@@ -967,7 +967,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async unlockIdentity(passphrase) {
       const result = await attempt(c => c.unlockIdentity(passphrase))
       if (!result.ok) return result
-      dispatch({ type: 'identity/set', identity: result.value.identity })
+      setIdentity(result.value.identity)
       toast('Owner identity unlocked', 'success')
       return { ok: true, value: result.value.identity }
     },
@@ -975,7 +975,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async lockIdentity() {
       const result = await attempt(c => c.lockIdentity())
       if (!result.ok) { toast(`Lock: ${result.error}`, 'error'); return result }
-      dispatch({ type: 'identity/set', identity: result.value.identity })
+      setIdentity(result.value.identity)
       toast('Owner identity locked', 'success')
       return { ok: true, value: result.value.identity }
     },
@@ -983,7 +983,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async confirmIdentityBackup() {
       const result = await attempt(c => c.confirmIdentityBackup())
       if (!result.ok) { toast(`Backup: ${result.error}`, 'error'); return result }
-      dispatch({ type: 'identity/set', identity: result.value.identity })
+      setIdentity(result.value.identity)
       toast('Seed phrase backup confirmed', 'success')
       return { ok: true, value: result.value.identity }
     },
@@ -1005,6 +1005,13 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     run,
   }
 
+  function setIdentity(identity: IdentityStatus | null) {
+    const before = state.identity?.status
+    dispatch({ type: 'identity/set', identity })
+    // Which stopped agents wait for an unlock depends on it.
+    if (before && identity && identity.status !== before) invalidateTracked()
+  }
+
   /** A daemon call whose failure the caller shows (identity dialogs): never throws. */
   async function attempt<T>(fn: (c: DaemonClient) => Promise<T>): Promise<Outcome<T>> {
     try {
@@ -1014,7 +1021,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
         if (err.unreachable) dispatch({ type: 'daemon/reachable', reachable: false })
         const body = err.body as { code?: unknown; identity?: IdentityStatus } | null
         // A 409 identity_not_ready carries the current status: keep it.
-        if (body && typeof body === 'object' && body.identity && typeof body.identity === 'object') dispatch({ type: 'identity/set', identity: body.identity })
+        if (body && typeof body === 'object' && body.identity && typeof body.identity === 'object') setIdentity(body.identity)
         return { ok: false, error: err.message, code: body && typeof body.code === 'string' ? body.code : undefined, status: err.status, body: err.body }
       }
       return { ok: false, error: describe(err), status: null }
