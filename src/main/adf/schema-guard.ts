@@ -17,6 +17,7 @@
 
 import { basename } from 'path'
 import Database from 'better-sqlite3'
+import { cleanText } from '../../shared/utils/review-text'
 
 interface SchemaRow { type: string; name: string; tbl_name: string; rootpage: number; sql: string | null }
 
@@ -107,10 +108,17 @@ function alteredTables(db: Database.Database, rows: SchemaRow[]): string[] {
   return [...new Set([...worded, ...db.prepare(ALTERED_TABLES).pluck().all() as string[]])]
 }
 
+/** A name from the file, which must not add a line to the message or reorder it. */
+function shownName(name: string): string {
+  const chars = [...cleanText(name)]
+  return chars.length > 60 ? `${chars.slice(0, 60).join('')}…` : chars.join('')
+}
+
 /** The file's database structure is not one that ADF makes. It was not changed. `tables`: the built-in tables that differ. */
 export class AdfSchemaAlteredError extends Error {
   readonly code = 'schema_altered'
-  constructor(label: string, tables: string[] = []) {
+  constructor(label: string, names: string[] = []) {
+    const tables = names.map(shownName)
     super(
       `${label} cannot be opened. ` +
       (tables.length === 0

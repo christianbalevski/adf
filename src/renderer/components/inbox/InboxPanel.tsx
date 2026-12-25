@@ -385,9 +385,9 @@ const OutboxDetail = memo(function OutboxDetail({ message }: { message: Renderer
         </span>
         <MetaRow label="Reason" value={outboxReason(message.status, message.status_code)} />
 
-        <MetaRow label="Status Code" value={message.status_code} />
+        <MetaRow label="Status Code" value={message.status_code?.toString()} />
         <MetaRow label="Created" value={message.created_at} />
-        <MetaRow label="Delivered" value={message.delivered_at} />
+        <MetaRow label="Delivered" value={message.status === 'delivered' ? message.delivered_at : null} />
         <MetaRow label="Thread ID" value={message.thread_id} mono />
         <MetaRow label="Parent ID" value={message.parent_id} mono />
         <MetaRow label="ID" value={message.id} mono />

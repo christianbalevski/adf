@@ -1372,7 +1372,7 @@
           "Agents"
         ],
         "summary": "Replace the agent config",
-        "description": "Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route.",
+        "description": "Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route. Without a base revision, the save also replaces a stored config that cannot be read.",
         "operationId": "setAgentConfig",
         "parameters": [
           {
@@ -26194,7 +26194,7 @@
           },
           "problem": {
             "type": "string",
-            "description": "Why providerConfig is missing, when the agent has a copy that cannot be read"
+            "description": "Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type"
           }
         }
       },
@@ -30324,7 +30324,7 @@
               },
               "problem": {
                 "type": "string",
-                "description": "Why providerConfig is missing, when the agent has a copy that cannot be read"
+                "description": "Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type"
               }
             }
           }

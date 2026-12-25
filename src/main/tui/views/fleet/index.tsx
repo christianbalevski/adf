@@ -385,17 +385,20 @@ function StoppedDetails({ entry, errors, busy, width }: { entry: TrackedAgent; e
     : a.status === 'password_protected'
       ? FILE_PASSWORD_TEXT
       : cannotLoad(a)
-        ? cannotLoadText(a)
+        ? a.status === 'owner_locked' ? null : cannotLoadText(a)
         : `Not running. s (or Enter) loads it into the daemon and starts it.`
   return (
     <Box flexDirection="column" width={width}>
-      <Text wrap="truncate-end">
-        <Text bold color={theme.color.text}>{a.name}</Text>
-        <Text color={glyph.color}>  {busy ?? label}</Text>
-        <Text color={theme.color.dim}>  {meta}</Text>
-      </Text>
+      {/* The name and path stay when a long reason needs more rows than there are. */}
+      <Box flexShrink={0}>
+        <Text wrap="truncate-end">
+          <Text bold color={theme.color.text}>{a.name}</Text>
+          <Text color={glyph.color}>  {busy ?? label}</Text>
+          <Text color={theme.color.dim}>  {meta}</Text>
+        </Text>
+      </Box>
       {error ? <Text color={theme.color.error} wrap={cannotLoad(a) ? 'wrap' : 'truncate-end'}>{cannotLoad(a) ? '' : 'last load failed: '}{error}</Text> : null}
-      {busy ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} /> : <Text color={action ? theme.color.info : theme.color.muted} wrap="truncate-end">{next}</Text>}
+      {busy ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} /> : next && <Text color={action ? theme.color.info : theme.color.muted} wrap="truncate-end">{next}</Text>}
       <Text color={theme.color.dim} wrap="truncate-end">tracked folder {entry.folder}</Text>
     </Box>
   )

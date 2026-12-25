@@ -93,7 +93,7 @@ describe('stopped tracked agents', () => {
     store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
     for (const [view, mark] of [['fleet', `${LAB}/agent-6.adf`], ['chat', 'Tracked folder']] as const) {
       store.actions.setView(view)
-      const frame = await tui.waitFor(f => f.includes("can't open") && f.includes("ADF can't open this file, so the agent does not run.") && f.includes('Not a readable .adf') && f.includes(mark))
+      const frame = await tui.waitFor(f => f.includes("can't open") && f.includes("ADF can't open this file.") && f.includes('Not a readable .adf') && f.includes(mark))
       expect(frame, view).not.toMatch(/not reviewed/i)
     }
   })
@@ -104,13 +104,29 @@ describe('stopped tracked agents', () => {
     store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
     for (const [view, mark] of [['fleet', `${LAB}/agent-6.adf`], ['chat', 'Tracked folder']] as const) {
       store.actions.setView(view)
-      const frame = await tui.waitFor(f => f.includes('waits for unlock') && f.includes('Reviewed, but it waits for the owner identity to be unlocked.') && f.includes(mark))
+      const frame = await tui.waitFor(f => f.includes('waits for unlock') && f.includes(mark))
+      // Next to the label and the reason, the dashboard has no room to say it a third time.
+      expect(frame.includes('Reviewed, but it waits for the owner identity to be unlocked.'), view).toBe(view === 'chat')
       // The whole reason, not cut at the end of the line.
       expect(wrapped(OWNER_LOCKED_TEXT)(frame.replace(/^[^│\n]*│/gm, '')), view).toBe(true)
       expect(frame, view).not.toMatch(/not reviewed|last load failed: Unlock/i)
     }
     expect(await store.actions.startTracked(trackedKey(`${LAB}/agent-6.adf`))).toBeNull()
     await tui.waitFor('agent-6: Unlock the owner identity first')
+  })
+
+  it.each([[80, 24], [60, 24]])('keeps the name and path of an agent that cannot be opened on a %i x %i terminal', async (columns, rows) => {
+    const reason = `agent-6.adf cannot be opened. Its built-in table ${'adf_'.padEnd(60, 'x')} has rules that ADF never adds, which could change the agent after you review it. Ask whoever gave you the file for a copy made with ADF.`
+    mock.folderFiles.push(
+      { filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: true, reviewed: true, ownerLocked: OWNER_LOCKED_TEXT },
+      { filePath: `${LAB}/agent-7.adf`, name: 'agent-7', autostart: false, reviewed: false, ownerLocked: reason },
+    )
+    const tui = await mount(columns, rows)
+    for (const [name, start] of [['agent-6', 'Unlock the owner'], ['agent-7', 'agent-7']]) {
+      store.actions.selectAgent(trackedKey(`${LAB}/${name}.adf`))
+      const frame = await tui.waitFor(f => new RegExp(`${name}\\s+waits for unlock\\s+${LAB}`).test(f.replace(/…/g, '')) && f.includes(start))
+      expect(frame).toBeTruthy()
+    }
   })
 
   it('keeps a row the owner picks while a started agent is still being read', async () => {

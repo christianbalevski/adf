@@ -306,7 +306,7 @@ export class PathAgentOps {
       agentId: config.id,
       providerId,
       credentials,
-      ...readProviderCopy(config.providers?.find(p => p?.id === providerId)),
+      ...readProviderCopy(config.providers?.find(p => p.id === providerId)),
       filePath: t.filePath,
       loaded: false,
     }

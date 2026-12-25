@@ -45,6 +45,8 @@ export function computeAgent(
   }
 }
 
+const COMPUTE_UNUSABLE_TEXT = "This agent's compute settings can't be used."
+const NO_ID_TEXT = "This agent's config has no id."
 const unreadable = (name: string, filePath: string | null | undefined, problem = CONFIG_UNREADABLE_TEXT): UnreadableAgent => ({ name, filePath, problem })
 
 /** One agent's entry. Nobody has checked its config, so an odd one gets an
@@ -54,11 +56,11 @@ export function readComputeAgent(
 ): { agent: ComputeAgent; unreadable?: undefined } | { agent?: undefined; unreadable: UnreadableAgent } {
   try {
     const c = config()
+    if (!c.id) return { unreadable: unreadable(file.name, file.filePath, NO_ID_TEXT) }
     const { target, default_target, allowed_targets } = c.compute ?? {}
-    const text = [c.name, target ?? '', default_target ?? '', ...(allowed_targets ?? [])]
-    const usable = !!c.id && typeof c.id === 'string' && text.every(value => typeof value === 'string')
-      && Array.isArray(allowed_targets ?? []) && Array.isArray(c.locked_fields ?? [])
-    return usable ? { agent: entry(c) } : { unreadable: unreadable(file.name, file.filePath) }
+    const usable = [allowed_targets ?? [], c.locked_fields ?? []].every(Array.isArray)
+      && [target ?? '', default_target ?? '', ...(allowed_targets ?? [])].every(value => typeof value === 'string')
+    return usable ? { agent: entry({ ...c, name: c.name || file.name }) } : { unreadable: unreadable(file.name, file.filePath, COMPUTE_UNUSABLE_TEXT) }
   } catch (err) {
     return { unreadable: unreadable(file.name, file.filePath, err instanceof AgentConfigUnreadableError ? err.message : undefined) }
   }

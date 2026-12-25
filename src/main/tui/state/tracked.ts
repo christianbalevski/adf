@@ -94,7 +94,7 @@ export const CANNOT_OPEN = "can't open"
 export function cannotLoadText(a: FolderAgent): string {
   return a.status === 'owner_locked'
     ? 'Reviewed, but it waits for the owner identity to be unlocked.'
-    : "ADF can't open this file, so the agent does not run."
+    : "ADF can't open this file."
 }
 
 /** Where a not-loaded agent stands, in two words (sidebar / table state column). */

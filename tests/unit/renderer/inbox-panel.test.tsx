@@ -130,11 +130,11 @@ describe('InboxPanel', () => {
   })
 
   it('says why a sent message was refused, and what a pending one waits for, in the list and in the message', async () => {
-    const refused = 'Refused by the recipient (HTTP 403): its allow or block list, its visibility or its security settings do not accept this agent.'
+    const refused = "The server at this address refused the message, for example because of an allow or block list, the agent's visibility or a signature check."
     const rows = [
-      { id: 'f1', from: 'me', to: 'agent-3', content: 'May I join?', created_at: 2, status: 'failed', status_code: 403 },
+      { id: 'f1', from: 'me', to: 'agent-3', content: 'May I join?', created_at: 2, status: 'failed', status_code: 403, delivered_at: 3 },
       { id: 'p1', from: 'me', to: 'agent-4', content: 'Are you there?', created_at: 1, status: 'pending' },
-      { id: 'd1', from: 'me', to: 'agent-5', content: 'Hello', created_at: 0, status: 'delivered', status_code: 202 },
+      { id: 'd1', from: 'me', to: 'agent-5', content: 'Hello', created_at: 0, status: 'delivered', status_code: 202, delivered_at: 4 },
     ]
     ;(backend.api as { getOutbox: unknown }).getOutbox = async (query: OutboxQuery) => ({ outbox: {
       count: rows.length, messages: query.countOnly ? [] : query.messageId ? rows.filter(m => m.id === query.messageId) : rows, hasMore: false,
@@ -144,11 +144,23 @@ describe('InboxPanel', () => {
     click(buttons('Sent (3)')[0])
     await settle()
     expect(textOf(buttons('May I join?')[0])).toContain(refused)
-    expect(textOf(buttons('Are you there?')[0])).toContain('Waiting for the recipient to answer.')
-    expect(textOf(buttons('Hello')[0])).not.toMatch(/Refused|Waiting|Not delivered/)
+    expect(textOf(buttons('Are you there?')[0])).toContain('No result recorded. The message is still being sent, or ADF stopped before it finished; it is not sent again.')
+    expect(textOf(buttons('Hello')[0])).not.toMatch(/refused|No result|Sending failed/)
     click(buttons('May I join?')[0])
     await settle()
     expect(ui.text()).toContain(refused)
+    // The code is a number, not a date, and a failed message was not delivered.
+    expect(ui.text()).toContain('Status Code 403')
+    expect(ui.text()).not.toContain('Delivered')
+    ui.unmount()
+    ui = mount(<InboxPanel />)
+    await settle()
+    click(buttons('Sent (3)')[0])
+    await settle()
+    click(buttons('Hello')[0])
+    await settle()
+    expect(ui.text()).toContain('Status Code 202')
+    expect(ui.text()).toContain('Delivered')
   })
 
   it('resets paging on a status change and searches beyond the first page', async () => {

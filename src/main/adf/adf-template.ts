@@ -12,6 +12,7 @@ import { join } from 'path'
 import { isDeepStrictEqual } from 'util'
 import { writeFileSync, unlinkSync } from 'fs'
 import { AdfDatabase } from './adf-database'
+import { readAgentConfig } from './agent-config-read'
 import { actsOnSystemTables } from './schema-guard'
 import { UNSAFE_KEYS } from '../../shared/utils/unsafe-keys'
 import type { AdfWorkspace } from './adf-workspace'
@@ -143,7 +144,7 @@ function readTemplateFromDb(db: Database.Database): TemplateData {
   if (!configRow) {
     throw new Error('Template is not a valid .adf file')
   }
-  const config = JSON.parse(configRow.config_json) as AgentConfig
+  const config = readAgentConfig(configRow.config_json)
 
   // Read files
   const fileRows = db

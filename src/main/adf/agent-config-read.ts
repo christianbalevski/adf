@@ -1,7 +1,8 @@
 /**
- * The one reader of a config stored in an .adf file. The file can come from
- * anywhere, and readers of a config walk it recursively, so its shape and
- * depth are checked here, before anything uses it.
+ * How the config stored in an .adf file is read, everywhere but in the
+ * migrations of AdfDatabase.open, which run after this check. The file can
+ * come from anywhere, and readers of a config walk it recursively, so its
+ * shape and depth are checked here, before anything uses it.
  */
 
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
@@ -33,10 +34,35 @@ function isTooDeep(value: unknown): boolean {
 export function checkAgentConfig(config: unknown): asserts config is AgentConfig {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new AgentConfigUnreadableError('it is not an object')
   if (isTooDeep(config)) throw new AgentConfigUnreadableError(`it is nested more than ${MAX_DEPTH} levels deep`)
+  // A file without one still opens; a missing name becomes the file's name.
+  for (const field of ['id', 'name'] as const) {
+    const value = (config as Partial<AgentConfig>)[field]
+    if (value != null && typeof value !== 'string') throw new AgentConfigUnreadableError(`its ${field} is not text`)
+  }
 }
 
-/** Parse adf_config.config_json. */
+/**
+ * Takes out what no reader can use and no agent needs: an icon or handle that
+ * is not text, and provider entries without a text id. Reading leaves them in
+ * the file; the next save of the config drops them.
+ */
+export function withoutUnusable(config: AgentConfig): AgentConfig {
+  const loose = config as { icon?: unknown; handle?: unknown; providers?: unknown }
+  if (typeof loose.icon !== 'string') delete loose.icon
+  if (typeof loose.handle !== 'string') delete loose.handle
+  if (loose.providers !== undefined) {
+    loose.providers = Array.isArray(loose.providers) ? loose.providers.filter(entry => typeof entry?.id === 'string') : []
+  }
+  return config
+}
+
+/** Parse adf_config.config_json for a reader. */
 export function readAgentConfig(json: string): AgentConfig {
+  return withoutUnusable(parseAgentConfig(json))
+}
+
+/** The config exactly as stored, for AdfDatabase.getConfig, which may write it back. */
+export function parseAgentConfig(json: string): AgentConfig {
   let config: unknown
   try { config = JSON.parse(json) } catch { throw new AgentConfigUnreadableError('it is not valid JSON') }
   checkAgentConfig(config)

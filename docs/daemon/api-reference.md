@@ -1772,7 +1772,7 @@ Example 200 (`application/json`):
 
 **Replace the agent config**
 
-Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route.
+Validated against the ADF config schema, persisted and applied to the running executor, trigger evaluator and loops. A changed `state` does not move the running agent (it is the persisted start state); use POST …/state. Owner locks (`locked`, `locked_fields`) bind the agent's own sys_update_config, not this route. Without a base revision, the save also replaces a stored config that cannot be read.
 
 Operation `setAgentConfig` · bearer token
 
@@ -21937,7 +21937,7 @@ Attach adds a provider copy that takes a per-agent API key. Subscription types s
 | `providerConfig.params[].key` | string | yes |  |
 | `providerConfig.params[].value` | string | yes |  |
 | `providerConfig.requestDelayMs` | integer |  |  |
-| `problem` | string |  | Why providerConfig is missing, when the agent has a copy that cannot be read |
+| `problem` | string |  | Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type |
 
 <a id="schema-providercredentialwriteresponse"></a>
 
@@ -23333,7 +23333,7 @@ Claude sign-in as reported by the Claude Code CLI on the daemon host.
 | `providerConfig.params[].key` | string |  |  |
 | `providerConfig.params[].value` | string |  |  |
 | `providerConfig.requestDelayMs` | number |  |  |
-| `problem` | string |  | Why providerConfig is missing, when the agent has a copy that cannot be read |
+| `problem` | string |  | Why providerConfig is missing, when the agent has a copy that cannot be shown: one of its settings has the wrong type |
 
 <a id="schema-providercredentialfilesresponse"></a>
 

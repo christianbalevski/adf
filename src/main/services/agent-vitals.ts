@@ -13,6 +13,7 @@
 
 import { promises as fsp } from 'fs'
 import { AdfDatabase } from '../adf/adf-database'
+import { readAgentConfig } from '../adf/agent-config-read'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { canonicalizePath, containsPath } from '../utils/tracked-paths'
 import { deriveHandle } from '../utils/handle'
@@ -417,7 +418,7 @@ export function readVitalsCheapPart(q: Sql): VitalsCheapPart {
     'SELECT config_json FROM adf_config WHERE id = 1',
     (rows) => {
       const raw = (rows[0] as { config_json?: string } | undefined)?.config_json
-      return raw ? (JSON.parse(raw) as AgentConfig) : {}
+      return raw ? readAgentConfig(raw) : {}
     },
     {}
   )

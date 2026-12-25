@@ -792,7 +792,10 @@ async function controlAgent(
     data = await requestJson(io, options, `/agents/${enc(agent)}/${action}`, { method: 'POST' })
   } catch (err) {
     if (action !== 'start' || !(err instanceof DaemonRequestError) || err.status !== 404) throw err
-    throw new Error(`${err.message}. Pass the id, handle or name of an agent that is loaded (adf agents) or in a tracked folder, or the full path of its .adf file.${await similarAgents(io, options, agent)}`)
+    const problem = agent.endsWith('.adf')
+      ? "No agent file at this path on the daemon's computer."
+      : `${err.message}. Pass the id, handle or name of an agent that is loaded (adf agents) or in a tracked folder, or the full path of its .adf file.`
+    throw new Error(problem + await similarAgents(io, options, agent))
   }
   io.stdout(options.json ? `${JSON.stringify(data, null, 2)}\n` : formatAgentControl(action, agent, data))
   return 0
@@ -811,7 +814,7 @@ async function similarAgents(io: CliIo, options: CliOptions, wanted: string): Pr
   const name = plain(fileName(wanted))
   const lines = [...byPath].filter(([path, a]) => [a.name, a.handle, fileName(path)].some(n => near(plain(n), name)))
     .slice(0, 5).map(([path, a]) => `\n  ${[a.name, path, a.error].filter(Boolean).map(v => printable(String(v)).replace(/\s+/g, ' ')).join('  ')}`)
-  return lines.length ? `\nSimilar agents:${lines.join('')}` : ''
+  return lines.length ? `\nMatching agent files:${lines.join('')}` : ''
 }
 
 /** Test seams and the daemon transport for the shared sign-in flows (./auth-flow). */

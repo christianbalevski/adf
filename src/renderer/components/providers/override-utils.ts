@@ -38,7 +38,7 @@ export function credentialFormLoad(result: { credentials?: Record<string, string
 }
 
 function paramsEqual(a?: ProviderParam[], b?: ProviderParam[]): boolean {
-  const clean = (p?: ProviderParam[]) => usableParams(p).filter((x) => x.key.trim())
+  const clean = (p?: ProviderParam[]) => (p ?? []).filter((x) => x.key.trim())
   const ca = clean(a)
   const cb = clean(b)
   if (ca.length !== cb.length) return false
@@ -49,12 +49,12 @@ export function summarizeOverride(file: ProviderCredentialFileInfo, app: Provide
   const badges: string[] = []
   const copy = file.providerConfig
   if (file.hasCredentials) badges.push('Own key')
-  if (file.problem) badges.push(file.problem)
+  if (file.problem) badges.push("Can't be shown")
   if (file.otherAddress) badges.push(`Sends to: ${file.otherAddress}`)
   if (copy) {
     const model = norm(copy.defaultModel)
     if (model && model !== norm(app.defaultModel)) badges.push(`Model: ${model}`)
-    if (!paramsEqual(copy.params, app.params)) badges.push('Own params')
+    if (!paramsEqual(copy.params, usableParams(app.params))) badges.push('Own params')
     const delay = copy.requestDelayMs ?? 0
     if (delay !== (app.requestDelayMs ?? 0)) badges.push(`Delay: ${delay} ms`)
   }

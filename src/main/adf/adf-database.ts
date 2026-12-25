@@ -26,7 +26,7 @@ import { omitShareTables } from './share-tables'
 import { vecExtensionPath } from './vec-extension'
 import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeCopy, type RecordedWrites } from './agent-copy'
 import { AdfSchemaAlteredError, checkAdfSchema, enforceAdfSchema, openAdfForWrite } from './schema-guard'
-import { AgentConfigUnreadableError, checkAgentConfig, readAgentConfig } from './agent-config-read'
+import { AgentConfigUnreadableError, checkAgentConfig, parseAgentConfig, readAgentConfig, withoutUnusable } from './agent-config-read'
 import { hashContent } from './content-digest'
 import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import type { SignShareLineage } from './share-lineage'
@@ -2720,6 +2720,14 @@ export class AdfDatabase {
     return AdfDatabase.peekReadonly(filePath, fn)
   }
 
+  /** Throws for a file that no open accepts because of its schema or config, before something is done to it. */
+  static assertUsable(filePath: string): void {
+    AdfDatabase.peekReadonly(filePath, (db) => {
+      const row = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string } | undefined
+      if (row) readAgentConfig(row.config_json)
+    })
+  }
+
   /**
    * Run `fn` against a short-lived READONLY connection, then reap any WAL
    * sidecars the open itself created. Empirical (better-sqlite3 12.x): a
@@ -3227,7 +3235,7 @@ export class AdfDatabase {
           | undefined
         if (!row) return null
         const config = readAgentConfig(row.config_json)
-        return (config.providers ?? []).find((p) => p?.id === providerId) ?? null
+        return (config.providers ?? []).find((p) => p.id === providerId) ?? null
       })
     } catch {
       return null
@@ -3955,7 +3963,7 @@ export class AdfDatabase {
     if (!row) {
       throw new Error('Agent config not found')
     }
-    const config = readAgentConfig(row.config_json)
+    const config = parseAgentConfig(row.config_json)
 
     // Backfill handle from adf_meta so the stored handle is always the source of truth.
     // config.handle is optional in the JSON — without this, the mesh re-derives from
@@ -4049,7 +4057,7 @@ export class AdfDatabase {
       this.setConfig(config)
     }
 
-    return config
+    return withoutUnusable(config)
   }
 
   /**
@@ -4095,7 +4103,7 @@ export class AdfDatabase {
 
     // Keep denormalized meta keys in sync
     this.setMeta('adf_name', config.name)
-    if (config.handle) this.setMeta('adf_handle', config.handle)
+    if (typeof config.handle === 'string' && config.handle) this.setMeta('adf_handle', config.handle)
     this.setMeta('adf_updated_at', now)
   }
 

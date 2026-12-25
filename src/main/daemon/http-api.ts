@@ -75,7 +75,7 @@ import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provide
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
 import { SECRET_STORAGE_POLICY_KEY, SETTINGS_SECRET_KEYS, isSecretSettingsKey } from '../services/secret-storage-policy'
 import { decodeArchiveCursor } from '../adf/archived-loop-page'
-import { serverError } from './routes/route-helpers'
+import { isUnusableFile, serverError } from './routes/route-helpers'
 
 export interface DaemonHttpApiOptions {
   /** The shared Studio renderer served at /studio/. Disable with enabled: false. */
@@ -803,6 +803,9 @@ export function createDaemonHttpApi(
   // Fastify's default (100) answered 414 for an ordinary macOS temp or
   // Windows profile path. Node's header limit (16 KB) still bounds the URL.
   const server = Fastify({ logger: opts.logger ?? false, forceCloseConnections: true, routerOptions: { maxParamLength: 16 * 1024 } })
+
+  // Routes without a catch of their own.
+  server.setErrorHandler((err, _request, reply) => isUnusableFile(err) ? serverError(reply, err) : reply.send(err))
 
   // Hijacked SSE responses are invisible to Fastify's connection tracking —
   // destroy them explicitly when the server closes.
@@ -1813,7 +1816,7 @@ export function createDaemonHttpApi(
     const baseRevision = parseBaseRevision(Array.isArray(header) ? header[0] : header) ?? parseBaseRevision(request.query.baseRevision)
     if (baseRevision === null) return badRequest(reply, BASE_REVISION_INVALID)
     try {
-      return await runtime.setAgentConfig(request.params.id, request.body as AgentConfig, { baseRevision })
+      return await runtime.setAgentConfig(request.params.id, request.body as AgentConfig, { baseRevision, replaceUnreadable: true })
     } catch (err) {
       return handleRuntimeError(reply, err)
     }

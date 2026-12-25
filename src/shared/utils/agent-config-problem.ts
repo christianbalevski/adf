@@ -6,7 +6,7 @@
 import type { ProviderCredentialFileInfo } from '../types/ipc.types'
 
 export const CONFIG_UNREADABLE_TEXT = "This agent's config can't be read."
-export const PROVIDER_COPY_UNREADABLE_TEXT = "This agent's settings for the provider can't be read."
+export const PROVIDER_COPY_UNREADABLE_TEXT = "ADF can't show this agent's settings for the provider: one of them has the wrong type."
 
 export interface ProviderParam { key: string; value: string }
 

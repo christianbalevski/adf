@@ -95,7 +95,7 @@ function outboxRecord(m: OutboxMessage): Record_ {
       ['status', m.status_code ? `${m.status} (HTTP ${m.status_code})` : m.status],
       ['reason', outboxReason(m.status, m.status_code) ?? undefined],
       ['created', iso(m.created_at)],
-      ['delivered', iso(m.delivered_at)],
+      ['delivered', m.status === 'delivered' ? iso(m.delivered_at) : undefined],
       ['thread', m.thread_id],
       ['address', m.address],
       ['network', m.network],

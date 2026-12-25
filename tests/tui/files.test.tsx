@@ -266,15 +266,16 @@ describe('files view', () => {
     const tui = await mountFiles()
     const at = Date.now()
     fixture.data(AGENT_1_ID).outbox = [
-      { id: 'out_2', from: 'did:key:z6MkAgent1', to: 'did:key:z6MkAgent3', recipient_alias: 'agent-3', content: 'May I join?', created_at: at, status: 'failed', status_code: 403 },
+      { id: 'out_2', from: 'did:key:z6MkAgent1', to: 'did:key:z6MkAgent3', recipient_alias: 'agent-3', content: 'May I join?', created_at: at, status: 'failed', status_code: 403, delivered_at: at },
       { id: 'out_3', from: 'did:key:z6MkAgent1', to: 'did:key:z6MkAgent4', recipient_alias: 'agent-4', content: 'Are you there?', created_at: at - 1000, status: 'pending' },
     ]
     await tui.press(KEY.right)
     await tui.press(KEY.right)
     const cut = (f: string) => f.replace(/^.*│/gm, '')
-    await waitFor(tui, f => f.includes('May I join?') && wrapped('Refused by the recipient (HTTP 403): its allow or block list, its visibility or its security settings do not accept this agent.')(cut(f)))
+    const refused = await waitFor(tui, f => f.includes('May I join?') && wrapped("The server at this address refused the message, for example because of an allow or block list, the agent's visibility or a signature check.")(cut(f)))
+    expect(refused).not.toContain('delivered')
     await tui.press(KEY.down)
-    await waitFor(tui, f => f.includes('Are you there?') && wrapped('Waiting for the recipient to answer.')(cut(f)))
+    await waitFor(tui, f => f.includes('Are you there?') && wrapped('No result recorded. The message is still being sent, or ADF stopped before it finished; it is not sent again.')(cut(f)))
   })
 
   it('shows inbox, outbox and meta as read-only tabs', async () => {

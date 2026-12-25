@@ -38,6 +38,7 @@ import type { PendingNotification, TrackedDirEntry } from '../../../shared/types
 import type { RuntimeView } from '../../../shared/types/connection.types'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
 import { agentKey } from '../../../shared/types/agent-ref'
+import { OWNER_LOCKED_SHORT_TEXT, OWNER_LOCKED_TEXT } from '../../../shared/utils/review-text'
 import { apiFor, openApi } from '../../utils/runtime-api'
 import { agentFileMoved } from '../../utils/agent-file-moved'
 import { runtimeHeader, useMultiRuntime, useRuntimes } from '../../stores/runtimes.store'
@@ -1878,8 +1879,11 @@ const AgentFileRow = memo(function AgentFileRow({
       </span>
     </div>
     {file.problem && (
-      <p data-agent-problem="" className="m-0 pb-1 pr-1.5 text-[10px] leading-snug break-words text-[var(--adf-ui-warning)]"
-        style={{ paddingLeft: `${34 + depth * 16}px` }}>{file.problem}</p>
+      // The avatar's tooltip has the full text.
+      <div data-agent-problem="" onClick={handleOpen} className="cursor-pointer pb-1 pr-1.5 text-[10px] leading-snug text-[var(--adf-ui-warning)]"
+        style={{ paddingLeft: `${34 + depth * 16}px` }}>
+        <p className="m-0 line-clamp-2 break-words">{file.problem === OWNER_LOCKED_TEXT ? OWNER_LOCKED_SHORT_TEXT : file.problem}</p>
+      </div>
     )}
     </>
   )
