@@ -3,7 +3,7 @@ import { cpus } from 'os'
 import { randomUUID } from 'crypto'
 import { AsyncResource } from 'node:async_hooks'
 import { clampTimerDelay } from '../utils/timer-delay'
-import { canonicalizePath } from '../utils/tracked-paths'
+import { moduleLoaderPath } from '../utils/tracked-paths'
 import { withToolSignal } from '../tools/tool-registry'
 import { lambdaCallCode, transformCode, type LambdaCall } from './code-transform'
 
@@ -287,7 +287,7 @@ export class CodeSandboxService {
 
   /** Configure the standard library path and available module names for the sandbox. */
   setStdlib(basePath: string, modules: string[]): void {
-    this.stdlibBasePath = canonicalizePath(basePath)
+    this.stdlibBasePath = moduleLoaderPath(basePath)
     this.stdlibModules = modules
     this.recycleForAllowlist()
   }
@@ -299,7 +299,7 @@ export class CodeSandboxService {
    * packages come on top of these, from setAgentPackageSource.
    */
   setUserPackages(basePath: string, modules: string[] | (() => string[])): void {
-    this.userPkgBasePath = canonicalizePath(basePath)
+    this.userPkgBasePath = moduleLoaderPath(basePath)
     this.userPkgModules = modules
     this.recycleForAllowlist()
   }
