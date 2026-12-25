@@ -639,6 +639,30 @@ describe('db_execute on a copy, while something else happens', () => {
       stop()
     }
   }, 30_000)
+
+  it('checks access again when there is no other process', async () => {
+    const w = create('agent-1')
+    w.executeSQL('CREATE TABLE local_a (n)')
+    w.executeSQL('INSERT INTO local_a VALUES (1)')
+    slow(w)
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const node = process.execPath
+    shutdownDbReaders()
+    await sleep(300)
+    try {
+      process.execPath = join(dir, 'no-such-program')
+      expect((await execute(w, 'UPDATE local_a SET n = 2')).content).toBe('{"changes":1}')
+      expect(logged.mock.calls.flat().join(' ')).toContain('The query process did not start')
+
+      const locked = execute(w, 'UPDATE local_a SET n = 3')
+      const config = w.getAgentConfig()
+      w.setAgentConfig({ ...config, security: { ...config.security, table_protections: { local_a: 'append_only' } } })
+      expect((await locked).content).toContain('append-only')
+    } finally {
+      process.execPath = node
+    }
+    expect(w.querySQL('SELECT n FROM local_a')).toEqual([{ n: 2 }])
+  }, 30_000)
 })
 
 describe('the copy', () => {

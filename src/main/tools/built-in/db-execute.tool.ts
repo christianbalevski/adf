@@ -213,7 +213,11 @@ export class DbExecuteTool implements Tool {
       })
       if (write.status === 'ok') return this.report(sql, params, write.changes)
       if (write.status === 'error') return { content: `SQL error: ${write.message}`, isError: true }
-      if (write.status === 'unavailable') return this.report(sql, params, workspace.executeSQL(sql, params).changes)
+      if (write.status === 'unavailable') {
+        if (signal?.aborted) return STOPPED
+        const still = check()
+        return 'denied' in still ? still.denied : this.report(sql, params, workspace.executeSQL(sql, params).changes)
+      }
     }
     return { content: 'SQL error: the tables kept changing while the statement ran. Try again.', isError: true }
   }
