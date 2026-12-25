@@ -2,8 +2,10 @@ import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import { agentEvents, backgroundEvents, shown, storedChat, storedFiles } from '../harness/checks'
-import { DAEMON_BUNDLE, daemonBackend } from '../harness/daemon-backend'
-import { multiDaemonBackend, type BootedMultiBackend, type MultiDaemonOptions, type MultiBackend } from '../harness/multi-daemon-backend'
+import { daemonBackend } from '../harness/daemon-backend'
+import { capture, until } from '../harness/backend'
+import { DAEMON_BUNDLE } from '../harness/daemon-child'
+import { multiDaemonBackend, type BootedMultiBackend } from '../harness/multi-daemon-backend'
 import { runScenario, type Scenario, type ScenarioContext } from '../harness/scenario'
 import type { PushRecord } from '../harness/electron-fake'
 import type { LlmRequestView } from '../harness/mock-llm'
@@ -31,23 +33,10 @@ const isTagged = (p: PushRecord) => (p.args[0] as { $runtime?: unknown } | undef
 /** A push of This computer (untagged) or of the remote (tagged), and its payload. */
 const payloadOf = (p: PushRecord): unknown => (isTagged(p) ? p.args[1] : p.args[0])
 
-/** A backend whose booted form the scenario can reach. */
-function capture(options: MultiDaemonOptions = {}): { backend: MultiBackend; booted(): BootedMultiBackend } {
-  const inner = multiDaemonBackend(options)
-  let booted: BootedMultiBackend | null = null
-  return {
-    backend: { name: inner.name, boot: async (env, electron): Promise<BootedMultiBackend> => { const b = await inner.boot(env, electron); booted = b; return b } },
-    booted: () => {
-      if (!booted) throw new Error('studio-daemon harness: the multi backend has not booted')
-      return booted
-    },
-  }
-}
-
 /** Wait for a push of one runtime (`remote`: tagged with it) whose payload matches, after `from`. */
 async function waitPush(b: BootedMultiBackend, channel: string, remote: boolean, match: (payload: unknown) => boolean, from = 0, what = channel): Promise<number> {
   let found = -1
-  await b.until(() => {
+  await until(() => {
     const i = b.electron.pushes.findIndex((p, k) => k >= from && p.channel === channel && isTagged(p) === remote && match(payloadOf(p)))
     found = i
     return i >= 0
@@ -96,7 +85,7 @@ describe('studio-daemon: multi-daemon availability', () => {
 
 describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
   it('open and chat on each runtime at once; each turn reaches its own daemon and its own window traffic', async () => {
-    const t = capture()
+    const t = capture(multiDaemonBackend())
     const scenario: Scenario = {
       name: 'multi-chat',
       description: 'Chat with agent-1 on This computer and agent-2 on host-1 at the same time.',
@@ -128,7 +117,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
 
   it('approvals from both runtimes arrive in one list and are answered from it, each on its own runtime', async () => {
     // A device token, as a paired computer holds (T4).
-    const t = capture({ restrictTools: ['fs_write'], deviceToken: true })
+    const t = capture(multiDaemonBackend({ restrictTools: ['fs_write'], deviceToken: true }))
     type Entry = { id: string; filePath: string; toolName?: string; runtimeId?: string }
     const scenario: Scenario = {
       name: 'multi-approvals',
@@ -179,7 +168,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
   }, 180_000)
 
   it('the remote daemon killed mid-run: This computer\'s turn completes as with one runtime', async () => {
-    const t = capture({ thisComputerOnly: true })
+    const t = capture(multiDaemonBackend({ thisComputerOnly: true }))
     const scenario: Scenario = {
       ...chatToolCallScenario,
       async run(ctx) {
@@ -187,7 +176,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
         const killed = b.killRemote()
         await chatToolCallScenario.run(ctx)
         await killed
-        await b.until(() => b.handle.runtimes.get(REMOTE)?.connection.state.state !== 'connected', 'the remote seen as down')
+        await until(() => b.handle.runtimes.get(REMOTE)?.connection.state.state !== 'connected', 'the remote seen as down')
       },
     }
     const { run: result } = await runScenario(scenario, t.backend)
@@ -205,7 +194,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
 
   it('a 401 from the remote fails that runtime only, with the refused-token sentence and no dialog', async () => {
     const { refusedTokenSentence } = await import('../../../src/main/backend/daemon-mode/remote/connector')
-    const t = capture()
+    const t = capture(multiDaemonBackend())
     const scenario: Scenario = {
       name: 'multi-401',
       description: 'host-1 stops accepting the token Studio holds (revoked there); This computer keeps working.',
@@ -216,7 +205,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
         const rt = b.handle.runtimes.get(REMOTE)!
         b.proxy.refuse = true
         await ctx.invoke(IPC.FILE_OPEN, TAG, { filePath: b.remoteAgents['agent-2'].filePath }).catch(() => null)
-        await b.until(() => rt.connection.state.state === 'failed', 'the remote failed')
+        await until(() => rt.connection.state.state === 'failed', 'the remote failed')
         expect(rt.connection.state).toEqual({ state: 'failed', message: refusedTokenSentence(`http://127.0.0.1:${b.proxy.port}`) })
         expect(b.handle.connection.state.state).toBe('connected')
         expect(b.electron.localCalls.filter((c) => c.api === 'dialog.showMessageBox')).toEqual([])
@@ -230,7 +219,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
   }, 180_000)
 
   it('a device token: remote access on at the host, Studio connects and chats with the token it issued; revoked there, that runtime fails alone', async () => {
-    const t = capture({ deviceToken: true })
+    const t = capture(multiDaemonBackend({ deviceToken: true }))
     const scenario: Scenario = {
       name: 'multi-device-token',
       description: 'host-1 has remote access on and issued a device token; Studio\'s saved connection holds that token, not the master token.',
@@ -253,7 +242,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
         // and the token is not sent there again.
         await b.revokeDevice()
         await ctx.invoke(IPC.FILE_GET_CURRENT, TAG).catch(() => null)
-        await b.until(() => rt.connection.state.state === 'failed', 'the remote failed after the revocation', 30_000)
+        await until(() => rt.connection.state.state === 'failed', 'the remote failed after the revocation', 30_000)
         expect(rt.connection.state).toEqual({ state: 'failed', message: 'host-1 removed this computer\'s access; pair it again.' })
         const sent = b.proxy.authorized.length
         await ctx.invoke(IPC.FILE_GET_CURRENT, TAG).catch(() => null)
@@ -269,7 +258,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
 
   it('another computer at the remote\'s address: that runtime fails with the pin sentence and its token is never sent there', async () => {
     const { pinMismatchSentence } = await import('../../../src/main/backend/connections')
-    const t = capture()
+    const t = capture(multiDaemonBackend())
     const scenario: Scenario = {
       name: 'multi-pin-mismatch',
       description: 'The daemon of host-1 is replaced by a daemon with another fingerprint at the same address.',
@@ -281,7 +270,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
         const pinned = b.proxy.hello!.fingerprint
         await b.replaceRemoteWithImpostor()
         const impostor = b.proxy.upstream
-        await b.until(() => rt.connection.state.state === 'failed', 'the remote failed', 60_000)
+        await until(() => rt.connection.state.state === 'failed', 'the remote failed', 60_000)
         const url = `http://127.0.0.1:${b.proxy.port}`
         expect(rt.connection.state).toEqual({ state: 'failed', message: pinMismatchSentence('host-1', url, b.proxy.hello!.fingerprint, pinned) })
         expect(b.proxy.authorized.filter((r) => r.startsWith(`${impostor} `))).toEqual([])
@@ -293,7 +282,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
   }, 240_000)
 
   it('a connection saved in cli-remotes.json while Studio runs connects; forgotten, it disconnects', async () => {
-    const t = capture({ savedAtBoot: false })
+    const t = capture(multiDaemonBackend({ savedAtBoot: false }))
     const scenario: Scenario = {
       name: 'multi-save-forget',
       description: 'adf pair saves host-1 while Studio runs, then adf remotes forget removes it.',
@@ -303,12 +292,12 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
         const b = t.booted()
         expect(b.handle.runtimes.runtimes().map((r) => r.id)).toEqual(['local'])
         await b.saveRemote()
-        await b.until(() => b.handle.runtimes.get(REMOTE) !== null, 'the saved connection joins the set')
+        await until(() => b.handle.runtimes.get(REMOTE) !== null, 'the saved connection joins the set')
         expect(await b.handle.runtimes.get(REMOTE)!.ready).toBe(true)
-        await b.until(() => b.connectedRuntimes.includes(REMOTE), 'runtimeConnected for the saved connection')
+        await until(() => b.connectedRuntimes.includes(REMOTE), 'runtimeConnected for the saved connection')
         expect(await ctx.invoke<{ filePath: string | null }>(IPC.FILE_GET_CURRENT, TAG)).toMatchObject({ filePath: null })
         await b.forgetRemote()
-        await b.until(() => b.handle.runtimes.get(REMOTE) === null, 'the forgotten connection leaves the set')
+        await until(() => b.handle.runtimes.get(REMOTE) === null, 'the forgotten connection leaves the set')
         expect(b.handle.runtimes.runtimes().map((r) => r.id)).toEqual(['local'])
         const getCurrent = b.electron.handlers.get(IPC.FILE_GET_CURRENT)!
         expect(() => getCurrent(b.electron.ipcEvent(), TAG)).toThrow(`${REMOTE} is not connected.`)
@@ -318,7 +307,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
   }, 180_000)
 
   it('Remove with an agent window open on the remote: the window closes and its session ends', async () => {
-    const t = capture({ deviceToken: true })
+    const t = capture(multiDaemonBackend({ deviceToken: true }))
     const scenario: Scenario = {
       name: 'multi-remove-window',
       description: 'An agent window shows agent-2 on host-1; host-1 is removed.',
@@ -332,10 +321,10 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
         expect(b.handle.windows.current(win.id)).toMatchObject({ filePath: b.remoteAgents['agent-2'].filePath })
         const ends = () => b.proxy.authorized.filter((r) => / DELETE \/client\/sessions\//.test(r)).length
         await b.forgetRemote()
-        await b.until(() => b.handle.runtimes.get(REMOTE) === null, 'host-1 leaves the set')
+        await until(() => b.handle.runtimes.get(REMOTE) === null, 'host-1 leaves the set')
         expect(b.closedAgentWindows).toEqual([{ id: win.id, keep: false }])
         // Its session and the main window's on host-1 ended there. host-1 leaves the set at once; its sessions end while it retires.
-        await b.until(() => ends() >= 2, 'the sessions on host-1 ended')
+        await until(() => ends() >= 2, 'the sessions on host-1 ended')
         expect(ends()).toBeGreaterThanOrEqual(2)
         expect(() => b.handle.runtimes.contextFor(win.id, null)).toThrow('This agent window is closed.')
       },
@@ -345,7 +334,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
 
   it('quit with the remote unreachable stays within the session-end budget', async () => {
     const { AGENT_SESSION_END_TIMEOUT_MS } = await import('../../../src/main/backend/daemon-mode/index')
-    const t = capture({ keepDaemonRunning: true, deviceToken: true })
+    const t = capture(multiDaemonBackend({ keepDaemonRunning: true, deviceToken: true }))
     const scenario: Scenario = {
       name: 'multi-quit-unreachable',
       description: 'host-1 stops answering without closing its connections; Studio quits.',
@@ -365,7 +354,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
 
   for (const how of ['blackhole', 'refuseConnections', 'gateway'] as const) {
     it(`the remote stops answering mid-run (${how}): This computer's calls and its turn keep their cadence (T8)`, async () => {
-      const t = capture({ thisComputerOnly: true, deviceToken: true })
+      const t = capture(multiDaemonBackend({ thisComputerOnly: true, deviceToken: true }))
       const scenario: Scenario = {
         ...chatToolCallScenario,
         name: `multi-mid-run-${how}`,
@@ -395,7 +384,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
           expect(b.handle.connection.state.state).toBe('connected')
           // The remote's trouble is its own: no dialog.
           expect(b.electron.localCalls.filter((c) => c.api === 'dialog.showMessageBox')).toEqual([])
-          if (how !== 'blackhole') await b.until(() => rt.connection.state.state !== 'connected', 'the remote seen as down', 30_000)
+          if (how !== 'blackhole') await until(() => rt.connection.state.state !== 'connected', 'the remote seen as down', 30_000)
         },
       }
       await runScenario(scenario, t.backend)
@@ -403,7 +392,7 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
   }
 
   it('a write on the remote while This computer is idle: no untagged workspace hint (T9)', async () => {
-    const t = capture({ deviceToken: true })
+    const t = capture(multiDaemonBackend({ deviceToken: true }))
     const scenario: Scenario = {
       name: 'multi-remote-write-idle',
       description: 'agent-2 on host-1 writes a file in its workspace; nothing is open on This computer.',

@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { vi } from 'vitest'
 import type { TestEnv } from './env'
 import type { FakeElectron } from './electron-fake'
-import { createComputeLog, createFakePodmanServiceClass, type ComputeLog } from './fake-compute'
+import { createComputeLog, createFakePodmanServiceClass } from './fake-compute'
 
 /**
  * A backend is whatever registers Studio main's IPC handlers into the fake
@@ -31,8 +31,6 @@ export interface BootedBackend {
   shutdown(): Promise<void>
   /** Resources still open after shutdown that should not be. Non-empty fails the run. */
   leaks(): string[]
-  /** Calls the backend made into the fake compute service (safety evidence). */
-  computeCalls(): readonly string[]
   /**
    * Resolves once every token usage the backend recorded is in
    * token-usage.json (its debounced flush ran; usage-flush.ts). The state
@@ -45,6 +43,27 @@ export interface BootedBackend {
   readonly tokens?: Readonly<Record<string, string>>
   /** What its proxy forwarded to the remote daemon: path, headers and body of each request. */
   readonly sent?: readonly unknown[]
+}
+
+/** A backend whose booted form the scenario can reach, to kill or cut what it runs on. */
+export function capture<B extends BootedBackend>(inner: { name: string; boot(env: TestEnv, electron: FakeElectron): Promise<B> }): { backend: Backend; booted(): B } {
+  let booted: B | null = null
+  return {
+    backend: { name: inner.name, boot: async (env, electron) => (booted = await inner.boot(env, electron)) },
+    booted: () => {
+      if (!booted) throw new Error('studio-daemon harness: the backend has not booted')
+      return booted
+    },
+  }
+}
+
+/** Wait until `check` holds (polling). */
+export async function until(check: () => boolean, what: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`studio-daemon harness: timed out waiting for ${what}`)
+    await new Promise((r) => setTimeout(r, 20))
+  }
 }
 
 const REPO = resolve(__dirname, '../../..')
@@ -77,7 +96,7 @@ export function installEnvironmentStubs(electron: FakeElectron, resources: RunRe
   // container on the machine, the owner's included. See fake-compute.ts.
   vi.doMock(srcPath('main/services/podman.service.ts'), async (importOriginal) => {
     const actual = await importOriginal<typeof import('../../../src/main/services/podman.service')>()
-    return { ...actual, PodmanService: createFakePodmanServiceClass(resources.compute) }
+    return { ...actual, PodmanService: createFakePodmanServiceClass(createComputeLog()) }
   })
   // The second fence (no podman/wsl spawn at all) is fence.cjs, installed by the env.
 
@@ -121,18 +140,17 @@ interface TrackedWatcher {
 /** Resources a backend opens that the harness checks at shutdown. */
 export interface RunResources {
   watchers: TrackedWatcher[]
-  compute: ComputeLog
 }
 
 export function createRunResources(): RunResources {
-  return { watchers: [], compute: createComputeLog() }
+  return { watchers: [] }
 }
 
 /**
  * After the backend's own shutdown: report every file watcher still open as
  * a leak.
  */
-export async function releaseRunResources(resources: RunResources, _env: TestEnv): Promise<string[]> {
+export async function releaseRunResources(resources: RunResources): Promise<string[]> {
   const leaks: string[] = []
   for (const w of resources.watchers) {
     if (w.closed) continue

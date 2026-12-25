@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs'
 import { describe, it } from 'vitest'
 import type { Backend } from './backend'
 import { expectCleanRun } from './checks'
-import { DAEMON_BUNDLE, daemonBackend } from './daemon-backend'
+import { daemonBackend } from './daemon-backend'
+import { DAEMON_BUNDLE } from './daemon-child'
 import { runScenario, type Scenario } from './scenario'
 
 /**

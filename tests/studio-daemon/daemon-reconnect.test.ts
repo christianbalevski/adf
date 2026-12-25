@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { IPC } from '../../src/shared/constants/ipc-channels'
-import { DAEMON_BUNDLE, daemonBackend } from './harness/daemon-backend'
-import { createFakeElectron, type FakeElectron } from './harness/electron-fake'
-import { createTestEnv, writeSettingsFile } from './harness/env'
-import { baseSettings, createFixtureAgents } from './harness/fixtures'
-import { defaultScript, startMockLlm } from './harness/mock-llm'
+import { capture, until } from './harness/backend'
+import { helpMenu, pushed } from './harness/checks'
+import { daemonBackend } from './harness/daemon-backend'
+import { DAEMON_BUNDLE } from './harness/daemon-child'
+import { runScenario } from './harness/scenario'
 
 /**
  * The daemon dies under a connected Studio
@@ -17,115 +17,87 @@ import { defaultScript, startMockLlm } from './harness/mock-llm'
  * The daemon child is killed with taskkill, never stopped gracefully.
  */
 
-async function waitFor(what: string, check: () => boolean, timeoutMs = 20_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
-    await new Promise((r) => setTimeout(r, 50))
-  }
-}
-
-function helpLabels(electron: FakeElectron): string[] {
-  const last = [...electron.localCalls].reverse().find((c) => c.api === 'Menu.setApplicationMenu')
-  const items = (last?.args[0] ?? []) as Array<{ role?: string; submenu?: Array<{ label?: string }> }>
-  return (items.find((i) => i.role === 'help')?.submenu ?? []).map((i) => i.label ?? '-')
-}
+const CONNECTED_MENU = ['Keyboard Shortcuts', 'ADF Studio Documentation', '-', 'Open Daemon Log']
 
 describe.skipIf(!existsSync(DAEMON_BUNDLE))('daemon mode: backend not connected, reconnect, resync', () => {
   it('shows the disconnected state, fails calls visibly, reconnects to a restarted daemon and resyncs', async () => {
-    const env = await createTestEnv('daemon-reconnect')
-    const llm = await startMockLlm(defaultScript, { now: () => Date.now() - env.startedAt })
-    env.allowPort(Number(new URL(llm.baseUrl).port))
-    const electron = createFakeElectron(env)
-    const agents = createFixtureAgents(env, [{ name: 'agent-1' }])
-    writeSettingsFile(env, baseSettings(env, llm, agents, { trackedDirectories: [env.agentsDir] }))
-    // "Dismiss" on the disconnected dialog.
-    electron.dialogs = { showMessageBox: (options) => ({ response: Math.max(0, ((options as { buttons?: string[] }).buttons ?? []).indexOf('Dismiss')) }) }
-    const booted = await daemonBackend().boot(env, electron)
-    try {
-      const invoke = (channel: string, ...args: unknown[]) => Promise.resolve(electron.handlers.get(channel)!(electron.ipcEvent(), ...args))
-      expect(await invoke(IPC.FILE_OPEN, { filePath: agents['agent-1'].filePath })).toMatchObject({ success: true })
-      expect(await invoke(IPC.AGENT_START, { filePath: agents['agent-1'].filePath })).toMatchObject({ success: true })
-      expect(booted.handle.connection.state.state).toBe('connected')
-      expect(helpLabels(electron)).toEqual(['Keyboard Shortcuts', 'ADF Studio Documentation', '-', 'Open Daemon Log'])
+    const t = capture(daemonBackend())
+    const { run } = await runScenario({
+      name: 'daemon-reconnect',
+      description: 'Kill the daemon under an open, running agent-1 and start it again.',
+      fixtures: [{ name: 'agent-1' }],
+      settings: (env) => ({ trackedDirectories: [env.agentsDir] }),
+      quietMs: 0,
+      async run(ctx) {
+        const { handle, electron, killDaemon, restartDaemon } = t.booted()
+        const { filePath } = ctx.agent('agent-1')
+        const helpLabels = () => helpMenu({ local: electron.localCalls }).map((i) => i.label ?? '-')
+        ctx.setDialogs({ showMessageBox: (options) => ({ response: Math.max(0, ((options as { buttons?: string[] }).buttons ?? []).indexOf('Dismiss')) }) })
+        expect(await ctx.invoke(IPC.FILE_OPEN, { filePath })).toMatchObject({ success: true })
+        expect(await ctx.invoke(IPC.AGENT_START, { filePath })).toMatchObject({ success: true })
+        expect(handle.connection.state.state).toBe('connected')
+        expect(helpLabels()).toEqual(CONNECTED_MENU)
 
-      await booted.killDaemon()
-      await waitFor('the Help menu status line', () => helpLabels(electron).includes('Reconnect to the ADF Daemon'))
-      expect(helpLabels(electron).find((l) => /^ADF daemon: (not connected|exited)/.test(l))).toBeTruthy()
-      // The daemon's pid is gone: an exit, not a lost connection. This harness connector cannot start a daemon, so no Start button.
-      await waitFor('the exit dialog', () => electron.localCalls.some((c) =>
-        c.api === 'dialog.showMessageBox' && /^The ADF daemon \(pid \d+\) exited; agents are stopped\.$/.test((c.args[0] as { message?: string }).message ?? '')), 15_000)
-      expect(helpLabels(electron).find((l) => l.startsWith('ADF daemon: exited (pid '))).toBeTruthy()
-      await expect(invoke(IPC.SETTINGS_GET)).rejects.toThrow(/Cannot reach daemon/)
-      // A chat sent now is refused and answered: the
-      // renderer shows the answer (an error row, or "Not sent" in the queue); no synthetic turn end.
-      const chatFrom = electron.pushes.length
-      expect(await invoke(IPC.AGENT_INVOKE, { userMessage: 'Are you there?', filePath: agents['agent-1'].filePath })).toEqual({ success: false, error: expect.stringMatching(/Cannot reach daemon/) })
-      expect(electron.pushes.slice(chatFrom).filter((p) => p.channel === IPC.AGENT_EVENT)).toEqual([])
+        await killDaemon()
+        await until(() => helpLabels().includes('Reconnect to the ADF Daemon'), 'the Help menu status line', 20_000)
+        expect(helpLabels().find((l) => /^ADF daemon: (not connected|exited)/.test(l))).toBeTruthy()
+        // The daemon's pid is gone: an exit, not a lost connection. This harness connector cannot start a daemon, so no Start button.
+        await until(() => electron.localCalls.some((c) =>
+          c.api === 'dialog.showMessageBox' && /^The ADF daemon \(pid \d+\) exited; agents are stopped\.$/.test((c.args[0] as { message?: string }).message ?? '')), 'the exit dialog')
+        expect(helpLabels().find((l) => l.startsWith('ADF daemon: exited (pid '))).toBeTruthy()
+        await ctx.invoke(IPC.SETTINGS_GET) // rejects; checked below
+        // A chat sent now is refused and answered: the
+        // renderer shows the answer (an error row, or "Not sent" in the queue); no synthetic turn end.
+        const chatFrom = electron.pushes.length
+        expect(await ctx.refused(IPC.AGENT_INVOKE, { userMessage: 'Are you there?', filePath })).toEqual({ success: false, error: expect.stringMatching(/Cannot reach daemon/) })
+        expect(electron.pushes.slice(chatFrom).filter((p) => p.channel === IPC.AGENT_EVENT)).toEqual([])
 
-      const pushesBefore = electron.pushes.length
-      await booted.restartDaemon()
-      await waitFor('the reconnect', () => booted.handle.connection.state.state === 'connected', 30_000)
-      await waitFor('the resync pushes', () => {
-        const after = electron.pushes.slice(pushesBefore).map((p) => p.channel)
-        return after.includes(IPC.APPROVALS_CHANGED) && after.includes(IPC.TRACKED_DIRS_CHANGED)
-      })
-      const resync = electron.pushes.slice(pushesBefore)
-      expect(resync.find((p) => p.channel === IPC.TRACKED_DIRS_CHANGED)?.args[0]).toEqual({ dirPath: env.agentsDir })
-      expect(resync.find((p) => p.channel === IPC.APPROVALS_CHANGED)?.args[0]).toEqual({ pending: [], history: [] })
-      expect(electron.localCalls.filter((c) => c.api === 'Notification.show').map((c) => (c.args[0] as { body?: string }).body))
-        .toContain('Reconnected to the ADF daemon.')
-      expect(helpLabels(electron)).toEqual(['Keyboard Shortcuts', 'ADF Studio Documentation', '-', 'Open Daemon Log'])
-      expect(await invoke(IPC.AGENT_STATUS)).toEqual({ running: false, state: 'stopped' })
-      // The session kept the open file across the daemon's restart.
-      expect(await invoke(IPC.FILE_GET_CURRENT)).toEqual({ filePath: agents['agent-1'].filePath, agentRunning: false })
-    } finally {
-      await booted.shutdown()
-      await llm.close()
-      try {
-        env.assertRealStateUntouched()
-      } finally {
-        env.dispose()
-      }
-    }
-    expect(booted.leaks()).toEqual([])
+        const pushesBefore = electron.pushes.length
+        await restartDaemon()
+        await until(() => handle.connection.state.state === 'connected', 'the reconnect', 30_000)
+        const resync = (channel: string) => electron.pushes.slice(pushesBefore).find((p) => p.channel === channel)?.args[0]
+        await until(() => !!resync(IPC.APPROVALS_CHANGED) && !!resync(IPC.TRACKED_DIRS_CHANGED), 'the resync pushes', 20_000)
+        expect(resync(IPC.TRACKED_DIRS_CHANGED)).toEqual({ dirPath: ctx.env.agentsDir })
+        expect(resync(IPC.APPROVALS_CHANGED)).toEqual({ pending: [], history: [] })
+        expect(electron.localCalls.filter((c) => c.api === 'Notification.show').map((c) => (c.args[0] as { body?: string }).body))
+          .toContain('Reconnected to the ADF daemon.')
+        expect(helpLabels()).toEqual(CONNECTED_MENU)
+        expect(await ctx.invoke(IPC.AGENT_STATUS)).toEqual({ running: false, state: 'stopped' })
+        // The session kept the open file across the daemon's restart.
+        expect(await ctx.invoke(IPC.FILE_GET_CURRENT)).toEqual({ filePath, agentRunning: false })
+      },
+    }, t.backend, { tolerant: true })
+    expect(run.steps.filter((s) => s.kind === 'invoke-error'))
+      .toMatchObject([{ channel: IPC.SETTINGS_GET, error: { message: expect.stringMatching(/Cannot reach daemon/) } }])
   }, 180_000)
 
   it('a stream dropped in the middle of a streamed turn resumes it exactly: the chat ends as it would have', async () => {
-    const env = await createTestEnv('daemon-reconnect-turn')
-    const llm = await startMockLlm((req) => {
-      if (req.isPreflight) return { text: 'ok' }
-      if (req.last?.role === 'tool') return { text: 'Wrote note.md.' }
-      return { toolCalls: [{ name: 'fs_write', arguments: { mode: 'write', path: 'note.md', content: 'hello from agent-1' } }] }
-    }, { now: () => Date.now() - env.startedAt })
-    env.allowPort(Number(new URL(llm.baseUrl).port))
-    const electron = createFakeElectron(env)
-    const agents = createFixtureAgents(env, [{ name: 'agent-1' }])
-    writeSettingsFile(env, baseSettings(env, llm, agents))
-    const booted = await daemonBackend().boot(env, electron)
-    try {
-      const invoke = (channel: string, ...args: unknown[]) => Promise.resolve(electron.handlers.get(channel)!(electron.ipcEvent(), ...args))
-      const filePath = agents['agent-1'].filePath
-      await invoke(IPC.FILE_OPEN, { filePath })
-      expect(await invoke(IPC.AGENT_START, { filePath, hasUserMessage: true })).toMatchObject({ success: true })
-      const turn = invoke(IPC.AGENT_INVOKE, { userMessage: 'Write a note.', filePath })
-      // The reply streams in slices 200 ms apart: drop the stream once it is under way.
-      await waitFor('the turn to start', () => electron.pushes.some((p) => p.channel === IPC.AGENT_EVENT && (p.args[0] as { type?: string })?.type === 'state_changed'))
-      booted.handle.reconnect()
-      expect(await turn).toEqual({ success: true })
-      const chat = await invoke(IPC.DOC_GET_CHAT, {}) as { chatHistory: { uiLog: Array<{ type?: string; content?: unknown }> } }
-      expect(JSON.stringify(chat.chatHistory.uiLog)).toContain('Wrote note.md.')
-      const read = await invoke(IPC.DOC_READ_INTERNAL_FILE, { path: 'note.md', binaryContent: false })
-      expect(read).toMatchObject({ content: 'hello from agent-1', binary: false })
-    } finally {
-      await booted.shutdown()
-      await llm.close()
-      try {
-        env.assertRealStateUntouched()
-      } finally {
-        env.dispose()
-      }
-    }
+    const t = capture(daemonBackend())
+    await runScenario({
+      name: 'daemon-reconnect-turn',
+      description: 'Drop the client stream while agent-1 answers.',
+      fixtures: [{ name: 'agent-1' }],
+      quietMs: 0,
+      llm: (req) => {
+        if (req.isPreflight) return { text: 'ok' }
+        if (req.last?.role === 'tool') return { text: 'Wrote note.md.' }
+        return { toolCalls: [{ name: 'fs_write', arguments: { mode: 'write', path: 'note.md', content: 'hello from agent-1' } }] }
+      },
+      async run(ctx) {
+        const { handle } = t.booted()
+        const { filePath } = ctx.agent('agent-1')
+        await ctx.invoke(IPC.FILE_OPEN, { filePath })
+        expect(await ctx.invoke(IPC.AGENT_START, { filePath, hasUserMessage: true })).toMatchObject({ success: true })
+        const turn = ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Write a note.', filePath })
+        // The reply streams in slices 200 ms apart: drop the stream once it is under way.
+        await ctx.waitForPush(IPC.AGENT_EVENT, 'the turn to start', (e) => (e as { type?: string })?.type === 'state_changed')
+        handle.reconnect()
+        expect(await turn).toEqual({ success: true })
+        const chat = await ctx.invoke<{ chatHistory: { uiLog: unknown[] } }>(IPC.DOC_GET_CHAT, {})
+        expect(JSON.stringify(chat.chatHistory.uiLog)).toContain('Wrote note.md.')
+        expect(await ctx.invoke(IPC.DOC_READ_INTERNAL_FILE, { path: 'note.md', binaryContent: false })).toMatchObject({ content: 'hello from agent-1', binary: false })
+      },
+    }, t.backend, { tolerant: true })
   }, 180_000)
 
   it('a stream that loses frames mid-turn gets the D6 resync set and ends with the daemon\'s chat', async () => {
@@ -133,49 +105,39 @@ describe.skipIf(!existsSync(DAEMON_BUNDLE))('daemon mode: backend not connected,
     // limit: the focused session gets `stream.gap` (oversized) instead of
     // that tool_call_start, in the middle of the turn.
     const big = 'x'.repeat(4_300_000)
-    const env = await createTestEnv('daemon-reconnect-gap')
-    const llm = await startMockLlm((req) => {
-      if (req.isPreflight) return { text: 'ok' }
-      if (req.last?.role === 'tool') return { text: 'Wrote big.md.' }
-      return { toolCalls: [{ name: 'fs_write', arguments: { mode: 'write', path: 'big.md', content: big } }] }
-    }, { now: () => Date.now() - env.startedAt })
-    env.allowPort(Number(new URL(llm.baseUrl).port))
-    const electron = createFakeElectron(env)
-    const agents = createFixtureAgents(env, [{ name: 'agent-1' }])
-    writeSettingsFile(env, baseSettings(env, llm, agents, { trackedDirectories: [env.agentsDir] }))
-    const booted = await daemonBackend().boot(env, electron)
-    try {
-      const invoke = (channel: string, ...args: unknown[]) => Promise.resolve(electron.handlers.get(channel)!(electron.ipcEvent(), ...args))
-      const filePath = agents['agent-1'].filePath
-      await invoke(IPC.FILE_OPEN, { filePath })
-      expect(await invoke(IPC.AGENT_START, { filePath, hasUserMessage: true })).toMatchObject({ success: true })
-      const before = electron.pushes.length
-      expect(await invoke(IPC.AGENT_INVOKE, { userMessage: 'Write a big note.', filePath })).toEqual({ success: true })
-      const events = () => electron.pushes.slice(before).filter((p) => p.channel === IPC.AGENT_EVENT).map((p) => p.args[0] as { type: string; payload: { uiLog?: unknown[] }; loop?: string })
-      // The lost tool_call_start never arrived; the resync set did.
-      expect(events().some((e) => e.type === 'tool_call_start')).toBe(false)
-      await waitFor('the resync set', () => {
-        const channels = electron.pushes.slice(before).map((p) => p.channel)
-        return channels.includes(IPC.DOC_AGENT_CONFIG_CHANGED) && channels.includes(IPC.TRACKED_DIRS_CHANGED) && channels.includes(IPC.APPROVALS_CHANGED)
-      })
-      // The turn was still running at the resync: the chat is repainted once it settles, as the daemon has it.
-      await waitFor('the chat repaint after the turn', () => events().some((e) => e.type === 'chat_updated' && !e.loop))
-      const repaint = events().filter((e) => e.type === 'chat_updated' && !e.loop).at(-1)!
-      const chat = await invoke(IPC.DOC_GET_CHAT, {}) as { chatHistory: { uiLog: unknown[] } }
-      expect(repaint.payload.uiLog).toEqual(chat.chatHistory.uiLog)
-      expect(JSON.stringify(chat.chatHistory.uiLog)).toContain('Wrote big.md.')
-      expect(JSON.stringify(chat.chatHistory.uiLog)).toContain('fs_write')
-      const read = await invoke(IPC.DOC_READ_INTERNAL_FILE, { path: 'big.md', binaryContent: false }) as { content: string }
-      expect(read.content.length).toBe(big.length)
-    } finally {
-      await booted.shutdown()
-      await llm.close()
-      try {
-        env.assertRealStateUntouched()
-      } finally {
-        env.dispose()
-      }
-    }
-    expect(booted.leaks()).toEqual([])
+    type Event = { type: string; payload: { uiLog?: unknown[] }; loop?: string }
+    const t = capture(daemonBackend())
+    const { run } = await runScenario({
+      name: 'daemon-reconnect-gap',
+      description: 'A tool call too large for one frame of the client stream.',
+      fixtures: [{ name: 'agent-1' }],
+      settings: (env) => ({ trackedDirectories: [env.agentsDir] }),
+      quietMs: 0,
+      llm: (req) => {
+        if (req.isPreflight) return { text: 'ok' }
+        if (req.last?.role === 'tool') return { text: 'Wrote big.md.' }
+        return { toolCalls: [{ name: 'fs_write', arguments: { mode: 'write', path: 'big.md', content: big } }] }
+      },
+      async run(ctx) {
+        const { electron } = t.booted()
+        const { filePath } = ctx.agent('agent-1')
+        await ctx.invoke(IPC.FILE_OPEN, { filePath })
+        expect(await ctx.invoke(IPC.AGENT_START, { filePath, hasUserMessage: true })).toMatchObject({ success: true })
+        const before = electron.pushes.length
+        expect(await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Write a big note.', filePath })).toEqual({ success: true })
+        const after = () => electron.pushes.slice(before)
+        await until(() => [IPC.DOC_AGENT_CONFIG_CHANGED, IPC.TRACKED_DIRS_CHANGED, IPC.APPROVALS_CHANGED].every((channel) => after().some((p) => p.channel === channel)), 'the resync set', 20_000)
+        // The turn was still running at the resync: the chat is repainted once it settles, as the daemon has it.
+        const repaints = () => after().filter((p) => p.channel === IPC.AGENT_EVENT).map((p) => p.args[0] as Event).filter((e) => e.type === 'chat_updated' && !e.loop)
+        await until(() => repaints().length > 0, 'the chat repaint after the turn', 20_000)
+        const { chatHistory: { uiLog } } = await ctx.invoke<{ chatHistory: { uiLog: unknown[] } }>(IPC.DOC_GET_CHAT, {})
+        expect(repaints().at(-1)!.payload.uiLog).toEqual(uiLog)
+        expect(JSON.stringify(uiLog)).toContain('Wrote big.md.')
+        expect(JSON.stringify(uiLog)).toContain('fs_write')
+        expect((await ctx.invoke<{ content: string }>(IPC.DOC_READ_INTERNAL_FILE, { path: 'big.md', binaryContent: false })).content.length).toBe(big.length)
+      },
+    }, t.backend, { tolerant: true })
+    // The lost tool_call_start never arrived.
+    expect(pushed<Event>(run, IPC.AGENT_EVENT).some((e) => e.type === 'tool_call_start')).toBe(false)
   }, 240_000)
 })

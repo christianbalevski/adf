@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { IPC } from '../../src/shared/constants/ipc-channels'
 import type { Backend } from './harness/backend'
-import { DAEMON_BUNDLE, daemonBackend } from './harness/daemon-backend'
+import { daemonBackend } from './harness/daemon-backend'
+import { DAEMON_BUNDLE } from './harness/daemon-child'
 import { runScenario, type Scenario } from './harness/scenario'
 
 /**

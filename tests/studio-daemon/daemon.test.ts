@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { DAEMON_BUNDLE } from './harness/daemon-backend'
+import { DAEMON_BUNDLE } from './harness/daemon-child'
 import { scenarioTests } from './harness/scenario-tests'
 import { CORE_SCENARIOS } from './scenarios/core'
 

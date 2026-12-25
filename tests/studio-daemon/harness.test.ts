@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Backend } from './harness/backend'
-import { waitForLog, waitHealthy } from './harness/daemon-backend'
+import { waitForLog, waitHealthy } from './harness/daemon-child'
 import { createFakeElectron } from './harness/electron-fake'
 import { createTestEnv, removeTreeWithoutLinks } from './harness/env'
 import { createComputeLog, createFakePodmanServiceClass } from './harness/fake-compute'
@@ -310,7 +310,6 @@ describe('studio-daemon harness: runner', () => {
       return {
         async shutdown() { send('toy:bye', { n: 2 }) },
         leaks: () => [],
-        computeCalls: () => [],
         usageOnDisk: async () => {},
       }
     },

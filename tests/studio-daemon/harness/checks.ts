@@ -139,7 +139,7 @@ export function shown(run: RunRecord): string[] {
   return run.local.map((c) => c.api).filter((api) => /^(dialog|shell|Notification\.show)/.test(api))
 }
 
-export function helpMenu(run: RunRecord): MenuItem[] {
+export function helpMenu(run: Pick<RunRecord, 'local'>): MenuItem[] {
   const menu = run.local.filter((c) => c.api === 'Menu.setApplicationMenu').at(-1)?.args[0] as Array<MenuItem & { role?: string }>
   return menu.find((m) => m.label === 'Help' || m.role === 'help')!.submenu!
 }
