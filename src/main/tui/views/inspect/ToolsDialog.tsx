@@ -1,7 +1,8 @@
 // /tools (Inspect › Settings › Tools): the agent's tools grouped like Studio's
 // Tools section, plus one group per MCP server. Space enables, v shows / hides
 // it in the LLM's tool list, r requires approval, l locks it for the agent; on
-// a group header the same keys act on the whole group (locked tools skipped).
+// a group header the same keys act on the whole group (locked tools skipped),
+// and s requires approval for an MCP server as a whole.
 // / filters. Each keypress is one re-read + PUT (settings-ops.ts).
 
 import { useEffect, useMemo, useState } from 'react'
@@ -16,7 +17,7 @@ import { truncate } from '../../ui/text'
 import type { AgentMcpDiagnostics, AgentToolEntry } from '../../api/types'
 import type { OverlayProps } from '../types'
 import {
-  buildToolRows, filterToolRows, toggleGroup, toggleToolEnabled, toggleToolLock, toggleToolRestricted, toggleToolVisible,
+  buildToolRows, filterToolRows, toggleGroup, toggleServerRestricted, toggleToolEnabled, toggleToolLock, toggleToolRestricted, toggleToolVisible,
   toolSummary, type ToolListRow, type ToolRow,
 } from './settings-model'
 import { applyChange } from './settings-ops'
@@ -24,7 +25,7 @@ import { applyChange } from './settings-ops'
 function stateWords(row: ToolRow): string {
   const parts = [row.enabled ? 'enabled' : 'disabled']
   if (row.enabled) parts.push(row.visible ? 'in the agent’s tool list' : 'hidden from the tool list (still callable from code)')
-  if (row.restricted) parts.push(row.enabled ? 'every LLM call waits for your approval' : 'needs approval when enabled')
+  if (row.restricted) parts.push(row.serverRestricted ? 'its server needs your approval for each call (s changes it)' : row.enabled ? 'every LLM call waits for your approval' : 'needs approval when enabled')
   if (row.locked) parts.push('locked: the agent cannot change it')
   if (row.status) parts.push(`MCP: ${row.status}${row.status === 'changed' ? ' (schema changed, review before enabling)' : ''}`)
   return parts.join(' · ')
@@ -91,6 +92,11 @@ export function ToolsOverlay({ overlay, close, width, height }: OverlayProps) {
     if (input === 'v') { act('visible'); return true }
     if (input === 'r') { act('restricted'); return true }
     if (input === 'l') { act('locked'); return true }
+    if (input === 's') {
+      setBusy(n => n + 1)
+      void applyChange(actions, agentId, cfg => toggleServerRestricted(cfg, row?.mcpServer), 'Tools').finally(() => setBusy(n => n - 1))
+      return true
+    }
     return false
   }, { layer: 'overlay' })
 
@@ -112,7 +118,7 @@ export function ToolsOverlay({ overlay, close, width, height }: OverlayProps) {
     <Modal
       title={`Tools ${theme.glyph.sep} ${who}${busy > 0 ? ` ${theme.glyph.sep} saving…` : ''}`}
       width={dialogWidth}
-      hints={[{ keys: 'space', label: 'enable' }, { keys: 'v', label: 'show/hide' }, { keys: 'r', label: 'approval' }, { keys: 'l', label: 'lock' }, { keys: '/', label: 'filter' }, { keys: 'esc', label: 'close' }]}
+      hints={[{ keys: 'space', label: 'enable' }, { keys: 'v', label: 'show/hide' }, { keys: 'r', label: 'approval' }, row?.mcpServer ? { keys: 's', label: 'server approval' } : { keys: 'l', label: 'lock' }, { keys: '/', label: 'filter' }, { keys: 'esc', label: 'close' }]}
     >
       <Text wrap="truncate-end" color={theme.color.muted}>{config ? toolSummary(config) : 'loading config…'}</Text>
       <Text wrap="truncate-end">
@@ -141,6 +147,7 @@ export function ToolsOverlay({ overlay, close, width, height }: OverlayProps) {
                 <Text color={r.blocked ? theme.color.dim : theme.color.text}>{tri(r.blocked ? 'none' : r.enabled)} </Text>
                 <Text bold color={theme.color.accent}>{r.label}</Text>
                 <Text color={theme.color.muted}> {r.count.enabled}/{r.count.total}{liveState(r.mcpServer && r.mcpServer !== '?' ? r.mcpServer : undefined)}</Text>
+                {r.serverRestricted ? <Text color={theme.color.warn}> · server needs approval</Text> : null}
                 {r.blocked ? <Text color={theme.color.warn}> ({r.blocked})</Text> : r.note ? <Text color={theme.color.dim}> ({r.note})</Text> : null}
               </Text>
             )
@@ -168,7 +175,7 @@ export function ToolsOverlay({ overlay, close, width, height }: OverlayProps) {
         ) : row?.kind === 'group' ? (
           <>
             <Text wrap="truncate-end" color={theme.color.text}>{row.label}: <Text color={theme.color.muted}>Space / v / r act on all {row.tools.length} tools (locked ones are skipped)</Text></Text>
-            <Text wrap="truncate-end" color={theme.color.dim}>{row.blocked ? `Blocked: ${row.blocked}` : 'Approval = restricted: authorized code may call it; an LLM call waits for you.'}</Text>
+            <Text wrap="truncate-end" color={theme.color.dim}>{row.blocked ? `Blocked: ${row.blocked}` : row.mcpServer && row.mcpServer !== '?' ? `s: approval for the whole server is ${row.serverRestricted ? 'on, each call of its tools waits for you, whatever their own setting is' : 'off, each tool has its own setting'}.` : 'Approval = restricted: authorized code may call it; an LLM call waits for you.'}</Text>
           </>
         ) : null}
       </Box>
