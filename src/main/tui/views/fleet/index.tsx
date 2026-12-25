@@ -44,7 +44,7 @@ type FleetRow = { kind: 'agent'; agent: AgentEntry } | { kind: 'stopped'; entry:
 const rowId = (row: FleetRow) => (row.kind === 'agent' ? row.agent.summary.id : row.entry.key)
 
 function FleetView({ width, height, focused }: ViewProps) {
-  useFleetPoller()
+  useFleetPoller({ usage: true })
   const theme = useTheme()
   const store = useStore()
   const agents = useAgents()

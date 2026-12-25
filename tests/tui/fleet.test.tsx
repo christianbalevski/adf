@@ -133,6 +133,21 @@ describe('fleet view', () => {
     }
   })
 
+  it('reads token usage only while the fleet table is open, and keeps the last total', async () => {
+    const tui = await mount()
+    const usageCalls = () => fleetMock.calls.filter(c => c.endsWith('/usage') && c.includes('/agents/')).length
+    await until(tui, () => Object.values(readFleetData(store).agents).filter(a => a.usageTotal !== undefined).length === 2)
+    store.actions.setView('chat')
+    await until(tui, 'CHAT-STUB')
+    store.dispatch({ type: 'viewState/set', view: 'fleet.data', value: { ...readFleetData(store), agents: { [AGENT_1_ID]: { usageTotal: 4321, at: 1 } } } })
+    const before = usageCalls()
+    await refreshFleetData(store)
+    expect(usageCalls()).toBe(before)
+    expect(readFleetData(store).agents[AGENT_1_ID]).toMatchObject({ usageTotal: 4321, unread: 0 })
+    store.actions.setView('fleet')
+    await until(tui, () => usageCalls() >= before + 2)
+  })
+
   it('shows a running inner loop with a spinner and counts it as busy', async () => {
     const tui = await mount()
     mock.emit({ event_type: 'agent.state.changed', agent_id: AGENT_1_ID, loop: 'researcher', payload: { state: 'thinking' } })
