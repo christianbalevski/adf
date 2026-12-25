@@ -303,7 +303,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
           method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
         }), undefined, process.stdout.columns)
         io.stdout((options.json ? JSON.stringify(result.data, null, 2) : result.text) + '\n')
-        return result.unconfirmed ? 1 : 0
+        return result.unconfirmed || result.failed ? 1 : 0
       }
       case 'network':
         if (args[0]) return await networkAdmin(io, options, args)

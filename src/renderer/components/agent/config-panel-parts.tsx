@@ -143,8 +143,8 @@ const MCP_TONE_CLASS = {
   idle: 'bg-neutral-400',
 } as const
 
-export function McpStatusChip({ status }: { status: McpServerStatus | undefined }) {
-  const view = mcpStatusView(status)
+export function McpStatusChip({ status, error }: { status: McpServerStatus | undefined; error?: string }) {
+  const view = mcpStatusView(status, error)
   if (!view) return null
   return (
     <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-normal text-neutral-500 dark:text-neutral-400" role="status">

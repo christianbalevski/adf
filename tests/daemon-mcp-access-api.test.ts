@@ -356,6 +356,49 @@ describe('what an approval covers', () => {
   })
 })
 
+describe('what the agent supplies', () => {
+  const file = (content: string) => JSON.stringify({ encoding: 'base64', data: Buffer.from(content).toString('base64'), captured_at: String(Math.random()) })
+  const write = (filePath: string, purpose: string, value: string) => {
+    const workspace = AdfWorkspace.open(filePath)
+    workspace.setIdentity(purpose, value)
+    workspace.close()
+  }
+
+  it('includes its credential files: shown without content, and asked about again when one changes', async () => {
+    const t = setup({ registration: { credentialStorage: 'agent', credentialFiles: [{ path: '~/keys.json' }] } })
+    const agent = t.file('a', {}, { 'file:~/keys.json': file('first-content') })
+    const d = t.open()
+    const [row] = await d.list('a')
+    expect(row).toMatchObject({ state: 'off', hasVariables: true })
+    expect(JSON.stringify(row.details)).toContain('~/keys.json (content hidden)')
+    expect(JSON.stringify(row.details)).not.toContain('your credential files')
+    await d.change(row, true)
+    write(agent.filePath, 'mcp:tracker:file:~/keys.json', file('first-content'))
+    expect((await d.list('a'))[0].state).toBe('allowed')
+    write(agent.filePath, 'mcp:tracker:file:~/keys.json', file('other'))
+    expect((await d.list('a'))[0].state).toBe('changed')
+  })
+
+  it('leaves out Per-agent keys only while the server holds no value of the owner', async () => {
+    for (const [value, hasVariables] of [['', false], ['kept', true]] as const) {
+      const t = setup({ registration: { credentialStorage: 'agent', env: [{ key: 'TRACKER_TOKEN', value }, { key: 'OTHER', value: '' }] } })
+      t.file('a', { env_keys: ['OTHER'] }, { OTHER: 'x' })
+      expect((await t.open().list('a'))[0].hasVariables).toBe(hasVariables)
+    }
+  })
+
+  it('goes with the command of a server without an id', async () => {
+    const t = setup({ registration: { id: '' } })
+    t.file('a')
+    const d = t.open()
+    await d.change((await d.list('a'))[0], true)
+    t.setServer(d, { id: '' })
+    expect((await d.list('a'))[0].state).toBe('allowed')
+    t.setServer(d, { id: '', args: ['other.cjs'] })
+    expect((await d.list('a'))[0].state).toBe('changed')
+  })
+})
+
 describe('the owner\'s answer', () => {
   it('to allow what is allowed changes nothing, and a revoke stays until the owner lifts it', async () => {
     const t = setup()
@@ -513,6 +556,15 @@ describe('agents accepted before approvals existed', () => {
     }
   })
 
+  it('keep nothing when the file has another identity than the record', async () => {
+    const t = setup()
+    const agent = t.file('a')
+    t.patchSettings({ reviewedAgents: { [agent.id]: 'did:key:zAgent' } })
+    setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {}, fileIdentity: () => ({ did: 'did:key:zOther', opensWith: 'machine' }) as never })
+    cleanups.push(() => setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {} }))
+    expect((await t.open().list()).map(r => r.state)).toEqual(['off'])
+  })
+
   it('can be revoked at once', async () => {
     const t = setup()
     const agent = t.file('a')
@@ -554,10 +606,12 @@ describe('the agent\'s file', () => {
     workspace.setIdentity('mcp:tracker:OTHER', 'x')
     workspace.close()
     const [row] = await d.list('a')
-    expect(row).toMatchObject({ state: 'allowed', revision: null, reason: expect.stringContaining('Unlock the agent, then restart the server.') })
+    expect(row).toMatchObject({ state: 'allowed', revision: null, reason: expect.stringContaining('Open or start the agent to check it.') })
+    expect(row.reason).not.toContain('nlock')
     expect((await d.send('PUT', '/mcp-access', { agentId: agent.id, filePath: agent.filePath, serverName: 'tracker', allowed: true, revision: 'x' })).json().code).toBe('not_checkable')
     const { id } = await d.runtime.loadAgent(agent.filePath)
     await vi.waitFor(() => expect(d.state(id)?.error).toContain('Unlock the agent, then restart the server.'))
+    expect((await d.list('a'))[0].reason).toContain('Unlock the agent, then restart the server.')
     expect(t.starts()).toEqual([])
   })
 })

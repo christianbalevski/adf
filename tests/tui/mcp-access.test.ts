@@ -18,8 +18,9 @@ it('lists, shows before it allows, allows by revision and revokes', async () => 
   })
   const actions = { setView: () => {}, setViewState: (view: string, value: unknown) => { tui.viewState = { ...tui.viewState, [view]: value } } }
   const command = runtimeCommands.commands!.find(c => c.name === 'mcp-access')!
+  const print = vi.fn()
   const run = async (...args: string[]) => {
-    await command.run({ args, actions, client: { request }, state: () => tui } as never)
+    await command.run({ args, actions, client: { request }, state: () => tui, print } as never)
     return readRuntimeState(tui).computeOutput ?? ''
   }
   expect(await run('my agent')).toContain('TRACKER_API_URL=https://a.example')
@@ -29,6 +30,7 @@ it('lists, shows before it allows, allows by revision and revokes', async () => 
   expect(await run('allow', 'abc123', '--yes')).toContain('Allowed: yes')
   expect(request).toHaveBeenLastCalledWith('PUT', '/mcp-access', { body: { agentId: 'id-1', filePath: '/a/agent.adf', serverName: 'tracker', allowed: true, revision: 'abc123' }, query: {} })
   expect(await run('revoke', 'agent', 'tracker')).toContain('Allowed: no')
+  expect(print.mock.calls.map(([text]) => text)).toEqual(['"tracker" is allowed for agent.', '"tracker" is off for agent.'])
   expect(await run('help')).not.toContain('adf ')
   await expect(run('allow', 'agent', 'none')).rejects.toThrow(/List them with: \/mcp-access$/)
 })

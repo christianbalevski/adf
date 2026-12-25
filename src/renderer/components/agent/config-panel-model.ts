@@ -4,6 +4,7 @@
  * labels, the save status line and the Timers notice. No React, no store.
  */
 
+import { needsApprovalLabel } from '../../../shared/utils/approval-text'
 import type { AgentConfig, McpServerStatus, TriggersConfigV3 } from '../../../shared/types/adf-v02.types'
 import { toolIsRestricted, withMcpServerRestricted } from '../../../shared/utils/tool-declarations'
 
@@ -134,13 +135,13 @@ export function approvalRemovedMessage(count: number): string {
 
 export type McpStatusTone = 'ok' | 'pending' | 'failed' | 'idle'
 
-export function mcpStatusView(status: McpServerStatus | undefined): { label: string; tone: McpStatusTone } | null {
+export function mcpStatusView(status: McpServerStatus | undefined, error?: string): { label: string; tone: McpStatusTone } | null {
   switch (status) {
     case 'connected': return { label: 'Connected', tone: 'ok' }
     case 'connecting': return { label: 'Connecting', tone: 'pending' }
     case 'installing': return { label: 'Installing', tone: 'pending' }
     case 'needs_sign_in': return { label: 'Sign-in', tone: 'pending' }
-    case 'needs_approval': return { label: 'Waiting for approval', tone: 'pending' }
+    case 'needs_approval': return { label: needsApprovalLabel(error), tone: 'pending' }
     case 'needs_compute': return { label: 'Compute unavailable', tone: 'pending' }
     case 'error': return { label: 'Failed', tone: 'failed' }
     case 'stopped': return { label: 'Idle', tone: 'idle' }

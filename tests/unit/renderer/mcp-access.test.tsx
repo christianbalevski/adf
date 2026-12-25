@@ -2,6 +2,8 @@
 import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AgentMcpAccess, McpAccessPrompt, McpAccessSettings, McpAccessWaiting } from '../../../src/renderer/components/mcp/McpAccess'
+import { mcpStatusView } from '../../../src/renderer/components/agent/config-panel-model'
+import { REVOKED_BY_OWNER } from '../../../src/shared/utils/approval-text'
 import type { McpAccessRow } from '../../../src/shared/types/mcp-access.types'
 import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
 
@@ -13,8 +15,14 @@ const row: McpAccessRow = {
   details: [{ label: 'Server', value: 'tracker' }, { label: 'The agent sets', value: 'TRACKER_API_URL=https://a.example' }], revision: 'rev-1',
 }
 let mounted: Mounted | undefined
+/** Another runtime per test: a refused question stays refused in its own. */
+let runtimeId = ''
+let runs = 0
+/** Past the pause a new question makes before its button works. */
+const pause = async () => { await new Promise(resolve => setTimeout(resolve, 900)); await settle() }
 const element = ELEMENT_METHODS as unknown as Record<string, unknown>
 beforeEach(() => {
+  runtimeId = `runtime-${runs++}`
   vi.stubGlobal('document', { hidden: false, activeElement: null, body: {}, addEventListener: () => {}, removeEventListener: () => {} })
   vi.stubGlobal('window', { innerHeight: 800, innerWidth: 1200, addEventListener() {}, removeEventListener() {} })
   for (const name of ['Element', 'HTMLElement', 'Node']) vi.stubGlobal(name, class {})
@@ -74,25 +82,6 @@ it('shows nothing for a server that needs no approval', async () => {
   expect(mounted!.text()).toBe('')
 })
 
-it('the question for a server that did not start is asked once; Cancel leaves it off, Allow allows it', async () => {
-  for (const [press1, calls] of [['Cancel', 0], ['Allow', 1]] as const) {
-    const runtime = api(row)
-    openRuntimeApi.api = runtime
-    mounted = mount(<McpAccessPrompt filePath="/a/agent.adf" waiting={['tracker']} />)
-    await settle()
-    expect(mounted.text()).toContain('TRACKER_API_URL=https://a.example')
-    await press(press1)
-    expect(runtime.setMcpAccess).toHaveBeenCalledTimes(calls)
-    expect(mounted.text()).not.toContain('TRACKER_API_URL')
-    mounted.unmount()
-  }
-  const runtime = api(row)
-  openRuntimeApi.api = runtime
-  mounted = mount(<McpAccessPrompt filePath="/a/agent.adf" waiting={[]} />)
-  await settle()
-  expect(runtime.listMcpAccess).not.toHaveBeenCalled()
-})
-
 it('an agent file that cannot be read says why', async () => {
   await show({ ...api(row), listMcpAccess: vi.fn(async () => ({ servers: [], unchecked: [{ filePath: '/a/agent.adf', reason: 'file is not a database' }] })) } as never)
   expect(mounted!.text()).toContain('file is not a database')
@@ -100,30 +89,69 @@ it('an agent file that cannot be read says why', async () => {
 
 it('the question is not asked for a server the owner revoked', async () => {
   openRuntimeApi.api = api({ ...row, state: 'revoked' })
-  mounted = mount(<McpAccessPrompt filePath="/a/agent.adf" waiting={['tracker']} />)
+  mounted = mount(<McpAccessPrompt runtime={runtimeId} filePath="/a/agent.adf" waiting={['tracker']} />)
   await settle()
   expect(mounted.text()).not.toContain('Allow this agent')
 })
 
-it('the question comes once for a server that waits, and allows what it showed', async () => {
+it('the question comes once for a server that waits, also after a switch, and allows what it showed', async () => {
   const runtime = api(row)
   openRuntimeApi.api = runtime
-  mounted = mount(<McpAccessPrompt filePath="/a/agent.adf" waiting={['tracker']} />)
-  await settle()
+  const ask = async (id: string, waiting = ['tracker']) => {
+    mounted?.unmount()
+    mounted = mount(<McpAccessPrompt runtime={id} filePath="/a/agent.adf" waiting={waiting} />)
+    await settle()
+  }
+  await ask(runtimeId)
   expect(runtime.listMcpAccess).toHaveBeenCalledWith({ agent: '/a/agent.adf' })
-  expect(mounted.text()).toContain('TRACKER_API_URL=https://a.example')
+  expect(mounted!.text()).toContain('TRACKER_API_URL=https://a.example')
   await press('Cancel')
-  expect(mounted.text()).not.toContain('Allow this agent')
+  expect(mounted!.text()).not.toContain('Allow this agent')
   expect(runtime.setMcpAccess).not.toHaveBeenCalled()
-  mounted.unmount()
-  mounted = mount(<McpAccessPrompt filePath="/a/agent.adf" waiting={['tracker']} />)
-  await settle()
+  await ask(runtimeId)
+  expect(mounted!.text()).not.toContain('Allow this agent')
+  await ask(`${runtimeId}-other`)
+  await pause()
   await press('Allow')
   expect(runtime.setMcpAccess).toHaveBeenCalledWith({ agentId: 'id-1', filePath: '/a/agent.adf', serverName: 'tracker', allowed: true, revision: 'rev-1' })
-  mounted.unmount()
-  mounted = mount(<McpAccessPrompt filePath="/a/agent.adf" waiting={[]} />)
+  expect(mounted!.text()).not.toContain('Allow this agent')
+  runtime.listMcpAccess.mockClear()
+  await ask(`${runtimeId}-other`, [])
+  expect(runtime.listMcpAccess).not.toHaveBeenCalled()
+  expect(mounted!.text()).not.toContain('Allow this agent')
+})
+
+it('each new question makes a pause before it can be answered with Allow', async () => {
+  const rows = ['one', 'two'].map(serverName => ({ ...row, serverName, revision: serverName }))
+  openRuntimeApi.api = {
+    listMcpAccess: vi.fn(async () => ({ servers: rows, unchecked: [] })),
+    setMcpAccess: vi.fn(async ({ serverName }: { serverName: string }) => { rows.find(r => r.serverName === serverName)!.state = 'allowed'; return { success: true } }),
+  }
+  mounted = mount(<McpAccessPrompt runtime={runtimeId} filePath="/a/agent.adf" waiting={['one', 'two']} />)
   await settle()
-  expect(mounted.text()).not.toContain('Allow this agent')
+  expect(button('Allow').props.disabled).toBe(true)
+  await pause()
+  expect(button('Allow').props.disabled).toBe(false)
+  await press('Allow')
+  expect(mounted.text()).toContain('Allow this agent')
+  expect(button('Allow').props.disabled).toBe(true)
+  await pause()
+  expect(button('Allow').props.disabled).toBe(false)
+})
+
+it('a server that needs approval again can also be revoked; the card names the server', async () => {
+  const runtime = api({ ...row, state: 'changed' })
+  await show(runtime)
+  expect(mounted!.text()).toContain('Server: tracker')
+  expect(mounted!.text()).toContain('Needs your approval again')
+  expect(button('Allow…')).toBeDefined()
+  await press('Revoke')
+  expect(runtime.setMcpAccess).toHaveBeenCalledWith({ agentId: 'id-1', filePath: '/a/agent.adf', serverName: 'tracker', allowed: false })
+})
+
+it('the status of a revoked server is not that it waits', () => {
+  expect(mcpStatusView('needs_approval', 'x')!.label).toBe('Waiting for approval')
+  expect(mcpStatusView('needs_approval', `"x" is off for this agent: ${REVOKED_BY_OWNER}.`)!.label).toBe('Not allowed')
 })
 
 it('Settings lists those that wait first, and the home page counts only them', async () => {

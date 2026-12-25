@@ -15,7 +15,7 @@ export const mcpAccessHelp = (program = PROGRAM): string => [
   `${program} [AGENT]  (list the agents that use an MCP server of your settings)`,
   `${program} allow AGENT SERVER [REVISION --yes]  (show what the agent gets and sets, then allow exactly that)`,
   `${program} revoke AGENT SERVER  (end the server for this agent)`,
-  'AGENT is an id, a name or a full file path. When the variables an agent sets change, or the server holds more of yours, it is off for that agent until you allow it.',
+  'AGENT is an id, a name or a full file path. When what an agent supplies changes, or the server holds more of yours, it is off for that agent until you allow it.',
 ].join('\n')
 
 type Request = (method: 'GET' | 'PUT', path: string, body?: unknown) => Promise<unknown>
@@ -26,13 +26,17 @@ export interface McpAccessResult {
   text: string
   /** Nothing was changed: `allow` without --yes only shows it. */
   unconfirmed?: true
+  /** The agent asked for could not be checked. */
+  failed?: true
+  /** What a change did, in one line. */
+  done?: string
 }
 
 const ALLOWED: Record<McpAccessRow['state'], string> = {
   allowed: 'yes',
   not_needed: 'not needed, the server holds nothing of yours',
   off: 'no',
-  changed: 'no, its variables or what the server holds of yours are not what you allowed',
+  changed: 'not any more: what the agent supplies, or what the server holds of yours, is not what you allowed. If it still runs, it stops at its next start',
   revoked: 'no, you revoked it',
 }
 
@@ -48,7 +52,8 @@ export function formatMcpAccess(row: McpAccessRow, columns = Infinity): string {
   return wrapRows([{ indent: 0, text: cleanText(row.serverName) }, ...rows.map(r => ({ ...r, indent: 2 }))], Math.max(20, columns)).join('\n')
 }
 
-export function formatMcpAccessList({ servers, unchecked }: McpAccessList, program = PROGRAM, columns = Infinity): string {
+export function formatMcpAccessList({ servers, unchecked }: McpAccessList, program = PROGRAM, columns = Infinity, agent?: string): string {
+  if (agent && servers.length === 0 && unchecked.length > 0) return uncheckedText(unchecked).join('\n\n')
   const waiting = servers.filter(accessWaits)
   return [
     ...[...waiting, ...servers.filter(row => !accessWaits(row))].map(row => formatMcpAccess(row, columns)),
@@ -73,7 +78,8 @@ export async function runMcpAccess(argv: string[], request: Request, program = P
     const [agent, extra] = op === 'list' ? args : words
     if (extra !== undefined) throw new Error(mcpAccessHelp(program))
     const listed = await list(agent)
-    return { data: listed, text: formatMcpAccessList(listed, program, columns) }
+    const failed = !!agent && listed.servers.length === 0 && listed.unchecked.length > 0
+    return { data: listed, text: formatMcpAccessList(listed, program, columns, agent), ...(failed ? { failed } : {}) }
   }
 
   const revision = op === 'allow' && yes && (args.length === 1 || args.length === 3) ? args.pop() : undefined
@@ -82,7 +88,8 @@ export async function runMcpAccess(argv: string[], request: Request, program = P
     const { agentId, filePath, serverName } = row
     const body: McpAccessChange = { agentId, filePath, serverName, allowed, ...(allowed && row.revision ? { revision: row.revision } : {}) }
     const { server: now } = await request('PUT', '/mcp-access', body) as { server: McpAccessRow | null }
-    return { data: { server: now }, text: now ? formatMcpAccess(now, columns) : `"${cleanText(serverName)}" is off for this agent.` }
+    const done = `"${cleanText(serverName)}" is ${allowed ? 'allowed' : 'off'} for ${cleanText(row.agentName)}.`
+    return { data: { server: now }, text: now ? formatMcpAccess(now, columns) : done, done }
   }
   if (op === 'revoke') return change(false)
   const shown = formatMcpAccess(row, columns)

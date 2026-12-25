@@ -479,9 +479,10 @@ export class McpInstallTool implements Tool {
     try {
       // Attach mode inherits the registration's declared auth flow unless the
       // caller explicitly overrides it — an unauthorized server completes its
-      // OAuth at attach time, in the same place it will run.
+      // OAuth at attach time, in the same place it will run. One whose
+      // credentials the app stores is signed in from Settings only.
       if (!connectionError) outcome = (await this.onServerInstalled?.(serverName, {
-        auth: auth ?? attachReg?.auth,
+        auth: auth ?? (attachReg && mcpCredentialOwner(attachReg, config.id).kind === 'app' ? undefined : attachReg?.auth),
         authArgs: auth_args ?? attachReg?.authArgs,
         authPort: auth_port ?? attachReg?.authPort,
       })) ?? undefined

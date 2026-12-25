@@ -106,7 +106,10 @@ const commands: SlashCommand[] = [
       const text = await runMcpAccess(ctx.args, (method, path, body) => {
         const [route, search] = path.split('?')
         return ctx.client.request(method, route, { body, query: Object.fromEntries(new URLSearchParams(search)) })
-      }, '/mcp-access').then(result => result.text, (err: unknown) => {
+      }, '/mcp-access').then((result) => {
+        if (result.done) ctx.print(result.done, 'success')
+        return result.text
+      }, (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)
         if (message.includes('\n')) return message
         throw err

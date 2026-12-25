@@ -165,7 +165,15 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
       run_location: 'host',
       credential_files: [{ path: '~/.x/keys.json', required: true }],
     }))
-    // Registration-declared auth inherited when the caller passes none
+    // Signed in from Settings only: its credentials are the app's.
+    expect(connect).toHaveBeenCalledWith('drive', { auth: undefined, authArgs: ['auth'], authPort: undefined })
+  })
+
+  it('signs in at the attach when the agent stores the credentials', async () => {
+    const { workspace } = ws()
+    const connect = vi.fn().mockResolvedValue({ toolsDiscovered: 3, location: 'host' })
+    const perAgent = () => regs().map(r => ({ ...r, credentialStorage: 'agent' as const }))
+    await new McpInstallTool(new AgentNetworks(), connect, perAgent).execute({ package: '@x/drive', type: 'npm', name: 'drive' }, workspace as any)
     expect(connect).toHaveBeenCalledWith('drive', { auth: true, authArgs: ['auth'], authPort: undefined })
   })
 

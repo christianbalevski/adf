@@ -694,6 +694,10 @@ export class AgentRuntimeBuilder {
       has: purpose => workspace.getIdentityRow(purpose) !== null,
       read: purpose => workspace.getIdentityDecrypted(purpose, keyRef.current),
     }
+    /** How the agent uses a server of the settings now. */
+    const accessUse = (serverName: string) => agentServerUses(workspace.getAgentConfig(), {
+      registrations: this.getMcpRegistrations(), compute: this.settings?.get('compute'), network: this.networks.get(config.id), hasPodman: !!this.podmanService,
+    }, identity).find(u => u.server === serverName)
 
     const installs = { npmResolver: this.mcpPackageResolver, uvxResolver: this.uvxPackageResolver ?? undefined }
     const { resolveServer, agentEnvironment, hostStartProblem, prepareServer, startAgain, serverDirs, startedWith } = createMcpServerStart({
@@ -1050,15 +1054,21 @@ export class AgentRuntimeBuilder {
         await this.mcpAuthPreflight(authCfg, { authArgs, resolvedEnv, uvBinPath, container, authPort })
         if (signal.aborted) return stopped
         // Auth succeeded: capture files the flow stored (tokens) into the store.
-        if (credTarget && credCapture) await writeBackCredentialFiles(credCapture, cfg, credTarget, new Date().toISOString(), (m) => { console.log(m); try { workspace.insertLog('info', 'mcp', 'credential_writeback', cfg.name, m.slice(0, 500)) } catch { /* non-fatal */ } })
+        // What the sign-in of an allowed server stores is allowed with it.
+        const capture = credCapture && { setIdentitySealed: (purpose: string, value: string) => {
+          const before = accessUse(serverName)
+          const allowed = !!before?.needed && !before.unreadable.length && access?.state(accessAgent, before) === 'allowed'
+          credCapture.setIdentitySealed(purpose, value)
+          const after = allowed ? accessUse(serverName) : undefined
+          if (after) access?.allow(accessAgent, after, { tell: false })
+        } }
+        if (credTarget && capture) await writeBackCredentialFiles(capture, cfg, credTarget, new Date().toISOString(), (m) => { console.log(m); try { workspace.insertLog('info', 'mcp', 'credential_writeback', cfg.name, m.slice(0, 500)) } catch { /* non-fatal */ } })
       }
       return connectOneServer(freshConfig, serverName, 'Hot-load', { interactive: true })
     }, () => this.getMcpRegistrations(), (serverName, start) => {
-      // The owner made the server available to agents. Variables the agent adds still wait, and a revoke stands.
+      // The owner made the server available to agents. What the agent adds still waits, and a revoke stands.
       if (!access) return
-      const use = agentServerUses(workspace.getAgentConfig(), {
-        registrations: this.getMcpRegistrations(), compute: this.settings?.get('compute'), network: this.networks.get(config.id), hasPodman: !!this.podmanService,
-      }, identity).find(u => u.server === serverName)
+      const use = accessUse(serverName)
       if (use?.needed && !hasVariables(use) && access.state(accessAgent, use) === 'off') access.allow(accessAgent, use, { tell: start })
     }))
     registry.register(new McpRestartTool(async (serverName) => {

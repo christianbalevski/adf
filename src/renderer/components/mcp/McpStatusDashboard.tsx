@@ -1,3 +1,4 @@
+import { needsApprovalLabel } from '../../../shared/utils/approval-text'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import type { McpServerState, McpInstallProgress } from '../../../shared/types/adf-v02.types'
 import type { McpServerRegistration, McpServerStatusEvent } from '../../../shared/types/ipc.types'
@@ -439,7 +440,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
                       {reg.name || '(unnamed)'}
                     </span>
                     <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">
-                      {STATUS_LABELS[status] ?? status}{status !== 'needs_sign_in' && state?.toolCount ? ` · ${state.toolCount} tools` : ''}
+                      {status === 'needs_approval' ? needsApprovalLabel(state?.error) : STATUS_LABELS[status] ?? status}{status !== 'needs_sign_in' && state?.toolCount ? ` · ${state.toolCount} tools` : ''}
                     </span>
                     {/* Chip slot 1: placement */}
                     {isHttp ? (
@@ -567,7 +568,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
                 )}
                 {(state?.error || installError) && !reconnect && (
                   <div className="px-4 pb-3">
-                    <p className="text-[10px] text-red-500">{state?.error || installError}</p>
+                    <p className="text-[10px] text-red-500">{state?.status === 'needs_approval' ? 'The open agent may not use this server. Allow it under Agents that use these servers.' : state?.error || installError}</p>
                   </div>
                 )}
 

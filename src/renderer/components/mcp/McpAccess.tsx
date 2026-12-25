@@ -3,6 +3,7 @@ import type { AdfApi } from '../../../preload/api'
 import type { McpAccessList, McpAccessRow } from '../../../shared/types/mcp-access.types'
 import { accessWaits, hostBindingView } from '../../../shared/utils/approval-text'
 import { cleanText } from '../../../shared/utils/review-text'
+import { useNow } from '../../hooks/useNow'
 import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
 import { reportFailure } from '../../stores/failure-notices.store'
 import { openApi } from '../../utils/runtime-api'
@@ -22,9 +23,9 @@ const HOME_POLL_MS = 60_000
 type McpAccessApi = Pick<AdfApi, 'listMcpAccess' | 'setMcpAccess'>
 
 export function accessStatus(row: McpAccessRow): string {
-  if (row.reason) return cleanText(row.reason)
-  if (row.state === 'allowed') return row.hasVariables ? 'Allowed, with the variables shown.' : 'Allowed'
-  if (row.state === 'changed') return 'Off: its variables, or what the server holds of yours, are not what you allowed.'
+  if (row.reason) return `${row.state === 'allowed' ? 'Allowed. ' : ''}${cleanText(row.reason)}`
+  if (row.state === 'allowed') return row.hasVariables ? 'Allowed, with what is shown.' : 'Allowed'
+  if (row.state === 'changed') return 'Needs your approval again: what the agent supplies, or what the server holds of yours, is not what you allowed. If it still runs, it stops at its next start.'
   return row.state === 'revoked' ? 'Off: you revoked it.' : 'Off until you allow it.'
 }
 
@@ -32,7 +33,7 @@ export function accessQuestion(row: McpAccessRow): ConfirmOptions {
   return {
     title: 'Allow this agent to use your MCP server',
     body: row.hasVariables
-      ? 'The agent can call this server\'s tools. The server uses your settings for it, and the variables below, which come from the agent.'
+      ? 'The agent can call this server\'s tools. The server uses your settings for it, and the values and files below, which come from the agent.'
       : 'The agent can call this server\'s tools. The server uses your settings for it.',
     hostCommands: [`Agent: ${cleanText(row.agentName)}`, `File: ${cleanText(row.filePath)}`, ...hostBindingView(row.details).rows.map(r => r.text)],
     confirmLabel: 'Allow',
@@ -73,10 +74,10 @@ export function McpAccessItem({ row, api, onChanged, named }: { row: McpAccessRo
   const [error, setError] = useState<string | null>(null)
   const [confirmDialog, confirm] = useConfirm()
   const off = row.state !== 'allowed'
-  const change = async (): Promise<void> => {
-    if (off && !await confirm(accessQuestion(row))) return
+  const change = async (allowed: boolean): Promise<void> => {
+    if (allowed && !await confirm(accessQuestion(row))) return
     setBusy(true)
-    setError(await setAccess(api, row, off))
+    setError(await setAccess(api, row, allowed))
     setBusy(false)
     onChanged()
   }
@@ -88,12 +89,13 @@ export function McpAccessItem({ row, api, onChanged, named }: { row: McpAccessRo
           <div dir="ltr" className="font-mono text-[var(--adf-ui-text-muted)]">{cleanText(row.filePath)}</div>
         </div>
       )}
-      {hostBindingView(row.details.slice(1)).rows.map((line, i) => (
+      {hostBindingView(named ? row.details.slice(1) : row.details).rows.map((line, i) => (
         <div key={i} dir="ltr" className="whitespace-pre-wrap break-all text-[var(--adf-ui-text-muted)] [unicode-bidi:isolate]">{line.text}</div>
       ))}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <span className={accessWaits(row) ? 'text-[var(--adf-ui-warning)]' : 'text-[var(--adf-ui-text-muted)]'}>{accessStatus(row)}</span>
-        <Button size="compact" disabled={busy || (off && row.revision === null)} onClick={() => { void change() }}>{off ? 'Allow…' : 'Revoke'}</Button>
+        {off && <Button size="compact" disabled={busy || row.revision === null} onClick={() => { void change(true) }}>Allow…</Button>}
+        {(!off || row.state === 'changed') && <Button size="compact" disabled={busy} onClick={() => { void change(false) }}>Revoke</Button>}
       </div>
       {confirmDialog}
       {error && <p role="alert" className="break-words text-[var(--adf-ui-danger)]">{error}</p>}
@@ -117,7 +119,7 @@ export function McpAccessSettings() {
   const shown = (rows ?? []).filter(r => r.state !== 'not_needed')
   if (!error && shown.length === 0 && unchecked.length === 0) return null
   return (
-    <SettingsGroup title="Agents that use these servers" description="An agent uses a server here only after you allow it, and only with the variables you saw.">
+    <SettingsGroup title="Agents that use these servers" description="An agent uses a server here only after you allow it, and only with what you saw.">
       <div className="space-y-4 px-4 pb-4">
         {error && <p role="alert" className="break-words text-xs text-[var(--adf-ui-danger)]">{error}</p>}
         {[...shown.filter(accessWaits), ...shown.filter(r => !accessWaits(r))].map(row => (
@@ -146,24 +148,43 @@ export function McpAccessWaiting({ onOpen }: { onOpen: () => void }) {
   )
 }
 
+/** Questions the owner answered with Cancel, for as long as the window lives. */
+const refused = new Set<string>()
+/** A second press meant for the last question must not answer the next one. */
+const QUESTION_PAUSE_MS = 700
+
+/** One question. Its button works after a moment. */
+function McpAccessQuestion({ row, onAnswer }: { row: McpAccessRow; onAnswer: (allowed: boolean) => void }) {
+  const [shownAt] = useState(() => Date.now())
+  const now = useNow(100)
+  return <ConfirmDialog options={{ ...accessQuestion(row), paused: now - shownAt < QUESTION_PAUSE_MS }} onAnswer={onAnswer} />
+}
+
 /**
  * Asks when servers of the open agent (`waiting`: status `needs_approval`) do
  * not start because the owner has not allowed them. One at a time, once per
  * revision: after Cancel, the agent's MCP Servers has the button.
  */
-export function McpAccessPrompt({ filePath, waiting }: { filePath: string; waiting: string[] }) {
+export function McpAccessPrompt({ runtime, filePath, waiting }: { runtime: string; filePath: string; waiting: string[] }) {
   const api = openApi()
   const { rows, load } = useMcpAccess(api, filePath, POLL_MS, waiting.length > 0)
-  const [answered, setAnswered] = useState<string[]>([])
-  const keyOf = (row: McpAccessRow): string => JSON.stringify([row.serverName, row.revision])
-  const row = rows?.find(r => accessWaits(r) && r.revision !== null && waiting.includes(r.serverName) && !answered.includes(keyOf(r)))
+  /** The question whose answer is being saved. */
+  const [saving, setSaving] = useState<string | null>(null)
+  const [, setRefusals] = useState(0)
+  const keyOf = (row: McpAccessRow): string => JSON.stringify([runtime, row.filePath, row.serverName, row.revision])
+  const row = rows?.find(r => accessWaits(r) && r.revision !== null && waiting.includes(r.serverName) && !refused.has(keyOf(r)) && saving !== keyOf(r))
   const answer = async (allowed: boolean): Promise<void> => {
     if (!row || !api) return
-    setAnswered(before => [...before, keyOf(row)])
-    if (!allowed) return
+    if (!allowed) {
+      refused.add(keyOf(row))
+      setRefusals(n => n + 1)
+      return
+    }
+    setSaving(keyOf(row))
     const error = await setAccess(api, row, true)
     if (error) reportFailure(`${cleanText(row.serverName)} was not allowed`, new Error(error))
     await load()
+    setSaving(null)
   }
-  return <ConfirmDialog options={row ? accessQuestion(row) : null} onAnswer={(allowed) => { void answer(allowed) }} />
+  return row ? <McpAccessQuestion key={keyOf(row)} row={row} onAnswer={(allowed) => { void answer(allowed) }} /> : null
 }

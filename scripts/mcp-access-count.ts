@@ -46,8 +46,8 @@ async function main(): Promise<void> {
       for (const use of agentServerUses(config, { registrations: data.mcpServers, compute: data.compute, network: networks.get(config.id) }, identityOf({}, filePath))) {
         if (!use.needed) continue
         if (existing.includes(agent) && !hasVariables(use)) { keep++; continue }
-        const names = [...use.variables.map(v => v.name), ...use.unreadable]
-        waiting.push(`  ${cleanText(config.name)} (${cleanText(basename(filePath))}): ${cleanText(use.server)}, ${names.length ? `sets ${names.map(cleanText).join(', ')}` : 'not accepted in a review, or one of several files with its id'}`)
+        const names = [...use.variables.map(v => v.name), ...use.files.map(f => `the file ${f.path}`), ...use.unreadable]
+        waiting.push(`  ${cleanText(config.name)} (${cleanText(basename(filePath))}): ${cleanText(use.server)}, ${names.length ? `supplies ${names.map(cleanText).join(', ')}` : 'not accepted in a review, or one of several files with its id'}`)
       }
     } catch (err) {
       unread.push(`  ${cleanText(filePath)}: ${err instanceof Error ? err.message : String(err)}`)

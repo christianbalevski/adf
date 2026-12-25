@@ -39,8 +39,9 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
   const whoIs = ({ config, filePath }: AgentFile) => ({ agentId: config.id, filePath })
   const rowsOf = (agent: AgentFile, grants: McpAccessGrants): Array<{ row: McpAccessRow; use: AgentServerUse }> => usesOf(agent).map((use) => {
     const { config, filePath } = agent
+    const open = !!runtime.getAgentWorkspaceByPath?.(filePath)
     const base = { agentId: config.id, agentName: config.name, filePath, serverName: use.server, details: use.details }
-    const reason = lockedReason(use)
+    const reason = lockedReason(use, open)
     return {
       use,
       row: {
@@ -61,7 +62,9 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
   const settled = (grants: McpAccessGrants): Promise<void> => settling ??= (async () => {
     const pending = grants.pending()
     if (!pending.length) return
-    for (const agent of existingAgents((await allAgents()).agents, pending, new AgentReviews(settings))) {
+    const { agents, unchecked } = await allAgents()
+    for (const { filePath, reason } of unchecked) console.warn(`[McpAccess] Not gone through, so its servers wait: ${filePath}: ${reason}`)
+    for (const agent of existingAgents(agents, pending, new AgentReviews(settings))) {
       try {
         for (const use of usesOf(agent)) {
           if (use.needed && !hasVariables(use) && grants.state(whoIs(agent), use) === 'off') grants.allow(whoIs(agent), use)

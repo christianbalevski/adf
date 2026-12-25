@@ -9,6 +9,14 @@ import type { McpAccessRow } from '../types/mcp-access.types'
 import { withoutSecretEnv, type HostBindingDetail } from './host-stream-bindings'
 import { writeOut } from './review-text'
 
+/** In the reason of a server that is off by a revoke (services/mcp-access.ts). */
+export const REVOKED_BY_OWNER = 'your principal revoked it'
+
+/** The status `needs_approval` for the owner: a server they revoked waits for nothing. */
+export function needsApprovalLabel(reason: string | undefined): string {
+  return reason?.includes(REVOKED_BY_OWNER) ? 'Not allowed' : 'Waiting for approval'
+}
+
 export interface ApprovalQuestion {
   /** Why the call waits. Undefined when the daemon does not say. */
   reason?: string

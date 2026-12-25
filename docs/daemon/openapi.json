@@ -16490,7 +16490,7 @@
           "MCP"
         ],
         "summary": "List agents that use a local MCP server of the settings",
-        "description": "Every agent (running agents, open documents and .adf files in tracked folders) that lists a local server of the runtime's `mcpServers`, with whether the owner allowed it. Remote HTTP servers are not listed. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables it sets, with invisible characters written out; stored values are hidden, and others whose name looks like a secret.",
+        "description": "Every agent (running agents, open documents and .adf files in tracked folders) that lists a local server of the runtime's `mcpServers`, with whether the owner allowed it. Remote HTTP servers are not listed. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables and credential files it supplies, with invisible characters written out; stored values and file contents are hidden, and other values whose name looks like a secret.",
         "operationId": "listMcpAccess",
         "parameters": [
           {
@@ -31779,7 +31779,7 @@
           },
           "hasVariables": {
             "type": "boolean",
-            "description": "The agent supplies variables of its own for this server"
+            "description": "The agent supplies variables or credential files of its own for this server"
           },
           "reason": {
             "type": "string",

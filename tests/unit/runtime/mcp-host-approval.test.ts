@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
+import { extractRawX25519PublicKey, generateX25519KeyPair } from '../../../src/main/crypto/envelope-crypto'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
@@ -414,6 +415,32 @@ describe('a server of the settings waits for the owner', () => {
     await install()
     expect(agent.state()).toMatchObject({ status: 'needs_approval', error: expect.stringContaining('revoked it') })
     expect(agent.starts()).toEqual(['owner'])
+  })
+
+  it('with the credential files it supplies, and with those its allowed sign-in stores', async () => {
+    const userData = mkdtempSync(join(tmpdir(), 'adf-mcp-files-'))
+    vi.stubEnv('ADF_USER_DATA_DIR', userData)
+    cleanups.push(() => { vi.unstubAllEnvs(); rmSync(userData, { recursive: true, force: true }) })
+    let token = 'one'
+    const signIn = vi.fn(async (cfg: { env?: Record<string, string> }) => { writeFileSync(join(cfg.env!.HOME, 'token.json'), token) })
+    const files = registered({ credentialStorage: 'agent', agentVisible: true, credentialFiles: [{ path: '~/token.json' }, { path: '~/keys.json' }], env: [] } as Partial<McpServerRegistration>)
+    const agent = await startAgent({ entry: custom('x'), registrations: files, compute: onHost, options: () => ({ mcpAuthPreflight: signIn }) })
+    const key = extractRawX25519PublicKey(generateX25519KeyPair().publicKey)
+    agent.workspace.provisionEnvelopes({ ownerDid: 'did:key:zOwner', ownerEncPublicKey: key, runtimeDid: 'did:key:zRuntime', runtimeEncPublicKey: key })
+    const install = (extra: object = {}) => agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files', ...extra })
+    expect(await install({ auth: true })).toMatchObject({ success: true })
+    token = 'two'
+    await install({ auth: true })
+    expect(signIn).toHaveBeenCalledTimes(2)
+    await agent.run('mcp_restart', { name: 'files' })
+    expect(agent.state()?.status).toBe('connected')
+
+    expect(await install({ credential_files: [{ path: '~/keys.json', content: 'own-content' }] })).toMatchObject({ success: true })
+    await agent.run('mcp_restart', { name: 'files' })
+    expect(agent.state()).toMatchObject({ status: 'needs_approval', error: expect.stringContaining('what it supplies') })
+    const refused = await install({ auth: true })
+    expect(JSON.stringify(refused)).toContain('not what they allowed')
+    expect(signIn).toHaveBeenCalledTimes(2)
   })
 
   it('unless the agent attaches one made available to agents; a value it adds waits', async () => {

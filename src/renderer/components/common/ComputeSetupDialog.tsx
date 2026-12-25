@@ -177,7 +177,7 @@ export function ComputeSetupDialog() {
         acceptMcpOnHost={mcpOnHostWouldHelp ? acceptMcpOnHost : undefined}
         remote={openRuntime !== LOCAL_RUNTIME}
       />
-      {filePath && <McpAccessPrompt key={`${openRuntime} ${filePath}`} filePath={filePath} waiting={notAllowed} />}
+      {filePath && <McpAccessPrompt key={`${openRuntime} ${filePath}`} runtime={openRuntime} filePath={filePath} waiting={notAllowed} />}
     </>
   )
 }

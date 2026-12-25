@@ -7963,7 +7963,7 @@ Example 202 (`application/json`):
 
 **List agents that use a local MCP server of the settings**
 
-Every agent (running agents, open documents and .adf files in tracked folders) that lists a local server of the runtime's `mcpServers`, with whether the owner allowed it. Remote HTTP servers are not listed. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables it sets, with invisible characters written out; stored values are hidden, and others whose name looks like a secret.
+Every agent (running agents, open documents and .adf files in tracked folders) that lists a local server of the runtime's `mcpServers`, with whether the owner allowed it. Remote HTTP servers are not listed. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables and credential files it supplies, with invisible characters written out; stored values and file contents are hidden, and other values whose name looks like a secret.
 
 Operation `listMcpAccess` · bearer token
 
@@ -24003,7 +24003,7 @@ One agent that uses a local MCP server of the settings
 | `filePath` | string | yes |  |
 | `serverName` | string | yes | The server's name |
 | `state` | `"not_needed"` \| `"allowed"` \| `"off"` \| `"changed"` \| `"revoked"` | yes | `not_needed`: the server holds nothing of the owner and runs in a container, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: by the owner |
-| `hasVariables` | boolean | yes | The agent supplies variables of its own for this server |
+| `hasVariables` | boolean | yes | The agent supplies variables or credential files of its own for this server |
 | `reason` | string |  | Why it cannot be allowed now |
 | `details` | object[] | yes |  |
 | `details[].label` | string | yes |  |

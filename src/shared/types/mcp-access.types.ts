@@ -3,7 +3,7 @@ import type { UncheckedAgentFile } from './host-bindings.types'
 
 /**
  * `not_needed`: the server holds nothing of the owner and runs in a container.
- * `changed`: allowed once, but the variables are others now, or the server
+ * `changed`: allowed once, but the agent supplies something else now, or the server
  * holds more of the owner. `revoked`: only the owner allows it again.
  */
 export type McpAccessState = 'not_needed' | 'allowed' | 'off' | 'changed' | 'revoked'
@@ -15,7 +15,7 @@ export interface McpAccessRow {
   filePath: string
   serverName: string
   state: McpAccessState
-  /** The agent supplies variables of its own for this server. */
+  /** The agent supplies variables or credential files of its own for this server. */
   hasVariables: boolean
   /** Why it cannot be allowed now. */
   reason?: string
