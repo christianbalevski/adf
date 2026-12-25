@@ -23,7 +23,7 @@
 import { constants as fsConstants, createReadStream, createWriteStream, existsSync, type ReadStream } from 'node:fs'
 import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
-import { agentFileNameProblem } from '../../shared/utils/agent-file-name'
+import { agentFileNameProblem, isWindowsDeviceName } from '../../shared/utils/agent-file-name'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import type { SignShareLineage } from '../adf/share-lineage'
 import { defaultAgentsFolderName } from '../utils/agents-folder-name'
@@ -111,8 +111,6 @@ export interface AdfPathOptions {
   uncRoots?: string[]
 }
 
-/** Windows reserved device names (with any extension). */
-const RESERVED_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])$/i
 const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
 const BACKSLASH = '\\'
 const UNC_PREFIX = BACKSLASH + BACKSLASH
@@ -166,8 +164,7 @@ export async function requireAdfPath(input: unknown, opts: AdfPathOptions = {}):
     const colon = slashed.indexOf(':')
     if (colon !== -1 && (colon !== 1 || slashed.indexOf(':', 2) !== -1)) throw badPath(field, 'must not name an alternate data stream')
     for (const segment of slashed.split(BACKSLASH)) {
-      const stem = segment.split('.')[0].trim()
-      if (stem && RESERVED_NAME.test(stem)) throw badPath(field, `uses the reserved device name "${segment}"`)
+      if (isWindowsDeviceName(segment)) throw badPath(field, `uses the reserved device name "${segment}"`)
     }
     if (slashed.startsWith(UNC_PREFIX)) {
       const roots = opts.uncRoots ?? []

@@ -1,5 +1,6 @@
 import type { McpEnvKeySchema, McpHeaderEnvSchema, McpServerConfig } from '../types/adf-v02.types'
 import type { McpServerRegistration } from '../types/ipc.types'
+import { isWindowsDeviceName } from './agent-file-name'
 
 type McpCredentialSource = Pick<McpServerConfig, 'name'>
 
@@ -39,7 +40,7 @@ export function oauthClientOpts(reg: Pick<McpServerRegistration, 'oauthClientId'
  */
 export function mcpServerNameProblem(name: string): string | null {
   if (!/^[a-z0-9_-]+$/.test(name)) return `Server name "${name}" may use lowercase letters, digits, "_" and "-" only.`
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(name)) return `Server name "${name}" is reserved on Windows.`
+  if (isWindowsDeviceName(name)) return `Server name "${name}" is reserved on Windows.`
   return null
 }
 
