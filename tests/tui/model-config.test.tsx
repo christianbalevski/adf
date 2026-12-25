@@ -26,6 +26,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   ui?.unmount()
   ui = null
   store.stop()
@@ -94,7 +95,6 @@ describe('/model', () => {
     await slash(tui, '/config')
     frame = await tui.waitFor(f => f.includes('e edit in $EDITOR') && f.includes('Requests still go to mock/mock-model, not mock/mock-large: no key.'))
     expect(frame).toContain('/model retry')
-    vi.restoreAllMocks()
   })
 
   it('no argument opens the picker: provider (access shown, current marked), then model with type-to-filter', async () => {

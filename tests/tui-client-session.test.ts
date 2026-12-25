@@ -347,6 +347,21 @@ describe('a saved model that is not in effect', () => {
     expect(told().at(-1)).toBeUndefined()
   })
 
+  it('ended by an unlock, which saves nothing: the app follows', async () => {
+    const t = await broken()
+    const { workspace } = t.runtime.getLoadedAgent(t.id)!.agent
+    workspace.setIdentity('provider:own:apiKey', 'own-key')
+    workspace.generateIdentityKeys(null)
+    workspace.setPassword('pw-1')
+    await t.pick('main')
+    // The save's own events reload the config too: let them pass first.
+    await new Promise(r => setTimeout(r, 1500))
+    expect(t.agent().modelNotInEffect).toHaveLength(1)
+    t.fix()
+    t.runtime.unlockAgentIdentityPassword(t.id, 'pw-1')
+    await waitFor(() => t.agent().modelNotInEffect === undefined, 10_000, 'the state to end')
+  })
+
   it('a loop that starts on main\'s model: the clients are told with the start', async () => {
     const t = await broken()
     const { config } = t.runtime.getAgentConfig(t.id)
