@@ -101,13 +101,14 @@ function whole(key: string, value: string): number {
   return Number(value)
 }
 /** The change that adf compute network was given. The runtime checks the sites. */
-function networkEdit([mode, sites, ...extra]: string[]): NetworkEdit {
+function networkEdit([word, sites, ...extra]: string[]): NetworkEdit {
+  const mode = word.toLowerCase()
   if (mode === 'allowlist') {
     if (extra.length) throw new Error('Separate the sites with commas: allowlist ' + [sites, ...extra].map(s => s.replace(/,$/, '')).join(','))
     if (!sites) throw new Error('Name the allowed sites: allowlist example.org,*.example.org')
     return { mode, domains: networkSites(sites) }
   }
-  if (mode !== 'unlimited' && mode !== 'offline' && mode !== 'inherit') throw new Error('Unknown limit ' + mode + '. Use unlimited, allowlist, offline or inherit.')
+  if (mode !== 'unlimited' && mode !== 'offline' && mode !== 'inherit') throw new Error('Unknown limit ' + word + '. Use unlimited, allowlist, offline or inherit.')
   if (sites) throw new Error('Only allowlist takes sites.')
   return { mode }
 }

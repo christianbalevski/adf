@@ -24,8 +24,8 @@ export function describeNetwork(rule?: NetworkEdit): string {
 }
 
 /** What a limit leaves open. Clients show it where the owner sets one. */
-export const NETWORK_LIMIT_NOTE = 'A limit does not stop messages through the channels and model providers that you connected. '
-  + 'If many customers share an allowed site, data can reach any of them.'
+export const NETWORK_LIMIT_NOTE = 'A limit does not stop messages through the channels that you connected (email can go to any address), requests to your model providers, '
+  + 'visitors of pages that the agent serves, or messages to other agents in this runtime. If many customers share an allowed site, data can reach any of them.'
 
 /** The limit that applies: the owner's setting, else the one in the agent's file. */
 export function effectiveNetwork(setting?: NetworkEdit, file?: NetworkRule): NetworkRule | undefined {

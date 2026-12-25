@@ -172,7 +172,7 @@ Stream bindings that run a program on this computer have their own switch, indep
 
 ### Network limits for agents and templates
 
-An agent has **No limit**, **Allowed sites** or **Offline**. In Studio, open **Settings → Compute → Agents** and select **Network** beside the agent. For the agents that a template makes, use **Network limit** in **Settings → Agent templates**. A change applies after the runtime restarts, and Studio shows the limit now and after the restart. The agent's files stay.
+An agent has **No limit**, **Allowed sites** or **Offline**. In Studio, open **Settings → Compute → Agents** and select **Network** beside the agent. For the agents that a template makes, use **Network limit** in **Settings → Agent templates**. A change for one agent applies after the runtime restarts, and Studio shows the limit now and after the restart. A change in a template applies at once to the agents made from then on, without a restart. The agent's files stay.
 
     adf compute network AGENT_ID
     adf compute network AGENT_ID allowlist 'example.org,*.example.org' --yes
@@ -186,16 +186,16 @@ The terminal app takes the same commands as `/compute network`. Without `--yes` 
 **Which limit applies.** A template puts its limit into each new agent's file (`adf/network-policy.json`). A later change of the template does not reach existing agents. A limit that you set for one agent replaces the one in its file, also a stricter or a broken one. **No limit** (`unlimited`) lifts it, and **From template** (`inherit`) goes back to it. Only the owner can do this: the agent cannot change the file or the setting. A file or setting that cannot be read counts as Offline.
 
 - An agent made with `sys_create_adf` keeps a copy of its parent's limit at that time, narrowed by its template's. Later changes of the parent do not reach it. Studio shows such a copy as **From template** too.
-- A clone keeps the limit that you saved for the source, whichever tables you select.
-- On another computer, only the limit in the file applies, and the owner there can lift it. A limit that you set for one agent is saved in this runtime's settings and does not travel with an exported file. Versions of ADF from before network limits ignore both.
+- A clone or a child gets the limit in force, narrowed by the one that you saved since the last restart. Which tables you select for a clone does not matter.
+- On another computer, only the limit in the file applies, and the owner there can lift it. A limit that you set for one agent is saved in this runtime's settings and does not travel with an exported file. Versions of ADF from before network limits ignore both; there, a container or VM made under a limit stays without network, and the disks remain.
 
-**What a limit does.** Commands and local MCP servers run in the agent's private Podman container or VM, which has no other network. The shared container, the host, external targets, MCP servers at a URL or on this computer, MCP sign-in, host packages and stream bindings are off. `sys_fetch`, WebSocket connections and messages to agents of other runtimes obey the same list. Agents of the same runtime can still message each other. The agent cannot change its own channels, or choose channels and model providers for an agent it makes. The container or VM is made anew when the limit changes, with the same disk.
+**What a limit does.** Commands and local MCP servers run in the agent's private Podman container or VM, which has no other network. The shared container, the host, external targets, MCP servers at a URL or on this computer, MCP sign-in, host packages and stream bindings are off. `sys_fetch`, WebSocket connections and messages to agents of other runtimes obey the same list. Agents of the same runtime can still message each other. The agent cannot change its own channels, the sign-in of its model providers or the extra parameters of its model requests, and it cannot choose any of these for an agent it makes. Media that a model provider would fetch must be on an allowed site. If the agent asks to be public (`messaging.visibility`), you are asked first. The container or VM is made anew when the limit changes, with the same disk.
 
 **Allowed sites** opens HTTPS and secure WebSockets on port 443 for up to 100 names. `*.example.org` covers all its subdomains but not `example.org`, which you add separately. A wildcard covers the sites of one owner only: `*.github.io` is refused, and `*.amazonaws.com` does not reach `bucket.s3.amazonaws.com`. Add the names used for redirects and downloads too. For example, pip needs `pypi.org` and `files.pythonhosted.org`.
 
 ADF checks the server name at the start of each TLS connection and passes the encrypted traffic on, so certificates and certificate pinning work as usual. It cannot see what is sent or restrict a path. Plain HTTP, UDP, other ports and custom DNS do not work.
 
-**What a limit does not stop.** Messages through the channels that you connected, requests to your model providers, and visitors of pages that the agent serves. If many customers share an allowed site, data can reach any of them. Use exact names or Offline for sensitive work.
+**What a limit does not stop.** Messages through the channels that you connected (email can go to any address), requests to your model providers, visitors of pages that the agent serves, and messages to other agents in this runtime. If many customers share an allowed site, data can reach any of them. Use exact names or Offline for sensitive work.
 
 If lifting a limit makes this computer the agent's default again, Studio asks for that separately, and the CLI needs `--restore-host`.
 
