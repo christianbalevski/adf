@@ -11,7 +11,7 @@ import { nanoid as _nanoid } from 'nanoid'
 
 /** Short 10-char IDs — sufficient for per-agent uniqueness */
 const nanoid = () => _nanoid(10)
-import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, mkdtempSync, rmSync, promises as fsp } from 'fs'
+import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, mkdtempSync, promises as fsp } from 'fs'
 import { tmpdir } from 'os'
 import { createHash } from 'crypto'
 import { brotliDecompressSync } from 'zlib'
@@ -22,6 +22,7 @@ import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
+import { recordWrites, writeShareCopy, type RecordedWrites } from './share-copy-writer'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import type {
@@ -2815,6 +2816,10 @@ export class AdfDatabase {
    * them. The working copy is kept in a private temp folder and never beside
    * `destPath`, which may be synced.
    *
+   * This thread only reads the working copy: it signs, and records what to
+   * change. A worker makes the changes and writes `destPath`
+   * (share-copy-writer.ts).
+   *
    * The copy is one file in rollback-journal mode. adf_clean_close is left as
    * the backup found it — a missing marker only makes the receiver run
    * integrity_check on open.
@@ -2825,9 +2830,15 @@ export class AdfDatabase {
     const working = join(dir, 'working.adf')
     try {
       await AdfDatabase.snapshotTo(filePath, working)
-      const db = new Database(working, { fileMustExist: true })
+      let signed: boolean
+      let writes: RecordedWrites
+      const source = new Database(working, { readonly: true, fileMustExist: true })
       try {
-        const lineage = signLineage?.(db) ?? null
+        const lineage = signLineage?.(source) ?? null
+        signed = lineage !== null
+        const recording = recordWrites(source)
+        writes = recording.writes
+        const db = recording.view
         AdfDatabase.stripIdentityRows(db)
         // The strip keeps this one, which names the source's own parent.
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_meta'").get()) {
@@ -2846,13 +2857,13 @@ export class AdfDatabase {
         }
         if (contents === 'agent') stripHistory(db)
         omitShareTables(db, omit)
-        db.prepare('VACUUM INTO ?').run(destPath)
-        return { lineage: lineage !== null }
       } finally {
-        try { db.close() } catch { /* ignore */ }
+        try { source.close() } catch { /* ignore */ }
       }
+      await writeShareCopy(dir, working, destPath, writes)
+      return { lineage: signed }
     } finally {
-      try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort */ }
+      try { await fsp.rm(dir, { recursive: true, force: true }) } catch { /* best-effort */ }
     }
   }
 

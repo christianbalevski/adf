@@ -1,15 +1,30 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHash } from 'crypto'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import BetterSqlite3 from 'better-sqlite3'
 import { AdfDatabase } from '../../src/main/adf/adf-database'
 import { AdfWorkspace, CONTEXT_BASELINE_META_KEY } from '../../src/main/adf/adf-workspace'
-import { HISTORY_TABLES } from '../../src/main/adf/agent-history'
+import { HISTORY_TABLES, stripHistory } from '../../src/main/adf/agent-history'
 import { EFFECTIVE_RUNTIME_META_KEY } from '../../src/main/runtime/effective-runtime'
-import { ShareOmitError } from '../../src/main/adf/share-tables'
+import type { ShareLineage, SignShareLineage } from '../../src/main/adf/share-lineage'
+import { omitShareTables, ShareOmitError } from '../../src/main/adf/share-tables'
 import type { ShareContents } from '../../src/shared/types/ipc.types'
+
+type ThreadWorker = import('node:worker_threads').Worker
+/** Called with each worker the code under test starts. */
+const onWorker = vi.hoisted(() => ({ fn: null as ((worker: ThreadWorker, options: unknown) => void) | null }))
+vi.mock('node:worker_threads', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:worker_threads')>()
+  class Worker extends actual.Worker {
+    constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+      super(...args)
+      onWorker.fn?.(this, args[1])
+    }
+  }
+  return { ...actual, Worker }
+})
 
 /**
  * What a shared copy carries (AdfDatabase.snapshotForSend). The marker checks
@@ -202,5 +217,166 @@ describe('AdfDatabase.snapshotForSend: contents', () => {
     } finally {
       ws.close()
     }
+  })
+})
+
+/** Every table's rows with their rowids, shadow tables included, and the schema. */
+function dump(path: string): Record<string, unknown[]> {
+  const db = new BetterSqlite3(path, { readonly: true })
+  try {
+    const schema = db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name').all() as Array<{ type: string; name: string; sql: string | null }>
+    const out: Record<string, unknown[]> = { schema }
+    for (const { type, name, sql } of schema) {
+      if (type !== 'table' || /^CREATE VIRTUAL TABLE/i.test(sql ?? '')) continue
+      const rowid = /WITHOUT ROWID/i.test(sql ?? '') ? '' : 'rowid AS _rowid, '
+      out[name] = db.prepare(`SELECT ${rowid}* FROM "${name}"`).all()
+    }
+    return out
+  } finally { db.close() }
+}
+
+/** The copy as it was made on the main thread, on one writable connection. */
+async function shareInline(source: string, dest: string, contents: ShareContents, signLineage: SignShareLineage | undefined, omit: string[]): Promise<void> {
+  const own = AdfDatabase as unknown as { stripIdentityRows(db: BetterSqlite3.Database): void; hasSharePasswordSlot(db: BetterSqlite3.Database): boolean }
+  const working = `${dest}.working`
+  await AdfDatabase.snapshotTo(source, working)
+  const db = new BetterSqlite3(working)
+  try {
+    const lineage = signLineage?.(db) ?? null
+    own.stripIdentityRows(db)
+    db.prepare("DELETE FROM adf_meta WHERE key = 'adf_parent_did'").run()
+    if (lineage) {
+      const setMeta = db.prepare("INSERT OR REPLACE INTO adf_meta (key, value, protection) VALUES (?, ?, 'readonly')")
+      setMeta.run('adf_did', lineage.copyDid)
+      setMeta.run('adf_parent_did', lineage.sourceDid)
+      const att = lineage.attestation
+      db.prepare('INSERT INTO adf_attestations (issuer, subject, role, issued_at, scope, signature, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(att.issuer, att.subject, att.role, att.issued_at, att.scope, att.signature, JSON.stringify(att))
+    }
+    if (!own.hasSharePasswordSlot(db)) db.prepare('DELETE FROM adf_identity').run()
+    if (contents === 'agent') stripHistory(db)
+    omitShareTables(db, omit)
+    db.prepare('VACUUM INTO ?').run(dest)
+  } finally { db.close() }
+}
+
+describe('AdfDatabase.snapshotForSend: written by a worker', () => {
+  let dir: string
+  let source: string
+  let dest: string
+  const lineage: ShareLineage = {
+    copyDid: 'did:key:zCopy', sourceDid: 'did:key:zAgent1',
+    attestation: { issuer: 'did:key:zAgent1', subject: 'did:key:zCopy', role: 'clone', issued_at: '2026-01-01T00:00:00.000Z', scope: 'did:key:zAgent1', signature: 'sig' },
+  }
+  const workFolders = () => readdirSync(tmpdir()).filter((name) => name.startsWith('adf-snapshot-work-')).sort()
+  const setup = (edit?: (db: AdfDatabase) => void) => {
+    dir = mkdtempSync(join(tmpdir(), 'adf-share-worker-'))
+    source = join(dir, 'agent-1.adf')
+    dest = join(dir, 'copy.adf')
+    seed(source)
+    if (!edit) return
+    const db = AdfDatabase.open(source)
+    try { edit(db) } finally { db.close() }
+  }
+  afterEach(() => {
+    onWorker.fn = null
+    vi.useRealTimers()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+
+  const omits: string[][] = [
+    [],
+    ['adf_loop', 'adf_audit', 'adf_inbox', 'adf_outbox', 'adf_tasks', 'adf_logs', 'adf_files', 'adf_timers', 'adf_peers'],
+    ['local_facts_vec', 'local_facts_fts', 'local_facts', 'adf_loop'],
+  ]
+  const cases = (['agent', 'full'] as const).flatMap((contents) => omits.flatMap((omit) =>
+    [false, true].map((signed) => ({ contents, omit, signed }))))
+
+  it.each([false, true])('holds what the main thread wrote, for every choice of contents, tables and lineage; share password: %s', async (password) => {
+    setup((db) => {
+      db.setMeta('adf_parent_did', 'did:key:zGrandparent', 'readonly')
+      db.setIdentity('crypto:envelope:identity', JSON.stringify({ slots: [{ type: 'password' }] }))
+      db.setIdentity('crypto:envelope:credentials', JSON.stringify({ slots: [{ type: password ? 'password' : 'owner' }] }))
+    })
+    // Timers are reset to the time of the copy.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+    for (const [i, { contents, omit, signed }] of cases.entries()) {
+      const label = JSON.stringify(cases[i])
+      const inline = join(dir, `inline-${i}.adf`)
+      const written = join(dir, `written-${i}.adf`)
+      const sign = signed ? () => lineage : undefined
+      await shareInline(source, inline, contents, sign, omit)
+      expect(await AdfDatabase.snapshotForSend(source, written, contents, sign, omit), label).toEqual({ lineage: signed })
+      const copy = dump(written)
+      expect(copy, label).toEqual(dump(inline))
+      expect(copy.adf_identity.length > 0, label).toBe(password)
+      expect(JSON.stringify(copy.adf_identity), label).not.toContain('crypto:signing')
+    }
+  }, 60_000)
+
+  it('changes and writes nothing on the calling thread, and hands the worker no key', async () => {
+    setup()
+    const handed: unknown[] = []
+    onWorker.fn = (_worker, options) => { handed.push(options) }
+    const prepare = vi.spyOn(BetterSqlite3.prototype, 'prepare')
+    try {
+      await AdfDatabase.snapshotForSend(source, dest, 'agent', () => lineage)
+      expect(prepare.mock.calls.filter(([sql]) => /VACUUM/i.test(sql))).toEqual([])
+      const written = prepare.mock.contexts.map((db, i) => ({ db: db as BetterSqlite3.Database, sql: prepare.mock.calls[i][0] })).filter(({ sql }) => /^\s*(DELETE|UPDATE|INSERT|DROP)/i.test(sql))
+      expect(written.length).toBeGreaterThan(0)
+      expect(written.every(({ db }) => db.readonly)).toBe(true)
+    } finally { prepare.mockRestore() }
+    expect(handed).toHaveLength(1)
+    expect(JSON.stringify(handed)).toContain('did:key:zCopy')
+    expect(JSON.stringify(handed)).not.toContain(KEY)
+  })
+
+  it('reports an error with its message and code, and leaves neither a copy nor its work folder', async () => {
+    setup((db) => { db.executeSQL("CREATE TRIGGER keep_logs BEFORE DELETE ON adf_logs BEGIN SELECT RAISE(ABORT, 'logs are kept'); END") })
+    const before = workFolders()
+    const err = await AdfDatabase.snapshotForSend(source, dest, 'agent').catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(BetterSqlite3.SqliteError)
+    expect(err).toMatchObject({ message: 'logs are kept', code: 'SQLITE_CONSTRAINT_TRIGGER' })
+    expect(readdirSync(dir)).toEqual(['agent-1.adf'])
+    expect(workFolders()).toEqual(before)
+  })
+
+  it('never replaces or removes a file already at the destination', async () => {
+    setup()
+    const other = new BetterSqlite3(dest)
+    other.exec('CREATE TABLE mine (x)')
+    other.close()
+    const before = sha(dest)
+    await expect(AdfDatabase.snapshotForSend(source, dest, 'full')).rejects.toThrow('output file already exists')
+    expect(sha(dest)).toBe(before)
+  })
+
+  it('a worker that dies fails the copy and leaves nothing behind', async () => {
+    setup()
+    const before = workFolders()
+    onWorker.fn = (worker) => {
+      writeFileSync(dest, 'half a copy')
+      void worker.terminate()
+    }
+    await expect(AdfDatabase.snapshotForSend(source, dest, 'full')).rejects.toThrow('its worker stopped')
+    expect(existsSync(dest)).toBe(false)
+    expect(workFolders()).toEqual(before)
+  })
+
+  it('a process that exits meanwhile stops the worker and removes the copy and the work folder', async () => {
+    setup()
+    const before = workFolders()
+    const listening = process.listeners('exit')
+    onWorker.fn = () => {
+      queueMicrotask(() => {
+        const added = process.listeners('exit').filter((fn) => !listening.includes(fn))
+        expect(added).toHaveLength(1)
+        added[0].call(process, 0)
+        expect(existsSync(dest)).toBe(false)
+        expect(workFolders()).toEqual(before)
+      })
+    }
+    await expect(AdfDatabase.snapshotForSend(source, dest, 'full')).rejects.toThrow('The copy was stopped')
+    expect(process.listeners('exit')).toEqual(listening)
   })
 })
