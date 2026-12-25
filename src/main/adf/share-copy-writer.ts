@@ -224,11 +224,6 @@ export function writeCopy(working: string, destPath: string, writes: RecordedWri
   })
 }
 
-/** Run `writes` on the database at `path`. `cleanUp` as in runCopyWorker. */
-export function applyWrites(path: string, writes: RecordedWrites, cleanUp: () => void): Promise<void> {
-  return runCopyWorker({ working: path, ...writes }, cleanUp)
-}
-
 /** A copy reading an agent's file, for the code that needs the file to itself. */
 interface SourceCopy {
   /** AdfDatabase.canonicalPathKey of the source. */

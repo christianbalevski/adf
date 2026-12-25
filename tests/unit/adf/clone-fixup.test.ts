@@ -78,6 +78,12 @@ function allTablesExcept(ws: AdfWorkspace, deselected: string[]): string[] {
   return rows.map((r) => r.name).filter((n) => !deselected.includes(n))
 }
 
+/** clearUnselectedTables on an open workspace. */
+function clear(ws: AdfWorkspace, selectedTables: string[]): void {
+  const db = new BetterSqlite3(ws.getFilePath())
+  try { clearUnselectedTables(db, selectedTables) } finally { db.close() }
+}
+
 describe('clone fixup (FILE_CLONE post-copy)', () => {
   const dirs: string[] = []
   const open: AdfWorkspace[] = []
@@ -128,7 +134,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
     open.push(ws)
     const source = snapshotCloneSource(ws)
     const selectedTables = allTablesExcept(ws, deselected)
-    clearUnselectedTables(ws, selectedTables)
+    clear(ws, selectedTables)
     const result = applyCloneFixup(ws, { selectedTables, source, keys, provisionFreshIdentity })
     return { ws, source, result }
   }
@@ -285,7 +291,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       open.push(ws)
       const source = snapshotCloneSource(ws)
       const selectedTables = allTablesExcept(ws, ['adf_identity'])
-      clearUnselectedTables(ws, selectedTables)
+      clear(ws, selectedTables)
       const result = applyCloneFixup(ws, {
         selectedTables,
         source,
@@ -304,7 +310,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       open.push(ws)
       const source = snapshotCloneSource(ws)
       const selectedTables = allTablesExcept(ws, ['adf_identity'])
-      clearUnselectedTables(ws, selectedTables)
+      clear(ws, selectedTables)
       expect(() => applyCloneFixup(ws, { selectedTables, source, keys, provisionFreshIdentity: () => {} }))
         .toThrow(/did not mint a new DID/)
     })
@@ -438,7 +444,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       open.push(ws)
       const source = snapshotCloneSource(ws)
       const selectedTables = allTablesExcept(ws, ['adf_attestations'])
-      clearUnselectedTables(ws, selectedTables)
+      clear(ws, selectedTables)
       const result = applyCloneFixup(ws, { selectedTables, source, keys: { ...keys, ownerPrivateKey: null }, provisionFreshIdentity })
       expect(readAdfAttestations(ws)).toEqual([])
       expect(result.warnings).toEqual([expect.stringContaining('Owner key unavailable')])
@@ -709,6 +715,34 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       db.close()
       await expect(cloneVia(path, ['adf_logs'])).rejects.toMatchObject({ message: 'logs are kept', code: 'SQLITE_CONSTRAINT_TRIGGER' })
       expect(folder(path)).toEqual(['source.adf'])
+    })
+
+    it('holds nothing of what was left out, in any byte of the file', async () => {
+      const { path } = makeSource()
+      const long = (marker: string): string => `${marker} `.repeat(1200)
+      const db = AdfDatabase.open(path)
+      db.setIdentity('provider:p1:apiKey', long('MARK-OLDER-KEY'))
+      db.setIdentity('provider:p1:apiKey', 'MARK-KEY')
+      db.appendLoopEntry('main', 'user', [{ type: 'text', text: long('MARK-CHAT') }])
+      db.executeSQL('CREATE TABLE local_out (fact TEXT)')
+      db.executeSQL('INSERT INTO local_out VALUES (?)', [long('MARK-TABLE')])
+      db.executeSQL('CREATE VIRTUAL TABLE local_out_fts USING fts5(fact)')
+      db.executeSQL('INSERT INTO local_out_fts VALUES (?)', [long('MARK-SEARCH')])
+      db.executeSQL('CREATE VIRTUAL TABLE local_out_vec USING vec0(embedding float[2], +note TEXT)')
+      db.executeSQL("INSERT INTO local_out_vec (rowid, embedding, note) VALUES (?, '[1, 2]', ?)", [1n, long('MARK-VECTOR')])
+      db.executeSQL('CREATE TABLE local_in (fact TEXT)')
+      db.executeSQL('INSERT INTO local_in VALUES (?)', ['MARK-KEPT'])
+      // Last, so nothing written later reuses the pages it frees.
+      db.appendLoopEntry('main', 'user', [{ type: 'text', text: long('MARK-CLEARED-CHAT') }])
+      db.executeSQL("DELETE FROM adf_loop WHERE content_json LIKE '%MARK-CLEARED%'")
+      db.close()
+      const marks = ['OLDER-KEY', 'KEY', 'CLEARED-CHAT', 'CHAT', 'TABLE', 'SEARCH', 'VECTOR', 'KEPT']
+      const found = (file: string): string[] => { const bytes = readFileSync(file); return marks.filter((mark) => bytes.includes(`MARK-${mark}`)) }
+      expect(found(path)).toEqual(marks)
+      const tables = tablesOf(path, ['adf_identity', 'adf_loop', 'local_out', 'local_out_fts', 'local_out_vec'])
+      const { filePath } = await cloneAdfFile(path, tables, deps)
+      expect(found(filePath)).toEqual(['KEPT'])
+      expect(folder(path)).toEqual(['source.adf', 'source_clone.adf'])
     })
 
     it('never replaces a file that takes the name meanwhile', async () => {

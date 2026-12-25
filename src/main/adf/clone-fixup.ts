@@ -25,10 +25,11 @@
 
 import { constants, existsSync, promises as fsp, renameSync, unlinkSync } from 'fs'
 import { basename, dirname, join } from 'path'
+import Database from 'better-sqlite3'
 import { nanoid } from 'nanoid'
 import { AdfWorkspace } from './adf-workspace'
 import { ADF_LATEST_SCHEMA_VERSION, AdfDatabase, CLEAN_CLOSE_META_KEY } from './adf-database'
-import { applyWrites, type RecordedWrites } from './share-copy-writer'
+import { recordWrites, writeCopy, type RecordedWrites } from './share-copy-writer'
 import { vecExtensionPath } from './vec-extension'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { NETWORK_FILE, type NetworkRule } from '../../shared/utils/agent-network'
@@ -139,28 +140,28 @@ export function snapshotCloneSource(copy: AdfWorkspace): CloneSourceRef {
  *   - anything else (local_, …): DROP
  * Shadow tables of virtual tables are skipped — managed by their parent.
  */
-export function clearUnselectedTables(workspace: Pick<AdfWorkspace, 'querySQL' | 'executeSQL'>, selectedTables: Iterable<string>): void {
+export function clearUnselectedTables(db: Database.Database, selectedTables: Iterable<string>): void {
   const selected = new Set(selectedTables)
-  const virtualRows = workspace.querySQL(
+  const virtualRows = db.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%'"
-  ) as Array<{ name: string }>
+  ).all() as Array<{ name: string }>
   const shadowPrefixes = virtualRows.map((v) => `${v.name}_`)
   const virtualSet = new Set(virtualRows.map((v) => v.name))
 
-  const allRows = workspace.querySQL(
+  const allRows = db.prepare(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-  ) as Array<{ name: string }>
+  ).all() as Array<{ name: string }>
 
   for (const row of allRows) {
     if (shadowPrefixes.some((prefix) => row.name.startsWith(prefix))) continue
     if (selected.has(row.name)) continue
 
     if (virtualSet.has(row.name)) {
-      workspace.executeSQL(`DROP TABLE "${row.name}"`)
+      db.prepare(`DROP TABLE "${row.name}"`).run()
     } else if (row.name.startsWith('adf_')) {
-      workspace.executeSQL(`DELETE FROM "${row.name}"`)
+      db.prepare(`DELETE FROM "${row.name}"`).run()
     } else {
-      workspace.executeSQL(`DROP TABLE "${row.name}"`)
+      db.prepare(`DROP TABLE "${row.name}"`).run()
     }
   }
 }
@@ -349,39 +350,40 @@ export async function cloneAdfFile(sourcePath: string, selectedTables: string[],
 }
 
 /**
- * What clearUnselectedTables does to `workspace`, as SQL for a worker, and the
- * adf_meta rows a cleared copy still needs.
+ * What clearUnselectedTables does to the copy at `path`, as SQL for a worker,
+ * and the adf_meta rows a cleared copy still needs.
  */
-function recordClearing(workspace: AdfWorkspace, selected: Set<string>): RecordedWrites {
-  const statements: RecordedWrites['statements'] = []
-  clearUnselectedTables({
-    querySQL: (sql, params) => workspace.querySQL(sql, params),
-    executeSQL: (sql, params = []) => {
-      statements.push({ sql, params })
-      return { changes: 0 }
-    },
-  }, selected)
-  if (!selected.has('adf_meta')) {
-    // Without the first row every later open took the copy for an unversioned
-    // file (it is at this build's latest schema: it was opened, so migrated,
-    // before the clear): a backup and the whole migration on each open.
-    // Without the second the next open checks the whole file again.
-    const insert = "INSERT INTO adf_meta (key, value, protection) VALUES (?, ?, 'readonly')"
-    statements.push(
-      { sql: insert, params: ['adf_schema_version', String(ADF_LATEST_SCHEMA_VERSION)] },
-      { sql: insert, params: [CLEAN_CLOSE_META_KEY, new Date().toISOString()] },
-    )
+function recordClearing(path: string, selected: Set<string>): RecordedWrites {
+  const copy = new Database(path, { readonly: true, fileMustExist: true })
+  try {
+    const { view, writes } = recordWrites(copy)
+    // Dropping a vector table needs its module.
+    view.loadExtension(vecExtensionPath())
+    clearUnselectedTables(view, selected)
+    if (!selected.has('adf_meta')) {
+      // Without the first row every later open took the copy for an unversioned
+      // file (it is at this build's latest schema: it was opened, so migrated,
+      // before the clear): a backup and the whole migration on each open.
+      // Without the second the next open checks the whole file again.
+      const insert = view.prepare("INSERT INTO adf_meta (key, value, protection) VALUES (?, ?, 'readonly')")
+      insert.run('adf_schema_version', String(ADF_LATEST_SCHEMA_VERSION))
+      insert.run(CLEAN_CLOSE_META_KEY, new Date().toISOString())
+    }
+    return writes
+  } finally {
+    copy.close()
   }
-  return { statements, extensions: [vecExtensionPath()] }
 }
 
 async function buildClone(sourcePath: string, newName: string, finalPath: string, selectedTables: string[], deps: CloneAdfDeps): Promise<CloneAdfResult> {
   const tempPath = `${finalPath}.partial`
-  const discard = (): void => removeSqliteFiles(tempPath)
+  /** What is left of tempPath after the clearing. */
+  const clearedPath = `${finalPath}.cleared.partial`
+  const discard = (): void => { for (const path of [tempPath, clearedPath]) removeSqliteFiles(path) }
 
   // A stale partial from a crashed run must not leak into this copy: fail
   // rather than copy over anything we could not remove.
-  removeSqliteFiles(tempPath, { strict: true })
+  for (const path of [tempPath, clearedPath]) removeSqliteFiles(path, { strict: true })
 
   let fixup: CloneFixupResult
   let config: AgentConfig
@@ -401,11 +403,14 @@ async function buildClone(sourcePath: string, newName: string, finalPath: string
     const source = snapshotCloneSource(workspace)
     const network = deps.network(workspace.getAgentConfig().id, workspace.readFile(NETWORK_FILE))
     const selectedSet = new Set(selectedTables)
-    const clearing = recordClearing(workspace, selectedSet)
+    const clearing = recordClearing(tempPath, selectedSet)
     if (clearing.statements.length > 0) {
       workspace.close()
       workspace = null
-      await applyWrites(tempPath, clearing, discard)
+      // Written anew: what was left out is not to be found in the clone's free pages.
+      await writeCopy(tempPath, clearedPath, clearing, discard)
+      removeSqliteFiles(tempPath, { strict: true })
+      renameSync(clearedPath, tempPath)
       // Not AdfWorkspace.open: it would write the skill catalog into the
       // adf_files table just cleared.
       workspace = new AdfWorkspace(AdfDatabase.open(tempPath, { disposable: true }), tempPath)
