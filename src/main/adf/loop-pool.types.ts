@@ -16,6 +16,7 @@
  */
 
 import type { LoopConfig } from '../../shared/types/adf-v02.types'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 
 /**
  * What an `autostart` loop is woken with — by `loop_manage create` the moment
@@ -150,6 +151,9 @@ export interface LoopPoolApi {
 
   /** The declaration for a side loop. `undefined` for `main` (it has none). */
   getLoop(name: string): LoopConfig | undefined
+
+  /** The side loops that do not run their own saved model now. */
+  modelsNotInEffect(): ModelNotInEffect[]
 
   /**
    * Peer-to-peer inter-loop message. Appends `[from loop:<fromLoop>] <content>`

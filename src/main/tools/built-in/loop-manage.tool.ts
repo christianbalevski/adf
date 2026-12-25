@@ -4,6 +4,7 @@ import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import { DEFAULT_NEW_LOOP_TOOLS, type LoopConfig } from '../../../shared/types/adf-v02.types'
+import { notInEffect } from '../../../shared/utils/model-not-in-effect'
 import {
   LoopConfigSchema,
   LOOP_GOAL_MAX_CHARS,
@@ -68,7 +69,7 @@ const InputSchema = z.object({
   action: z.enum(['create', 'get', 'update', 'delete']).describe(
     'create — define a new inner loop and start it (with config.autostart, the default, it runs its first turn right away). ' +
     'get — one loop\'s full definition (use loop_list to enumerate them). ' +
-    'update — patch an inner loop (re-derives and restarts it; enabled:false stops it immediately). ' +
+    'update — patch an inner loop (re-derives it; enabled:false stops it immediately). ' +
     'delete — stop it (mid-turn included), archive its stream to the audit log, then remove it.'
   ),
   name: z.string().min(1).optional().describe('Loop name. Required for get, update and delete.'),
@@ -150,7 +151,7 @@ export class LoopManageTool implements Tool {
     try {
       switch (parsed.action) {
         case 'get':
-          return this.handleGet(pool, parsed.name)
+          return this.handleGet(pool, workspace, parsed.name)
         case 'create':
           return await this.handleCreate(pool, workspace, callerLoop, parsed.name, parsed.config)
         case 'update':
@@ -171,6 +172,7 @@ export class LoopManageTool implements Tool {
 
   private handleGet(
     pool: LoopPoolApi,
+    workspace: AdfWorkspace,
     name: string | undefined
   ): ToolResult {
     if (!name) return errorResult('get requires "name".')
@@ -187,7 +189,7 @@ export class LoopManageTool implements Tool {
 
     const info = pool.listLoops().find(l => l.name === name)
     return {
-      content: JSON.stringify({ ...config, status: info?.status ?? 'idle' }, null, 2),
+      content: JSON.stringify({ ...config, status: info?.status ?? 'idle', model_not_in_effect: notInEffect(pool.modelsNotInEffect(), workspace.getAgentConfig(), name)?.text }, null, 2),
       isError: false
     }
   }
@@ -281,9 +283,14 @@ export class LoopManageTool implements Tool {
     // loop_send names it. With autostart the caller kicks it off now through the
     // normal loop_send path (the wake row is appended and audited like any
     // other interior message); the pool repeats that on every agent start.
+    const model = notInEffect(pool.modelsNotInEffect(), workspace.getAgentConfig(), name)
     let startLine: string
     if (!validated.config.enabled) {
       startLine = 'It is disabled; enable it with update to let it run.'
+    } else if (model && !model.inUse) {
+      // It does not run, as the state's text says. The kickoff waits in its stream.
+      if (validated.config.autostart) await pool.sendToLoop(callerLoop, name, LOOP_AUTOSTART_MESSAGE, true)
+      startLine = ''
     } else if (!validated.config.autostart) {
       startLine = 'It is waiting: give it work by targeting it from a trigger or timer, or with loop_send.'
     } else {
@@ -296,10 +303,10 @@ export class LoopManageTool implements Tool {
 
     return {
       content:
-        `Created loop "${name}"${validated.config.enabled ? ' (running)' : ' (disabled)'}.\n` +
+        `Created loop "${name}".\n` +
         `Goal: ${validated.config.goal?.trim() ? validated.config.goal : '(none)'}\n` +
         `Tools: ${toolLine}.${this.disabledNote(validated.disabled)}\n` +
-        startLine,
+        [model?.text, startLine].filter(Boolean).join(' '),
       isError: false
     }
   }
@@ -397,7 +404,7 @@ export class LoopManageTool implements Tool {
 
     return {
       content:
-        `Updated loop "${name}": ${Object.keys(outgoing).join(', ')}. It has been re-derived and restarted.` +
+        [`Updated loop "${name}": ${Object.keys(outgoing).join(', ')}.`, notInEffect(pool.modelsNotInEffect(), workspace.getAgentConfig(), name)?.text].filter(Boolean).join(' ') +
         this.disabledNote(validated.disabled),
       isError: false
     }

@@ -531,6 +531,70 @@ describe('daemon: an inner loop whose own provider stops building', () => {
   })
 })
 
+describe('daemon: the loop tools say when a loop does not run its saved model', () => {
+  const own = (model_id: string, provider = 'anthropic') => ({ model: { provider, model_id } })
+  const notInUse = (model: string, loop: string, why: string) => `The saved model ${model} of loop ${loop} is not in use: ${why}`
+  const ON_OLD = 'no API key. Requests still go to model-old (Anthropic).'
+  const DOWN = 'the provider does not exist. The loop does not run.'
+
+  /** The agent's own tools on its live loop pool. */
+  async function tools(loops: unknown[] = []) {
+    unbuildable.add('model-broken')
+    const { runtime, ref } = await daemon(c => { c.loops = loops as never })
+    const { registry, workspace, loopPool } = runtime.getLoadedAgent(ref.id)!.agent
+    const call = async (name: string, input: Record<string, unknown> = {}) => {
+      const { content, isError } = await registry.get(name)!.execute(input, workspace)
+      expect(isError).toBe(false)
+      return content as string
+    }
+    const create = async (config: Record<string, unknown>) => {
+      const lines = (await call('loop_manage', { action: 'create', config: { name: 'inner', goal: 'Work.', ...config } })).split('\n')
+      expect(lines[0]).toBe(`Created loop "${config.name ?? 'inner'}".`)
+      return lines.at(-1)
+    }
+    return { call, create, loopPool, workspace }
+  }
+
+  it('create: a loop that runs on the agent\'s model instead', async () => {
+    const WAITING = 'It is waiting: give it work by targeting it from a trigger or timer, or with loop_send.'
+    const { create } = await tools()
+    expect(await create({ autostart: false, ...own('model-broken') })).toBe(`${notInUse('model-broken (Anthropic)', 'inner', ON_OLD)} ${WAITING}`)
+    expect(await create({ name: 'second', ...own('model-broken') })).toBe(
+      `${notInUse('model-broken (Anthropic)', 'second', ON_OLD)} It is running its first turn on its goal now, and it will run a first turn again whenever this agent starts.`)
+    expect(await create({ name: 'good', autostart: false, ...own('model-ok') })).toBe(WAITING)
+  })
+
+  it('create: a loop that does not run is not said to run, wait or be disabled', async () => {
+    const { create, loopPool, workspace } = await tools()
+    expect(await create({ autostart: false, ...own('m', 'custom:gone') })).toBe(notInUse('m', 'inner', DOWN))
+    expect(await create({ name: 'second', ...own('m', 'custom:gone') })).toBe(notInUse('m', 'second', DOWN))
+    expect(loopPool.getRuntime('second')).toBeUndefined()
+    expect(workspace.forLoop('second').getLoopCount()).toBe(1) // the kickoff waits
+  })
+
+  it('update: any change says it, until one applies the model', async () => {
+    const { call } = await tools([innerLoop()])
+    const update = (config: Record<string, unknown>) => call('loop_manage', { action: 'update', name: 'inner', config })
+    const BROKEN_INNER = notInUse('model-broken (Anthropic)', 'inner', ON_OLD)
+    expect(await update(own('model-broken'))).toBe(`Updated loop "inner": model. ${BROKEN_INNER}`)
+    expect(await update({ goal: 'Other.' })).toBe(`Updated loop "inner": goal. ${BROKEN_INNER}`)
+    unbuildable.clear()
+    expect(await update({ goal: 'Third.' })).toBe('Updated loop "inner": goal.')
+    expect(await update({ enabled: false })).toBe('Updated loop "inner": enabled.')
+  })
+
+  it('loop_list and get carry it for that loop only, and only while it is so', async () => {
+    const { call } = await tools([innerLoop(own('m', 'custom:gone')), innerLoop({ name: 'good' })])
+    const listed = async () => JSON.parse(await call('loop_list')).loops.map((l: Record<string, unknown>) => [l.name, l.model_not_in_effect])
+    const got = async (name: string) => JSON.parse(await call('loop_manage', { action: 'get', name }))
+    expect(await listed()).toEqual([['main', undefined], ['inner', notInUse('m', 'inner', DOWN)], ['good', undefined]])
+    expect((await got('inner')).model_not_in_effect).toBe(notInUse('m', 'inner', DOWN))
+    expect(await got('good')).not.toHaveProperty('model_not_in_effect')
+    await call('loop_manage', { action: 'update', name: 'inner', config: own('model-ok') })
+    expect(await listed()).toEqual([['main', undefined], ['inner', undefined], ['good', undefined]])
+  })
+})
+
 describe('daemon: a loop pinned to the model main could not switch to', () => {
   it('moves to that model with main once it builds', async () => {
     unbuildable.add('model-broken')

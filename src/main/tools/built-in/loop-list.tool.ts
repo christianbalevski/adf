@@ -3,6 +3,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
+import { notInEffect } from '../../../shared/utils/model-not-in-effect'
 import {
   LOOP_POOL_UNAVAILABLE,
   resolveLoopPool,
@@ -41,11 +42,14 @@ export class LoopListTool implements Tool {
     const self = workspace.getLoopName()
 
     try {
+      const [states, config] = [pool.modelsNotInEffect(), workspace.getAgentConfig()]
       const loops = pool.listLoops().map(loop => ({
         name: loop.name,
         goal: loop.goal,
         status: loop.status,
         enabled: loop.enabled,
+        // Left out of the JSON when there is none.
+        model_not_in_effect: notInEffect(states, config, loop.name)?.text,
         is_main: loop.isMain,
         is_you: loop.name === self
       }))
