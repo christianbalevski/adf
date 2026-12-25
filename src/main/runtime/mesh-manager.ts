@@ -786,15 +786,13 @@ export class MeshManager extends EventEmitter {
       }
       message = ingressResult.data
       // The sender is verified when the message signature checked against its
-      // DID (the pipeline stamps message_verified on every message), or the
-      // transport authenticated that same DID. Only then does the fleet map
-      // name it (emitPeerStationIngress): `from` alone is wire data.
-      const senderVerified = typeof senderDid === 'string' && senderDid.startsWith('did:') && message.from === senderDid &&
-        (message.meta?.message_verified === true || (transport?.identityVerified === true && transport.remoteDid === senderDid))
+      // DID (the pipeline stamps message_verified on every message), whatever
+      // the transport: `from` alone is wire data, and a connection says who
+      // opened it, not who sent this message.
+      const signed = message.meta?.message_verified === true
 
       // The signature covers `to` and `id`, so a signed message counts for the
       // DID it names (this agent's current or an earlier one) and only once.
-      const signed = message.meta?.message_verified === true
       if (signed && typeof message.to === 'string' && message.to.startsWith('did:') &&
         message.to !== recipientReg.workspace.getDid() && !recipientReg.workspace.getDidHistory().includes(message.to)) {
         return { success: false, error: 'Message is addressed to a different agent', statusCode: 403 }
@@ -804,14 +802,15 @@ export class MeshManager extends EventEmitter {
       const alreadyStored = () => wireId === null ? null : recipientReg.workspace.findInboxMessage(senderDid, wireId)
 
       // Transport identity stamps are runtime facts, never wire data: discard
-      // whatever arrived and re-stamp only what this transport verified itself.
+      // whatever arrived and re-stamp only what was verified here: the message
+      // is signed by the DID that the connection was opened with.
       // Done AFTER the crypto tier so it cannot perturb the signed message body
       // (message.meta is covered by the message signature).
       const identityMeta = { ...message.meta }
       delete identityMeta.identity_verified
       delete identityMeta.ws_remote_did
       if (transport) {
-        identityMeta.identity_verified = transport.identityVerified === true
+        identityMeta.identity_verified = signed && transport.identityVerified === true
         if (transport.remoteDid) identityMeta.ws_remote_did = transport.remoteDid
       }
       message = { ...message, meta: identityMeta }
@@ -886,7 +885,7 @@ export class MeshManager extends EventEmitter {
       this.emitPeerStationIngress(
         recipientFilePath,
         returnPath ?? (typeof message.reply_to === 'string' ? message.reply_to : undefined),
-        senderVerified ? senderDid : undefined
+        signed ? senderDid : undefined
       )
 
       return { success: true, messageId: inboxId }

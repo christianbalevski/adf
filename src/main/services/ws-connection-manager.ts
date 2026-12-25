@@ -58,7 +58,7 @@ export interface WsManagerDelegate {
   processIngressMessage(
     agentFilePath: string,
     message: AlfMessage,
-    /** Transport-verified identity — stamped into meta by the ingress path, never read from the wire. */
+    /** The DID of the handshake, and whether `from` is that DID. The ingress path checks the message's own signature. */
     transport?: { identityVerified?: boolean; remoteDid?: string }
   ): Promise<{ messageId?: string; error?: string }>
   getCodeSandbox(agentFilePath: string): CodeSandboxService | null
@@ -116,7 +116,7 @@ interface ManagedConnection {
   routePath?: string
   /** Ends the raw stream binding as soon as this side closes. */
   endRawBinding?: (reason: string) => void
-  /** The remote proved `remoteDid` with a version 2 handshake. */
+  /** `remoteDid` completed a version 2 handshake. Not who sent a message: see ws-handshake. */
   identityVerified: boolean
   /** Inbound: the challenge sent to this client; its proof is checked against it, once. */
   challenge?: WsAuthTranscript
@@ -175,6 +175,7 @@ export interface WsRawBindingCallbacks {
 type AuthMessage = { type: 'auth' } & Record<string, unknown>
 
 const AUTH_TIMEOUT_MS = 30_000
+const OWN_DID = "The other side uses this agent's own DID"
 const DEFAULT_KEEPALIVE_MS = 30_000
 const DEFAULT_RECONNECT_DELAY_MS = 5_000
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
@@ -791,7 +792,7 @@ export class WsConnectionManager {
       if (!authFrameHandled) {
         authFrameHandled = true
         const msg = parseAuthMessage(data)
-        if (msg && this.canChallenge(conn, msg)) {
+        if (msg && (this.canChallenge(conn, msg) || this.isOwnDid(conn, msg))) {
           this.handleServerAuth(conn, msg)
           return
         }
@@ -1116,6 +1117,7 @@ export class WsConnectionManager {
         if (msg.version !== WS_AUTH_VERSION || !isKeyDid(serverDid) || !isAuthNonce(serverNonce) || echoed !== clientNonce) {
           throw new Error('Invalid challenge')
         }
+        if (serverDid === clientDid) throw new Error(OWN_DID)
         if (expectedDid && serverDid !== expectedDid) {
           throw new Error(`Server DID mismatch: expected ${expectedDid}, got ${serverDid}`)
         }
@@ -1175,6 +1177,10 @@ export class WsConnectionManager {
       && isKeyDid(this.delegate.getAgentDid(conn.agentFilePath))
   }
 
+  private isOwnDid(conn: ManagedConnection, msg: AuthMessage): boolean {
+    return typeof msg.did === 'string' && msg.did === this.delegate.getAgentDid(conn.agentFilePath)
+  }
+
   /**
    * Server-side auth: the first message gets a challenge, the second is
    * checked against it. The challenge is used once, so a signature is good for
@@ -1189,6 +1195,10 @@ export class WsConnectionManager {
     try {
       const challenge = conn.challenge
       if (!challenge) {
+        if (this.isOwnDid(conn, authMsg)) {
+          refuse(OWN_DID)
+          return
+        }
         if (!this.canChallenge(conn, authMsg)) {
           refuse(authMsg.version === undefined
             ? `This agent requires a signature, and version 1 of the WebSocket handshake is not accepted for it. Update the connecting runtime`

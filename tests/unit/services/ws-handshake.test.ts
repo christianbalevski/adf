@@ -323,6 +323,35 @@ describe('a pinned DID', () => {
   })
 })
 
+describe('a peer with the DID of the agent itself', () => {
+  it('is refused as a client, whether or not a signature is required, and also as a claim', async () => {
+    const b = identity()
+    for (const requireSignature of [true, false]) {
+      for (const hello of [{ type: 'auth', version: 2, did: b.did, nonce: newAuthNonce() }, version1Auth(b)]) {
+        const server = agent(b, { requireSignature })
+        const client = await rawClient(await serve(server.manager))
+        client.send(hello)
+        await waitFor(() => client.state.code === 4001)
+        expect(client.messages).toEqual([{ type: 'auth_result', success: false, error: expect.stringContaining('own DID') }])
+        expect(server.lambda.some(e => e.type === 'message')).toBe(false)
+      }
+    }
+  })
+
+  it('is refused as a server, which gets no signature', async () => {
+    const received: Array<Record<string, unknown>> = []
+    const a = identity()
+    const url = await listen(socket => socket.on('message', data => {
+      const msg = JSON.parse(data.toString())
+      received.push(msg)
+      socket.send(JSON.stringify({ type: 'auth_challenge', version: 2, server_did: a.did, nonce: newAuthNonce(), client_nonce: msg.nonce, signature_required: true }))
+    }))
+    expect((await connect(agent(a).manager, url)).error).toMatch(/own DID/)
+    await sleep(50)
+    expect(received).toHaveLength(1)
+  })
+})
+
 describe('memory', () => {
   it('messages sent before the handshake ends are kept and handed on as they came', async () => {
     const [a, b] = [identity(), identity()]

@@ -829,7 +829,9 @@ alf-ws-auth-v2
 <server nonce>
 ```
 
-A side whose signature was verified has a **verified identity** on that connection. No other exchange gives one. The client signs for the DID the server states, so a client without an expected DID learns which DID answered; it does not learn whether the address it dialed belongs to that DID.
+A side whose signature was verified has a **verified identity** on that connection. No other exchange gives one. A side MUST refuse a peer that names the side's own DID.
+
+A verified identity says that the holder of that DID's key took part in opening this connection and signed for the DID of the other side. It does not say who sent a message on the connection. A receiver MUST NOT treat a message as sent by the verified DID unless the signature in the message verifies. The client signs for the DID the server states, so a client without an expected DID learns which DID answered; it does not learn whether the address it dialed belongs to that DID.
 
 Auth timeout: 30s from connection open.
 

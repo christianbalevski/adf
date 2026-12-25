@@ -2,6 +2,11 @@
  * The WebSocket authentication handshake, version 2 (ALF_SPEC_v0.1.md,
  * WebSocket Authentication Handshake): message shapes and the signed bytes.
  * Pure: WsConnectionManager holds the state.
+ *
+ * What a side may conclude: the holder of the other DID's key took part in
+ * opening this connection, now, and signed for this side's DID. It may not
+ * conclude who sends the messages that follow. Only the signature in a
+ * message says that (alf-pipeline, `message_verified`).
  */
 
 import { randomBytes } from 'crypto'

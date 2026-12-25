@@ -141,7 +141,7 @@ Connections use mutual DID authentication via Ed25519 signatures. See the [ALF p
 
 ### Inbound Auth
 
-The agent's `security.require_signature` setting controls whether inbound clients must authenticate. When it is off (the default), clients may still authenticate, and one that completes the handshake has a verified DID. A client that only claims a DID, as older ADF versions do, is accepted without cryptographic verification: the lambda gets the claim as `remote_did`, so do not base a decision on `remote_did` unless `require_signature` is on. Messages from unverified connections show an amber "unverified" badge in the inbox UI.
+The agent's `security.require_signature` setting controls whether inbound clients must authenticate. When it is off (the default), clients may still authenticate, and one that completes the handshake has a verified DID. A client that only claims a DID, as older ADF versions do, is accepted without cryptographic verification: the lambda gets the claim as `remote_did`, so `remote_did` is a claim unless `require_signature` is on. An agent refuses a client that names the agent's own DID. Messages without a verified identity show an amber "unverified" badge in the inbox UI.
 
 ### Outbound Auth
 
@@ -150,6 +150,10 @@ Outbound auth is controlled per-connection via the `auth` field (not by the agen
 - **`auto`** (default) — Authenticate if a private key is available. This ensures connections to auth-requiring servers work even if the local agent does not require signatures itself.
 - **`required`** — Always authenticate. Fails if no private key is available, or if the server does not prove its DID.
 - **`none`** — Skip authentication entirely. `did` is then not checked.
+
+### What the handshake proves
+
+With `require_signature` on, `remote_did` in a lambda event is a DID whose holder took part in opening the connection. It is not the sender of each frame. Before a lambda acts on who sent a frame, it must check a signature in the frame itself, as the ALF message signature does.
 
 Set `did` when you know it. The connection then fails unless the server proves that DID. Without `did`, the handshake shows which DID answered, not that the address you dialed belongs to it.
 
@@ -163,8 +167,8 @@ Runtimes from before version 2 of the handshake still connect, without a verifie
 ### Identity Verification
 
 Cold-path messages (ALF over WS without a lambda) are stamped with `meta.identity_verified`:
-- `true` when the connection was mutually authenticated via Ed25519 and `from` is the authenticated DID
-- `false` when the connection is unsigned or the DID was claimed without verification
+- `true` when the message signature verified, and `from` is the DID that the connection was authenticated with
+- `false` in every other case, also for an unsigned message on an authenticated connection. The sender signs its messages when its `security.level` is 1 or higher
 
 The stamp is applied by the **ingress pipeline, after crypto verification** — the WS transport passes the verified identity out-of-band into ingress; it is never read from the message body. Any wire-supplied `identity_verified` or `ws_remote_did` on an incoming frame is **always discarded** before the runtime re-stamps its own value. Because the stamp is transport-derived, **HTTP-delivered messages carry no `identity_verified`** at all — the field is WS-only.
 
@@ -178,7 +182,7 @@ When sending messages via `msg_send`, the runtime automatically selects the best
 2. **WebSocket** — An active WS connection exists whose remote proved the recipient's DID. An outbound connection counts only when the remote agent has `require_signature` on; for other agents the message goes to their inbox over HTTP
 3. **HTTP POST** — Default fallback
 
-A connection whose remote only claimed the DID is not used, because mail for that DID could reach someone else. To answer on such a connection, use `ws_send` with the `connection_id` from the lambda event.
+A connection whose remote only claimed the DID is not used, because mail for that DID could reach someone else. To answer on such a connection, use `ws_send` with the `connection_id` from the lambda event. When only the recipient may read a message, set `security.level` to 2, on this transport as over HTTP.
 
 If WebSocket delivery fails (connection died between resolution and send), the runtime falls through to HTTP. Custom outbox middleware can override transport selection.
 
