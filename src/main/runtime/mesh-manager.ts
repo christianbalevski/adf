@@ -858,10 +858,14 @@ export class MeshManager extends EventEmitter {
       const flattened = flattenMessageToInbox(message, receivedAt)
       if (returnPath) flattened.return_path = returnPath
       // Inline files become workspace files; the inbox row keeps only the path.
-      if (message.payload.attachments?.length) {
-        flattened.attachments = this.importInlineAttachments(recipientReg.workspace, message)
-      }
-      const inboxId = recipientReg.workspace.addToInbox(flattened)
+      // All are stored or none: a failed write fails the message, and the sender can retry.
+      const received = message
+      const inboxId = recipientReg.workspace.atomically(() => {
+        if (received.payload.attachments?.length) {
+          flattened.attachments = this.importInlineAttachments(recipientReg.workspace, received)
+        }
+        return recipientReg.workspace.addToInbox(flattened)
+      })
 
       // Fire on_inbox trigger
       const content = typeof message.payload.content === 'string'
@@ -1166,19 +1170,22 @@ export class MeshManager extends EventEmitter {
           }
         }
 
-        // Copy the attachments to recipient's imported/<sender>/ directory
-        const importedAttachments: StoredAttachment[] = []
-        const attachmentBuffers: Map<string, Buffer> = new Map()
-        for (const { data, record: att } of files) {
-          attachmentBuffers.set(att.filename, data)
-          const importDir = `imported/${senderHandle}`
-          const destPath = this.resolveUniqueImportPath(recipientLocal.workspace, importDir, att.filename)
-          recipientLocal.workspace.writeFileBuffer(destPath, data, att.content_type)
-          importedAttachments.push({ ...att, path: destPath, transfer: 'imported' })
-        }
+        // The inbox row and the files, copied to imported/<sender>/, arrive together or not at all.
+        const delivered = message
+        const inboxId = recipientLocal.workspace.atomically(() => {
+          const row = flattenMessageToInbox(delivered, timestamp)
+          const imported = files.map(({ data, record }): StoredAttachment => {
+            const path = this.resolveUniqueImportPath(recipientLocal.workspace, `imported/${senderHandle}`, record.filename)
+            recipientLocal.workspace.writeFileBuffer(path, data, record.content_type)
+            return { ...record, path, transfer: 'imported' }
+          })
+          if (imported.length > 0) row.attachments = imported
+          return recipientLocal.workspace.addToInbox(row)
+        })
 
         // Audit: capture full message with inline attachment data before stripping
         try {
+          const attachmentBuffers = new Map(files.map(({ data, record }) => [record.filename, data]))
           const auditMsg = {
             ...message,
             payload: {
@@ -1191,13 +1198,6 @@ export class MeshManager extends EventEmitter {
           }
           recipientLocal.workspace.auditMessage('inbox', JSON.stringify(auditMsg), message.id)
         } catch { /* audit is best-effort */ }
-
-        const inboxFlattened = flattenMessageToInbox(message, timestamp)
-        // Override attachments with local import paths
-        if (importedAttachments.length > 0) {
-          inboxFlattened.attachments = importedAttachments
-        }
-        const inboxId = recipientLocal.workspace.addToInbox(inboxFlattened)
 
         // Update outbox: delivered (local, no status_code)
         senderReg.workspace.updateOutboxStatus(outboxId, 'delivered', Date.now())
@@ -2387,9 +2387,9 @@ export class MeshManager extends EventEmitter {
    * recipient's files under `imported/<sender>/` and return the attachment
    * records for the inbox row (ALF spec, Attachments: Imported). Each written
    * file is recorded with `transfer: 'imported'` and its `path`; the base64
-   * `data` is never kept in the row. A file that cannot be imported keeps its
+   * `data` is never kept in the row. A file whose data is not valid keeps its
    * record with `skipped: true` and a `reason`, and the message is still
-   * delivered. Wire-supplied `path` values are dropped.
+   * delivered. Throws when a file cannot be written. Wire-supplied `path` values are dropped.
    */
   private importInlineAttachments(workspace: AdfWorkspace, message: AlfMessage): StoredAttachment[] {
     const importDir = `imported/${importDirName(message)}`
@@ -2420,13 +2420,9 @@ export class MeshManager extends EventEmitter {
         reject(`Decoded size ${bytes.length} bytes does not match size_bytes ${att.size_bytes}`)
         continue
       }
-      try {
-        const destPath = this.resolveUniqueImportPath(workspace, importDir, safeAttachmentFilename(att.filename))
-        workspace.writeFileBuffer(destPath, bytes, att.content_type)
-        result.push({ ...record, transfer: 'imported', path: destPath, size_bytes: bytes.length })
-      } catch (err) {
-        reject(`Write failed: ${String(err).slice(0, 200)}`)
-      }
+      const destPath = this.resolveUniqueImportPath(workspace, importDir, safeAttachmentFilename(att.filename))
+      workspace.writeFileBuffer(destPath, bytes, att.content_type)
+      result.push({ ...record, transfer: 'imported', path: destPath, size_bytes: bytes.length })
     }
     return result
   }
