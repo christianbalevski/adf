@@ -204,7 +204,11 @@ function difference(s: Db, name: string, n: number): string[] {
   const t = quote(name)
   const of = (table: string, list: string[]): string => list.map((c) => `${table}.${c}`).join(', ')
   const matches = (x: string, y: string): string => key.map((k) => `${x}.${k} = ${y}.${k} COLLATE BINARY`).join(' AND ')
-  const same = stored.map((c) => `(a.${c} IS b.${c} COLLATE BINARY AND typeof(a.${c}) = typeof(b.${c}))`).join(' AND ')
+  // As lists: an AND for each column is an expression SQLite refuses for wide tables.
+  const list = (table: string, of: (column: string) => string): string => `(${stored.map((c) => of(`${table}.${c}`)).join(', ')})`
+  const binary = (c: string): string => `${c} COLLATE BINARY`
+  const type = (c: string): string => `typeof(${c})`
+  const same = `${list('a', binary)} IS ${list('b', binary)} AND ${list('a', type)} IS ${list('b', type)}`
   // Columns without a type, so every value stays what it is. In order of the
   // key, and by itself: reading it back is one pass, whatever the table's keys.
   s.exec(`CREATE TABLE main.adf_old${n} (${numbered('k', key)}); CREATE TABLE main.adf_new${n} (${numbered('c', all)})`)
