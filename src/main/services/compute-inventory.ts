@@ -81,7 +81,10 @@ export async function includeTrackedAgents(
         unchecked.add(path)
         continue
       }
-      agents.set(config.id, { ...computeAgent(config, path, networks.peek(config.id, peek.networkFile), peek.providerKey, settings.get('providers')), closed: true })
+      // Nobody has checked a closed file, so an odd one must not cost the owner the list.
+      try {
+        agents.set(config.id, { ...computeAgent(config, path, networks.peek(config.id, peek.networkFile), peek.providerKey, settings.get('providers')), closed: true })
+      } catch { unchecked.add(path) }
     }
   }
   return { agents: [...agents.values()], uncheckedAgents: unchecked.size }

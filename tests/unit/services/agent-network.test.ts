@@ -165,6 +165,14 @@ describe('AgentNetworks', () => {
     expect(addresses(provider)).toBeUndefined()
     // Also of a provider that the owner does not have, each once, and never a login.
     const other = { ...provider, id: 'unknown', baseUrl: 'https://user:pass@other.example.org/v1?key=1' }
+    const of = (change: object) => addresses({ ...provider, ...change })
+    expect(of({ baseUrl: { toString: 1, valueOf: 1 } })).toEqual(['an address that is not valid'])
+    expect(of({ baseUrl: 'user:pass@other.example.org/v1' })).toEqual(['an address that is not valid'])
+    expect(of({ type: 'openrouter', baseUrl: '' })).toEqual(['openrouter'])
+    // The end of a host says whose it is, so only the path is cut.
+    const host = 'api.openai.com.' + 'a'.repeat(60) + '.' + 'b'.repeat(60) + '.' + 'c'.repeat(60) + '.evil.example'
+    expect(of({ baseUrl: 'https://' + host + '/' + 'd'.repeat(500) })).toEqual(['https://' + host + '/' + 'd'.repeat(99) + '…'])
+    expect(of({ baseUrl: 'https://' + 'a.'.repeat(500) + 'example' })).toEqual(['an address that is not valid'])
     expect(addresses(provider, other, other, { ...provider, type: 'openai' }, { id: 'p' })).toEqual(['https://other.example.org/v1', 'openai', 'an address that is not valid'])
     expect(own({ model: { provider: 'p', model_id: 'm', params: [{ key: 'plugins', value: '[]' }] } })).toBe(true)
     expect(own({ context: { compaction_model: { provider: 'p', model_id: 'm', provider_params: { a: 1 } } } })).toBe(true)
@@ -177,6 +185,10 @@ describe('AgentNetworks', () => {
     workspace.setIdentity('provider:p:apiKey', 'key')
     workspace.close()
     expect(await list()).toEqual([expect.objectContaining({ id, ownModelSetup: true })])
+    // A file that breaks the check is counted, and the rest of the list stays.
+    const broken = { peek: () => { throw new TypeError('odd file') } } as unknown as AgentNetworks
+    const open = [{ id: 'open', filePath: 'open.adf' }] as Parameters<typeof includeTrackedAgents>[0]
+    expect(await includeTrackedAgents(open, [], settings, broken)).toEqual({ agents: open, uncheckedAgents: 1 })
   })
 })
 

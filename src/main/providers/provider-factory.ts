@@ -128,20 +128,21 @@ export function mayBorrowAppKey(
 /**
  * Where an agent's provider entry sends requests, for its owner to read, or
  * undefined when that is where the app's provider does. An entry comes from the
- * agent's file, so it can hold anything; a login or query in it is left out.
+ * agent's file, so it can hold anything: a login or query in it is left out,
+ * and the host is shown whole or not at all.
  */
 export function otherAddress(entry: Partial<Pick<ProviderConfig, 'type' | 'baseUrl'>> | null, app: ProviderConfig | undefined): string | undefined {
   const type = entry?.type as ProviderConfig['type']
-  const baseUrl = String(entry?.baseUrl ?? '')
+  const baseUrl = typeof entry?.baseUrl === 'string' ? entry.baseUrl : ''
   if (mayBorrowAppKey({ type, baseUrl }, app)) return undefined
-  if (FIXED_ENDPOINT_TYPES.has(type)) return type
+  if (FIXED_ENDPOINT_TYPES.has(type) || (type === 'openrouter' && !baseUrl)) return type
   try {
     const { protocol, host, pathname } = new URL(baseUrl)
-    const address = `${protocol}//${host}${pathname}`
-    return address.length > 200 ? address.slice(0, 200) + '…' : address
-  } catch {
-    return 'an address that is not valid'
-  }
+    if (/^https?:$/.test(protocol) && host.length <= 260) {
+      return `${protocol}//${host}${pathname.length > 100 ? pathname.slice(0, 100) + '…' : pathname}`
+    }
+  } catch { /* said below */ }
+  return 'an address that is not valid'
 }
 
 /**
