@@ -44,6 +44,7 @@ import { SysFetchTool } from './sys-fetch.tool'
 import { SysSetStateTool } from './sys-set-state.tool'
 import { SayTool } from './say.tool'
 import { AskTool } from './ask.tool'
+import { AgentNetworks } from '../../services/agent-network'
 
 /**
  * Register all built-in tools with the registry.
@@ -55,14 +56,14 @@ import { AskTool } from './ask.tool'
  * needed for baseline registry construction, and avoids Electron-bound optional
  * tools so unit tests can import it directly under plain Vitest/Node.
  */
-export function registerBuiltInTools(registry: ToolRegistry): void {
+export function registerBuiltInTools(registry: ToolRegistry, networks: AgentNetworks): void {
   registry.register(new FsReadTool())
   registry.register(new FsWriteTool())
   registry.register(new FsListTool())
   registry.register(new FsDeleteTool())
 
   registry.register(new SysGetConfigTool())
-  registry.register(new SysUpdateConfigTool())
+  registry.register(new SysUpdateConfigTool(networks))
 
   registry.register(new SysGetMetaTool())
   registry.register(new SysSetMetaTool())
@@ -72,7 +73,7 @@ export function registerBuiltInTools(registry: ToolRegistry): void {
   registry.register(new GetTimersTool())
   registry.register(new DeleteTimerTool())
 
-  registry.register(new CreateAdfTool())
+  registry.register(new CreateAdfTool(networks))
 
   registry.register(new InboxCheckTool())
   registry.register(new InboxReadTool())
@@ -84,7 +85,7 @@ export function registerBuiltInTools(registry: ToolRegistry): void {
   registry.register(new LoopClearTool())
   registry.register(new MsgDeleteTool())
 
-  registry.register(new SysFetchTool())
+  registry.register(new SysFetchTool(networks))
 
   registry.register(new SysSetStateTool())
   registry.register(new SayTool())

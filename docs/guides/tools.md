@@ -128,7 +128,7 @@ Tools for working with custom SQLite tables.
 
 **Parameters:** `sql`, `params?`
 
-Execute a read-only SELECT statement. Results are capped at **500 rows** by default — queries returning more are truncated with a footer showing the total count. Add a `LIMIT` clause to your query, or use [`_full: true`](#_full-parameter) from code execution to get all rows.
+Execute a read-only SELECT statement. Results are capped at **500 rows** by default — queries returning more are truncated with a footer showing the total count. Add a `LIMIT` clause to your query, or use [`_full: true`](#_full-parameter) from code execution to get all rows. A query still running after `limits.execution_timeout_ms` is stopped with an error.
 
 Can query:
 
@@ -144,6 +144,8 @@ Cannot query `adf_meta`, `adf_config`, or `adf_identity` — use `sys_get_config
 **Parameters:** `sql`, `params?`
 
 Execute INSERT, UPDATE, DELETE, CREATE TABLE, CREATE VIRTUAL TABLE, or DROP TABLE statements on `local_*` tables only. Cannot modify `adf_*` system tables. Supports creating `vec0` virtual tables for vector search — see [Vector Search](documents-and-files.md#vector-search).
+
+A statement still running after `limits.execution_timeout_ms` is stopped with an error and changes nothing. So is one that adds more than 1 GB to the database, or needs more than 1 GB of memory (a quarter of the machine's memory if that is less) for sorting and temporary results.
 
 ## Messaging Tools
 
@@ -174,7 +176,7 @@ Subject to [messaging mode](creating-agents.md#messaging-mode) restrictions:
 
 **Parameters:** `status?`, `limit?`, `include_original?`
 
-Fetch messages from the inbox. Filter by status (`unread`, `read`, `archived`; default `unread`). Messages returned when reading `unread` are automatically marked as `read`. By default the large raw platform payload (`original_message`) is stripped; set `include_original: true` to include the full Telegram/Slack/email object.
+Fetch messages from the inbox. Filter by status (`unread`, `read`, `archived`; default `unread`). Messages returned when reading `unread` are automatically marked as `read`. By default the large raw platform payload (`original_message`) is stripped; set `include_original: true` to include the full Telegram/Slack/email object (an email without the attachments that were saved as files).
 
 ### msg_list
 
@@ -306,7 +308,7 @@ These gates apply when the config is saved, from the config panel or `sys_update
 
 A `process` endpoint with `isolation: host` runs a program directly on the computer of the runtime, with the owner's permissions. `host_process_bind` in the agent file is not enough for that: the owner allows each binding on its own, and every binding is off until then. This does not need the **Host access** setting and gives the agent no other access to the computer.
 
-**Declared bindings.** Each one in `stream_bindings` has the switch **Allow on this computer**, off by default. Until it is on, the binding stays pending with the reason. It starts when you switch it on, without a restart, and switching it off stops the program and the programs it started. The switch is in three places:
+**Declared bindings.** Each one in `stream_bindings` has the switch **Allow on this computer**, off by default. Until it is on, the binding stays pending with the reason. Switching it on starts the binding without a restart if the agent’s permissions allow it. With [network limits](compute.md#network-limits-for-agents-and-templates), the binding stays pending even when switched on. Switching it off stops the program and the programs it started. The switch is in three places:
 
 - Studio: **Agent → Config → Stream Bindings**, or **Settings → Compute → Host bindings** for all agents. When the text of a binding is not whole on screen, the switch asks in a dialog, which takes a yes only after its end was on screen. The home page says how many are not allowed.
 - CLI: `adf host-bindings` lists them. `adf host-bindings on AGENT BINDING` shows one in full and prints the command that allows exactly that binding in that file, `adf host-bindings on AGENT BINDING REVISION --yes`; it switches nothing on itself and exits with 1. `adf host-bindings off AGENT BINDING` switches one off.
@@ -496,6 +498,8 @@ Reconnect an MCP server already configured on this agent and refresh its discove
 **Parameters:** `name`
 
 Remove an MCP server from this agent — deletes the server configuration, all associated `mcp_<name>_*` tool declarations and this agent's browser sign-in to it (`mcp:<name>:oauth`), so a server added again asks to sign in. Other stored credentials (`mcp:<name>:<key>`) stay.
+
+Declarations with `restricted: true` stay, disabled and marked as removed, so those tools are restricted again if a server lists them again. Only the owner can remove a server that is itself `restricted` or `locked`; the tool then returns an error that says so.
 
 ## HTTP Fetch Tool
 
@@ -784,7 +788,7 @@ A string segment on an array is resolved by matching the element whose `name` eq
 
 **Locking:** A write against fields in `locked_fields` or items with `locked: true` (triggers, targets, routes, tools) is denied, but surfaces as a protection request your principal can approve as a one-time override — never blanket-approvable. Approved overrides are audited and the result is marked ⚠.
 
-**Restriction protection:** Agents cannot modify `restricted` or `restricted_methods` fields — these are owner-only security boundaries.
+**Restriction protection:** Agents cannot modify `restricted` or `restricted_methods` fields — these are owner-only security boundaries. A write of a whole object or array element that omits one of them keeps the current value; one that would clear it, or drop the restricted entry, is refused. `mcp_install` and `mcp_uninstall` follow the same rule. It also holds for authorized code, which may only remove a restricted entry as a whole.
 
 **Guard-system config is not agent-writable (hard error).** The switches that decide what needs approval in the first place are off-limits to the agent entirely — not HIL-gated, not overridable. Writing any of these **hard-errors** with no approval path and no one-time override:
 
@@ -794,7 +798,7 @@ A string segment on an array is resolved by matching the element whose `name` eq
 
 Dangerous capability toggles that are *not* approval-deciding — `security.allow_local_fetch` (the `sys_fetch` egress-guard escape hatch) and the `stream_bind` gates — are instead **locked by default**: the runtime locks them by default for every agent, so a write is denied but surfaces as a protection request your principal can approve as a one-time override. Ordinary capability toggles (`code_execution.*`, `tools.*.enabled`, `limits.*`) remain HIL-gated as usual — only genuine guard switches are hard-denied. Ask your principal to change those in the app.
 
-**Declaration integrity (tools and other named-object arrays).** A `set`/`append` that writes a declaration cannot: (1) reuse the `name`/`id` of an existing element in that array (duplicates always shadow — update the existing entry instead), or (2) carry `restricted: false` / `locked: false` when the tool's effective declaration (current config, else the built-in default) has that flag `true`. This closes the "fresh duplicate declaration" route to self-de-restricting or self-unlocking a tool. See [Duplicate Tool Declarations](#duplicate-tool-declarations).
+**Declaration integrity (tools and other named-object arrays).** A `set`/`append` that writes a declaration cannot: (1) reuse the `name`/`id` of an existing element in that array (duplicates always shadow — update the existing entry instead), or (2) carry `restricted: false` / `locked: false` when the tool's effective declaration (current config, else the built-in default) has that flag `true` (a tool that its restricted server restricts anyway may say `restricted: false`; it stays restricted). This closes the "fresh duplicate declaration" route to self-de-restricting or self-unlocking a tool. See [Duplicate Tool Declarations](#duplicate-tool-declarations).
 
 **Disallowed (immutable):** `adf_version`, `id`, `metadata`, `locked_fields`, `providers`
 
@@ -830,6 +834,8 @@ Use `template` to specify a path to a `.adf` file stored in the calling agent's 
 The merge covers the settings this tool takes as parameters. Template settings outside them are not carried into the child, locked or not; for example `compute`, `loops`, `recovery`, `sandbox`, `bare_prompt`, `include_base_prompt`, `umbilical_taps` and `stream_bindings`. The child gets the defaults for those.
 
 The creating agent cannot strip `locked_fields`; the locks carry forward to the child.
+
+**Restrictions:** Every tool and MCP server that is `restricted` in the parent or in the template is `restricted` in the child, whatever the call says. The same holds for `code_execution.restricted_methods` and for `mcp.new_tools_restricted`. The result lists what was restricted for this reason. For what it declares, the template that the owner picked under Settings > Agent templates > Child agents decides instead of the parent. [Authorized code](authorized-code.md) sets these fields freely.
 
 Config merge order: `AGENT_DEFAULTS → template config → explicit tool params`.
 
@@ -993,7 +999,13 @@ Code execution methods can be individually restricted via `code_execution.restri
 
 #### MCP Servers
 
-MCP server tools use the same `restricted` flag. When an MCP tool has `restricted: true`, LLM loop calls require approval while authorized code can call freely.
+MCP server tools use the same `restricted` flag. When an MCP tool has `restricted: true`, LLM loop calls require approval while authorized code can call freely. `restricted: true` on an entry of `mcp.servers` restricts every tool whose name begins with `mcp_<server>_`, whatever the tool's own declaration says. With `box` restricted that includes the tools of a server `box_a`, since `mcp_box_a_run` can be of either. **Always approve** is not offered for these tools, and the approval request names the server. Only the owner can turn it off:
+
+- Studio: **Agent → Config → MCP Servers** shows it on the server, with **Turn off**; the server's menu turns it on.
+- Terminal app: `s` on a row of the server in `/tools`.
+- CLI: `adf mcp <agent> approval <server> on|off`.
+
+Turning it off leaves each tool with its own setting. The **Needs approval** toggle in the server's header turns it off for the server and its tools.
 
 ## Tool Locking
 

@@ -422,7 +422,7 @@ function fencedSpawner(name, original) {
     const isOwnNode = typeof binary === 'string' && canonical(binary) === canonical(process.execPath)
     const values = Array.isArray(args[1]) ? args[1] : []
     const pidAt = values.findIndex(value => String(value).toUpperCase() === '/PID')
-    const ownTaskkill = process.platform === 'win32' && /^taskkill(?:\.exe)?$/i.test(String(binary))
+    const ownTaskkill = process.platform === 'win32' && (/^taskkill(?:\.exe)?$/i.test(String(binary)) || systemTool(binary, 'taskkill', options))
       && values.length === 4 && values.some(value => String(value).toUpperCase() === '/T')
       && values.some(value => String(value).toUpperCase() === '/F') && pidAt >= 0 && state.children.has(Number(values[pidAt + 1]))
     const productionTool = (name === 'execFile' || name === 'execFileSync' || name === 'spawn' || name === 'spawnSync') && allowedWindowsTool(binary, values, options)

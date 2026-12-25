@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -45,11 +46,11 @@ class RecordingProvider implements LLMProvider {
 async function buildAgent(autonomous: boolean, provider: LLMProvider) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-owner-guidance-'))
   const filePath = join(dir, 'agent.adf')
-  createHeadlessAgent({ filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = { ...workspace.getAgentConfig(), autonomous }
   workspace.setAgentConfig(config)
-  return new AgentRuntimeBuilder().build({ workspace, filePath, config, provider })
+  return new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider })
 }
 
 describe('new owner instructions reset continuation bookkeeping', () => {

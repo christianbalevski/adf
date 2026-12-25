@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../../src/main/runtime/emit-umbilical', () => ({
@@ -47,7 +48,7 @@ async function dispatchCallingHilTool(fileAuthorized: boolean) {
     requiresSignature: () => false,
   } as unknown as ConstructorParameters<typeof WsConnectionManager>[0]
 
-  const manager = new WsConnectionManager(delegate)
+  const manager = new WsConnectionManager(delegate, new AgentNetworks())
   const conn = {
     id: 'conn-1',
     agentFilePath: AGENT_PATH,

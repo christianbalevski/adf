@@ -9,6 +9,7 @@
  * the outcome is reported once, and a restart reopens it instead of cancelling.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -73,7 +74,7 @@ function newAgentFile(): string {
   const dir = mkdtempSync(join(tmpdir(), 'adf-async-offer-'))
   cleanupDirs.push(dir)
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
   return filePath
 }
 
@@ -93,7 +94,7 @@ async function open(filePath: string, provider: LLMProvider, opts: { restricted?
     codeSandboxService = new CodeSandboxService()
     sandboxes.push(codeSandboxService)
   }
-  const agent = await new AgentRuntimeBuilder({ codeSandboxService })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService })
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
   return { workspace, agent }
 }

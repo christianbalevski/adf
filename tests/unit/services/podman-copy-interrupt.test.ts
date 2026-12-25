@@ -1,4 +1,5 @@
 /** An interrupted copy ends its `podman cp`, and a VM copy still removes its folder in the VM. */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -30,7 +31,7 @@ describe('podman copies with a signal', () => {
     ['into a VM', (p: PodmanService, s: AbortSignal) => p.copyToContainer(join(dir, 'x'), '/workspace/x', `adf-fc-${'a'.repeat(64)}`, s)],
   ])('end the running process: %s', async (name, copy) => {
     writeFileSync(join(dir, 'x'), 'data')
-    const podman = new HangingPodman()
+    const podman = new HangingPodman({ networks: new AgentNetworks() })
     const request = new AbortController()
     const failed = copy(podman, request.signal).then(() => 'copied', (err: Error) => err.message)
     await vi.waitFor(() => expect(readFileSync(join(dir, 'pid'), 'utf8')).toMatch(/^\d+$/), { timeout: 10_000 })
@@ -43,7 +44,7 @@ describe('podman copies with a signal', () => {
   }, 20_000)
 
   it('do not start after the signal', async () => {
-    const podman = new HangingPodman()
+    const podman = new HangingPodman({ networks: new AgentNetworks() })
     await expect(podman.copyFromContainer('/workspace/x', join(dir, 'x'), 'adf-mcp', AbortSignal.abort())).rejects.toThrow('interrupted')
     expect(existsSync(join(dir, 'pid'))).toBe(false)
   })

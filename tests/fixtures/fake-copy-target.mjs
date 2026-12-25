@@ -28,7 +28,7 @@ if (fake.leftover && step === 'copy') {
   appendFileSync(fake.log, JSON.stringify({ program: 'leftover', args: [], pid: child.pid }) + '\n')
 }
 
-if (program === 'which' || program === 'where') console.log(args[0])
+if (program === 'which' || program.endsWith('\\where.exe')) console.log(args[0].replace('$PATH:', ''))
 else if (fake.hangAt === step) setInterval(() => undefined, 1000)
 else if (args.includes('inspect')) {
   if (fake.inspectError) fail(fake.inspectError, 125)
@@ -61,6 +61,9 @@ else if (fake.shell) {
       : args.includes('-cf') ? ['exec tar -cf - -C "$1" "$2"', args.at(-2), args.at(-1)]
       : args.at(-1) === '-' ? ['exec tar -cf - -C "${1%/*}" "./${1##*/}"', path]
         : ['exec tar -xf - -C "$1"', path]
+  // Emulate a Linux container without macOS tar adding AppleDouble metadata.
+  // SSH must still exercise the command's own COPYFILE_DISABLE setting.
+  if (process.platform === 'darwin' && program !== 'ssh') process.env.COPYFILE_DISABLE = '1'
   const child = spawn(fake.shell, ['-c', command, 'sh', ...rest], { stdio: 'inherit', windowsHide: true })
   child.on('exit', (code) => { process.exitCode = code ?? 1 })
 } else {

@@ -205,7 +205,7 @@ describe.skipIf(!existsSync(BUNDLE))('quit behaviour against the daemon bundle (
     mkdirSync(agentsDir, { recursive: true })
     const filePath = join(agentsDir, 'agent-1.adf')
     AdfWorkspace.create(filePath, { name: 'agent-1', handle: 'agent-1', autonomous: false, start_in_state: 'idle', model: { provider: 'p1', model_id: 'm1' } }).close()
-    await call(d, 'POST', '/agents/load', { filePath })
+    await call(d, 'POST', '/agents/load', { filePath, requireReview: false })
     const studio = await openSession(d, 'studio', true)
     // While it runs there, another runtime cannot take the agent.
     const other = new AgentLeaseRegistry({ dir: join(d.root, 'leases'), kind: 'studio-embedded', pid: 4_000_000 + Math.floor(Math.random() * 1000), sweepDeadEntries: false })

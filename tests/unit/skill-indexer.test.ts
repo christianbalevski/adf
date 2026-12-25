@@ -29,7 +29,9 @@ function createHost(files: Map<string, string>, protections = new Map<string, Fi
   return {
     files,
     protections,
-    listFiles: () => [...files].map(([path, content]) => ({ path, size: Buffer.byteLength(content) })),
+    listFilePage: (prefix) => ({
+      files: [...files].filter(([path]) => path.startsWith(prefix)).map(([path, content]) => ({ path, size: Buffer.byteLength(content) })),
+    }),
     readFile: (path) => files.get(path) ?? null,
     writeFile: (path, content, protection) => {
       const isNew = !files.has(path)
@@ -370,7 +372,7 @@ describe('SkillIndexer', () => {
   it('coalesces a burst of writes into a single index', () => {
     const files = new Map([[manifest('alpha').path, manifest('alpha').content!]])
     const host = createHost(files)
-    const listFiles = vi.spyOn(host, 'listFiles')
+    const listFilePage = vi.spyOn(host, 'listFilePage')
     const indexer = new SkillIndexer(host, {})
 
     indexer.notifyPath('skills/alpha/SKILL.md')
@@ -379,13 +381,13 @@ describe('SkillIndexer', () => {
     indexer.notifyPath('README.md')
     indexer.flush()
 
-    expect(listFiles).toHaveBeenCalledTimes(1)
+    expect(listFilePage).toHaveBeenCalledTimes(1)
     indexer.dispose()
   })
 
   it('never lets an index failure escape into the write path', () => {
     const host = createHost(new Map())
-    host.listFiles = () => { throw new Error('db closed') }
+    host.listFilePage = () => { throw new Error('db closed') }
     const onError = vi.fn()
     expect(new SkillIndexer(host, { onError }).refresh()).toBeNull()
     expect(onError).toHaveBeenCalledWith(expect.stringContaining('db closed'))

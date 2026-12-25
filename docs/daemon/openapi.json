@@ -472,7 +472,7 @@
           "Agents"
         ],
         "summary": "Load an agent from an .adf file",
-        "description": "Loading an already-loaded file returns its existing reference. Direct loads bypass the review gate unless `requireReview` is true. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.",
+        "description": "Loading an already-loaded file returns its existing reference. An agent that is not reviewed here is refused (403), unless `requireReview` is false. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.",
         "operationId": "loadAgent",
         "requestBody": {
           "required": true,
@@ -505,7 +505,7 @@
             "$ref": "#/components/responses/ReviewRequired"
           },
           "409": {
-            "description": "Not loaded: another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own)",
+            "description": "Not loaded: the review of the agent can only be checked with the owner key, which is locked (`owner_locked`), another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -513,6 +513,9 @@
                 }
               }
             }
+          },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -723,11 +726,17 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
         },
-        "description": "Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace."
+        "description": "Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace. 409 `file_damaged` when SQLite finds the file damaged."
       }
     },
     "/agents/review/accept": {
@@ -770,11 +779,14 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
         },
-        "description": "Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. Move an untracked file into the agents folder afterwards with POST /files/relocate. Refused with 409 `agent_leased` while another runtime runs the file."
+        "description": "Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more; show its review again. Refused with 409 `agent_leased` while another runtime runs the file."
       }
     },
     "/agents/{id}": {
@@ -1054,7 +1066,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`)",
+            "description": "The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), its review can only be checked with the locked owner key (`owner_locked`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1069,6 +1081,9 @@
                 }
               }
             }
+          },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -7753,7 +7768,7 @@
           "Templates"
         ],
         "summary": "The review summary of a template",
-        "description": "Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary.",
+        "description": "Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary. 409 `file_damaged` when SQLite finds the file damaged.",
         "operationId": "getTemplateReview",
         "parameters": [
           {
@@ -7805,6 +7820,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           },
@@ -7820,7 +7838,7 @@
           "Templates"
         ],
         "summary": "Accept a template: claim it under this owner and mark it reviewed",
-        "description": "Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable.",
+        "description": "Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more.",
         "operationId": "acceptTemplateReview",
         "parameters": [
           {
@@ -8548,7 +8566,7 @@
           "Tracked folders"
         ],
         "summary": "The agents of one tracked folder and what each needs",
-        "description": "`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).",
+        "description": "`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); owner_locked (reviewed, but only the locked owner key can check it: `error` says what to do); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).",
         "operationId": "listTrackedDirAgents",
         "parameters": [
           {
@@ -13043,6 +13061,66 @@
         }
       }
     },
+    "/compute/network/check": {
+      "post": {
+        "tags": [
+          "Compute"
+        ],
+        "summary": "Check a network limit",
+        "description": "What the runtime would save for a limit that the owner enters. Changes nothing.",
+        "operationId": "checkNetworkLimit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "offline",
+                      "allowlist"
+                    ]
+                  },
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The limit, with its sites sorted and in lower case.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/compute/browser-info": {
       "get": {
         "tags": [
@@ -13482,7 +13560,7 @@
           "Agent files"
         ],
         "summary": "Clone an agent file",
-        "description": "Copies the selected tables into `<name>_clone.adf` next to the source, with a new config.id, a fresh identity unless adf_identity is kept, and the source as parent (clone-fixup). The clone is marked reviewed; an untracked folder becomes tracked. 409 `identity_not_ready` while the owner identity is not set up.",
+        "description": "Copies the selected tables into `<name>_clone.adf` next to the source, with a new config.id, a fresh identity unless adf_identity is kept, and the source as parent (clone-fixup). The clone is marked reviewed when the source is reviewed or the owner's; an untracked folder becomes tracked. 409 `identity_not_ready` while the owner identity is not set up.",
         "operationId": "cloneAgentFile",
         "requestBody": {
           "required": true,
@@ -14500,7 +14578,7 @@
           "Agent files"
         ],
         "summary": "Store the app provider's key as an agent file's provider key",
-        "description": "Studio's \"Copy app key\": the app provider with this id (Settings → Providers) gives its API key, which a client only ever sees as `__redacted__`, and the daemon stores it as `provider:{providerId}:apiKey` in the file. Same locked-envelope rules as PUT /files/agent/providers/{providerId}/credential (409 `credentials_locked`, `replace: true`); a file that is not loaded is refused with 409 `agent_leased` while another runtime runs it. 409 `no_app_key` when the app provider is unknown or has no key.",
+        "description": "Studio's \"Copy app key\": the app provider with this id (Settings → Providers) gives its API key, which a client only ever sees as `__redacted__`, and the daemon stores it as `provider:{providerId}:apiKey` in the file. Same locked-envelope rules as PUT /files/agent/providers/{providerId}/credential (409 `credentials_locked`, `replace: true`); a file that is not loaded is refused with 409 `agent_leased` while another runtime runs it. 409 `no_app_key` when the app provider is unknown or has no key. 409 `provider_endpoint_differs`, and nothing is stored, when the file's own entry for the provider has another type or base URL than the app provider.",
         "operationId": "copyAppProviderKeyToAgentFile",
         "parameters": [
           {
@@ -19703,6 +19781,16 @@
           }
         }
       },
+      "AgentFileRefused": {
+        "description": "ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
       "StaleRevision": {
         "description": "W3-F: the resource changed since the write's base revision (`stale_revision`); nothing was written. A write to a document another runtime holds answers 409 `agent_leased` (or `file_moving` during a move) instead.",
         "content": {
@@ -20822,6 +20910,10 @@
                 },
                 "toolCount": {
                   "type": "integer"
+                },
+                "restricted": {
+                  "type": "boolean",
+                  "description": "The server needs approval as a whole: each call of its tools waits for the owner, whatever the tool's own setting is"
                 }
               }
             }
@@ -21676,6 +21768,7 @@
                     "not_autostart",
                     "password_protected",
                     "unreviewed",
+                    "owner_locked",
                     "leased_elsewhere"
                   ]
                 },
@@ -21684,7 +21777,7 @@
                 },
                 "message": {
                   "type": "string",
-                  "description": "leased_elsewhere: which process on this machine runs the agent and what to do."
+                  "description": "leased_elsewhere: which process on this machine runs the agent and what to do. owner_locked: what it waits for; it starts by itself once the owner identity is unlocked."
                 }
               }
             }
@@ -23232,6 +23325,7 @@
             "enum": [
               "loaded",
               "needs_review",
+              "owner_locked",
               "not_autostart",
               "stopped",
               "password_protected",
@@ -23246,7 +23340,7 @@
           },
           "error": {
             "type": "string",
-            "description": "Load error or why the file is unreadable"
+            "description": "Load error, or why the file is unreadable or waits"
           }
         },
         "example": {
@@ -24291,7 +24385,7 @@
           },
           "requireReview": {
             "type": "boolean",
-            "description": "Enforce the review gate for this load (direct loads bypass it by default)"
+            "description": "false loads a file that nobody reviewed on this machine. Default true"
           }
         },
         "example": {
@@ -25129,7 +25223,7 @@
           },
           "success": {
             "type": "boolean",
-            "description": "Connected with at least one tool"
+            "description": "Connected, with or without tools"
           },
           "toolsDiscovered": {
             "type": "integer"
@@ -25299,7 +25393,7 @@
               "needs_sign_in",
               "needs_compute"
             ],
-            "description": "`needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready."
+            "description": "`stopped`: not running and nothing wrong; a local server whose tools are known starts with the first call to one of them. `needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready."
           },
           "error": {
             "type": "string"
@@ -26375,6 +26469,10 @@
           "filePath": {
             "type": "string"
           },
+          "digest": {
+            "type": "string",
+            "description": "`summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more."
+          },
           "claim": {
             "type": "boolean",
             "description": "Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required)."
@@ -26393,11 +26491,13 @@
                 "type": "string"
               }
             },
-            "description": "The model chosen in the review dialog (provider must be configured; 400 provider_unknown)"
+            "description": "The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown)"
           }
         },
         "example": {
-          "filePath": "/home/me/agents/agent-2.adf"
+          "filePath": "/home/me/agents/agent-2.adf",
+          "digest": "q1oN7VZs0b3kXn5u0m6mA3yqj2Zb9d8Lx1hYw4cKf2E",
+          "claim": true
         }
       },
       "ReviewInfo": {
@@ -26491,6 +26591,10 @@
           "security"
         ],
         "properties": {
+          "digest": {
+            "type": "string",
+            "description": "Names exactly what this review is about: what it shows and all the file holds (for a running agent: its config). Send it back when accepting. Absent when the file is reviewed already."
+          },
           "name": {
             "type": "string"
           },
@@ -27996,6 +28100,10 @@
       "TemplateReviewAcceptBody": {
         "type": "object",
         "properties": {
+          "digest": {
+            "type": "string",
+            "description": "`summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more."
+          },
           "password": {
             "type": "string",
             "description": "For a password-protected template file"
@@ -30180,6 +30288,10 @@
           {
             "type": "object",
             "properties": {
+              "otherAddress": {
+                "type": "string",
+                "description": "Where the copy sends requests, when that is not where the provider in the settings does: an address without a login or query, or the type of a provider with a fixed address"
+              },
               "providerConfig": {
                 "type": "object",
                 "properties": {
@@ -31789,7 +31901,7 @@
           },
           "reviewed": {
             "type": "boolean",
-            "description": "Not loaded: the agent's id is in reviewedAgents (Studio's background-start review gate)"
+            "description": "Not loaded: the agent was reviewed on this machine (Studio's background-start review gate)"
           },
           "passwordProtected": {
             "type": "boolean",
@@ -32398,6 +32510,14 @@
           },
           "did": {
             "type": "string"
+          },
+          "reviewed": {
+            "type": "boolean",
+            "description": "Reviewed on this machine. Absent when the file has no readable config"
+          },
+          "problem": {
+            "type": "string",
+            "description": "Why the file cannot be used, when it cannot"
           },
           "isDirectory": {
             "type": "boolean"

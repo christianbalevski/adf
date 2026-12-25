@@ -1,10 +1,12 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentConfig, McpServerConfig, McpToolInfo, ToolDeclaration } from '../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { mcpToolServer, pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
-import { McpTool } from '../tools/mcp-tool'
+import { McpTool, mcpToolName } from '../tools/mcp-tool'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from './mcp-client-manager'
+import { installedMcpVersion, type McpInstalls } from './mcp-spawn-utils'
 
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
@@ -21,12 +23,34 @@ function stableStringify(value: unknown): string {
  */
 const NOT_CONNECTION_FIELDS = ['available_tools', 'env_schema', 'env_keys', 'restricted'] as const
 
-/** What a connect uses from `entry`: pinned to the Settings registration when there is one. */
+/** `entry` as a connect uses it: pinned to the Settings registration when there is one. */
+function connectedEntry(entry: McpServerConfig, registration: McpServerRegistration | undefined): McpServerConfig {
+  return registration ? pinServerConfigToRegistration(entry, registration) : entry
+}
+
+/** What a connect uses from `entry`, comparable. */
 function connectionView(entry: McpServerConfig, registration: McpServerRegistration | undefined): Record<string, unknown> {
-  const used = { ...(registration ? pinServerConfigToRegistration(entry, registration) : entry) } as Record<string, unknown>
+  const used = { ...connectedEntry(entry, registration) } as Record<string, unknown>
   for (const field of NOT_CONNECTION_FIELDS) delete used[field]
   for (const key of Object.keys(used)) if (used[key] === undefined) delete used[key]
   return used
+}
+
+/**
+ * adf_meta key of a JSON object: server name → the mcpConnectionHash its
+ * `available_tools` were read with. A match at load means the list is still
+ * the entry's own, so the server need not start before it is used.
+ */
+export const MCP_TOOLS_READ_WITH_META_KEY = 'mcp_tools_read_with'
+
+/**
+ * One hash of what a connect uses from `entry`, and of the version of its
+ * installed package: an update can bring other tools.
+ */
+export function mcpConnectionHash(entry: McpServerConfig, registration: McpServerRegistration | undefined, installs: McpInstalls): string {
+  const used = connectionView(entry, registration)
+  const version = installedMcpVersion(connectedEntry(entry, registration), installs) ?? null
+  return createHash('sha256').update(stableStringify({ used, version })).digest('hex')
 }
 
 /** The one skip rule: a host can route a server registered in Settings or one with a `source`. */
@@ -71,7 +95,8 @@ export function hashMcpToolInfo(tool: McpToolInfo): string {
  *
  * `restrictNew` is the agent's `mcp.new_tools_restricted` (default true): a
  * tool seen for the first time, or one coming back after being removed, starts
- * behind the HIL gate only when it is set. A tool whose schema changed since
+ * behind the HIL gate only when it is set. One that comes back restricted
+ * stays restricted: the setting is about tools the owner has not decided on. A tool whose schema changed since
  * it was last reviewed is disabled and restricted no matter what: that guards
  * against a server altering a tool the agent already trusts, which is a
  * different question from whether new tools are trusted.
@@ -112,7 +137,7 @@ function markToolDeclarationForDiscoveredTool(declaration: ToolDeclaration | und
         ...declaration,
         enabled: true,
         visible: true,
-        restricted: restrictNew,
+        restricted: declaration.restricted || restrictNew,
         mcp_tool_hash: hash,
         mcp_tool_status: 'new'
       }
@@ -158,9 +183,7 @@ export function resyncServerTools(opts: {
   const config = opts.getFreshConfig()
   const serverCfg = config.mcp?.servers?.find((server) => server.name === opts.serverName)
   if (!serverCfg) {
-    for (const toolInfo of opts.tools) {
-      opts.registry.register(new McpTool(opts.serverName, toolInfo, opts.manager))
-    }
+    registerMcpTools(opts.serverName, opts.tools, opts.registry, opts.manager)
     return
   }
   if (syncDiscoveredMcpTools(config, serverCfg, opts.tools, opts.registry, opts.manager)) {
@@ -171,6 +194,21 @@ export function resyncServerTools(opts: {
   opts.fanOut(config)
 }
 
+export function registerMcpTools(serverName: string, tools: McpToolInfo[], registry: ToolRegistry, manager: McpClientManager): void {
+  for (const tool of tools) registry.register(new McpTool(serverName, tool, manager))
+}
+
+/**
+ * Whether a server's stored tools can be offered before it has started: there
+ * are some, and a discovery of the same ones would change nothing (no new,
+ * changed or removed tool is waiting for its declaration).
+ */
+export function storedMcpToolsAreCurrent(config: AgentConfig, serverCfg: McpServerConfig): boolean {
+  const stored = serverCfg.available_tools
+  return !!stored?.length && !applyDiscoveredTools({ ...config, tools: [...config.tools] }, { ...serverCfg }, stored)
+}
+
+/** Store and declare the tools a server reported, and register them. Whether `config` changed. */
 export function syncDiscoveredMcpTools(
   config: AgentConfig,
   serverCfg: McpServerConfig,
@@ -178,6 +216,13 @@ export function syncDiscoveredMcpTools(
   registry: ToolRegistry,
   manager: McpClientManager
 ): boolean {
+  const changed = applyDiscoveredTools(config, serverCfg, tools)
+  registerMcpTools(serverCfg.name, serverCfg.available_tools ?? tools, registry, manager)
+  return changed
+}
+
+/** Bring the stored list and the declarations in line with `tools`. Whether that changed anything. */
+function applyDiscoveredTools(config: AgentConfig, serverCfg: McpServerConfig, tools: McpToolInfo[]): boolean {
   const restrictNew = config.mcp?.new_tools_restricted !== false
   const servers = [serverCfg, ...(config.mcp?.servers ?? [])]
   const discoveredNames = new Set<string>()
@@ -188,18 +233,19 @@ export function syncDiscoveredMcpTools(
   // Compare the JSON catalog without materializing two sorted strings.
   // Approval hashes below still use the canonical encoding for each tool.
   let configChanged = !isDeepStrictEqual(serverCfg.available_tools ?? [], tools)
-  serverCfg.available_tools = tools
+  // Equal lists can still differ in key order: keep the one the model has
+  // already been sent, so its prompt cache holds.
+  if (configChanged) serverCfg.available_tools = tools
 
   for (const toolInfo of tools) {
-    const mcpTool = new McpTool(serverCfg.name, toolInfo, manager)
-    registry.register(mcpTool)
-    discoveredNames.add(mcpTool.name)
+    const name = mcpToolName(serverCfg.name, toolInfo.name)
+    discoveredNames.add(name)
 
     const hash = hashMcpToolInfo(toolInfo)
-    const existingIndex = indices.get(mcpTool.name) ?? -1
+    const existingIndex = indices.get(name) ?? -1
     const existing = existingIndex >= 0 ? config.tools[existingIndex] : undefined
     const result = markToolDeclarationForDiscoveredTool(existing, hash, restrictNew)
-    result.declaration.name = mcpTool.name
+    result.declaration.name = name
 
     if (existingIndex >= 0) {
       if (result.changed) {
@@ -207,7 +253,7 @@ export function syncDiscoveredMcpTools(
         configChanged = true
       }
     } else {
-      indices.set(mcpTool.name, config.tools.length)
+      indices.set(name, config.tools.length)
       config.tools.push(result.declaration)
       configChanged = true
     }
@@ -215,7 +261,7 @@ export function syncDiscoveredMcpTools(
 
   for (let i = 0; i < config.tools.length; i++) {
     const declaration = config.tools[i]
-    if (mcpToolServer(declaration.name, servers) !== serverCfg.name) continue
+    if (mcpToolServer(declaration.name, servers)?.name !== serverCfg.name) continue
     if (discoveredNames.has(declaration.name)) continue
     if (declaration.mcp_tool_status === 'removed' && !declaration.enabled && !declaration.visible) continue
     config.tools[i] = {

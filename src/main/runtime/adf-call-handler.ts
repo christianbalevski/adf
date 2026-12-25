@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid'
 import { runTask, type TaskCompletedFn } from './task-run'
 import { currentToolSignal, type ToolRegistry } from '../tools/tool-registry'
 import type { AdfWorkspace } from '../adf/adf-workspace'
+import { AgentNetworks } from '../services/agent-network'
 import { isReservedMcpRuntimePurpose, mcpRuntimeIdentityAccess, isCodeForbiddenIdentityWrite } from '../adf/adf-workspace'
 import type { AgentConfig, ModelConfig, CodeExecutionConfig, MetaProtectionLevel, FileProtectionLevel, AlfAttestation, TaskEntry } from '../../shared/types/adf-v02.types'
 import { CODE_EXECUTION_DEFAULTS, META_PROTECTION_LEVELS, FILE_PROTECTION_LEVELS } from '../../shared/types/adf-v02.types'
@@ -20,7 +21,7 @@ import { contextInjectedEvent, type AgentSession, type QueuedContextInjection } 
 import type { AgentExecutionEvent } from '../../shared/types/ipc.types'
 import { currentSourceOrUnknown } from './execution-context'
 import { LOOP_RESET_TOOLS, TURN_ONLY_TOOLS, loopResetRefusal } from '../tools/built-in/loop-reset-tools'
-import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
+import { dedupeToolDeclarations, restrictedMethods, toolIsRestricted } from '../../shared/utils/tool-declarations'
 import { authorizedCodeIn } from './authorized-code-binding'
 
 /** Raw message from sandbox input — supports system role unlike LLMMessage. */
@@ -61,6 +62,7 @@ export interface AdfCallHandlerOptions {
   resolveIdentity?: (purpose: string) => string | null
   /** This agent's Ed25519 signing key (PKCS8 DER) for attestation_issue. Handles envelope/password decryption. */
   getSigningKey?: () => Buffer | null
+  networks: AgentNetworks
 }
 
 /** Code-execution-only methods (not regular tools — gated by code_execution config). */
@@ -139,7 +141,10 @@ export class AdfCallHandler {
    *  Not sent on the umbilical, because it carries the content. */
   onContextInjected?: (event: AgentExecutionEvent) => void
 
+  private readonly networks: AgentNetworks
+
   constructor(options: AdfCallHandlerOptions) {
+    this.networks = options.networks
     this.toolRegistry = options.toolRegistry
     this.workspace = options.workspace
     this.config = options.config
@@ -179,6 +184,7 @@ export class AdfCallHandler {
       createProvider: this.createProvider,
       resolveIdentity: this.resolveIdentity,
       getSigningKey: this.getSigningKey,
+      networks: this.networks,
     })
   }
 
@@ -258,10 +264,7 @@ export class AdfCallHandler {
       // Restricted code execution methods — check before CE dispatch. An
       // explicit per-agent list replaces the default (which restricts
       // attestation_issue — signing certs is a deliberate trust act).
-      const restrictedMethods = new Set(
-        this.config.code_execution?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
-      )
-      if (restrictedMethods.has(method) && !authorized) {
+      if (restrictedMethods(this.config).includes(method) && !authorized) {
         this.logCall('warn', 'call_rejected', method, `"${method}" requires authorized code`)
         return {
           error: `"${method}" can only be called from authorized code. Ask the owner to authorize the source file.`,
@@ -367,7 +370,7 @@ export class AdfCallHandler {
       // Authorized code bypasses disabled and HIL checks
       const authorizedBypass = !!toolDecl.restricted && authorized
 
-      if (toolDecl.restricted && !authorized) {
+      if (toolIsRestricted(method, this.config) && !authorized) {
         this.logCall('warn', 'call_rejected', method, `Tool "${method}" requires authorized code`)
         return {
           error: `"${method}" can only be called from authorized code. Ask the owner to authorize the source file.`,
@@ -548,9 +551,14 @@ export class AdfCallHandler {
               errorCode: 'INVALID_INPUT'
             }
           }
+          const refusal = this.networks.mediaRefusal(this.config.id, block as ContentBlock)
+          if (refusal) return { error: refusal, errorCode: 'INVALID_INPUT' }
         }
       }
     }
+
+    const refusal = this.networks.paramsRefusal(this.config.id, this.config, { provider_params: input.provider_params })
+    if (refusal) return { error: refusal, errorCode: 'INVALID_INPUT' }
 
     // Extract system messages (must be at the start, before any user/assistant messages)
     let systemText = ''
@@ -1109,6 +1117,9 @@ export class AdfCallHandler {
       }
     }
 
+    const limited = this.networks.identityRefusal(this.config.id, input.purpose)
+    if (limited) return { error: limited, errorCode: 'IDENTITY_LOCKED' }
+
     // Runtime-owned key material (crypto:signing/envelope/kdf) is never
     // code-writable — overwriting it would let an agent swap its own identity
     // or wedge its envelopes. This is an integrity invariant, not owner policy.
@@ -1384,7 +1395,7 @@ export class AdfCallHandler {
   /** Get the list of HIL tool names for proxy fast-fail (enabled + restricted = HIL from code) */
   getHilToolNames(): string[] {
     return this.config.tools
-      .filter(t => t.enabled && t.restricted)
+      .filter(t => t.enabled && toolIsRestricted(t.name, this.config))
       .map(t => t.name)
   }
 

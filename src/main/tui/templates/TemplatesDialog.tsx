@@ -53,7 +53,7 @@ type Step =
   | { kind: 'list' }
   | { kind: 'detail'; id: string }
   | { kind: 'review'; id: string; review?: TemplateReview; error?: string }
-  | { kind: 'password'; id: string }
+  | { kind: 'password'; id: string; review?: TemplateReview }
   | { kind: 'name'; mode: NameMode; id?: string }
   | { kind: 'notes'; id: string }
   | { kind: 'files'; id: string }
@@ -153,9 +153,10 @@ export function TemplatesDialog({ overlay, close: closeOverlay, width, height }:
         openIdentity(store, { mode: 'status', then: TEMPLATES_OVERLAY, thenProps: { ...(stepId ? { id: stepId } : {}) }, reason: `${labelText}: ${message}` })
         return undefined
       }
-      setError(templateErrorText(code, message))
-      if (code === 'password_required' || code === 'wrong_password') setStep({ kind: 'password', id: (back as { id: string }).id })
+      if (code === 'review_changed' && back.kind === 'review') await openReview(back.id, { kind: 'detail', id: back.id })
+      else if ((code === 'password_required' || code === 'wrong_password') && back.kind === 'review') setStep({ ...back, kind: 'password' })
       else setStep(back)
+      setError(templateErrorText(code, message))
       return undefined
     }
   }
@@ -220,9 +221,8 @@ export function TemplatesDialog({ overlay, close: closeOverlay, width, height }:
     setStep({ kind: 'review', id, review: r })
   }
 
-  const accept = async (id: string, password?: string) => {
-    const back: Step = { kind: 'review', id }
-    const r = await act(`Claim ${label(id)}`, back, () => store.client.acceptTemplateReview(id, password))
+  const accept = async (id: string, review: TemplateReview | undefined, password?: string) => {
+    const r = await act(`Claim ${label(id)}`, { kind: 'review', id, review }, () => store.client.acceptTemplateReview(id, { digest: review?.summary?.digest, password }))
     if (!r) return
     setValues({})
     await refresh(id)
@@ -335,7 +335,7 @@ export function TemplatesDialog({ overlay, close: closeOverlay, width, height }:
       }
       case 'review':
         if (cancel || input === 'n') { setError(null); setStep({ kind: 'detail', id: step.id }); return true }
-        if (step.review && (key.return || input === 'y')) { void accept(step.id); return true }
+        if (step.review && (key.return || input === 'y')) { void accept(step.id, step.review); return true }
         return false
       case 'files':
         if (cancel) { setStep({ kind: 'detail', id: step.id }); return true }
@@ -407,7 +407,7 @@ export function TemplatesDialog({ overlay, close: closeOverlay, width, height }:
       <Modal title={`Claim ${label(step.id)}`} width={dialogWidth} hints={[{ keys: 'enter', label: 'claim' }, { keys: 'esc', label: 'cancel' }]}>
         <Text color={theme.color.muted} wrap="wrap">This template is password-protected. Its password removes the protection as part of the claim.</Text>
         <Box marginTop={1} flexDirection="column">
-          <Form fields={fields} values={values} onChange={setValues} onSubmit={() => { void accept(step.id, String(values.password ?? '')) }} onCancel={() => { setValues({}); setError(null); setStep({ kind: 'detail', id: step.id }) }} width={inner} height={3} cancelLabel="go back" />
+          <Form fields={fields} values={values} onChange={setValues} onSubmit={() => { void accept(step.id, step.review, String(values.password ?? '')) }} onCancel={() => { setValues({}); setError(null); setStep({ kind: 'detail', id: step.id }) }} width={inner} height={3} cancelLabel="go back" />
         </Box>
         {errorLine}
       </Modal>

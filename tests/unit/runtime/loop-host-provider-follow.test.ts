@@ -5,6 +5,7 @@
  * pinned loop keeps its pinned model.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -68,7 +69,7 @@ async function assemble(withFactory: boolean): Promise<void> {
   initial.model = { ...initial.model, provider: 'anthropic', model_id: 'model-old' }
   workspace.setAgentConfig(initial)
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
+  registerBuiltInTools(registry, new AgentNetworks())
   const provider = withModel('model-old')
   built = new Map()
   configs = []
@@ -80,14 +81,14 @@ async function assemble(withFactory: boolean): Promise<void> {
     built.set(forConfig.model.model_id, own)
     return own
   }
-  const adfCallHandler = handler = new AdfCallHandler({
+  const adfCallHandler = handler = new AdfCallHandler({ networks: new AgentNetworks(),
     workspace,
     config: workspace.getAgentConfig(),
     toolRegistry: registry,
     provider,
     ...(withFactory ? { createProvider } : {}),
   })
-  agent = assembleAgent({
+  agent = assembleAgent({ networks: new AgentNetworks(),
     profile: 'headlessLive',
     workspace,
     config: workspace.getAgentConfig(),

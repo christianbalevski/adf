@@ -4,7 +4,7 @@ import { POLICY_DEFAULTS } from '../../src/shared/utils/compute-policy'
 import type { AgentConfig } from '../../src/main/tui/api/types'
 import {
   buildToolRows, contextTokens, filterToolRows, hasHostAccess, mainThreshold, parseThreshold, setHostAccess, setInboxMode,
-  setMainThreshold, setReceive, setSendMode, settingRows, toggleGroup, toggleSectionLock, toggleToolEnabled, toggleToolLock,
+  setMainThreshold, setReceive, setSendMode, settingRows, toggleGroup, toggleSectionLock, toggleServerRestricted, toggleToolEnabled, toggleToolLock,
   toggleToolRestricted, toggleToolVisible, type GroupRow, type ToolRow, INSTRUCTIONS_LOCK_KEYS, parseMediaLimit, setRequestMediaLimit,
 } from '../../src/main/tui/views/inspect/settings-model'
 
@@ -80,6 +80,59 @@ describe('settings model: tools', () => {
     c.tools.push({ name: 'mcp_gh_x', enabled: true, visible: true, locked: true })
     expect(toggleToolRestricted(c, 'mcp_gh_x')).toMatchObject({ ok: false })
     expect(toggleToolLock(c, 'mcp_gh_x')).toMatchObject({ ok: false })
+  })
+
+  describe('an MCP server that needs approval as a whole', () => {
+    const agent = () => {
+      const c = config({ mcp: { servers: [
+        { name: 'gh', transport: 'stdio', restricted: true, available_tools: [{ name: 'x' }, { name: 'y' }] }, { name: 'other', transport: 'stdio' },
+      ] } as unknown as AgentConfig['mcp'] })
+      c.tools.push({ name: 'mcp_gh_x', enabled: true, visible: true }, { name: 'mcp_gh_y', enabled: true, visible: true, restricted: true })
+      return c
+    }
+    const flags = (c: AgentConfig) => [c.mcp!.servers[0].restricted, tool(c, 'mcp_gh_x').restricted, tool(c, 'mcp_gh_y').restricted]
+
+    it('shows each of its tools as needing approval, and why', () => {
+      const rows = buildToolRows(agent())
+      expect(rows.find(r => r.kind === 'group' && r.mcpServer === 'gh')).toMatchObject({ restricted: 'all', serverRestricted: true, restrictedBy: 'gh' })
+      expect(rows.find(r => r.kind === 'tool' && r.name === 'mcp_gh_x')).toMatchObject({ restricted: true, restrictedBy: 'gh' })
+      expect(rows.find(r => r.kind === 'tool' && r.name === 'fs_read')).toMatchObject({ restricted: false, restrictedBy: undefined })
+    })
+
+    it('a tool of it is not said to be free: the change belongs on the server', () => {
+      expect(toggleToolRestricted(agent(), 'mcp_gh_y')).toEqual({ ok: false, error: 'mcp_gh_y needs approval because MCP server gh does: press s to change that' })
+    })
+
+    it('s switches the server alone and says which tools still ask', () => {
+      const off = ok(toggleServerRestricted(agent(), 'gh'))
+      expect(flags(off.config)).toEqual([undefined, undefined, true])
+      expect(off.message).toBe('MCP server gh no longer needs approval as a whole; 1 of its tools still does (see /tools in the terminal app)')
+      const on = ok(toggleServerRestricted(off.config, 'gh'))
+      expect(flags(on.config)).toEqual([true, undefined, true])
+      expect(on.message).toBe('MCP server gh needs approval as a whole: each call of its tools waits for you')
+      expect(toggleServerRestricted(agent(), undefined)).toMatchObject({ ok: false })
+    })
+
+    it('r on the group lifts the server and its tools, also when each tool is locked', () => {
+      const off = ok(toggleGroup(agent(), 'mcp:gh', 'restricted'))
+      expect(flags(off.config)).toEqual([undefined, undefined, undefined])
+      expect(off.message).toBe('MCP gh: 2 tools and the server no longer need approval')
+      expect(flags(ok(toggleGroup(off.config, 'mcp:gh', 'restricted')).config)).toEqual([undefined, true, true])
+      const locked = agent()
+      locked.tools = locked.tools.map(t => ({ ...t, locked: true }))
+      expect(flags(ok(toggleGroup(locked, 'mcp:gh', 'restricted')).config)).toEqual([undefined, undefined, true])
+    })
+  })
+
+  it('an MCP server that needs approval covers a server whose name extends its own', () => {
+    const c = config({ mcp: { servers: [{ name: 'gh', transport: 'stdio', restricted: true }, { name: 'gh_a', transport: 'stdio', available_tools: [{ name: 'x' }] }] } as unknown as AgentConfig['mcp'] })
+    c.tools.push({ name: 'mcp_gh_a_x', enabled: true, visible: true })
+    const group = (of: AgentConfig) => buildToolRows(of).find(r => r.kind === 'group' && r.mcpServer === 'gh_a')
+    expect(group(c)).toMatchObject({ restricted: 'all', serverRestricted: false, restrictedBy: 'gh' })
+    expect(toggleGroup(c, 'mcp:gh_a', 'restricted')).toEqual({ ok: false, error: 'MCP gh_a needs approval because MCP server gh does (s on one of its tools changes that)' })
+    const both = ok(toggleServerRestricted(c, 'gh_a')).config
+    expect(ok(toggleGroup(both, 'mcp:gh_a', 'restricted')).message).toBe('MCP gh_a: 0 tools no longer need approval, the others still do because MCP server gh does (s on one of its tools changes that)')
+    expect(group(ok(toggleServerRestricted(c, 'gh')).config)).toMatchObject({ restricted: 'none', restrictedBy: undefined })
   })
 
   it('Messaging stays editable with the On inbox message trigger off (owner decision)', () => {
@@ -173,8 +226,8 @@ describe('settings model: compaction, messaging, host, locks', () => {
     expect(unknown.config.compute).toMatchObject({ allowed_targets: ['shared', 'gone'], default_target: 'shared' })
     const turnedOn = set({ allowed_targets: ['shared'], default_target: 'host' }, true)
     expect(ok(turnedOn).config.compute).toMatchObject({ allowed_targets: ['shared', 'host'], default_target: 'shared' })
-    expect(turnedOn).toMatchObject({ moves: expect.stringContaining('agent-1: from no target (they fail now) to shared') })
-    expect(set({ host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' }, false)).toMatchObject({ moves: expect.stringContaining('agent-1: from host to shared') })
+    expect(turnedOn).toMatchObject({ moves: expect.stringContaining('agent-1: from no target (they fail now) to the shared container') })
+    expect(set({ host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' }, false)).toMatchObject({ moves: expect.stringContaining('agent-1: from the host to the shared container') })
     // Nothing moves: nothing to read.
     expect(set({ allowed_targets: ['shared'] }, true)).not.toHaveProperty('moves')
     // The host stays only where the owner had put it.

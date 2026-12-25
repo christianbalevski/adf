@@ -10,6 +10,7 @@
  * and calls applyConfigChange; the agent's own change is sys_update_config.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -315,7 +316,7 @@ function wsManager(): WsConnectionManager {
     getToolConfig: () => null,
     requiresSignature: () => false,
   }
-  const manager = new WsConnectionManager(delegate)
+  const manager = new WsConnectionManager(delegate, new AgentNetworks())
   cleanups.push(() => manager.stopAll())
   return manager
 }
@@ -350,12 +351,12 @@ let agentCounter = 0
 async function startAgent(patch: Partial<AgentConfig>, opts: { ws?: WsConnectionManager; mesh?: MeshManager; sandbox?: unknown; settings?: Record<string, unknown> } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-config-applies-'))
   const filePath = join(dir, `agent${agentCounter++}.adf`)
-  createHeadlessAgent({ filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   workspace.writeFile('lib/tap.ts', 'export async function onEvent(event) { return event.event_type }')
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), ...patch })
   const config = workspace.getAgentConfig()
-  const agent = await new AgentRuntimeBuilder({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(),
     wsConnectionManager: opts.ws,
     codeSandboxService: (opts.sandbox ?? undefined) as never,
     settings: opts.settings ? { get: (key: string) => opts.settings![key] } as never : undefined,
@@ -385,7 +386,7 @@ async function startAgent(patch: Partial<AgentConfig>, opts: { ws?: WsConnection
 }
 
 function mesh(): MeshManager {
-  const manager = new MeshManager([])
+  const manager = new MeshManager([], new AgentNetworks())
   manager.enableMesh()
   return manager
 }
@@ -504,13 +505,23 @@ describe('ws_connections', () => {
   const byConfig = (ws: WsConnectionManager, filePath: string, configId: string) =>
     managed(ws, filePath).filter(([, c]) => c.configId === configId).map(([id]) => ({ connection_id: id }))
 
+  it('can reopen an ad hoc connection by ID without any saved connections', async () => {
+    const ws = wsManager()
+    const m = mesh()
+    m.setWsConnectionManager(ws)
+    const peer = await wsPeer()
+    const env = await startAgent({}, { ws, mesh: m })
+    ws.upsertConfig(env.filePath, outbound('adhoc', peer.url))
+    const result = await ws.connectOutbound(env.filePath, 'adhoc')
+    expect(result.connection_id, result.error).toBeTruthy()
+  })
+
   caseIt('ws_connections: add, disable, remove', async () => {
     const ws = wsManager()
     const m = mesh()
     m.setWsConnectionManager(ws)
     const a = await wsPeer()
     const b = await wsPeer()
-    // Registered with no ws_connections: the manager has no state for it yet.
     const env = await startAgent({}, { ws, mesh: m })
     env.save({ ws_connections: [outbound('a', a.url)] })
     await waitFor(() => byConfig(ws, env.filePath, 'a').length === 1)
@@ -776,7 +787,7 @@ describe('umbilical', () => {
     const { sandbox } = fakeSandbox()
     const dir = mkdtempSync(join(tmpdir(), 'adf-config-applies-race-'))
     const filePath = join(dir, 'race.adf')
-    createHeadlessAgent({ filePath, name: 'race', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'race', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     cleanups.push(() => workspace.close())
     const config = workspace.getAgentConfig()

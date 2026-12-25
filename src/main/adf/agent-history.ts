@@ -6,7 +6,7 @@
  */
 
 import type Database from 'better-sqlite3'
-import { CronExpressionParser } from 'cron-parser'
+import { parseCron } from '../utils/cron'
 import type { TimerSchedule } from '../../shared/types/adf-v02.types'
 import { AGENT_DEFAULTS } from '../../shared/types/adf-v02.types'
 
@@ -107,9 +107,7 @@ function nextWakeFromNow(schedule: TimerSchedule, now: number): number | null {
     }
     case 'cron': {
       try {
-        const next = CronExpressionParser.parse(schedule.cron, { currentDate: new Date(now) })
-          .next()
-          .getTime()
+        const next = parseCron(schedule.cron, now).next().getTime()
         if (schedule.end_at !== undefined && next > schedule.end_at) return null
         return next
       } catch {

@@ -1,3 +1,5 @@
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
+import { NETWORK_FILE_MAX_CHARS } from '../services/network-rules'
 /**
  * ADF Database Layer
  *
@@ -6,24 +8,33 @@
  */
 
 import Database from 'better-sqlite3'
-import * as sqliteVec from 'sqlite-vec'
 import { nanoid as _nanoid } from 'nanoid'
 
 /** Short 10-char IDs — sufficient for per-agent uniqueness */
 const nanoid = () => _nanoid(10)
 import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, mkdtempSync, rmSync, promises as fsp } from 'fs'
 import { tmpdir } from 'os'
-import { createHash } from 'crypto'
+import { createHash, type Hash } from 'crypto'
 import { brotliDecompressSync } from 'zlib'
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
-import { basename, dirname, join, resolve, sep } from 'path'
+import { basename, dirname, join, resolve } from 'path'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
 import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
+import { vecExtensionPath } from './vec-extension'
+import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeCopy, type RecordedWrites } from './agent-copy'
+import { AdfSchemaAlteredError, checkAdfSchema, enforceAdfSchema, openAdfForWrite } from './schema-guard'
+import { hashContent } from './content-digest'
+import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
+import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
+import { previewRows } from './db-preview'
+import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, maxCopyBytes, memoryNote, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
+import { MAX_ROWS, runsInPlace, UNKNOWN, type Opcode, type Size } from './statement-cost'
+import { WalMark } from './wal-mark'
 import type {
   AdfProviderConfig,
   AgentConfig,
@@ -115,9 +126,15 @@ export type AdfBootStatusResult =
       status: AdfBootStatus
       /** Full parsed agent config from the same readonly peek. */
       config: AgentConfig
+      /** The text of the file's network limit. */
+      networkFile: string | null
+      /** The file holds a sign-in of its own for a model provider. */
+      providerKey: boolean
       error?: undefined
+      refused?: undefined
     }
-  | { status: null; config?: undefined; error: string }
+  /** `refused`: no open accepts the file (AdfSchemaAlteredError). */
+  | { status: null; config?: undefined; error: string; refused?: true }
 
 export interface AdfOpenOptions {
   /**
@@ -126,6 +143,8 @@ export interface AdfOpenOptions {
    * command; normal opens should leave this unset.
    */
   forceIntegrityCheck?: boolean
+  /** The file is a work copy the caller removes if this open fails: migrate it without a backup. */
+  disposable?: boolean
 }
 
 /** Latest ADF schema version. Files at this version skip the migration ladder on open. */
@@ -166,15 +185,13 @@ export class AdfSchemaTooOldError extends Error {
  * open ⇒ previous session shut down cleanly ⇒ the full integrity_check can be
  * skipped. See AdfDatabase.open() for the full invariant.
  */
-const CLEAN_CLOSE_META_KEY = 'adf_clean_close'
+export const CLEAN_CLOSE_META_KEY = 'adf_clean_close'
 
 /**
- * Wall-clock ceiling for one online backup (AdfDatabase.snapshotTo). SQLite
- * restarts the page transfer whenever a foreign writer commits, so a busy
- * agent could keep a backup running indefinitely; the deadline turns that
- * into a plain, actionable error instead of a hang.
+ * Longest the v28 migration spends decoding audit blobs, which come with the
+ * file. Rows left over keep NULL columns, as an unreadable blob does.
  */
-const SNAPSHOT_DEADLINE_MS = 30_000
+const AUDIT_BACKFILL_BUDGET_MS = 5_000
 
 /** SQLite VDBE P5 flag: OpenRead/OpenWrite P2 is a register, not a root page. */
 const OPFLAG_P2ISREG = 0x10
@@ -455,6 +472,40 @@ function filePrefixUpperBound(prefix: string): string | undefined {
 // =============================================================================
 // AdfDatabase Class
 // =============================================================================
+
+interface SchemaRow {
+  type: string
+  name: string
+  tbl_name: string
+  rootpage: number | null
+  sql: string | null
+}
+
+/** What a statement resolves to (AdfDatabase.analyzeStatement). */
+export interface StatementAnalysis {
+  readonly: boolean
+  reads: Set<string>
+  writes: Set<string>
+  usesVirtualTable: boolean
+  /** Its bytecode, and the schema it was compiled against. */
+  program: Opcode[]
+  schema: SchemaRow[]
+}
+
+/** Whether a write reads what a copy of its tables answers differently: other tables' definitions and sizes. */
+function readsSchema(sql: string, { reads, schema }: StatementAnalysis): boolean {
+  // DROP reads sqlite_master by itself.
+  if (reads.has('sqlite_master') && !/^\s*drop\b/i.test(sql)) return true
+  const views = schema.filter((row) => !row.rootpage && row.sql && sql.toLowerCase().includes(row.tbl_name.toLowerCase()))
+  return [sql, ...views.map((row) => row.sql)].some((text) =>
+    /sqlite_(sequence|stat)|dbstat|pragma_(?!(table_x?info|index_x?info|index_list|foreign_key_list)\b)/i.test(text!))
+}
+
+/** Looks at the outcome of a write before it is committed. Throwing undoes the write. */
+export type WriteCheck = (query: (sql: string, params: unknown[]) => unknown[]) => void
+
+/** What became of a write that ran outside this process first (AdfDatabase.executeElsewhere). */
+export type DbWriteOutcome = { status: 'ok'; changes: number } | Exclude<DbReadOutcome, { status: 'ok' }>
 
 export class AdfDatabase {
   private db: Database.Database
@@ -738,6 +789,7 @@ export class AdfDatabase {
   static backupBeforeDestructiveSync(db: Database.Database, filePath: string): { backupPath: string; complete: boolean; reused: boolean } {
     const backupPath = filePath + '.bak'
     let complete = false
+    interruptCopies(AdfDatabase.canonicalKey(filePath))
     try {
       const [ck] = db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>
       complete = ck?.busy === 0
@@ -1221,6 +1273,14 @@ export class AdfDatabase {
         throw new AdfSchemaTooOldError(filePath, refused, { unchanged: !walExistedBeforeOpen && !repaired })
       }
 
+      // Before the first write: nothing in the file may act on the runtime's writes.
+      try {
+        enforceAdfSchema(db, basename(filePath))
+      } catch (err) {
+        if (AdfDatabase.isBusyError(err)) throw AdfDatabase.lockedError(filePath)
+        throw err
+      }
+
       // File is healthy — clear the clean-close marker so a crash from here on
       // is detected as an unclean shutdown by the next open. close() re-writes
       // the marker as its final write.
@@ -1277,7 +1337,7 @@ export class AdfDatabase {
         return new AdfDatabase(db, filePath)
       }
 
-      if (needsMigration) {
+      if (needsMigration && !options?.disposable) {
         try {
           const made = AdfDatabase.backupBeforeDestructiveSync(db, filePath)
           backup = made
@@ -2127,18 +2187,28 @@ export class AdfDatabase {
             // (seq-carrying); `inbox_message`/`outbox_message` blobs are one
             // ALF message object (ref = its id); `file` blobs are one snapshot
             // object (ref = its path). Legacy batch `inbox`/`outbox` rows stay
-            // NULL — those sources are legacy-read-only from v28 on.
-            const backfillRows = db.prepare('SELECT id, source, data FROM adf_audit').all() as Array<{ id: number; source: string; data: Buffer }>
+            // NULL — those sources are legacy-read-only from v28 on. Newest
+            // first: they are the rows to have when the budget runs out.
+            const backfillRows = db.prepare(
+              "SELECT id, source FROM adf_audit WHERE source IN ('loop', 'inbox_message', 'outbox_message', 'file') ORDER BY id DESC"
+            ).all() as Array<{ id: number; source: string }>
+            const readBlob = db.prepare('SELECT data FROM adf_audit WHERE id = ?')
             const setSeqRange = db.prepare('UPDATE adf_audit SET start_seq = ?, end_seq = ? WHERE id = ?')
             const setRef = db.prepare('UPDATE adf_audit SET ref = ? WHERE id = ?')
             // Outside the per-row try/catch: the blobs may come from an
             // imported file, and a vulnerable decoder must fail the migration
             // rather than be fed them.
             if (backfillRows.length > 0) assertSafeBrotliRuntime()
+            const backfillDeadline = Date.now() + AUDIT_BACKFILL_BUDGET_MS
             for (const row of backfillRows) {
+              if (Date.now() > backfillDeadline) {
+                console.warn(`[AdfDatabase] Stopped the audit backfill of ${basename(filePath)} after ${AUDIT_BACKFILL_BUDGET_MS} ms; the remaining rows keep empty seq/ref columns`)
+                break
+              }
               try {
-                const buf = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data)
-                const obj = JSON.parse(brotliDecompressSync(buf).toString('utf-8')) as unknown
+                const { data } = readBlob.get(row.id) as { data: Buffer }
+                const buf = Buffer.isBuffer(data) ? data : Buffer.from(data)
+                const obj = JSON.parse(brotliDecompressSync(buf, { maxOutputLength: ARCHIVE_MAX_SNAPSHOT_BYTES }).toString('utf-8')) as unknown
                 if (row.source === 'loop' && Array.isArray(obj) && obj.length > 0) {
                   const first = obj[0] as { seq?: number }
                   const last = obj[obj.length - 1] as { seq?: number }
@@ -2152,7 +2222,7 @@ export class AdfDatabase {
                   const path = (obj as { path?: unknown }).path
                   if (typeof path === 'string' && path) setRef.run(path, row.id)
                 }
-              } catch { /* corrupt blob → columns stay NULL */ }
+              } catch { /* corrupt or oversized blob → columns stay NULL */ }
             }
           }
 
@@ -2356,7 +2426,7 @@ export class AdfDatabase {
     try {
       opened = new AdfDatabase(db, filePath)
     } catch (error) {
-      const note = AdfDatabase.abandonOpen(db, filePath, { backup, restore: migrated, walExistedBeforeOpen })
+      const note = AdfDatabase.abandonOpen(db, filePath, { backup, restore: migrated && !options?.disposable, walExistedBeforeOpen })
       if (note) throw new Error(`${error instanceof Error ? error.message : String(error)}. ${note}`, { cause: error })
       throw error
     }
@@ -2655,7 +2725,8 @@ export class AdfDatabase {
    * break the "only open databases have sidecars" invariant. Sidecars that
    * already existed before the peek are either live (another connection) or
    * crash leftovers owned by the sweeps — left untouched here. Errors from
-   * `fn` (and the open) propagate to the caller's existing catch.
+   * `fn` (and the open) propagate to the caller's existing catch, as does the
+   * refusal of a file that no open would accept (AdfSchemaAlteredError).
    */
   private static peekReadonly<T>(filePath: string, fn: (db: Database.Database) => T, busyTimeoutMs?: number): T {
     const hadSidecars = existsSync(`${filePath}-wal`) || existsSync(`${filePath}-shm`)
@@ -2663,6 +2734,7 @@ export class AdfDatabase {
     try {
       db = new Database(filePath, { readonly: true })
       if (busyTimeoutMs !== undefined) db.pragma(`busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))}`)
+      checkAdfSchema(db, basename(filePath))
       return fn(db)
     } finally {
       try { db?.close() } catch { /* ignore */ }
@@ -2675,61 +2747,19 @@ export class AdfDatabase {
   }
 
   /**
-   * Write a consistent, self-contained copy of `filePath` to `destPath` —
-   * the file may be open and being written by this process (or another)
-   * at the time. Uses the online backup API from a short-lived READONLY
-   * connection: a WAL reader sees one snapshot, and SQLite restarts the
-   * transfer if a writer lands mid-copy, so the result is never torn the
-   * way a plain fs.copyFile of a live .adf can be. The copy is then switched
-   * to rollback-journal mode: the backup preserves the source's WAL header,
-   * and a WAL-mode file grows -wal/-shm the moment anyone so much as peeks
-   * at it read-only — a dropped file must stay one file. The receiving app
-   * puts it back in WAL mode on open. Sidecars the readonly open of the
-   * SOURCE itself created are reaped, as peekReadonly does.
+   * Copy the .adf at `filePath`, which may be open and written meanwhile, to
+   * `destPath` (which must not exist) off this thread: see copyAgentFile.
+   * The copy's schema is enforced, as openAdfForWrite would; a file it refuses
+   * is not copied. `cleanUp` removes the copy on failure, and when the process
+   * exits meanwhile.
    */
-  static async snapshotTo(filePath: string, destPath: string, deadlineMs = SNAPSHOT_DEADLINE_MS): Promise<void> {
-    const hadSidecars = existsSync(`${filePath}-wal`) || existsSync(`${filePath}-shm`)
-    const deadline = Date.now() + deadlineMs
-    let db: Database.Database | null = null
+  static async copyTo(filePath: string, destPath: string, cleanUp: () => void): Promise<void> {
     try {
-      db = new Database(filePath, { readonly: true, fileMustExist: true })
-      // SQLite RESTARTS the transfer every time a writer lands mid-copy, so a
-      // continuously-written agent would loop forever. The progress callback
-      // runs once per transfer step while pages remain; throwing from it
-      // closes the backup handle and rejects the promise.
-      await db.backup(destPath, {
-        progress: () => {
-          if (Date.now() > deadline) {
-            throw new Error(
-              'Snapshot timed out: the agent is being written to continuously — stop it and try again'
-            )
-          }
-          return 100 // better-sqlite3 defaults to 100 pages per step
-        }
-      })
+      await copyAgentFile(filePath, AdfDatabase.canonicalKey(filePath), destPath, CLEAN_CLOSE_META_KEY, cleanUp)
     } finally {
-      try { db?.close() } catch { /* ignore */ }
-      if (!hadSidecars) {
-        try { AdfDatabase.reapSidecars(filePath) } catch { /* best-effort */ }
-      }
-    }
-    AdfDatabase.makeSelfContained(destPath)
-  }
-
-  /**
-   * Put a freshly written copy into rollback-journal mode so it travels as a
-   * single file. Leaving WAL mode drops the sidecars SQLite made for this
-   * connection; nothing else has the copy open.
-   */
-  private static makeSelfContained(destPath: string): void {
-    const copy = new Database(destPath, { fileMustExist: true })
-    try {
-      copy.pragma('journal_mode = DELETE')
-    } finally {
-      try { copy.close() } catch { /* ignore */ }
-    }
-    for (const side of ['-wal', '-shm']) {
-      try { if (existsSync(`${destPath}${side}`)) unlinkSync(`${destPath}${side}`) } catch { /* best-effort */ }
+      // The copy's read-only connection leaves the sidecars it made, and those
+      // of a source closed meanwhile. A no-op while anything has the file open.
+      try { AdfDatabase.reapSidecars(filePath) } catch { /* best-effort */ }
     }
   }
 
@@ -2754,9 +2784,9 @@ export class AdfDatabase {
    * copy this install sends out, and a registry file it brings home.
    */
   static stripIdentity(filePath: string): void {
-    const db = new Database(filePath, { fileMustExist: true })
+    const db = openAdfForWrite(filePath)
     try {
-      db.pragma('busy_timeout = 5000')
+      db.pragma('secure_delete = ON')
       AdfDatabase.stripIdentityRows(db)
       try { db.pragma('wal_checkpoint(TRUNCATE)') } catch { /* best-effort */ }
     } finally {
@@ -2796,7 +2826,10 @@ export class AdfDatabase {
    * set a share password, which is the one route by which a receiver can open
    * those secrets. Without it every remaining row is deleted: owner-sealed
    * rows are unusable to a receiver (and cleared on claim anyway), and plain
-   * rows must never leave this machine.
+   * rows must never leave this machine. With the slot, a credential stored
+   * plain (written while the envelope was locked) is left out as well: the
+   * password does not protect it. The owner and runtime slots stay, so the
+   * owner's own copy opens on their machines without the password.
    *
    * `contents` 'agent' also leaves out the agent's history (stripHistory);
    * 'full' keeps it.
@@ -2808,6 +2841,10 @@ export class AdfDatabase {
    *
    * `omit` names tables to leave out as well (share-tables.ts).
    *
+   * The copy is another agent, so it gets its own config.id: a review accepted
+   * for the source's id never covers a file somebody else can edit. Nothing
+   * else in the copy refers to the old id.
+   *
    * The rows are removed from a working copy, and `destPath` (which must not
    * exist) is written from the rows that are left, so it holds live rows only.
    * VACUUM INTO, not VACUUM: the latter renumbers the rowids of a table
@@ -2815,20 +2852,32 @@ export class AdfDatabase {
    * them. The working copy is kept in a private temp folder and never beside
    * `destPath`, which may be synced.
    *
-   * The copy is one file in rollback-journal mode. adf_clean_close is left as
-   * the backup found it — a missing marker only makes the receiver run
-   * integrity_check on open.
+   * This thread only reads the working copy: it signs, and records what to
+   * change. A worker makes the changes and writes `destPath`
+   * (agent-copy.ts).
+   *
+   * The copy is one file in rollback-journal mode. adf_clean_close says
+   * it passed an integrity check (copyAgentFile); without that marker the
+   * receiver runs one on open.
    */
   static async snapshotForSend(filePath: string, destPath: string, contents: ShareContents, signLineage?: SignShareLineage, omit: string[] = []): Promise<{ lineage: boolean }> {
     // Named for sweepStaleSnapshots (daemon boot), which removes one left by a crash.
     const dir = mkdtempSync(join(tmpdir(), 'adf-snapshot-work-'))
     const working = join(dir, 'working.adf')
+    const discard = (): void => rmSync(dir, { recursive: true, force: true })
     try {
-      await AdfDatabase.snapshotTo(filePath, working)
-      const db = new Database(working, { fileMustExist: true })
+      await AdfDatabase.copyTo(filePath, working, discard)
+      let signed: boolean
+      let writes: RecordedWrites
+      const source = new Database(working, { readonly: true, fileMustExist: true })
       try {
-        const lineage = signLineage?.(db) ?? null
+        const lineage = signLineage?.(source) ?? null
+        signed = lineage !== null
+        const recording = recordWrites(source)
+        writes = recording.writes
+        const db = recording.view
         AdfDatabase.stripIdentityRows(db)
+        db.prepare("UPDATE adf_config SET config_json = json_set(config_json, '$.id', ?) WHERE id = 1").run(_nanoid(12))
         // The strip keeps this one, which names the source's own parent.
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_meta'").get()) {
           db.prepare("DELETE FROM adf_meta WHERE key = 'adf_parent_did'").run()
@@ -2843,16 +2892,19 @@ export class AdfDatabase {
         }
         if (!AdfDatabase.hasSharePasswordSlot(db)) {
           db.prepare('DELETE FROM adf_identity').run()
+        } else {
+          // Plain `crypto:*` rows are public or wrapped material (envelopeForPurpose).
+          db.prepare("DELETE FROM adf_identity WHERE COALESCE(encryption_algo, 'plain') = 'plain' AND substr(purpose, 1, 7) != 'crypto:'").run()
         }
         if (contents === 'agent') stripHistory(db)
         omitShareTables(db, omit)
-        db.prepare('VACUUM INTO ?').run(destPath)
-        return { lineage: lineage !== null }
       } finally {
-        try { db.close() } catch { /* ignore */ }
+        try { source.close() } catch { /* ignore */ }
       }
+      await writeCopy(working, destPath, writes, discard)
+      return { lineage: signed }
     } finally {
-      try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort */ }
+      try { await fsp.rm(dir, { recursive: true, force: true }) } catch { /* best-effort */ }
     }
   }
 
@@ -2962,6 +3014,9 @@ export class AdfDatabase {
           .prepare("SELECT 1 FROM adf_identity WHERE encryption_algo != 'plain' AND encryption_algo NOT LIKE 'env:%' LIMIT 1")
           .get()
 
+        // Bounded for a file from elsewhere. Longer than the limit reads as broken, here and at the start.
+        const file = db.prepare('SELECT substr(content,1,?) AS content FROM adf_files WHERE path=?')
+          .get(NETWORK_FILE_MAX_CHARS + 1, NETWORK_FILE) as { content: Buffer } | undefined
         return {
           status: {
             autostart: config.autostart ?? false,
@@ -2969,6 +3024,8 @@ export class AdfDatabase {
             agentName: config.name,
             hasEncryptedIdentity: hasEncrypted
           },
+          networkFile: file ? file.content.toString() : null,
+          providerKey: !!db.prepare("SELECT 1 FROM adf_identity WHERE purpose LIKE 'provider:%' LIMIT 1").get(),
           // Full parsed config from the same readonly open, so boot-path callers
           // (autostart scan, review gate) don't need a second AdfWorkspace.open.
           config
@@ -2978,6 +3035,7 @@ export class AdfDatabase {
       return {
         status: null,
         error: err instanceof Error ? err.message : String(err),
+        ...(err instanceof AdfSchemaAlteredError ? { refused: true } : {}),
       }
     }
   }
@@ -3205,26 +3263,7 @@ export class AdfDatabase {
     // columns that do not always have a covering index.
     this.db.pragma('temp_store = MEMORY')
     this.db.pragma('mmap_size = 268435456')
-    this.loadVecExtension()
-  }
-
-  /**
-   * Load the sqlite-vec extension.
-   *
-   * sqliteVec.load() resolves the binary via require.resolve() and passes it
-   * straight to loadExtension(). In a packaged Electron app that resolved path
-   * points *inside* app.asar, but loadExtension() ultimately calls native
-   * dlopen(), which cannot read inside the asar archive (it's a single file,
-   * so traversal fails with ENOTDIR / errno 20). electron-builder unpacks
-   * sqlite-vec to app.asar.unpacked (see electron-builder.yml `asarUnpack`),
-   * so we rewrite the path to point there before loading. The rewrite is a
-   * no-op in dev (no `app.asar` segment) and idempotent for the unpacked path.
-   */
-  private loadVecExtension(): void {
-    const loadablePath = sqliteVec
-      .getLoadablePath()
-      .replace(`app.asar${sep}`, `app.asar.unpacked${sep}`)
-    this.db.loadExtension(loadablePath)
+    this.db.loadExtension(vecExtensionPath())
   }
 
   private statement(name: keyof typeof AdfDatabase.queries): Database.Statement {
@@ -3267,7 +3306,7 @@ export class AdfDatabase {
       'SELECT config_json FROM adf_config WHERE id = 1'
     ),
     setConfig: db => db.prepare(
-      'INSERT OR REPLACE INTO adf_config (id, config_json, updated_at) VALUES (1, ?, ?)'
+      'INSERT INTO adf_config (id, config_json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at'
     ),
 
     // Loop. seq is stable identity; ord (nullable) is a position override used
@@ -3347,6 +3386,8 @@ export class AdfDatabase {
       "SELECT MIN(received_at) as oldest FROM adf_inbox WHERE status = 'unread'"
     ),
     hasInboxMessage: db => db.prepare('SELECT 1 FROM adf_inbox WHERE source = ? AND message_id = ? LIMIT 1'),
+    // `+"from"`: seek by message_id (idx_adf_inbox_message_id), never by a busy sender's rows.
+    findInboxMessage: db => db.prepare('SELECT id FROM adf_inbox WHERE message_id = ? AND +"from" = ? LIMIT 1'),
     archiveAllInbox: db => db.prepare(
       "UPDATE adf_inbox SET status = 'archived' WHERE status != 'archived'"
     ),
@@ -3432,8 +3473,8 @@ export class AdfDatabase {
       'SELECT CASE WHEN length(content) = ? THEN content = ? ELSE 0 END AS same FROM adf_files WHERE path = ?'
     ),
     writeFile: db => db.prepare(`
-      INSERT INTO adf_files (path, content, mime_type, size, protection, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO adf_files (path, content, mime_type, size, protection, authorized, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 0, ?, ?)
     `),
     updateFile: db => db.prepare(`
       UPDATE adf_files SET content = ?, mime_type = ?, size = ?, authorized = 0, updated_at = ? WHERE path = ?
@@ -3505,7 +3546,7 @@ export class AdfDatabase {
       "SELECT 1 FROM adf_identity WHERE encryption_algo != 'plain' AND encryption_algo NOT LIKE 'env:%' LIMIT 1"
     ),
     setIdentityRaw: db => db.prepare(
-      'INSERT INTO adf_identity (purpose, value, encryption_algo, salt, kdf_params) VALUES (?, ?, ?, ?, ?) ON CONFLICT(purpose) DO UPDATE SET value = excluded.value, encryption_algo = excluded.encryption_algo, salt = excluded.salt, kdf_params = excluded.kdf_params'
+      'INSERT INTO adf_identity (purpose, value, encryption_algo, salt, kdf_params, code_access) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(purpose) DO UPDATE SET value = excluded.value, encryption_algo = excluded.encryption_algo, salt = excluded.salt, kdf_params = excluded.kdf_params'
     ),
     listAllIdentityPurposes: db => db.prepare('SELECT purpose FROM adf_identity'),
     getIdentityRow: db => db.prepare(
@@ -3680,8 +3721,8 @@ export class AdfDatabase {
   }
 
   deleteIdentity(purpose: string): boolean {
-    const result = this.statement('deleteIdentity').run(purpose)
-    return result.changes > 0
+    if (!this.getIdentityRow(purpose)) return false
+    return this.scrubbed(() => this.statement('deleteIdentity').run(purpose).changes > 0)
   }
 
   /**
@@ -3690,9 +3731,9 @@ export class AdfDatabase {
    * ignored, so detaching one server deleted another's credentials.
    */
   deleteIdentityByPrefix(prefix: string): number {
+    if (this.listIdentityPurposes(prefix).length === 0) return 0
     const stmt = this.db.prepare("DELETE FROM adf_identity WHERE substr(purpose, 1, length(?)) = ?")
-    const result = stmt.run(prefix, prefix)
-    return result.changes
+    return this.scrubbed(() => stmt.run(prefix, prefix).changes)
   }
 
   listIdentityPurposes(prefix?: string): string[] {
@@ -3702,6 +3743,44 @@ export class AdfDatabase {
     }
     const rows = this.statement('listAllIdentityPurposes').all() as { purpose: string }[]
     return rows.map((r) => r.purpose)
+  }
+
+  /**
+   * Run identity writes that remove or replace a secret, in one transaction,
+   * so that the old value does not stay in the file: `secure_delete` zeroes
+   * what the writes free, and the WAL is emptied after the commit. An older
+   * copy of a row in space that was already free is not reached; only a
+   * VACUUM removes that.
+   */
+  scrubbed<T>(fn: () => T): T {
+    const before = this.db.pragma('secure_delete', { simple: true }) as number
+    if (before !== 1) this.db.pragma('secure_delete = ON')
+    try {
+      return this.immediateTransaction(() => {
+        this.walScrubPending = true
+        return fn()
+      })
+    } finally {
+      if (before !== 1) this.db.pragma(`secure_delete = ${before === 2 ? 'FAST' : 'OFF'}`)
+    }
+  }
+
+  /** Set by scrubbed(): the WAL still holds the old values, and is emptied once no transaction is open. */
+  private walScrubPending = false
+
+  /** Best-effort and short: a WAL another connection is reading is emptied when the file closes. */
+  private scrubWal(): void {
+    if (!this.walScrubPending || this.db.inTransaction) return
+    // A copy being made keeps the WAL from being emptied: a later transaction does it, or close().
+    if (copyInFlight(AdfDatabase.canonicalKey(this.filePath))) return
+    this.walScrubPending = false
+    const before = this.db.pragma('busy_timeout', { simple: true }) as number
+    try {
+      this.db.pragma('busy_timeout = 100')
+      this.checkpoint()
+    } catch { /* emptied at close */ } finally {
+      this.db.pragma(`busy_timeout = ${before}`)
+    }
   }
 
   // --- Encrypted identity methods ---
@@ -3735,7 +3814,10 @@ export class AdfDatabase {
     salt: Buffer | null,
     kdf_params: string | null
   ): void {
-    this.statement('setIdentityRaw').run(purpose, value, encryption_algo, salt ?? null, kdf_params ?? null)
+    const write = () => { this.statement('setIdentityRaw').run(purpose, value, encryption_algo, salt ?? null, kdf_params ?? null) }
+    // Encrypting a row that was stored plain: its plaintext must not stay behind.
+    if (encryption_algo !== 'plain' && this.getIdentityRow(purpose)?.encryption_algo === 'plain') this.scrubbed(write)
+    else write()
   }
 
   getIdentityDecrypted(purpose: string, derivedKey: Buffer | null): string | null {
@@ -3857,7 +3939,7 @@ export class AdfDatabase {
   }
 
   deleteAllIdentity(): void {
-    this.db.prepare('DELETE FROM adf_identity').run()
+    this.scrubbed(() => { this.db.prepare('DELETE FROM adf_identity').run() })
   }
 
   // ===========================================================================
@@ -4387,8 +4469,22 @@ export class AdfDatabase {
     return (this.txnFn ??= this.db.transaction((body: () => unknown) => body()))
   }
 
+  /** Whether SQLite finds the file whole. Opening skips this check for a file whose last close was clean. */
+  isIntact(): boolean {
+    return this.db.pragma('integrity_check(1)', { simple: true }) === 'ok'
+  }
+
+  /** Feed `hash` with everything the file holds (hashContent). */
+  hashContent(hash: Hash): void {
+    this.transaction(() => hashContent(this.db, hash))
+  }
+
   transaction<T>(fn: () => T): T {
-    return this.txn(fn) as T
+    try {
+      return this.txn(fn) as T
+    } finally {
+      this.scrubWal()
+    }
   }
 
   /**
@@ -4400,6 +4496,14 @@ export class AdfDatabase {
    * own busy_timeout, 5 s, otherwise).
    */
   immediateTransaction<T>(fn: () => T, busyTimeoutMs?: number): T {
+    try {
+      return this.runImmediate(fn, busyTimeoutMs)
+    } finally {
+      this.scrubWal()
+    }
+  }
+
+  private runImmediate<T>(fn: () => T, busyTimeoutMs?: number): T {
     if (busyTimeoutMs === undefined || this.db.inTransaction) return this.txn.immediate(fn) as T
     const before = this.db.pragma('busy_timeout', { simple: true }) as number
     this.db.pragma(`busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))}`)
@@ -4554,6 +4658,11 @@ export class AdfDatabase {
   /** True when an inbox row from this source already carries this platform message_id (dedup guard for redelivery/backfill overlap). */
   hasInboxMessage(source: string, messageId: string): boolean {
     return this.statement('hasInboxMessage').get(source, messageId) !== undefined
+  }
+
+  /** The inbox row holding this sender's message with this ALF id, or null. */
+  findInboxMessage(from: string, messageId: string): string | null {
+    return (this.statement('findInboxMessage').get(messageId, from) as { id: string } | undefined)?.id ?? null
   }
 
   addInboxMessage(msg: Omit<InboxMessage, 'id'>): string {
@@ -5137,6 +5246,7 @@ export class AdfDatabase {
    */
   dropLocalTable(name: string): boolean {
     if (!name.startsWith('local_') || /[^a-zA-Z0-9_]/.test(name)) return false
+    this.localWrites++
     this.db.prepare(`DROP TABLE IF EXISTS "${name}"`).run()
     return true
   }
@@ -5162,7 +5272,7 @@ export class AdfDatabase {
   analyzeStatement(
     sql: string,
     params?: unknown[]
-  ): { readonly: boolean; reads: Set<string>; writes: Set<string>; usesVirtualTable: boolean } {
+  ): StatementAnalysis {
     const stmt = this.db.prepare(sql)
     const readonly = stmt.readonly
 
@@ -5175,10 +5285,9 @@ export class AdfDatabase {
     // Map every known b-tree root page to its owning table name.
     const rootToTable = new Map<number, string>()
     rootToTable.set(1, 'sqlite_master')
-    for (const row of this.db
-      .prepare("SELECT tbl_name, rootpage FROM sqlite_master WHERE rootpage IS NOT NULL AND rootpage > 0")
-      .all() as Array<{ tbl_name: string; rootpage: number }>) {
-      rootToTable.set(row.rootpage, row.tbl_name)
+    const schema = this.db.prepare('SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master').all() as SchemaRow[]
+    for (const row of schema) {
+      if (row.rootpage) rootToTable.set(row.rootpage, row.tbl_name)
     }
 
     const reads = new Set<string>()
@@ -5188,22 +5297,22 @@ export class AdfDatabase {
     // EXPLAIN opcodes are independent of bind values, but the EXPLAINed
     // statement inherits the inner statement's parameters, so bind them.
     const explain = this.db.prepare('EXPLAIN ' + core)
-    const opcodes = (params && params.length ? explain.all(...params) : explain.all()) as Array<{
-      opcode: string
-      p2: number
-      p5: number
-    }>
-    for (const op of opcodes) {
+    const program = (params && params.length ? explain.all(...params) : explain.all()) as Opcode[]
+    for (const op of program) {
       if (op.opcode === 'OpenRead' || op.opcode === 'OpenWrite') {
         if (op.p5 & OPFLAG_P2ISREG) continue
         const name = rootToTable.get(op.p2)
         if (name) (op.opcode === 'OpenWrite' ? writes : reads).add(name.toLowerCase())
+      } else if (op.opcode === 'Clear' || op.opcode === 'Destroy') {
+        // DELETE without a WHERE and DROP never open the table.
+        const name = rootToTable.get(op.p1)
+        if (name) writes.add(name.toLowerCase())
       } else if (op.opcode === 'VOpen' || op.opcode === 'VFilter' || op.opcode === 'VUpdate') {
         usesVirtualTable = true
       }
     }
 
-    return { readonly, reads, writes, usesVirtualTable }
+    return { readonly, reads, writes, usesVirtualTable, program, schema }
   }
 
   /**
@@ -5212,7 +5321,10 @@ export class AdfDatabase {
   querySQL(sql: string, params?: unknown[]): unknown[] {
     const stmt = this.db.prepare(sql)
     // Callers normally restrict this to SELECT, but RETURNING can write too.
-    if (!stmt.readonly) this.assistantTokenCache = null
+    if (!stmt.readonly) {
+      this.assistantTokenCache = null
+      this.localWrites++
+    }
     return params ? stmt.all(...params) : stmt.all()
   }
 
@@ -5223,47 +5335,245 @@ export class AdfDatabase {
   querySQLPreview(sql: string, params: unknown[] | undefined, limit: number): { rows: unknown[]; total: number } {
     const stmt = this.db.prepare(sql)
     if (!stmt.readonly) throw new Error('Query preview requires a read-only statement')
-    const args = params ?? []
-    return this.transaction(() => {
-      const count = this.streamingCount(sql, args)
-      const rows: unknown[] = []
-      let total = 0
-      for (const row of stmt.iterate(...args)) {
-        if (total === limit && count) break
-        if (total < limit) rows.push(row)
-        total++
-      }
-      return { rows, total: count && total === limit ? count.get(...args) as number : total }
-    })
+    return this.transaction(() => previewRows(this.db, sql, params ?? [], limit))
+  }
+
+  /** Changes with every schema change, by any connection. */
+  schemaVersion(): number {
+    return this.db.pragma('schema_version', { simple: true }) as number
   }
 
   /**
-   * `count(*)` over a read query whose rows stream, which counts them without
-   * reading each one. null when the query cannot be wrapped (EXPLAIN), or
-   * sorts or materializes its rows (a sorter or ephemeral table in its plan):
-   * that work is done before its first row, and reading on costs less.
+   * Whether another connection sees what this one does. Not inside a
+   * transaction, nor in memory, nor when the file could not be put in WAL
+   * mode (there a reader would also block this connection's writes).
    */
-  private streamingCount(sql: string, args: unknown[]): Database.Statement | null {
-    try {
-      const plan = this.db.prepare(`EXPLAIN ${sql}`).all(...args) as Array<{ opcode: string }>
-      if (plan.some((op) => op.opcode === 'SorterOpen' || op.opcode === 'OpenEphemeral')) return null
-      let end = sql.length
-      while (end > 0 && (sql[end - 1] === ';' || sql[end - 1].trim() === '')) end--
-      return this.db.prepare(`SELECT count(*) FROM (${sql.slice(0, end)}\n)`).pluck()
-    } catch {
-      return null
-    }
+  canReadElsewhere(): boolean {
+    return !this.db.inTransaction && this.db.pragma('journal_mode', { simple: true }) === 'wal'
+  }
+
+  /**
+   * querySQLPreview (querySQL without a `limit`) in a separate process, off
+   * the event loop: see db-reader.ts. The caller has checked `sql` against
+   * `schemaVersion` and that it is read-only, and canReadElsewhere().
+   */
+  readElsewhere(
+    sql: string, params: unknown[] | undefined, limit: number | undefined, schemaVersion: number, opts?: DbReadOptions,
+  ): Promise<DbReadOutcome> {
+    const counters = this.db.prepare('SELECT changes(), total_changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[]
+    return readElsewhere(AdfDatabase.canonicalKey(this.filePath), {
+      path: this.filePath, sql, params, limit, schemaVersion, counters, vecPath: vecExtensionPath(),
+    }, opts)
   }
 
   /**
    * Execute a write SQL statement. Only for local_* tables (enforced by tool).
    */
-  executeSQL(sql: string, params?: unknown[]): { changes: number } {
-    const stmt = this.db.prepare(sql)
-    // This public low-level path can bypass the typed loop mutation helpers.
+  executeSQL(sql: string, params?: unknown[], verify?: WriteCheck): { changes: number } {
+    const run = (): { changes: number } => {
+      const stmt = this.db.prepare(sql)
+      // This public low-level path can bypass the typed loop mutation helpers.
+      this.assistantTokenCache = null
+      this.localWrites++
+      const result = params ? stmt.run(...params) : stmt.run()
+      verify?.((query, args) => this.db.prepare(query).all(...args))
+      return { changes: result.changes }
+    }
+    return verify ? this.db.transaction(run)() : run()
+  }
+
+  /** Writes to local_* tables through this connection: with dataVersion(), whether those tables may have changed. */
+  private localWrites = 0
+
+  /** Set while one runs. The writes asked for after it wait for this, so they land in the order they were asked for. */
+  slowWrite: Promise<void> | null = null
+
+  async asSlowWrite<T>(run: () => Promise<T>): Promise<T> {
+    const running = run()
+    this.slowWrite = running.then(() => {}, () => {})
+    try {
+      return await running
+    } finally {
+      this.slowWrite = null
+    }
+  }
+
+  /** Whether executeSQL(sql) holds up the event loop only briefly, as far as that can be told (see statement-cost.ts). */
+  isQuickWrite(sql: string, params: unknown[] | undefined, { program, schema, reads, writes }: StatementAnalysis): boolean {
+    try {
+      const fires = new Set(program.filter((op) => op.opcode === 'Init').map((op) => op.p4))
+      const involved = schema.filter((row) => !row.tbl_name.startsWith('adf_') && (row.type === 'trigger' ? fires.has(`-- TRIGGER ${row.name}`)
+        : row.type === 'view' || reads.has(row.tbl_name.toLowerCase()) || writes.has(row.tbl_name.toLowerCase())))
+      const named = [sql, ...involved.map((row) => row.sql ?? '')].join('\n').toLowerCase()
+      const virtual = schema.filter((row) => row.type === 'table' && row.rootpage === 0 && named.includes(row.name.toLowerCase()))
+      const pages = this.db.pragma('page_count', { simple: true }) as number
+      const file = { rows: pages, bytes: pages * (this.db.pragma('page_size', { simple: true }) as number) }
+      const rows = new Map<string, number>()
+      const bytes = new Map<string, number>()
+      // First with the size of the file for that of each table: adding up the rows takes time, and often it makes no difference.
+      return [false, true].some((addUp) => {
+        const size = (name: string): Size => {
+          if (!rows.has(name)) rows.set(name, this.maxRows(name))
+          const most = rows.get(name)!
+          if (!addUp || most > MAX_ROWS) return { rows: most, bytes: file.bytes }
+          if (!bytes.has(name)) bytes.set(name, this.tableBytes(name, most))
+          return { rows: most, bytes: bytes.get(name)! }
+        }
+        return runsInPlace(program, {
+          text: [sql, ...[...involved, ...virtual].map((row) => row.sql ?? '')].join('\n'),
+          params: params ?? [],
+          table: (rootPage) => {
+            const name = rootPage === 1 ? 'sqlite_master' : schema.find((row) => row.rootpage === rootPage)!.tbl_name
+            return { ...size(name), ofSqlite: name.startsWith('sqlite_') }
+          },
+          virtualTables: () => {
+            if (virtual.length === 0) return file // dbstat has a row for each page, and a pragma fewer.
+            // Where they keep their rows, and what the DDL names: the text of an FTS table can be in another one.
+            const stores = schema.filter((row) => row.type === 'table' && row.rootpage && virtual.some((v) =>
+              row.name.toLowerCase().startsWith(`${v.name.toLowerCase()}_`) || v.sql!.toLowerCase().includes(row.name.toLowerCase()))).map((row) => size(row.name))
+            return { rows: Math.max(0, ...stores.map((s) => s.rows)), bytes: Math.min(file.bytes, stores.reduce((sum, s) => sum + s.bytes, 0)) }
+          },
+        })
+      })
+    } catch (err) {
+      console.warn('[AdfDatabase] Could not tell how long a statement takes:', err)
+      return false
+    }
+  }
+
+  /** An upper bound that takes no time to find: exact for a small table, otherwise what its rowids span. */
+  private maxRows(table: string): number {
+    const name = `"${table.replace(/"/g, '""')}"`
+    const small = 20_000
+    const rows = this.db.prepare(`SELECT count(*) FROM (SELECT 1 FROM ${name} LIMIT ${small + 1})`).pluck().get() as number
+    if (rows <= small) return rows
+    const columns = this.db.pragma(`table_info(${name})`) as Array<{ name: string }>
+    if (columns.some((c) => c.name.toLowerCase() === '_rowid_')) return UNKNOWN.rows
+    try {
+      return this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number
+    } catch {
+      return UNKNOWN.rows // WITHOUT ROWID
+    }
+  }
+
+  /** Reads the size of each value, which octet_length() does without loading it. Of a row, the file also stores a header. */
+  private tableBytes(table: string, rows: number): number {
+    const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`
+    const columns = this.db.pragma(`table_info(${quote(table)})`) as Array<{ name: string }>
+    const sums = this.db.prepare(`SELECT ${columns.map((c) => `sum(octet_length(${quote(c.name)}))`).join(', ')} FROM ${quote(table)}`).raw().get() as Array<number | null>
+    return sums.reduce<number>((total, n) => total + (n ?? 0), rows * (16 + 9 * columns.length))
+  }
+
+  /**
+   * executeSQL for a statement that may be slow: it runs in a separate process
+   * on a copy of its tables, and only the changed rows are written here (see
+   * db-trial.ts). The caller has checked `sql` against `schemaVersion`, with
+   * `analysis` as the result, and that canReadElsewhere(). `confirm` is asked
+   * again right before the rows go in. 'retry': check and start over, with
+   * the next `attempt`. `opts.verify`: as in executeSQL.
+   */
+  async executeElsewhere(
+    sql: string, params: unknown[] | undefined, analysis: StatementAnalysis, schemaVersion: number,
+    confirm: () => boolean, attempt: number, opts: DbReadOptions & { verify?: WriteCheck } = {},
+  ): Promise<DbWriteOutcome> {
+    if (readsSchema(sql, analysis)) {
+      return { status: 'error', message: 'this statement may be slow, and reads the schema (sqlite_master, dbstat or a pragma) as well. First put what it needs from there into a local_* table, with a statement of its own.' }
+    }
+    // The tables changed during the first attempt, or something else in the file did: from now on, look which.
+    const busy = attempt > 0
+    const seen = { dataVersion: this.dataVersion(), localWrites: this.localWrites, wal: busy ? WalMark.take(this.db, this.filePath) : null }
+    const allowed = (): boolean => !this.closed && this.schemaVersion() === schemaVersion && confirm()
+    const unchanged = (pages: number[] | null): boolean => !this.closed && this.schemaVersion() === schemaVersion
+      && ((this.dataVersion() === seen.dataVersion && this.localWrites === seen.localWrites) || (pages !== null && seen.wal?.wrote(pages) === false))
+    const request = {
+      path: this.filePath, sql, params, writes: [...analysis.writes], usesVirtualTable: analysis.usesVirtualTable, schemaVersion,
+      encoding: this.db.pragma('encoding', { simple: true }) as string,
+      pageSize: this.db.pragma('page_size', { simple: true }) as number,
+      counters: this.db.prepare('SELECT changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[],
+      vecPath: vecExtensionPath(), maxGrowthBytes: MAX_GROWTH_BYTES, maxMemoryBytes: MAX_MEMORY_BYTES,
+      repeatWithinMs: REPEAT_WITHIN_MS, wantPages: busy,
+    }
+    const dir = await createTrialDir()
+    try {
+      const space = await maxCopyBytes(dir)
+      if (this.closed) return { status: 'retry' }
+      const trial = await tryElsewhere(AdfDatabase.canonicalKey(this.filePath), { ...request, dir, memoryNote: memoryNote(dir), maxCopyBytes: space }, opts)
+      if (trial.status !== 'ran') return trial
+      // Another program can hold the write lock: wait for it as busy_timeout would, but not on the event loop.
+      for (const deadline = Date.now() + 5000; ; await new Promise((resolve) => setTimeout(resolve, 20))) {
+        if (opts.signal?.aborted) return { status: 'error', message: 'the statement was stopped' }
+        if (!allowed()) return { status: 'retry' }
+        if (trial.result === null) return { status: 'ok', changes: this.executeSQL(sql, params, opts.verify).changes }
+        const { pages, error, changes } = trial.result
+        // Also when it failed: that may have been about data which is gone.
+        if (!unchanged(pages)) return { status: 'retry' }
+        const applied = this.applyTrial(trial.result, () => unchanged(pages), opts.verify)
+        if (applied === 'busy' && Date.now() < deadline) continue
+        if (applied === 'busy') return { status: 'error', message: 'SqliteError: database is locked' }
+        if (applied === 'stale') return { status: 'retry' }
+        return error !== null ? { status: 'error', message: error } : { status: 'ok', changes }
+      }
+    } finally {
+      void removeTrialDir(dir)
+    }
+  }
+
+  /**
+   * Bring the rows a trial changed into this file, in one transaction. On a
+   * connection of its own: it writes the storage of FTS and vector tables
+   * directly, and their modules notice that only when another connection did it.
+   */
+  private applyTrial(trial: DbTrialResult, unchanged: () => boolean, verify?: WriteCheck): 'applied' | 'stale' | 'busy' {
+    if (trial.steps.length > 0) {
+      const db = new Database(this.filePath, { fileMustExist: true })
+      try {
+        db.unsafeMode(true)
+        db.pragma('busy_timeout = 0')
+        db.pragma('synchronous = NORMAL')
+        db.pragma('cache_size = -65536')
+        db.pragma('temp_store = MEMORY')
+        // The checkpoint is left to the next commit, so as not to add to this one.
+        db.pragma('wal_autocheckpoint = 0')
+        // The trial has enforced both; the rows below are its outcome.
+        db.pragma('foreign_keys = OFF')
+        db.pragma('ignore_check_constraints = ON')
+        db.loadExtension(vecExtensionPath())
+        db.prepare('ATTACH ? AS trial').run(trial.file)
+        try {
+          db.exec('BEGIN IMMEDIATE')
+        } catch (err) {
+          if ((err as { code?: string }).code?.startsWith('SQLITE_BUSY')) return 'busy'
+          throw err
+        }
+        // From here on nobody else can write.
+        if (!unchanged()) return 'stale'
+        for (const step of trial.steps) db.prepare(step).run()
+        verify?.((query, args) => db.prepare(query).all(...args))
+        db.exec('COMMIT')
+      } finally {
+        db.close()
+      }
+    }
     this.assistantTokenCache = null
-    const result = params ? stmt.run(...params) : stmt.run()
-    return { changes: result.changes }
+    this.localWrites++
+    if (trial.error === null || trial.steps.length > 0) this.setCounters(trial)
+    return 'applied'
+  }
+
+  /** Make changes() and last_insert_rowid() on this connection return what the trial's do. */
+  private setCounters(trial: DbTrialResult): void {
+    try {
+      this.db.prepare('ATTACH ? AS adf_trial').run(trial.file)
+      try {
+        this.db.prepare('INSERT INTO adf_trial.adf_one (rowid) VALUES (?)').run(trial.counters[1])
+        this.db.exec('DELETE FROM adf_trial.adf_many')
+      } finally {
+        this.db.exec('DETACH adf_trial')
+      }
+    } catch (err) {
+      // The write itself is done.
+      console.warn('[AdfDatabase] Could not set changes() after a write:', err)
+    }
   }
 
   // ===========================================================================
@@ -5318,6 +5628,14 @@ export class AdfDatabase {
   }
 
   checkpoint(): void {
+    // A running query would keep part of the WAL out of the file the caller
+    // is about to copy or move, after blocking here for busy_timeout. It
+    // starts over once its process is gone.
+    const file = AdfDatabase.canonicalKey(this.filePath)
+    if (dbReadInFlight(file)) stopDbReaders(file)
+    // Nor wait for a copy being made: what is left in the WAL is folded in
+    // by the next checkpoint, or by close(), which interrupts the copy.
+    if (copyInFlight(file)) return this.checkpointPassive()
     this.db.pragma('wal_checkpoint(TRUNCATE)')
   }
 
@@ -5333,6 +5651,11 @@ export class AdfDatabase {
     const remaining = AdfDatabase.decrementOpen(this.filePath)
     // Loaded media of a file no connection holds any more is dead weight.
     if (remaining === 0) this.getFileRefRegistry().media.clear()
+    if (remaining === 0) interruptCopies(AdfDatabase.canonicalKey(this.filePath))
+    // Query readers must be gone first: this must be the last connection for
+    // SQLite to remove the sidecars, and on Windows an open handle keeps the
+    // file from being moved or deleted.
+    if (remaining === 0 && stopDbReaders(AdfDatabase.canonicalKey(this.filePath))) this.awaitSoleConnection()
     // Clean-shutdown marker: MUST be the last write before the connection
     // closes. Its presence lets the next open() skip the full O(file-size)
     // integrity_check (see open()). If this session crashes instead of
@@ -5363,6 +5686,21 @@ export class AdfDatabase {
     // succeeds silently and every frame that process writes afterwards goes to
     // a deleted inode, i.e. guaranteed data loss. Orphaned sidecars from
     // crashes are handled by cleanupOrphanedWalFiles() instead.
+  }
+
+  /**
+   * Wait for the readers close() just killed to let go of the file: the
+   * exclusive lock is free once their handles are. Gives up after two seconds,
+   * as when another program has the file open.
+   */
+  private awaitSoleConnection(): void {
+    try {
+      this.db.pragma('busy_timeout = 2000')
+      this.db.pragma('locking_mode = EXCLUSIVE')
+      this.db.exec('BEGIN IMMEDIATE; COMMIT')
+    } catch {
+      try { this.db.pragma('locking_mode = NORMAL') } catch { /* closing anyway */ }
+    }
   }
 
   getFilePath(): string {

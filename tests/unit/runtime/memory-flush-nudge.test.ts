@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -37,7 +38,7 @@ class HighUsageProvider implements LLMProvider {
 function makeWorkspace(name: string) {
   const dir = mkdtempSync(join(tmpdir(), `adf-nudge-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -87,7 +88,7 @@ describe('AgentExecutor — pre-compaction memory-flush grace turn', () => {
     const { filePath, workspace } = makeWorkspace('grace')
     const provider = new HighUsageProvider()
     const baseConfig = workspace.getAgentConfig()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       // The provider reports 205,010 tokens. Threshold 200k puts that OVER the
@@ -132,7 +133,7 @@ describe('AgentExecutor — pre-compaction memory-flush grace turn', () => {
     const { filePath, workspace } = makeWorkspace('emergency')
     const provider = new HighUsageProvider()
     const baseConfig = workspace.getAgentConfig()
-    const agent = await new AgentRuntimeBuilder().build({
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
       workspace,
       filePath,
       // Threshold so small that the emergency bound (threshold * 1.3 = 13

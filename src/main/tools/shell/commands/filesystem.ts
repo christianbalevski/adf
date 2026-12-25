@@ -7,8 +7,9 @@ import { ok, err, EXIT } from './types'
 import type { FileProtectionLevel } from '@shared/types/adf-v02.types'
 import { currentSourceOrUnknown } from '../../../runtime/execution-context'
 import { refusalAdvice } from '../../../runtime/owner-refusals'
-import { skillsRegistryRefusal } from '../../../adf/skill-indexer'
+import { ownedFileRefusal } from '../../../adf/network-file'
 import { shellReadFile, shellReadFileRow, isMediaMime, isTextRow } from './fs-read-helper'
+import { matchNames } from './regex-worker'
 
 /** Normalize a path for VFS: strip leading ./ and / since VFS paths are relative */
 function vfsPath(p: string): string {
@@ -246,7 +247,7 @@ const mvHandler: CommandHandler = {
     if (ctx.args.length < 2) return err('mv: usage: mv <src> <dst>')
     const src = vfsPath(ctx.args[0])
     const dst = vfsPath(ctx.args[1])
-    const refusal = skillsRegistryRefusal(src, 'move') ?? skillsRegistryRefusal(dst, 'replace')
+    const refusal = ownedFileRefusal(src, 'move') ?? ownedFileRefusal(dst, 'replace')
     if (refusal) return err(`mv: ${refusal}`)
 
     // Protection check mirrors fs_delete (the destructive half of a rename).
@@ -378,13 +379,17 @@ const findHandler: CommandHandler = {
     if (patterns.length > 0) {
       // Glob → regex: escape regex chars, then * → [^/]* and ? → [^/] — VFS
       // keys are /-separated, and * must not cross a segment boundary.
-      const matchers = patterns.map(g => ({
-        regex: new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]') + '$'),
+      const hits = paths.map(() => false)
+      for (const g of patterns) {
+        const source = '^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '[^/]*').replace(/\?/g, '[^/]') + '$'
         // A pattern containing / (e.g. a shell-pre-expanded full path) matches
         // the whole path; a plain glob matches the basename (GNU -name).
-        fullPath: g.includes('/'),
-      }))
-      paths = paths.filter(p => matchers.some(m => m.regex.test(m.fullPath ? p : (p.split('/').pop() ?? p))))
+        const names = g.includes('/') ? paths : paths.map(p => p.split('/').pop() ?? p)
+        const r = await matchNames(source, names, { timeoutMs: ctx.config.limits?.execution_timeout_ms, signal: ctx.signal })
+        if (!r.ok) return err(`find: ${r.message}`, r.reason === 'timeout' ? 124 : r.reason === 'aborted' ? 130 : 1)
+        r.value.forEach((hit, i) => { if (hit) hits[i] = true })
+      }
+      paths = paths.filter((_, i) => hits[i])
     }
 
     return ok(paths.join('\n'))
@@ -480,7 +485,7 @@ const chmodHandler: CommandHandler = {
     }
 
     const path = vfsPath(pathArg)
-    const refusal = skillsRegistryRefusal(path, 'change the protection of')
+    const refusal = ownedFileRefusal(path, 'change the protection of')
     if (refusal) return err(`chmod: ${refusal}`)
     const current = ctx.workspace.getFileProtection(path)
     if (current === null) return err(`chmod: ${pathArg}: No such file or directory`)

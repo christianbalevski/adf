@@ -7,8 +7,9 @@ import { join } from 'node:path'
  * `maxDepth` folder levels below each root, dot folders and node_modules
  * skipped. Paths are canonical (realpath), each listed once. Yields to the
  * event loop every 32 entries, so a large tree never stalls timers or requests.
+ * `suffix` lists other files the same way.
  */
-export async function scanAdfFiles(dirs: readonly string[], maxDepth: number): Promise<string[]> {
+export async function scanAdfFiles(dirs: readonly string[], maxDepth: number, suffix = '.adf'): Promise<string[]> {
   const seen = new Set<string>()
   const results: string[] = []
   const collect = async (dir: string, depth: number): Promise<void> => {
@@ -19,7 +20,7 @@ export async function scanAdfFiles(dirs: readonly string[], maxDepth: number): P
       await new Promise<void>(resolve => setImmediate(resolve))
       const batch = entries.slice(offset, offset + 32)
       const paths = await Promise.all(batch.map(async entry => {
-        if (!entry.isFile() || !entry.name.endsWith('.adf')) return null
+        if (!entry.isFile() || !entry.name.endsWith(suffix)) return null
         const full = join(dir, entry.name)
         try { return await realpath(full) } catch { return full }
       }))

@@ -8,6 +8,7 @@
  * still create hidden-from-code rows by default.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'fs'
 import { join } from 'path'
@@ -38,7 +39,7 @@ describe('AdfCallHandler identity code access', () => {
       code_execution: { get_identity: true, set_identity: true },
     } as unknown as AgentConfig
 
-    const handler = new AdfCallHandler({
+    const handler = new AdfCallHandler({ networks: new AgentNetworks(),
       toolRegistry: { get: () => null } as never,
       workspace: workspace as never,
       config,

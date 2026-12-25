@@ -51,16 +51,19 @@ export function stripTrustMeta<T extends Record<string, unknown> | undefined>(me
 /**
  * Aliases the runtime assigns itself for locally originated messages
  * (see MeshManager.deliverOwnerMessage, which stores sender_alias 'owner').
- * A remote peer that puts the same string in `payload.sender_alias` would be
- * displayed identically, so a wire-supplied reserved alias is dropped and the
- * verified DID in `from` is shown instead. The claim survives verbatim in the
- * tombstoned `original_message`.
+ * A remote peer that puts the same string in `payload.sender_alias`, or a
+ * channel user with that display name, would be displayed identically, so a
+ * supplied reserved alias is dropped and `from` is shown instead. The claim
+ * survives in `original_message`.
  */
 const RESERVED_SENDER_ALIASES = new Set(['owner', 'system', 'user'])
 
-function sanitizeSenderAlias(alias: string | undefined): string | undefined {
+export function sanitizeSenderAlias(alias: string | undefined): string | undefined {
   if (!alias) return alias
-  return RESERVED_SENDER_ALIASES.has(alias.trim().toLowerCase()) ? undefined : alias
+  // Compare what is visible: without invisible characters, and with the blank
+  // braille pattern counted as a space. trim() covers all Unicode spaces.
+  const visible = alias.replace(/[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu, '').replace(/\u2800/g, ' ')
+  return RESERVED_SENDER_ALIASES.has(visible.trim().toLowerCase()) ? undefined : alias
 }
 
 export interface BuildMessageOpts {

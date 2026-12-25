@@ -1,3 +1,4 @@
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import { activePolicy } from './compute-policy'
 import { privateWorkspace } from '../../shared/utils/compute-policy'
 import { approveCommand, hostApprovalMatches, serverSourceIdentity, type HostApprovals } from '../../shared/utils/mcp-host-approval'
@@ -34,6 +35,8 @@ export interface ComputeSettings extends HostApprovals {
   hostAccessEnabled: boolean
   /** The owner accepted running MCP servers on this computer instead of in a container. */
   mcpOnHost?: boolean
+  /** The agent's network limit: everything it starts then stays in its own workspace. */
+  network: NetworkRule | undefined
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -41,12 +44,13 @@ const strings = (value: unknown): Record<string, string> => Object.fromEntries(
   Object.entries(isRecord(value) ? value : {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
 
 /** settings.compute as the routing takes it, for the runtime and for the review of a file. */
-export function computeRoutingSettings(value: unknown): ComputeSettings {
+export function computeRoutingSettings(value: unknown, network: NetworkRule | undefined): ComputeSettings {
   const raw = isRecord(value) ? value : {}
   // What each host-approved NAME was approved for (see hostApprovalMatches):
   // its package, and the digest of its command in each agent.
   const { hostApprovedSources: sources, hostApprovedCommands: commands } = raw
   return {
+    network,
     hostAccessEnabled: raw.hostAccessEnabled === true,
     hostApproved: Array.isArray(raw.hostApproved) ? raw.hostApproved.filter((name): name is string => typeof name === 'string') : [],
     ...(isRecord(sources) ? { hostApprovedSources: strings(sources) } : {}),
@@ -65,7 +69,7 @@ function effectiveRunLocation(serverConfig: McpServerConfig): 'host' | 'shared' 
 
 /** The owner accepted MCP servers on this computer (mcpOnHost), and that reaches this server. */
 function ownerAcceptedHost(serverConfig: McpServerConfig, agentConfig: AgentConfig, settings: ComputeSettings): boolean {
-  return settings.mcpOnHost === true && settings.hostAccessEnabled === true && !shouldIsolate(agentConfig) && effectiveRunLocation(serverConfig) !== 'shared'
+  return settings.mcpOnHost === true && settings.hostAccessEnabled === true && !shouldIsolate(agentConfig, settings.network) && effectiveRunLocation(serverConfig) !== 'shared'
 }
 
 /** On the host, does the server depend on its own approval? Then nothing the approval does not cover may reach its command line. */
@@ -83,6 +87,7 @@ export function shouldContainerize(
   agentConfig: AgentConfig,
   settings: ComputeSettings
 ): boolean {
+  if (settings.network) return true
   const location = effectiveRunLocation(serverConfig)
 
   // The owner accepted MCP servers on this computer: every server that isn't
@@ -145,10 +150,11 @@ export function hostDenialReason(
  *
  * A per-server run_location of 'shared' overrides isolation for that server,
  * but this function only checks the agent-level flag. Callers should also
- * check isServerForceShared() for per-server overrides.
+ * check isServerForceShared() for per-server overrides. An agent with a
+ * network limit always gets its own.
  */
-export function shouldIsolate(agentConfig: AgentConfig): boolean {
-  return privateWorkspace(agentConfig.compute, activePolicy())
+export function shouldIsolate(agentConfig: AgentConfig, network: NetworkRule | undefined): boolean {
+  return !!network || privateWorkspace(agentConfig.compute, activePolicy())
 }
 
 /**

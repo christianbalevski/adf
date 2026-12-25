@@ -18,6 +18,7 @@
  * used.
  */
 
+import type { AgentNetworks } from './agent-network'
 import { PodmanService } from './podman.service'
 import type { ComputeSetupResult } from '../../shared/types/compute.types'
 import { testSeamsAllowed } from '../utils/test-seams'
@@ -41,19 +42,19 @@ export class FakeComputeService extends PodmanService {
   }
 }
 
-export function createComputeService(opts: { env?: NodeJS.ProcessEnv } = {}): PodmanService {
+export function createComputeService(opts: { env?: NodeJS.ProcessEnv; networks: AgentNetworks }): PodmanService {
   const env = opts.env ?? process.env
   const requested = env.ADF_COMPUTE
-  if (!requested) return new PodmanService()
+  if (!requested) return new PodmanService({ networks: opts.networks })
   if (requested !== 'fake') {
     console.warn(`[Compute] Ignoring ADF_COMPUTE=${requested}: the only supported value is "fake"`)
-    return new PodmanService()
+    return new PodmanService({ networks: opts.networks })
   }
   if (!testSeamsAllowed({ env })) {
     const why = env.ADF_TEST_SEAMS !== '1' ? 'ADF_TEST_SEAMS=1 is not set' : 'this is a packaged app'
     console.warn(`[Compute] Ignoring ADF_COMPUTE=fake: ${why}; using Podman`)
-    return new PodmanService()
+    return new PodmanService({ networks: opts.networks })
   }
   console.log('[Compute] ADF_COMPUTE=fake: in-memory compute service, Podman and WSL are never run')
-  return new FakeComputeService()
+  return new FakeComputeService({ networks: opts.networks })
 }

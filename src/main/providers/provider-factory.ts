@@ -126,6 +126,26 @@ export function mayBorrowAppKey(
 }
 
 /**
+ * Where an agent's provider entry sends requests, for its owner to read, or
+ * undefined when that is where the app's provider does. An entry comes from the
+ * agent's file, so it can hold anything: a login or query in it is left out,
+ * and the host is shown whole or not at all.
+ */
+export function otherAddress(entry: Partial<Pick<ProviderConfig, 'type' | 'baseUrl'>> | null, app: ProviderConfig | undefined): string | undefined {
+  const type = entry?.type as ProviderConfig['type']
+  const baseUrl = typeof entry?.baseUrl === 'string' ? entry.baseUrl : ''
+  if (mayBorrowAppKey({ type, baseUrl }, app)) return undefined
+  if (FIXED_ENDPOINT_TYPES.has(type) || (type === 'openrouter' && !baseUrl)) return type
+  try {
+    const { protocol, host, pathname } = new URL(baseUrl)
+    if (/^https?:$/.test(protocol) && host.length <= 260) {
+      return `${protocol}//${host}${pathname.length > 100 ? pathname.slice(0, 100) + '…' : pathname}`
+    }
+  } catch { /* said below */ }
+  return 'an address that is not valid'
+}
+
+/**
  * Provider types whose requests cannot work without an API key. The
  * subscription providers authenticate out of band, and openai-compatible
  * endpoints are routinely keyless (local llama.cpp, Ollama, LM Studio).

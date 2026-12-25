@@ -3,6 +3,7 @@ import net from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { nanoid } from 'nanoid'
+import { AgentNetworks } from '../services/agent-network'
 import type {
   BindingSummary,
   BindOptions,
@@ -201,12 +202,15 @@ export class StreamBindingManager {
     private readonly workspace: AdfWorkspace | null = null,
     /** The owner's switches; without them no declared host process starts. */
     private readonly hostGate: HostBindingGate | null = null,
+    private readonly networks: AgentNetworks,
   ) {
-    this.hostContext = hostBindingContext({ agentId, filePath: agentFilePath }, id => resolveStreamWs(
-      id,
-      wsConnectionManager?.describeConnection(agentFilePath, id),
-      workspace?.getAgentConfig().ws_connections,
-    ))
+    this.hostContext = hostBindingContext({ agentId, filePath: agentFilePath }, id => {
+      // A pending grant check can race workspace shutdown. An unreadable
+      // WebSocket destination cannot authorize a host process.
+      let configured
+      try { configured = workspace?.getAgentConfig().ws_connections } catch { return null }
+      return resolveStreamWs(id, wsConnectionManager?.describeConnection(agentFilePath, id), configured)
+    })
     this.detachGate = hostGate?.attach({
       switched: (bindingId, on) => this.hostSwitched(bindingId, on),
       bindings: () => this.bindingsSummary(),
@@ -229,6 +233,8 @@ export class StreamBindingManager {
     input = { ...input, a: structuredClone(input.a), b: structuredClone(input.b), options: { ...input.options } }
     const problem = requestProblem({ a: input.a, b: input.b, options: input.options })
     if (problem) throw new Error(`This stream binding cannot be opened. ${problem}`)
+    const networkError = this.networkRefusal()
+    if (networkError) throw new Error(networkError)
     if (usesHostProcess(input)) this.checkHostRequest(input)
     if (input.b.kind === 'umbilical') {
       throw new Error('umbilical endpoints are read-only and cannot appear as b')
@@ -821,6 +827,14 @@ export class StreamBindingManager {
   private scheduleMaterialization(declaration: StreamBindingDeclaration, delayMs: number, reconnecting: boolean): void {
     const pending = this.ensurePending(declaration, !reconnecting)
     if (pending.retryTimer || pending.connecting) return
+    const blocked = this.networkRefusal()
+    if (blocked) {
+      // Still invalidate stale grants. A network limit lasts until restart,
+      // so neither owner approval nor a retry can open this declaration.
+      if (usesHostProcess(declaration)) this.waitsForOwner(declaration)
+      pending.last_error = blocked
+      return
+    }
     pending.retryTimer = setTimeout(() => {
       pending.retryTimer = undefined
       if (this.bindings.has(declaration.id)) {
@@ -1231,8 +1245,12 @@ export class StreamBindingManager {
     }
   }
 
+  private networkRefusal(): string | null {
+    return this.networks.refusal(this.agentId, 'streamBindings')
+  }
+
   private refusal(a: StreamBindEndpoint, b: StreamBindEndpoint): string | null {
-    return this.permissionError(a) ?? this.permissionError(b)
+    return this.networkRefusal() ?? this.permissionError(a) ?? this.permissionError(b)
   }
 
   /**

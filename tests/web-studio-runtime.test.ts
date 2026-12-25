@@ -1,4 +1,5 @@
 /** The browser transport runs the real Studio handlers against a real daemon. */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,12 +13,13 @@ import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headle
 import { IPC } from '../src/shared/constants/ipc-channels'
 import { createWebTab } from '../src/main/daemon/web/context'
 
-it('opens, reads and edits an agent through the shared Studio handlers without Electron', async () => {
+/** A real daemon, not listening yet, with one agent in a folder of its own. */
+function daemonWithAgent() {
   const directory = mkdtempSync(join(tmpdir(), 'adf-web-runtime-'))
   const filePath = join(directory, 'browser.adf')
-  const created = createHeadlessAgent({ filePath, name: 'Browser test', provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'Browser test', provider: new MockLLMProvider() })
   created.dispose()
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
   const sessions = new ClientSessionRegistry({ log: () => {}, documents: runtimeDocumentHost(runtime), resolveAgentId: id => runtime.getAgentOrDocument(id)?.id ?? null })
   const unwire = wireRuntimeToClientSessions(sessions, runtime)
   let port = 0
@@ -26,6 +28,28 @@ it('opens, reads and edits an agent through the shared Studio handlers without E
     version: '0.0.0-test', routes: { clientSessions: sessions },
     security: { token, localProof: 'proof-for-web-test', allowedHosts: () => daemonHostAllowList('127.0.0.1', port) },
   })
+  return {
+    server, token, directory, filePath,
+    async listen() {
+      await server.listen({ host: '127.0.0.1', port: 0 })
+      port = (server.server.address() as { port: number }).port
+      return `127.0.0.1:${port}`
+    },
+    async end() {
+      await server.close()
+      unwire()
+      for (const agent of runtime.listAgents()) await runtime.unloadAgent(agent.id, { mode: 'immediate' }).catch(() => {})
+      // Stopping the agent can leave the document open for a disconnected
+      // browser. Release its SQLite handle before removing the fixture on Windows.
+      runtime.closeDocument(filePath, 'released')
+      rmSync(directory, { recursive: true, force: true })
+    },
+  }
+}
+
+it('opens, reads and edits an agent through the shared Studio handlers without Electron', async () => {
+  const daemon = daemonWithAgent()
+  const { server, token, directory, filePath } = daemon
   const writeOrigins: unknown[] = []
   const backgroundOrigins: unknown[] = []
   server.addHook('onRequest', async (request) => {
@@ -33,9 +57,7 @@ it('opens, reads and edits an agent through the shared Studio handlers without E
     if (request.method === 'GET' && request.url === '/agents?include=status') backgroundOrigins.push(request.headers['x-adf-client-session'])
   })
   try {
-    await server.listen({ host: '127.0.0.1', port: 0 })
-    port = (server.server.address() as { port: number }).port
-    const host = `127.0.0.1:${port}`
+    const host = await daemon.listen()
     const headers = { host, origin: `http://${host}` }
     const launch = await server.inject({ method: 'POST', url: '/web/launch', headers: { host, authorization: `Bearer ${token}`, 'x-adf-local-proof': 'proof-for-web-test' } })
     expect(launch.statusCode).toBe(200)
@@ -99,14 +121,39 @@ it('opens, reads and edits an agent through the shared Studio handlers without E
     // The browser cookie never authenticates the daemon REST API directly.
     expect((await server.inject({ url: '/agents', headers: { ...headers, cookie } })).statusCode).toBe(401)
     await server.inject({ method: 'DELETE', url: '/web/session', headers: { ...headers, cookie } })
+  } finally { await daemon.end() }
+}, 30_000)
+
+it('a resync waits until the browser took what was sent, and one asked for meanwhile reads the chat again', async () => {
+  const daemon = daemonWithAgent()
+  const waiting: Array<() => void> = []
+  let holds = false
+  const chats = vi.fn()
+  const host = await daemon.listen()
+  const tab = await createWebTab({
+    baseUrl: `http://${host}`, version: 'test', token: daemon.token, settings: {},
+    send: (channel, event) => { if (channel === IPC.AGENT_EVENT && (event as { type: string }).type === 'chat_updated') chats() },
+    drained: () => holds ? new Promise(resolve => { waiting.push(resolve) }) : Promise.resolve(),
+  })
+  try {
+    expect(await tab.invoke(IPC.FILE_OPEN, [{ filePath: daemon.filePath }])).toMatchObject({ success: true })
+    expect(await tab.invoke(IPC.AGENT_START, [{ filePath: daemon.filePath, hasUserMessage: true }])).toMatchObject({ success: true })
+    await tab.resync()
+    chats.mockClear()
+    holds = true
+    const first = tab.resync()
+    await vi.waitFor(() => expect(waiting).toHaveLength(1))
+    // The stream was lost once more: what the first one sends may be lost too.
+    const second = tab.resync()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(chats).not.toHaveBeenCalled()
+    holds = false
+    waiting[0]()
+    await Promise.all([first, second])
+    expect(chats).toHaveBeenCalledTimes(2)
   } finally {
-    await server.close()
-    unwire()
-    for (const agent of runtime.listAgents()) await runtime.unloadAgent(agent.id, { mode: 'immediate' }).catch(() => {})
-    // Stopping the agent can leave the document open for a disconnected
-    // browser. Release its SQLite handle before removing the fixture on Windows.
-    runtime.closeDocument(filePath, 'released')
-    rmSync(directory, { recursive: true, force: true })
+    await tab.close()
+    await daemon.end()
   }
 }, 30_000)
 

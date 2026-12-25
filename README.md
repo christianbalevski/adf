@@ -153,7 +153,7 @@ curl http://127.0.0.1:7385/health
 # protected REST routes use the daemon access token
 TOKEN="$(npm run -s adf -- daemon token)"
 
-# load an agent by path, then talk to it by handle
+# load an agent you have reviewed, by path, then talk to it by handle
 curl -X POST http://127.0.0.1:7385/agents/load \
   -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \

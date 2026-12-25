@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, beforeEach, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -176,7 +177,7 @@ class ClaudeSilentOnceProvider implements LLMProvider {
 function makeWorkspace(name: string, tools?: CreateAgentOptions['tools']) {
   const dir = mkdtempSync(join(tmpdir(), `adf-recovery-${name}-`))
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -243,7 +244,7 @@ async function buildAgent(
   recovery?: Partial<RecoveryConfig>,
 ) {
   const config = workspace.getAgentConfig()
-  return new AgentRuntimeBuilder().build({
+  return new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
     workspace,
     filePath,
     config: recovery

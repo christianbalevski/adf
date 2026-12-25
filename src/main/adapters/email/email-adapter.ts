@@ -1,15 +1,19 @@
-import { ImapFlow, FetchMessageObject } from 'imapflow'
+import { ImapFlow, FetchMessageObject, SearchObject } from 'imapflow'
 import nodemailer from 'nodemailer'
 import type { Transporter } from 'nodemailer'
-import { simpleParser, type AddressObject } from 'mailparser'
+import type { AddressObject } from 'mailparser'
 import { convert } from 'html-to-text'
 import { marked } from 'marked'
 import { buildGroupMeta } from '../group-meta'
 import { renderFormAsText, parseFormJson } from '../form-render'
 import { FORM_CONTENT_TYPE } from '../../../shared/types/form-hints.types'
 import { HTML_CONTENT_TYPE, htmlToPlainText } from '../shared/html-content'
+import { boundHtml, SkippedMail } from './email-parse'
+import { envelopeRefused, judgeSender, smtpNeedsTls } from './email-policy'
 import { withSetupGuide } from '../shared/error-hints'
+import { peerName } from '../../services/peer-text'
 import { describeEmailError } from './email-errors'
+import { buildStoredSource, type SavedAttachment } from './stored-source'
 import { backoffDelay } from '../../utils/backoff'
 import { resolveCatchUpConfig } from '../../../shared/types/channel-adapter.types'
 import type {
@@ -67,6 +71,12 @@ function resolveProvider(email: string): ProviderSettings {
   }
 }
 
+/** UIDs per envelope FETCH, so the command line stays short. */
+const ENVELOPE_BATCH = 500
+
+/** Full messages held in memory at once. */
+const SOURCE_BATCH = 5
+
 /**
  * Email adapter using IMAP (inbound) and SMTP (outbound).
  *
@@ -111,9 +121,13 @@ export class EmailAdapter implements ChannelAdapter {
   // Serializes fetchUnseen — the IDLE 'exists' handler and the 60s fallback
   // poll can fire concurrently and would double-ingest the same UNSEEN set.
   private fetchInFlight = false
+  private skipped = new SkippedMail()
   // catch_up.enabled=false: UIDs below this floor existed before connect and
   // are never ingested (they stay UNSEEN and unflagged in the mailbox).
   private uidFloor: number | null = null
+  // True from connect until one pass has handled all eligible unread mail.
+  // See searchUnseen.
+  private backlogPending = true
   // Last catch-up limit summary logged — aged-out messages re-surface on every
   // poll, so repeat summaries are suppressed until the picture changes.
   private lastLimitSummary = ''
@@ -184,6 +198,8 @@ export class EmailAdapter implements ChannelAdapter {
       host: this.emailConfig.smtp.host,
       port: this.emailConfig.smtp.port,
       secure: this.emailConfig.smtp.port === 465,
+      // On other ports: refuse to log in unless STARTTLS succeeds.
+      requireTLS: smtpNeedsTls(this.emailConfig.smtp.host),
       auth: { user: this.credentials.username, pass: this.credentials.password }
     })
 
@@ -297,6 +313,7 @@ export class EmailAdapter implements ChannelAdapter {
     this.clientEpoch++
     this.fetchInFlight = false
     this.uidFloor = null
+    this.skipped.clear()
     this.lastLimitSummary = ''
 
     this.ctx = null
@@ -571,19 +588,25 @@ export class EmailAdapter implements ChannelAdapter {
     // Select oldest eligible UIDs using envelope metadata. Skipped mail stays unseen.
     const selectedUids: number[] = []
     const cutoff = Date.now() - catchUp.max_age_hours * 3_600_000
-    let tooOld = 0
+    if (initial) this.backlogPending = true
+    const found = await this.searchUnseen(client, cutoff)
+    if (!found || client !== this.client) return
+    let tooOld = found.tooOld
     let overflow = 0
     try {
-      for await (const msg of client.fetch({ seen: false }, {
-        envelope: true,
-        uid: true
-      })) {
-        // catch_up.enabled=false: pre-connect backlog is permanently out of scope
-        if (this.uidFloor != null && msg.uid < this.uidFloor) continue
-        const sentAt = msg.envelope?.date?.getTime()
-        if (sentAt != null && sentAt < cutoff) { tooOld++; continue }
-        if (selectedUids.length >= catchUp.max_messages) { overflow++; continue }
-        selectedUids.push(msg.uid)
+      // Mail that was refused stays unread, and is not looked at again.
+      const unread = found.uids.filter((uid) => !this.skipped.has(client.mailbox, uid))
+      for (let i = 0; i < unread.length; i += ENVELOPE_BATCH) {
+        const uids = unread.slice(i, i + ENVELOPE_BATCH).join(',')
+        for await (const msg of client.fetch(uids, { envelope: true, uid: true }, { uid: true })) {
+          // catch_up.enabled=false: pre-connect backlog is permanently out of scope
+          if (this.uidFloor != null && msg.uid < this.uidFloor) continue
+          const sentAt = msg.envelope?.date?.getTime()
+          if (sentAt != null && sentAt < cutoff) { tooOld++; continue }
+          if (selectedUids.length >= catchUp.max_messages) { overflow++; continue }
+          selectedUids.push(msg.uid)
+        }
+        if (client !== this.client) return
       }
     } catch (err) {
       // fetch throws if no messages match — that's fine
@@ -604,54 +627,101 @@ export class EmailAdapter implements ChannelAdapter {
       }
     }
 
-    if (selectedUids.length === 0) return
-    // Finish FETCH before processing and sending STORE on the same connection.
-    const collected: FetchMessageObject[] = []
-    try {
-      for await (const msg of client.fetch(selectedUids.join(','), {
-        envelope: true,
-        source: true,
-        bodyStructure: true,
-        uid: true
-      }, { uid: true })) {
-        collected.push(msg)
-      }
-    } catch (err) {
-      if (!(err instanceof Error && err.message.includes('Nothing to fetch'))) throw err
+    if (selectedUids.length === 0) {
+      this.backlogPending = false
+      return
     }
-    if (client !== this.client) return
-    if (collected.length === 0) return
-    this.ctx.log('info', `Found ${collected.length} unseen message(s)`)
+    this.ctx.log('info', `Found ${selectedUids.length} unseen message(s)`)
 
     // Initial drains run as a catch-up phase: rows land in the inbox
     // immediately but the host wakes the agent once at the end, not per message.
     if (initial) this.ctx.beginCatchUp?.()
     try {
-      // Process each message, then mark as seen
-      const processedUids: number[] = []
-      for (const msg of collected) {
+      let processedCount = 0
+      for (let i = 0; i < selectedUids.length; i += SOURCE_BATCH) {
+        // Finish FETCH before processing and sending STORE on the same connection.
+        const collected: FetchMessageObject[] = []
         try {
-          await this.processMessage(msg, policy, maxAttachmentSize)
-          processedUids.push(msg.uid)
-        } catch (err: any) {
-          const stack = err?.stack ?? String(err)
-          this.ctx?.log('error', `Error processing message UID ${msg.uid}: ${stack}`)
-        }
-      }
-
-      // Mark all processed messages as seen in one batch
-      if (processedUids.length > 0 && client === this.client) {
-        try {
-          const uidRange = processedUids.join(',')
-          await client.messageFlagsAdd(uidRange, ['\\Seen'], { uid: true })
-          this.ctx?.log('info', `Marked ${processedUids.length} message(s) as seen`)
+          for await (const msg of client.fetch(selectedUids.slice(i, i + SOURCE_BATCH).join(','), {
+            envelope: true,
+            source: true,
+            bodyStructure: true,
+            uid: true
+          }, { uid: true })) {
+            collected.push(msg)
+          }
         } catch (err) {
-          this.ctx?.log('warn', `Failed to mark messages as seen: ${err instanceof Error ? err.message : err}`)
+          if (!(err instanceof Error && err.message.includes('Nothing to fetch'))) throw err
+        }
+
+        // Process each message, then mark the batch as seen
+        const processedUids: number[] = []
+        for (const msg of collected) {
+          // The rest stays unread and is fetched again after the reconnect.
+          if (client !== this.client) return
+          try {
+            await this.processMessage(msg, policy, maxAttachmentSize)
+            processedCount++
+            if (!this.skipped.has(client.mailbox, msg.uid)) processedUids.push(msg.uid)
+          } catch (err: any) {
+            const stack = err?.stack ?? String(err)
+            this.ctx?.log('error', `Error processing message UID ${msg.uid}: ${stack}`)
+          }
+        }
+        if (client !== this.client) return
+
+        if (processedUids.length > 0) {
+          try {
+            const uidRange = processedUids.join(',')
+            await client.messageFlagsAdd(uidRange, ['\\Seen'], { uid: true })
+            this.ctx?.log('info', `Marked ${processedUids.length} message(s) as seen`)
+          } catch (err) {
+            this.ctx?.log('warn', `Failed to mark messages as seen: ${err instanceof Error ? err.message : err}`)
+          }
+          if (client !== this.client) return
         }
       }
+      if (overflow === 0 && processedCount === selectedUids.length) this.backlogPending = false
     } finally {
       if (initial) this.ctx?.endCatchUp?.()
     }
+  }
+
+  /**
+   * UIDs of the unread mail to check, or null when the search failed. Mail that
+   * aged out stays unread, so polls after the backlog ask the server only for
+   * mail that can still be within `cutoff`. `tooOld` counts the rest.
+   *
+   * The caller compares the envelope's sent date, or takes the message when it
+   * has none. SENTSINCE matches sent dates and SINCE arrival dates. Both ignore
+   * the time and may ignore the time zone, which moves a date by at most 14
+   * hours, hence the full day of margin. Old mail without a usable Date header
+   * matches neither, so the backlog pass after each connect checks everything.
+   */
+  private async searchUnseen(client: ImapFlow, cutoff: number): Promise<{ uids: number[]; tooOld: number } | null> {
+    const unseen: SearchObject = { seen: false }
+    if (this.uidFloor != null) unseen.uid = `${this.uidFloor}:*`
+    const searchAll = async () => {
+      const uids = await client.search(unseen, { uid: true })
+      return uids ? { uids, tooOld: 0 } : null
+    }
+    if (this.backlogPending) return searchAll()
+
+    const counted = await client.search(unseen, { uid: true, returnOptions: ['COUNT', 'MAX'] })
+    if (!counted || client !== this.client) return null
+    // Servers without ESEARCH return the UIDs instead of a count.
+    const total = Array.isArray(counted) ? counted.length : counted.count ?? 0
+    const maxUid = Array.isArray(counted) ? counted[total - 1] : counted.max
+    // "N:*" also matches the last message when its UID is below N.
+    if (total === 0 || (this.uidFloor != null && maxUid != null && maxUid < this.uidFloor)) {
+      return { uids: [], tooOld: 0 }
+    }
+
+    const since = new Date(Math.max(0, cutoff - 86_400_000))
+    const uids = await client.search({ ...unseen, or: [{ since }, { sentSince: since }] }, { uid: true })
+    if (uids) return { uids, tooOld: Math.max(0, total - uids.length) }
+    // The server refused the narrowed search.
+    return client === this.client ? searchAll() : null
   }
 
   private async processMessage(
@@ -659,33 +729,41 @@ export class EmailAdapter implements ChannelAdapter {
     policy: { dm?: string; allow_from?: string[] },
     maxAttachmentSize: number
   ): Promise<void> {
-    if (!this.ctx) return
+    if (!this.ctx || !this.emailConfig) return
+    if (envelopeRefused(msg.envelope, policy)) return
     if (!msg.source) {
       // Leave this UID unseen so a later fetch can retry the incomplete result.
       throw new Error(`IMAP did not return the source for email UID ${msg.uid}`)
     }
 
-    const parsed = await simpleParser(msg.source)
+    const { emailConfig: account, ctx: { log } } = this
+    const parsed = await this.skipped.parse(this.client?.mailbox ?? false, msg.uid, msg.source, log)
 
     const senderAddress = parsed.from?.value?.[0]?.address
     if (!senderAddress) return
 
     // Policy check — email is always DM (no group concept)
-    const dmPolicy = policy.dm ?? 'all'
-    if (dmPolicy === 'none') return
-    if (dmPolicy === 'allowlist') {
-      const allowFrom = policy.allow_from ?? []
-      if (!allowFrom.includes(senderAddress)) return
+    const verdict = judgeSender(senderAddress, parsed, policy, account)
+    if (verdict === 'ignored') return
+    if (verdict !== 'admitted') {
+      this.skipped.add(this.client?.mailbox ?? false, msg.uid)
+      log('warn',
+        `Refused a message from allow-listed sender ${senderAddress}, subject "${peerName(parsed.subject?.slice(0, 1000), 120) ?? ''}": ${verdict.refused}. ` +
+        'The agent did not get it, and it stays unread in the mailbox. If you expected it, read it there and ask the sender ' +
+        'to write to this address directly: forwarded mail and mailing lists often fail this check.'
+      )
+      return
     }
 
     // Extract body — prefer plain text, fall back to stripped HTML
     const content = parsed.text
-      || (parsed.html ? convert(parsed.html, { wordwrap: false }) : '')
+      || (parsed.html ? convert(boundHtml(parsed.html), { wordwrap: false }) : '')
 
     if (!content && (!parsed.attachments || parsed.attachments.length === 0)) return
 
     // Download attachments
     const attachments: InboundMessage['attachments'] = []
+    const saved: SavedAttachment[] = []
     const safeSender = senderAddress.replace(/[^a-zA-Z0-9@._-]/g, '_')
 
     for (const att of parsed.attachments || []) {
@@ -716,6 +794,7 @@ export class EmailAdapter implements ChannelAdapter {
           mimeType: att.contentType,
           size: att.size
         })
+        saved.push({ path: savedPath, mimeType: att.contentType, content: att.content })
       } catch (err) {
         // Never drop the email over a failed attachment save — record the
         // attachment without a path (same shape as the oversize case) and
@@ -779,6 +858,9 @@ export class EmailAdapter implements ChannelAdapter {
     const dedupId = parsed.messageId
       || (mailbox ? `${mailbox.uidValidity}:${msg.uid}` : undefined)
 
+    const originalMessage = await buildStoredSource(msg.source, saved)
+    if (!this.ctx) return // stopped meanwhile; the message is still unread
+
     const inbound: InboundMessage = {
       sender: senderAddress,
       senderName: parsed.from?.value?.[0]?.name || undefined,
@@ -807,7 +889,7 @@ export class EmailAdapter implements ChannelAdapter {
         references
       },
       meta,
-      originalMessage: msg.source.toString('utf-8'),
+      originalMessage,
       sentAt: parsed.date ? parsed.date.getTime() : undefined
     }
 

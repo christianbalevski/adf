@@ -220,6 +220,44 @@ describe('C3: the provider sheet for an agent of another runtime', () => {
   })
 })
 
+describe('an accept names the review that was shown', () => {
+  const summary = (digest: string) => ({
+    digest, name: 'agent-1', description: '', computeTier: 'shared', autostart: false,
+    identity: { agentDid: null, fileOwnerDid: null, ownerIsYou: true, scenario: 'mine', needsClaim: false, sharePasswordSet: false, credentialsLocked: false, filePasswordProtected: false, seedUnavailable: false },
+    tools: [], mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' },
+    network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
+  }) as never
+
+  async function setup(now: string) {
+    const answers = { checkAgentReview: async () => ({ needsReview: true, configSummary: summary(now) }), checkTemplateReview: async () => ({ needsReview: true, configSummary: summary(now) }) }
+    const { local, remote } = await page([LOCAL, REMOTE], { local: answers, remote: answers })
+    const { useAppStore } = await import('../../../src/renderer/stores/app.store')
+    const dialog = await import('../../../src/renderer/components/common/AgentReviewDialog')
+    useAppStore.getState().setAgentReviewDialog(true, summary('d1'))
+    return { local, remote, useAppStore, ...dialog }
+  }
+
+  it('sends the digest of the summary on screen', async () => {
+    const { local, AgentReviewDialog } = await setup('d2')
+    const { elements } = capture(() => renderToString(<AgentReviewDialog reviewedPathRef={{ current: null }} />))
+    const button = elements.find(({ props }) => props.children === 'Accept & Open')!
+    ;(button.props.onClick as () => void)()
+    expect(local.calls.find(([name]) => name === 'acceptAgentReview')?.[1]).toEqual([expect.objectContaining({ digest: 'd1' })])
+  })
+
+  it('shows a changed file, or a changed template of its runtime, from the start of its review', async () => {
+    const changed = await setup('d2')
+    expect(await changed.refreshShownReview()).toBe(true)
+    expect(changed.useAppStore.getState().agentReviewSummary?.digest).toBe('d2')
+    expect(await changed.refreshShownReview()).toBe(false)
+    const onDone = vi.fn()
+    changed.useAppStore.getState().openTemplateReview('t-1', summary('d1'), onDone, HOST_1)
+    expect(await changed.refreshShownReview()).toBe(true)
+    expect(changed.useAppStore.getState().templateReview).toMatchObject({ id: 't-1', summary: { digest: 'd2' }, onDone, runtimeId: HOST_1 })
+    expect(changed.remote.names()).toContain('checkTemplateReview')
+  })
+})
+
 describe('C5: two quick opens on different runtimes', () => {
   it('the later open shows; the earlier one applies nothing and closes what it opened', async () => {
     let answerRemote!: (r: unknown) => void

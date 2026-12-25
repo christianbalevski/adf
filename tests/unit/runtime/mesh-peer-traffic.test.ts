@@ -4,6 +4,7 @@
  * message arriving from one names the sender (fromPeerAgent), so a map that
  * manages both runtimes draws the trace tile to tile.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,7 +29,7 @@ const RT_PEER = '5a4b3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d'
 const DID_PEER_AGENT = 'did:key:z6Mk-agent-2-peer'
 
 function mesh() {
-  const m = new MeshManager([mkdtempSync(join(tmpdir(), 'adf-peer-traffic-'))])
+  const m = new MeshManager([mkdtempSync(join(tmpdir(), 'adf-peer-traffic-'))], new AgentNetworks())
   m.setMdnsService({ getDiscoveredRuntimes: () => [{ runtime_id: RT_PEER, url: 'http://192.168.1.30:7295' }] } as never)
   const events: unknown[] = []
   m.on('mesh_event', (e) => events.push(e))
@@ -68,8 +69,8 @@ describe('B4: an arrival names its sender only when the sender was verified', ()
     const { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } = await import('../../../src/main/crypto/identity-crypto')
     const base = mkdtempSync(join(tmpdir(), 'adf-peer-ingress-'))
     const file = join(base, `${RECIPIENT}.adf`)
-    const recipient = createHeadlessAgent({ filePath: file, name: RECIPIENT, provider: new MockLLMProvider(), createOptions: { handle: RECIPIENT, messaging: { mode: 'respond_only', receive: true } as never } })
-    const m = new MeshManager([base])
+    const recipient = createHeadlessAgent({ networks: new AgentNetworks(), filePath: file, name: RECIPIENT, provider: new MockLLMProvider(), createOptions: { handle: RECIPIENT, messaging: { mode: 'respond_only', receive: true } as never } })
+    const m = new MeshManager([base], new AgentNetworks())
     m.enableMesh()
     m.registerServableAgent(file, recipient.workspace.getAgentConfig(), recipient.registry, recipient.workspace, recipient.executor, null, null, null)
     m.setMdnsService({ getDiscoveredRuntimes: () => [{ runtime_id: RT_PEER, url: 'http://192.168.1.30:7295' }] } as never)
@@ -89,7 +90,7 @@ describe('B4: an arrival names its sender only when the sender was verified', ()
     }
     try {
       expect((await m.processIngressMessage(file, message, undefined, 'mesh', transport?.(did))).success).toBe(true)
-      return { did, routed: events.filter((e) => e.type === 'message_routed').map((e) => e.payload) }
+      return { did, meta: recipient.workspace.getInbox()[0].meta, routed: events.filter((e) => e.type === 'message_routed').map((e) => e.payload) }
     } finally {
       m.unregisterAgent(file)
       recipient.dispose()
@@ -107,12 +108,15 @@ describe('B4: an arrival names its sender only when the sender was verified', ()
     expect(routed).toEqual([{ filePath: `station:peer:${RT_PEER}`, toFilePaths: [expect.stringContaining(RECIPIENT)], fromPeerAgent: { runtimeId: RT_PEER, id: did } }])
   })
 
-  it('a transport that verified the sender\'s DID itself names it; one that verified another DID does not', async () => {
-    const same = await arrival(false, (did) => ({ identityVerified: true, remoteDid: did }))
-    expect(same.routed[0]).toEqual(expect.objectContaining({ fromPeerAgent: { runtimeId: RT_PEER, id: same.did } }))
-    const other = await arrival(false, () => ({ identityVerified: true, remoteDid: 'did:key:z6Mk-other' }))
-    expect(other.routed[0]).not.toHaveProperty('fromPeerAgent')
-    const unverified = await arrival(false, (did) => ({ identityVerified: false, remoteDid: did }))
-    expect(unverified.routed[0]).not.toHaveProperty('fromPeerAgent')
+  it('a verified connection does not stand in for the message signature; both together verify the identity', async () => {
+    const connection = (did: string) => ({ identityVerified: true, remoteDid: did })
+    const unsigned = await arrival(false, connection)
+    expect(unsigned.routed[0]).not.toHaveProperty('fromPeerAgent')
+    expect(unsigned.meta).toMatchObject({ message_verified: false, identity_verified: false })
+    const signed = await arrival(true, connection)
+    expect(signed.routed[0]).toHaveProperty('fromPeerAgent')
+    expect(signed.meta).toMatchObject({ message_verified: true, identity_verified: true })
+    const claimed = await arrival(true, (did) => ({ identityVerified: false, remoteDid: did }))
+    expect(claimed.meta).toMatchObject({ message_verified: true, identity_verified: false })
   })
 })

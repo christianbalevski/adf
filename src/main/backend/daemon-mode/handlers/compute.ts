@@ -144,6 +144,8 @@ export const COMPUTE_HANDLERS: DaemonHandlerTable = {
     return client.request<{ entries: unknown[] }>('GET', '/compute/exec-log', { query: { name: args?.name } })
   },
 
+  [IPC.COMPUTE_CHECK_NETWORK]: async (ctx, _event, rule: unknown) => (await ctx.ready()).request('POST', '/compute/network/check', { body: rule ?? {} }),
+
   [IPC.COMPUTE_TEST_EXECUTION_TARGET]: async (ctx, _event, target: unknown) => {
     const client = await ctx.ready()
     return client.request('POST', '/compute/execution-targets/test', { body: target ?? {}, timeoutMs: 120_000 })

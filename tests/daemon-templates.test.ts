@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -61,15 +62,8 @@ function makeDaemon() {
   const settingsPath = join(h.userDataDir, 'adf-settings.json')
   const settings = new FileSettingsStore(settingsPath)
   const identity = new DaemonIdentity({ settings, settingsPath, encKey: ensureDaemonEncKey(h.userDataDir), backend: fakeKeychain() })
-  setWorkspaceIdentityHooks({
-    ensureIdentity: (ws) => {
-      if (identity.isReady()) identity.service.ensureWorkspaceIdentity(ws)
-      else identity.service.unlockWorkspaceEnvelopes(ws)
-    },
-    unlockEnvelopes: (ws) => identity.service.unlockWorkspaceEnvelopes(ws),
-    canProvision: () => identity.isReady(),
-  })
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  setWorkspaceIdentityHooks(identity.workspaceHooks())
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory })
   servers.push(server)
@@ -185,7 +179,7 @@ describe('daemon template routes', () => {
     expect(Array.isArray(review.body.summary.tools)).toBe(true)
     expect(review.body.summary.provider.status).toMatch(/missing|unchecked/)
 
-    const accepted = await call(server, 'POST', '/templates/shared-find/review/accept', {})
+    const accepted = await call(server, 'POST', '/templates/shared-find/review/accept', { digest: review.body.summary.digest })
     expect(accepted.status).toBe(200)
     expect(accepted.body).toMatchObject({ reviewed: true, template: { reviewed: true } })
     const after = AdfWorkspace.open(file)

@@ -6,6 +6,7 @@ import type {
   ReviewEnvelopeState,
   ReviewIdentitySummary,
   HostProgramVariable,
+  ProviderConfig,
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
@@ -17,44 +18,83 @@ import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities
 import { availableTargets } from '../tools/built-in/compute-target'
 import { computeRoutingSettings, needsHostApproval, shouldContainerize, type ComputeSettings } from './container-routing'
 import type { PodmanService } from './podman.service'
-
-type ReviewedAgentMap = Record<string, string>
-
-/**
- * Read reviewedAgents from settings, handling both the array form and the
- * legacy Record<string, string> form (values were previously config hashes).
- */
-export function getReviewedIds(raw: unknown): string[] {
-  if (Array.isArray(raw)) return raw as string[]
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return Object.keys(raw as ReviewedAgentMap)
-  }
-  return []
-}
+import { readFileIdentity } from '../runtime/identity-provisioner'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 
 /**
- * An agent is reviewed if the user has ever accepted its review. Subsequent
- * config changes do not re-trigger review — accepting a foreign ADF once is
- * enough.
+ * How a review was accepted, kept as the map's value: the DID of the agent.
+ * An id is no secret, so it then counts only in a file that holds that DID's
+ * private key, or whose identity is sealed to this install.
+ * Any other value (a hash from an old build, the array form) reads as
+ * 'accepted': the agent had no such identity yet. Its id alone counts until a
+ * file with that id opens with this machine's key, which settles the record.
  */
-export function isConfigReviewed(raw: unknown, config: AgentConfig): boolean {
-  if (Array.isArray(raw)) return raw.includes(config.id)
-  // Preserve Object.keys membership without allocating the whole roster
-  // for each file. Inherited and non-enumerable properties never grant review.
-  return raw !== null && typeof raw === 'object' && typeof config.id === 'string' &&
-    Object.prototype.propertyIsEnumerable.call(raw, config.id)
+const namesAgent = (record: string): boolean => record.startsWith('did:')
+
+/** 'owner_locked': reviewed, but only the owner key, which is not readable now, can tell whether this file is that agent. */
+export type ReviewState = 'reviewed' | 'unreviewed' | 'owner_locked'
+
+/** Configs whose file was already checked against a record: folder listings reuse a peek while its file is unchanged. */
+const checked = new WeakMap<object, string>()
+
+/**
+ * The reviews the owner accepted, in the `reviewedAgents` setting (a map, or
+ * the older list of ids). Accepting an agent once is enough: later config
+ * changes ask for no new review.
+ */
+export class AgentReviews {
+  constructor(private readonly settings: { get(key: string): unknown; set?(key: string, value: unknown): void } | undefined) {}
+
+  /** How the agent with this id was accepted, or null. It says nothing about a file: ask `covers`. */
+  recordOf(id: string): string | null {
+    const raw = this.settings?.get('reviewedAgents')
+    if (Array.isArray(raw)) return raw.includes(id) ? 'accepted' : null
+    // Inherited and non-enumerable properties never grant review.
+    if (!raw || typeof raw !== 'object' || typeof id !== 'string' || !Object.prototype.propertyIsEnumerable.call(raw, id)) return null
+    return String((raw as Record<string, unknown>)[id])
+  }
+
+  /** Whether the file at `filePath`, whose config was just read, is a reviewed agent. */
+  covers(config: Pick<AgentConfig, 'id'>, filePath: string): boolean {
+    return this.stateOf(config, filePath) === 'reviewed'
+  }
+
+  /** Where the file at `filePath`, whose config was just read, stands. */
+  stateOf(config: Pick<AgentConfig, 'id'>, filePath: string): ReviewState {
+    const record = this.recordOf(config.id)
+    if (record === null) return 'unreviewed'
+    if (checked.get(config) === record) return 'reviewed'
+    const identity = readFileIdentity(filePath)
+    if (namesAgent(record)) {
+      const isAgent = !!identity && (identity.opensWith !== null || identity.did === record)
+      if (!isAgent) return identity?.ownerKeyMissing ? 'owner_locked' : 'unreviewed'
+    } else if (identity?.opensWith === 'machine' && identity.did) {
+      // Only then can a later start without the owner key check it too.
+      this.record(config.id, identity.did)
+    }
+    checked.set(config, this.recordOf(config.id) ?? record)
+    return 'reviewed'
+  }
+
+  /** Record the owner's review of this agent, held by the file at `filePath`. */
+  accept(config: Pick<AgentConfig, 'id'>, filePath: string): void {
+    const identity = readFileIdentity(filePath)
+    this.record(config.id, (identity?.opensWith !== 'owner' && identity?.did) || 'accepted')
+  }
+
+  /** Nothing is kept in a read-only store. */
+  private record(id: string, how: string): void {
+    const raw = this.settings?.get('reviewedAgents')
+    const existing = Array.isArray(raw) ? Object.fromEntries(raw.map((id) => [String(id), 'accepted'])) : raw
+    this.settings?.set?.('reviewedAgents', { ...(existing as object | undefined), [id]: how })
+  }
 }
 
-export function markConfigReviewed(raw: unknown, config: AgentConfig): ReviewedAgentMap {
-  const existing = Array.isArray(raw)
-    ? Object.fromEntries(raw.map((id) => [String(id), 'accepted']))
-    : raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? raw as ReviewedAgentMap
-      : {}
-  return {
-    ...existing,
-    [config.id]: 'accepted',
-  }
+/** The file's own providers that app settings do not list, as app settings would hold them: no key, it stays in the agent. */
+export function unlistedFileProviders(config: AgentConfig, appProviders: ProviderConfig[]): ProviderConfig[] {
+  const known = new Set(appProviders.map((p) => p.id))
+  return (config.providers ?? []).filter((p) => !known.has(p.id))
+    .map((entry) => ({ ...(entry as unknown as ProviderConfig), apiKey: '', credentialStorage: 'agent' }))
 }
 
 export interface ReviewIdentityInput {
@@ -151,6 +191,8 @@ export interface ReviewRuntimeSettings {
   compute: unknown
   /** The `mcpServers` setting: the servers the owner registered. */
   mcpServers: unknown
+  /** The agent's network limit. */
+  network?: NetworkRule
 }
 
 interface ReviewedServer { server: McpServerConfig; registered: boolean }
@@ -188,11 +230,11 @@ function serverRunsOn({ server, registered }: ReviewedServer, config: AgentConfi
  * other ways to run something on this computer (MCP servers, stream_bind).
  * Podman is assumed to run: whether it does is not a property of the file.
  */
-function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[]): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
+function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[], network: NetworkRule | undefined): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
   const checked = computeSettings !== undefined
-  const routing = computeRoutingSettings(computeSettings)
+  const routing = computeRoutingSettings(computeSettings, network)
   const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
-    podmanService: {} as PodmanService, computeSettings, runtimeHostAllowed,
+    podmanService: {} as PodmanService, computeSettings, runtimeHostAllowed, network,
   })
   const caps = capabilities(true)
   const granted = new Set(availableTargets(caps))
@@ -286,13 +328,14 @@ export function buildConfigSummary(
 
   // MCP servers
   const computeSettings = settings && (settings.compute ?? {})
-  const routing = settings && computeRoutingSettings(computeSettings)
+  const network = settings?.network
+  const routing = settings && computeRoutingSettings(computeSettings, network)
   const servers = effectiveServers(config, settings?.mcpServers)
   const mcpServers = servers.map((server) => {
     const { server: s, registered } = server
     const runLocation = s.run_location ?? (s.host_requested ? 'host' as const : undefined)
     const runsOn = routing && serverRunsOn(server, config, routing)
-    const unapproved = !registered && s.transport !== 'http' && runLocation === 'host' && runsOn !== 'host' && needsHostApproval(s, config, routing ?? computeRoutingSettings(undefined))
+    const unapproved = !registered && s.transport !== 'http' && runLocation === 'host' && runsOn !== 'host' && needsHostApproval(s, config, routing ?? computeRoutingSettings(undefined, network))
     const command = !registered && !unapproved && s.transport !== 'http' && (runsOn ?? runLocation) === 'host' ? serverCommand(s) : undefined
     return {
       name: s.name,
@@ -350,7 +393,7 @@ export function buildConfigSummary(
     description: config.description,
     icon: config.icon,
     identity,
-    ...reviewCompute(config, computeSettings, servers),
+    ...reviewCompute(config, computeSettings, servers, network),
     autostart: config.autostart ?? false,
     tools,
     mcpServers,
@@ -362,6 +405,7 @@ export function buildConfigSummary(
       wsConnections,
       serving,
       adapters,
+      ...(network && { limit: network }),
     },
     security: {
       tableProtections,

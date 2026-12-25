@@ -25,6 +25,7 @@
 import { createHash } from 'crypto'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import type { AdapterRegistration } from '../../shared/types/channel-adapter.types'
 import type { LLMProvider } from '../providers/provider.interface'
@@ -143,6 +144,8 @@ export function buildEffectiveRuntime(args: {
   toolPrompts: Record<string, string>
   compactionPrompt?: string
   sources: EffectiveRuntimeSources
+  /** The agent's network limit. */
+  network?: NetworkRule
   /** Module names the (process-wide) code sandbox exposes, when there is one. */
   sandboxModules?: string[]
   now?: Date
@@ -218,7 +221,7 @@ export function buildEffectiveRuntime(args: {
   for (const server of config.mcp?.servers ?? []) {
     const reg = registrations.find(r => r.name === server.name)
     if (!reg && !server.source) continue
-    const effective = reg ? pinServerConfigToRegistration(server, reg, shouldIsolate(config)) : server
+    const effective = reg ? pinServerConfigToRegistration(server, reg, shouldIsolate(config, args.network)) : server
     const envNames = new Set<string>([
       ...Object.keys(effective.env ?? {}),
       ...(effective.env_keys ?? []),

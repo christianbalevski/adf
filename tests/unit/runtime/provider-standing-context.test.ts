@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import type { AgentExecutor } from '../../../src/main/runtime/agent-executor'
@@ -9,7 +10,7 @@ const agents: ReturnType<typeof createHeadlessAgent>[] = []
 afterEach(() => { while (agents.length) agents.pop()!.dispose(); vi.restoreAllMocks() })
 
 function fixture() {
-  const agent = createHeadlessAgent({ name: 'standing', provider: new MockLLMProvider({ latencyMs: 0 }), profile: 'benchmark' })
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(), name: 'standing', provider: new MockLLMProvider({ latencyMs: 0 }), profile: 'benchmark' })
   agents.push(agent)
   const executor = agent.executor as unknown as Access & Pick<AgentExecutor, 'resetContextState'>
   const append = vi.spyOn(executor.session, 'appendContextEntry')

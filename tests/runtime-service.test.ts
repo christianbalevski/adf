@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { mkdtempSync } from 'node:fs'
@@ -28,17 +29,18 @@ vi.mock('electron', () => {
 import { RuntimeReviewRequiredError, RuntimeService } from '../src/main/runtime/runtime-service'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
+import { AdfDatabase } from '../src/main/adf/adf-database'
 import { RuntimeGate } from '../src/main/runtime/runtime-gate'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import type { CreateAgentOptions } from '../src/shared/types/adf-v02.types'
-import { isConfigReviewed } from '../src/main/services/agent-review'
+import { AgentReviews } from '../src/main/services/agent-review'
 import { resolveAgentProviderConfig } from '../src/main/providers/provider-factory'
 import type { ProviderConfig } from '../src/shared/types/ipc.types'
 import type { Tool } from '../src/main/tools/tool.interface'
 
 function createTempAgent(dir: string, name: string, createOptions?: Partial<CreateAgentOptions>) {
   const filePath = join(dir, `${name}.adf`)
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -57,7 +59,7 @@ describe('RuntimeService', () => {
   it('delegates the compatibility fallback to the headlessLive profile', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-fallback-'))
     const filePath = join(dir, 'fallback.adf')
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({
       filePath,
       name: 'fallback',
@@ -75,7 +77,7 @@ describe('RuntimeService', () => {
   it("hands the provider factory the loaded file so the agent's own provider entry wins", async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-provider-ctx-'))
     const filePath = join(dir, 'agent-1.adf')
-    const created = createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() })
+    const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() })
     const cfg = created.workspace.getAgentConfig()
     created.workspace.setAgentConfig({
       ...cfg,
@@ -97,7 +99,7 @@ describe('RuntimeService', () => {
       getProvider: (id: string) => (id === appProvider.id ? appProvider : undefined),
     }
     const seen: Array<ProviderConfig | undefined> = []
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings,
       providerFactory: (config, _filePath, context) => {
         seen.push(context ? resolveAgentProviderConfig(config, context.workspace, context.derivedKey, settings) : undefined)
@@ -124,7 +126,7 @@ describe('RuntimeService', () => {
   it('a running agent\'s config read follows a write its own tool made to the file (mcp_install)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-config-sync-'))
     const { filePath, agentId } = createTempAgent(dir, 'installer')
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (key: string) => (key === 'reviewedAgents' ? [agentId] : undefined) },
       providerFactory: () => new MockLLMProvider(),
     })
@@ -149,7 +151,7 @@ describe('RuntimeService', () => {
   it('a running agent\'s config read with no config write in between does no SQLite read', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-config-cache-'))
     const { filePath, agentId } = createTempAgent(dir, 'agent-1')
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (key: string) => (key === 'reviewedAgents' ? [agentId] : undefined) },
       providerFactory: () => new MockLLMProvider(),
     })
@@ -181,7 +183,7 @@ describe('RuntimeService', () => {
   it('a running agent\'s config read follows a write from another connection, with that content\'s revision', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-config-other-'))
     const { filePath, agentId } = createTempAgent(dir, 'agent-1')
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: (key: string) => (key === 'reviewedAgents' ? [agentId] : undefined) },
       providerFactory: () => new MockLLMProvider(),
     })
@@ -217,7 +219,7 @@ describe('RuntimeService', () => {
   it('enforces reviewedAgents when loading an existing .adf file', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-service-'))
     const filePath = join(dir, 'review-gated.adf')
-    const created = createHeadlessAgent({
+    const created = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath,
       name: 'review-gated',
       provider: new MockLLMProvider(),
@@ -227,10 +229,12 @@ describe('RuntimeService', () => {
     created.dispose()
 
     const reviewed = { [agentId]: 'accepted' }
-    expect(isConfigReviewed(reviewed, config)).toBe(true)
-    expect(isConfigReviewed(Object.create(reviewed), config)).toBe(false)
-    expect(isConfigReviewed(Object.defineProperty({}, agentId, { value: 'accepted' }), config)).toBe(false)
-    expect(isConfigReviewed({}, { ...config, id: 'constructor' })).toBe(false)
+    const covers = (stored: unknown, of = config) => new AgentReviews({ get: () => stored }).covers(of, filePath)
+    expect(covers(reviewed)).toBe(true)
+    expect(covers(Object.create(reviewed))).toBe(false)
+    expect(covers(Object.defineProperty({}, agentId, { value: 'accepted' }))).toBe(false)
+    expect(covers({}, { ...config, id: 'constructor' })).toBe(false)
+    expect(new AgentReviews(undefined).covers(config, filePath)).toBe(false)
 
     const settings = {
       reviewedAgents: [] as string[],
@@ -238,7 +242,7 @@ describe('RuntimeService', () => {
         return key === 'reviewedAgents' ? this.reviewedAgents : undefined
       },
     }
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings,
       providerFactory: () => new MockLLMProvider(),
     })
@@ -250,6 +254,26 @@ describe('RuntimeService', () => {
     expect(ref.id).toBe(agentId)
 
     await runtime.unloadAgent(ref.id)
+  })
+
+  it('reviews what a load opened when the boot peek could not read the file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-service-'))
+    const { filePath, agentId } = createTempAgent(dir, 'agent-1')
+    const settings = { reviewed: [] as string[], get(key: string): unknown { return key === 'reviewedAgents' ? this.reviewed : undefined } }
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
+    const peek = vi.spyOn(AdfDatabase, 'peekBootStatus').mockReturnValue(null)
+    try {
+      await expect(runtime.loadAgent(filePath)).rejects.toBeInstanceOf(RuntimeReviewRequiredError)
+      await expect(runtime.preflightProvider(filePath)).rejects.toBeInstanceOf(RuntimeReviewRequiredError)
+      expect(runtime.listAgents()).toEqual([])
+
+      settings.reviewed = [agentId]
+      const ref = await runtime.loadAgent(filePath)
+      expect(ref.id).toBe(agentId)
+      await runtime.unloadAgent(ref.id)
+    } finally {
+      peek.mockRestore()
+    }
   })
 
   it('autostarts reviewed agents and reports skipped files', async () => {
@@ -269,7 +293,7 @@ describe('RuntimeService', () => {
       },
     }
     const providers = new Map<string, MockLLMProvider>()
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings,
       providerFactory: (_config, filePath) => {
         const provider = new MockLLMProvider({ tokensPerResponse: 120 })
@@ -319,10 +343,10 @@ describe('RuntimeService', () => {
     workspace.close()
     const provider = new MockLLMProvider()
     const calls = vi.spyOn(provider, 'createMessage')
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: { get: key => key === 'reviewedAgents' ? [agentId] : undefined },
       providerFactory: () => provider,
-      agentRuntimeBuilder: new AgentRuntimeBuilder(),
+      agentRuntimeBuilder: new AgentRuntimeBuilder({ networks: new AgentNetworks() }),
     })
     const read = vi.spyOn(AdfWorkspace.prototype, 'getLoopMessages')
     try {
@@ -354,7 +378,7 @@ describe('RuntimeService', () => {
       },
     }
     const providers = new Map<string, MockLLMProvider>()
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings,
       providerFactory: (_config, filePath) => {
         const provider = new MockLLMProvider({ tokensPerResponse: 120 })
@@ -391,7 +415,7 @@ describe('RuntimeService', () => {
       },
     }
     const childProvider = new MockLLMProvider({ tokensPerResponse: 120 })
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings,
       providerFactory: () => childProvider,
     })
@@ -420,7 +444,7 @@ describe('RuntimeService', () => {
     expect(child).toBeDefined()
     expect(child?.filePath ? basename(child.filePath) : null).toBe('child-agent.adf')
     expect(childProvider.getCallCount()).toBe(1)
-    expect(isConfigReviewed(reviewedState.reviewedAgents, child!.config)).toBe(true)
+    expect(new AgentReviews({ get: key => reviewedState[key] }).covers(child!.config, child!.filePath!)).toBe(true)
 
     await Promise.all(runtime.listAgents().map(agent => runtime.unloadAgent(agent.id)))
   })
@@ -432,7 +456,7 @@ describe('RuntimeService', () => {
       get: (key: string): unknown => (key === 'reviewedAgents' ? [agent.agentId] : undefined),
     }
     let providerBuilds = 0
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings,
       providerFactory: () => {
         providerBuilds++
@@ -463,7 +487,7 @@ describe('RuntimeService', () => {
     }
     let release!: () => void
     const providerGate = new Promise<void>(resolve => { release = resolve })
-    const runtime = new RuntimeService({
+    const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings,
       providerFactory: async () => {
         await providerGate
@@ -490,7 +514,7 @@ describe('RuntimeService', () => {
   it('emits agent-unloaded only after dispose has settled', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-unload-order-'))
     const filePath = join(dir, 'unload-order.adf')
-    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     const ref = runtime.createAgent({
       filePath,
       name: 'unload-order',

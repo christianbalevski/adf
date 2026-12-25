@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect } from 'vitest'
 import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import { AGENT_DEFAULTS, DEFAULT_TOOLS } from '../../../src/shared/types/adf-v02.types'
@@ -7,7 +8,7 @@ const command = { name: 'weather', description: 'Forecast', lambda: 'lib/a.ts:ru
 function setup(commands?: AgentConfig['commands']) {
   const config = { ...structuredClone(AGENT_DEFAULTS), tools: structuredClone(DEFAULT_TOOLS), adf_version: '0.2', id: 'test', name: 'Test', state: 'active', metadata: { created_at: '', updated_at: '' }, commands: commands ? structuredClone(commands) : undefined } as AgentConfig
   const workspace = { getAgentConfig: () => config, setAgentConfig: (next: AgentConfig) => Object.assign(config, next), readFile: (file: string) => file === 'lib/a.ts' ? 'export function run() {}' : null } as unknown as AdfWorkspace
-  const tool = new SysUpdateConfigTool()
+  const tool = new SysUpdateConfigTool(new AgentNetworks())
   return { config, run: (input: unknown) => tool.execute(input, workspace) }
 }
 describe('sys_update_config commands', () => {

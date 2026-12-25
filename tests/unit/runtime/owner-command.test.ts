@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, vi } from 'vitest'
 import { runOwnerCommand, type OwnerCommandHost } from '../../../src/main/runtime/owner-command'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
@@ -58,7 +59,7 @@ describe('owner commands', () => {
     workspace.readFile = (p: string) => p === 'inner.ts' ? 'export async function run() { try { await adf.sys_update_config({}) } catch(e) { return "nested denied: " + e.message } }' : outerRead(p)
     const config = { ...workspace.getAgentConfig(), tools: [{ name: 'sys_update_config', enabled: true, restricted: true }, { name: 'sys_lambda', enabled: true }] }
     let lambda: SysLambdaTool
-    const handler = new AdfCallHandler({ workspace, config, provider: {} as never, toolRegistry: { get: (name: string) => name === 'sys_lambda' ? lambda : undefined, executeTool: vi.fn() } as never })
+    const handler = new AdfCallHandler({ networks: new AgentNetworks(), workspace, config, provider: {} as never, toolRegistry: { get: (name: string) => name === 'sys_lambda' ? lambda : undefined, executeTool: vi.fn() } as never })
     lambda = new SysLambdaTool(f.sandbox, handler, 'command-test')
     f.host.adfCallHandler = handler
     const result = await runOwnerCommand(f.host, { ...req, authorize: true })
@@ -70,7 +71,7 @@ describe('owner commands', () => {
   it.each(['loop_manage', 'sys_update_config'])('inner loop refuses %s even when elevated and records there', async method => {
     const f = fixture(`export async function run() { return await adf.${method}({}) }`)
     const workspace = f.host.workspace
-    const handler = new AdfCallHandler({ workspace, config: { ...workspace.getAgentConfig(), metadata: { loop_name: 'side' }, tools: [] }, provider: {} as never, toolRegistry: { get: () => ({ name: method }), executeTool: vi.fn() } as never })
+    const handler = new AdfCallHandler({ networks: new AgentNetworks(), workspace, config: { ...workspace.getAgentConfig(), metadata: { loop_name: 'side' }, tools: [] }, provider: {} as never, toolRegistry: { get: () => ({ name: method }), executeTool: vi.fn() } as never })
     const innerRecord = vi.fn((_text: string) => ({ deferred: false, seq: 8 }))
     f.host.loopPool = { hasLoop: () => true, getRuntime: () => ({ workspace, callHandler: handler, executor: { ...f.host.executor, getState: () => 'idle', boundToolResult: (s: string) => s, recordOwnerCommand: innerRecord } }) } as any
     const result = await runOwnerCommand(f.host, { ...req, loop: 'side', authorize: true })
@@ -99,7 +100,7 @@ describe('owner commands', () => {
   it('denies restricted methods through the real call handler', async () => {
     const f = fixture('export async function run(){ return await adf.get_identity({purpose: "test"}) }')
     const workspace = f.host.workspace
-    f.host.adfCallHandler = new AdfCallHandler({ workspace, config: { ...workspace.getAgentConfig(), tools: [], code_execution: { restricted_methods: ['get_identity'] } as any }, provider: {} as never, toolRegistry: {} as never })
+    f.host.adfCallHandler = new AdfCallHandler({ networks: new AgentNetworks(), workspace, config: { ...workspace.getAgentConfig(), tools: [], code_execution: { restricted_methods: ['get_identity'] } as any }, provider: {} as never, toolRegistry: {} as never })
     expect((await runOwnerCommand(f.host, req)).status).toBe('denied')
   })
 

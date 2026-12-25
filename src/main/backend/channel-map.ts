@@ -274,7 +274,7 @@ export const CHANNEL_MAP = {
 
   // --- Directory bulk operations ---------------------------------------------
   [IPC.DIRECTORY_START_ALL]: proxied('invoke', ['POST /agents/load', 'GET /fs/browse'], {
-    note: 'The .adf files directly in dirPath (not recursive), skipping the open file, with requireReview: false.',
+    note: 'The .adf files directly in dirPath (not recursive), skipping the open file, with requireReview: true.',
   }),
   [IPC.DIRECTORY_STOP_ALL]: proxied('invoke', ['POST /agents/:id/stop', 'GET /fs/browse']),
 
@@ -397,6 +397,7 @@ export const CHANNEL_MAP = {
   [IPC.COMPUTE_SETUP]: proxied('invoke', ['POST /compute/setup']),
   [IPC.COMPUTE_CONTAINER_DETAIL]: proxied('invoke', ['GET /compute/containers/:name']),
   [IPC.COMPUTE_EXEC_LOG]: proxied('invoke', ['GET /compute/exec-log']),
+  [IPC.COMPUTE_CHECK_NETWORK]: proxied('invoke', ['POST /compute/network/check']),
   [IPC.COMPUTE_TEST_EXECUTION_TARGET]: proxied('invoke', ['POST /compute/execution-targets/test']),
   [IPC.COMPUTE_BROWSER_SESSION]: variant('push', [], 'The push goes on without the server\'s loopback port; the Computer tab then asks COMPUTE_BROWSER_INFO for a relay.', {
     frame: 'push:browser_session',

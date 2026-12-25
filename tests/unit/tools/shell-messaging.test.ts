@@ -47,6 +47,17 @@ describe('shell msg command', () => {
   })
 })
 
+describe('shell msg --attach', () => {
+  it('without a file path fails and sends nothing', async () => {
+    const { messagingHandlers } = await import('../../../src/main/tools/shell/commands/messaging')
+    const executeTool = vi.fn()
+    const ctx = { args: ['did:key:z6Mkabc', 'Hello'], flags: { attach: true }, stdin: '', workspace: {}, toolRegistry: { executeTool }, config: {}, env: {} }
+    const result = await messagingHandlers.find((h) => h.name === 'msg')!.execute(ctx as never)
+    expect(result).toMatchObject({ exit_code: 1, stderr: expect.stringContaining('--attach needs a file path') })
+    expect(executeTool).not.toHaveBeenCalled()
+  })
+})
+
 // ── 1b. Shell msg --address maps to msg_send.address ──
 
 describe('shell msg --address maps to address', () => {

@@ -741,7 +741,7 @@ Grouped by area, then category.
 - **IMAP/SMTP with provider auto-detection** — Gmail/iCloud/Outlook/Fastmail/Yahoo host/port inference from address domain.
 - **IMAP IDLE with polling fallback** — `config.idle` (default true) or fixed `poll_interval` poll-only mode.
 - **Multipart outbound** — plain text + Markdown→HTML body construction.
-- **RFC 822 raw source capture** — `original_message` preserves the full email source for forensic access.
+- **RFC 822 raw source capture** — `original_message` preserves the email source, without the bodies of attachments saved as files.
 - **Reply-all/CC/BCC routing hints** — `message_meta.reply_all`/`cc`/`bcc` control delivery without touching content.
 - **In-Reply-To/References threading** — maps to ADF `thread_id`/`parent_id` and vice versa on send.
 - **\Seen-flag dedup** — processed messages marked seen so they aren't re-fetched.
@@ -1394,7 +1394,7 @@ Grouped by area, then category.
 - **AgentRuntimeBuilder** — assembles daemon-specific tools/services (MCP, adapters, compute, system scope, stream bindings) without Electron IPC.
 - **Canonical `daemon` capability profile** — same assembler as Studio; exhaustive profile enables timers, code/system scope, compute, MCP, adapters, mesh/WebSocket.
 - **DaemonEventBus** — monotonic transport cursor, bounded in-memory ring buffer, SSE replay via `since` cursor.
-- **Review gate** — autostart requires `reviewedAgents` membership; direct `/agents/load` bypasses unless `requireReview:true`.
+- **Review gate** — autostart and `/agents/load` require a review (`reviewedAgents`); a caller of `/agents/load` can say `requireReview: false`.
 - **Autostart scanner** — scans `trackedDirectories` up to `maxDirectoryScanDepth`, skips not-autostart/password-protected/unreviewed/already-loaded agents.
 - **Env-var configuration** — `ADF_DAEMON_HOST`, `ADF_DAEMON_PORT`, `ADF_DAEMON_SETTINGS`, `ADF_DAEMON_PIDFILE`, `ADF_USER_DATA_DIR`.
 - **PID file management** — optional pidfile write on boot, removed on `SIGINT`/`SIGTERM`.

@@ -1,3 +1,4 @@
+import type { NetworkRule, NetworkRules, NetworkEdit, NetworkSetting } from '../utils/agent-network'
 import type { ComputeConfig } from './adf-v02.types'
 
 export type ContainerEngine = 'docker' | 'podman'
@@ -90,6 +91,9 @@ export const BUILT_IN_COMPUTE_TARGETS = ['shared', 'isolated', 'host'] as const
 export type BuiltInComputeTarget = typeof BUILT_IN_COMPUTE_TARGETS[number]
 
 export interface ComputeAppSettings {
+  /** The owner's network limits by agent ID. A client changes one with `networkEdit`; `networks` in a write is ignored. */
+  networks?: NetworkRules
+  networkEdit?: { agentId: string; rule: NetworkEdit }
   policy?: ComputePolicy
   hostAccessEnabled: boolean
   hostApproved: string[]
@@ -126,6 +130,9 @@ export interface ExecutionTargetProbeResult {
 export interface ContainerSummary {
   vmMonitor?: string
   vmNetwork?: string
+  restrictedNetwork?: string
+  /** The limit it was made for, as a digest (networkRuleKey). */
+  networkRule?: string
   id: string
   name: string
   status: string
@@ -204,6 +211,16 @@ export interface ContainerOverview {
 }
 
 export interface ComputeAgent {
+  /** The network limit since the runtime started. */
+  activeNetwork?: NetworkRule
+  /** The limit in the agent's file, from a template or the agent it was made by. */
+  templateNetwork?: NetworkRule
+  /** What the owner set for it. Replaces templateNetwork after a restart. */
+  savedNetwork?: NetworkSetting
+  /** It has its own provider key, provider address or request parameters. */
+  ownModelSetup?: boolean
+  /** Where its model requests can go besides the owner's providers. */
+  ownAddresses?: string[]
   closed?: boolean
   id: string
   name: string

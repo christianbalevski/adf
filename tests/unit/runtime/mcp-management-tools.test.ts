@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -41,7 +42,7 @@ const PREFLIGHT_STUB_MARKER = 'preflight-stub-invoked'
 
 function seedAdf(dir: string, name: string, createOptions: Record<string, unknown> = {}): string {
   const filePath = join(dir, `${name}.adf`)
-  const created = createHeadlessAgent({
+  const created = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath,
     name,
     provider: new MockLLMProvider(),
@@ -62,7 +63,7 @@ describe('MCP management tool registration (non-foreground runtimes)', () => {
     })
 
     const workspace = AdfWorkspace.open(filePath)
-    const builder = new AgentRuntimeBuilder({ settings: { get: () => [] } })
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings: { get: () => [] } })
     const agent = await builder.build({
       workspace,
       filePath,
@@ -87,7 +88,7 @@ describe('MCP management tool registration (non-foreground runtimes)', () => {
 
     const preflightCalls: Array<{ serverName: string; authArgs?: string[] }> = []
     const workspace = AdfWorkspace.open(filePath)
-    const builder = new AgentRuntimeBuilder({
+    const builder = new AgentRuntimeBuilder({ networks: new AgentNetworks(),
       settings: { get: () => [] },
       mcpAuthPreflight: async (serverCfg, opts) => {
         preflightCalls.push({ serverName: serverCfg.name, authArgs: opts.authArgs })

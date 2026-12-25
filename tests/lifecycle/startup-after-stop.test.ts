@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,7 +35,7 @@ function makeAgent(startInState: 'active' | 'idle') {
     autonomous: false,
     start_in_state: startInState,
   })
-  const agent = assembleAgent({
+  const agent = assembleAgent({ networks: new AgentNetworks(),
     profile: 'headlessLive',
     workspace,
     config: workspace.getAgentConfig(),

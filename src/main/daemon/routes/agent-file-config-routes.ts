@@ -17,6 +17,7 @@ import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 import { FileOpError, requireAdfPath } from '../file-ops'
 import { storedDirs } from '../tracked-dirs'
 import type { DaemonRouteContext } from './index'
+import { serverError } from './route-helpers'
 
 export function registerAgentFileConfigRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {
   const { runtime, options } = ctx
@@ -35,7 +36,7 @@ export function registerAgentFileConfigRoutes(server: FastifyInstance, ctx: Daem
       return { filePath, agentId: config.id ?? null, loaded: false, config }
     } catch (err) {
       if (err instanceof FileOpError) return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message, code: err.code })
-      return reply.code(500).send({ error: err instanceof Error ? err.message : String(err), code: 'internal_error' })
+      return serverError(reply, err)
     }
   })
 }

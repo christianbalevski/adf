@@ -41,6 +41,7 @@ function setup(modern = true) {
   store.actions.refreshWeb = async () => null
   let cursor = 0
   return {
+    client,
     store,
     trackedAgents,
     invalidate: () => onEvent({ kind: 'push', topic: 'tracked_dirs', payload: { dirPath: '/agents' }, agentId: null, filePath: null, cursor: ++cursor }),
@@ -66,6 +67,28 @@ describe('tracked-directory refresh', () => {
       await vi.advanceTimersByTimeAsync(59_900)
       expect(trackedAgents).toHaveBeenCalledTimes(2)
       await vi.advanceTimersByTimeAsync(100)
+      expect(trackedAgents).toHaveBeenCalledTimes(3)
+    } finally { store.stop() }
+  })
+
+  it('is read again when the owner key is unlocked or locked: agents wait for it', async () => {
+    vi.useFakeTimers()
+    const { client, store, trackedAgents } = setup()
+    const status = (name: string) => async () => ({ identity: { status: name } })
+    Object.assign(client, { lockIdentity: status('locked'), unlockIdentity: status('ready'), confirmIdentityBackup: status('ready') })
+    try {
+      await store.start()
+      await store.actions.lockIdentity()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(trackedAgents).toHaveBeenCalledTimes(1)
+      await store.actions.unlockIdentity('passphrase')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(trackedAgents).toHaveBeenCalledTimes(2)
+      await store.actions.confirmIdentityBackup()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(trackedAgents).toHaveBeenCalledTimes(2)
+      await store.actions.lockIdentity()
+      await vi.advanceTimersByTimeAsync(300)
       expect(trackedAgents).toHaveBeenCalledTimes(3)
     } finally { store.stop() }
   })

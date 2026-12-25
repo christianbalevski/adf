@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../src/main/services/agent-network'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { performance } from 'node:perf_hooks'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -25,7 +26,7 @@ type ContextAccess = Pick<AgentExecutor, 'getContextBreakdown'> & {
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'adf-context-bench-'))
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
-  const agent = createHeadlessAgent({
+  const agent = createHeadlessAgent({ networks: new AgentNetworks(),
     name: 'context-bench', filePath: join(dir, 'agent.adf'),
     provider: new MockLLMProvider({ latencyMs: 0 }), profile: 'benchmark',
   })

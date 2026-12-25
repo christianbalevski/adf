@@ -1,4 +1,5 @@
 /** Browser pairing, host approval and revocation need no Electron process. */
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir, type NetworkInterfaceInfo } from 'node:os'
@@ -58,7 +59,7 @@ async function host() {
     bindAddress: () => '127.0.0.1', wrongCodeDelayMs: 0, log: () => {},
   })
   let port = 0
-  const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
+  const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
     routes: { remoteAccess: service },
     security: { token: TOKEN, localProof: PROOF, allowedHosts: () => [...daemonHostAllowList('127.0.0.1', port), { host: '127.0.0.1', port: remotePort }] },
   })

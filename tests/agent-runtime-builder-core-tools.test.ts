@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,7 +17,7 @@ import type { AgentConfig } from '../src/shared/types/adf-v02.types'
 function makeAgentFile(name: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'adf-builder-core-tools-'))
   const filePath = join(dir, `${name}.adf`)
-  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name, provider: new MockLLMProvider() }).dispose()
   return filePath
 }
 
@@ -38,7 +39,7 @@ describe('AgentRuntimeBuilder core tool declarations', () => {
     })
     const config = workspace.getAgentConfig()
 
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider: new MockLLMProvider() })
     try {
       // Running config.
       expect(decl(config, 'msg_list')).toEqual({ name: 'msg_list', enabled: true, visible: true })
@@ -79,7 +80,7 @@ describe('AgentRuntimeBuilder core tool declarations', () => {
     const before = workspace.getAgentConfig().metadata?.updated_at
 
     const config = workspace.getAgentConfig()
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider: new MockLLMProvider() })
     try {
       expect(workspace.getAgentConfig().tools.slice(0, tools.length)).toEqual(tools)
       expect(decl(config, 'msg_list')).toEqual({ name: 'msg_list', enabled: false, visible: false })
@@ -99,7 +100,7 @@ describe('AgentRuntimeBuilder core tool declarations', () => {
     const config = { ...workspace.getAgentConfig(), tools: [{ name: 'fs_read', enabled: true, visible: true }] }
     workspace.setAgentConfig({ ...workspace.getAgentConfig(), description: 'edited after the start read' })
 
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider: new MockLLMProvider() })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider: new MockLLMProvider() })
     try {
       const onDisk = workspace.getAgentConfig()
       expect(onDisk.description).toBe('edited after the start read')

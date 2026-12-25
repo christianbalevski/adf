@@ -1,4 +1,5 @@
 import { shouldIsolate } from '../services/container-routing'
+import type { NetworkRule } from '../../shared/utils/agent-network'
 /**
  * Dynamic system prompt assembly.
  *
@@ -15,6 +16,8 @@ export interface PromptContext {
   toolPrompts: Record<string, string>
   enabledTools: Set<string>
   shellEnabled: boolean
+  /** The agent's network limit: it always has its own workspace then. */
+  network?: NetworkRule
 }
 
 /**
@@ -80,7 +83,7 @@ export function assemblePrompt(ctx: PromptContext): string {
 
   // 10. Visible desktop (Computer tab) + authentication handoff. The handoff is an
   // agent behavior, not a bespoke Studio auth flow.
-  if (shouldIsolate(ctx.config) && ctx.config.compute?.browser !== false) {
+  if (shouldIsolate(ctx.config, ctx.network) && ctx.config.compute?.browser !== false) {
     push(ctx.toolPrompts['_browser'])
   }
 

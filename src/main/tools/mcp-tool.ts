@@ -7,6 +7,11 @@ import type { McpToolInfo } from '../../shared/types/adf-v02.types'
 
 const mcpInput = z.record(z.unknown())
 
+/** The name an agent sees for a server's tool. */
+export function mcpToolName(serverName: string, toolName: string): string {
+  return `mcp_${serverName}_${toolName}`
+}
+
 /**
  * Wraps an MCP tool so it's indistinguishable from built-in tools.
  * Name format: mcp_{serverName}_{originalToolName}
@@ -29,7 +34,7 @@ export class McpTool implements Tool {
   ) {
     this.serverName = serverName
     this.mcpToolName = toolInfo.name
-    this.name = `mcp_${serverName}_${toolInfo.name}`
+    this.name = mcpToolName(serverName, toolInfo.name)
     this.description = toolInfo.description ?? `MCP tool: ${toolInfo.name} (via ${serverName})`
     this.mcpInputSchema = toolInfo.input_schema
     this.mcpManager = mcpManager

@@ -32,6 +32,7 @@
  * hibernate and suspended are published by hand on the two paths the executor
  * uses (the evaluator's setDisplayState and the store's setState).
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, afterAll, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -100,7 +101,7 @@ async function buildCase(main: typeof MAIN_STATES[number], inner: typeof INNER_S
   const dir = mkdtempSync(join(tmpdir(), 'adf-grid-'))
   dirs.push(dir)
   const filePath = join(dir, 'grid.adf')
-  createHeadlessAgent({ filePath, name: 'grid', provider: new MockLLMProvider() }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'grid', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.triggers = { ...config.triggers, on_timer: { enabled: true, targets: targets.map(scope => ({ scope })) } } as typeof config.triggers
@@ -108,7 +109,7 @@ async function buildCase(main: typeof MAIN_STATES[number], inner: typeof INNER_S
   workspace.setAgentConfig(config)
   const provider = new Provider('ok')
   const maxAttempts = main === 'error-cooldown' ? 1 : 5
-  const agent = await new AgentRuntimeBuilder().build({
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
     workspace, filePath, provider,
     config: { ...config, recovery: { auto_retry: true, max_attempts: maxAttempts, base_delay_ms: 600_000, max_delay_ms: 600_000 } },
   })

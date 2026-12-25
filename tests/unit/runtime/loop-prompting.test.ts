@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect } from 'vitest'
 import { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 import {
@@ -51,7 +52,7 @@ function loop(overrides: Partial<LoopConfig> = {}): LoopConfig {
 /** buildSystemPrompt only needs a workspace for {{path}} resolution. */
 function systemPrompt(config: AgentConfig): string {
   const session = { getWorkspace: () => ({ readFile: () => null }) } as never
-  const executor = new AgentExecutor(config, {} as never, {} as never, session, '', {})
+  const executor = new AgentExecutor(config, {} as never, {} as never, session, '', {}, undefined, undefined, new AgentNetworks())
   return (executor as unknown as { buildSystemPrompt(): string }).buildSystemPrompt()
 }
 

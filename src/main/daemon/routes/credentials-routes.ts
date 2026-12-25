@@ -88,7 +88,7 @@ export function registerCredentialsRoutes(server: FastifyInstance, ctx: DaemonRo
   server.get<{ Querystring: { providerId?: string } }>('/credentials/providers/files', async (request, reply) => {
     const providerId = stringParam(request.query.providerId)
     if (!providerId) return badRequest(reply, 'providerId is required')
-    return listProviderCredentialFiles(providerId, sources())
+    return listProviderCredentialFiles(providerId, sources(), providerSettings(settings).getProvider(providerId))
   })
 
   // Where each of an agent's provider copies gets its key. The entries come

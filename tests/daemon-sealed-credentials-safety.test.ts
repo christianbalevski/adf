@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -132,8 +133,8 @@ function makeDaemon() {
     unlockEnvelopes: (ws) => identity.service.unlockWorkspaceEnvelopes(ws),
     canProvision: () => identity.isReady(),
   })
-  const agentRuntimeBuilder = new AgentRuntimeBuilder({ settings, codeSandboxService: new CodeSandboxService(), sandboxPackagesService: {} as never })
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider(), agentRuntimeBuilder })
+  const agentRuntimeBuilder = new AgentRuntimeBuilder({ networks: new AgentNetworks(), settings, codeSandboxService: new CodeSandboxService(), sandboxPackagesService: {} as never })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider(), agentRuntimeBuilder })
   runtimes.push(runtime)
   identity.onReady(() => { void runtime.refreshAgentCredentials('owner identity ready') })
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime })

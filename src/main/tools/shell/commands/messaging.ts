@@ -116,6 +116,7 @@ const msgHandler: CommandHandler = {
     let attachments: string[] | undefined
     const attachFlag = ctx.flags.attach
 
+    if (attachFlag === true) return err('msg: --attach needs a file path')
     if (typeof attachFlag === 'string') {
       attachments = [attachFlag]
     } else if (Array.isArray(attachFlag)) {

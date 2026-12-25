@@ -1,4 +1,5 @@
 import { shouldIsolate } from '../../services/container-routing'
+import type { AgentNetworks } from '../../services/agent-network'
 /**
  * mcp_install — Install an MCP server package or attach a custom server.
  *
@@ -17,11 +18,13 @@ import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { McpServerConfig } from '../../../shared/types/adf-v02.types'
 import { buildEnvSchemaFromKeys, buildHeaderEnvSchemaFromEntries } from '../../services/mcp-spawn-utils'
-import { isSensitiveMcpHeader, buildMcpServerConfigFromRegistration, isRegistrationAgentVisible, mcpServerNameProblem } from '../../../shared/utils/mcp-config'
+import { isSensitiveMcpHeader, buildMcpServerConfigFromRegistration, isRegistrationAgentVisible, mcpServerNameProblem, mcpToolServer } from '../../../shared/utils/mcp-config'
 import type { McpServerRegistration } from '../../../shared/types/ipc.types'
 import { DOCS_GUIDES_URL } from '../../../shared/constants/adf-defaults'
 import { captureCredentialFile } from '../../services/mcp-credential-files'
 import { mcpCredentialOwner } from '../../services/mcp-server-home'
+import { toolIsRestricted } from '../../../shared/utils/tool-declarations'
+import { saveAgentChange } from './config-restrictions'
 
 /** Result of a connect attempt, reported back by the runtime's connect callback. */
 export interface McpConnectOutcome {
@@ -95,6 +98,7 @@ export class McpInstallTool implements Tool {
   readonly category = 'system' as const
 
   constructor(
+    private readonly networks: AgentNetworks,
     private onServerInstalled?: (name: string, options?: { auth?: boolean; authArgs?: string[]; authPort?: number }) => Promise<McpConnectOutcome | void> | McpConnectOutcome | void,
     /** Settings registrations for attach mode; absent = attach unavailable in this runtime. */
     private getRegistrations?: () => McpServerRegistration[],
@@ -145,6 +149,10 @@ export class McpInstallTool implements Tool {
 
     let serverName = parsed.name ?? deriveName(pkg, type)
     const config = workspace.getAgentConfig()
+    const save = (): ToolResult | null => {
+      const { error } = saveAgentChange(workspace, config, { authorized: (input as { _authorized?: boolean })._authorized === true })
+      return error ? { content: JSON.stringify({ success: false, name: serverName, error }), isError: true } : null
+    }
 
     // --- Attach mode: prefer a Settings registration over a fresh install ---
     // A server the user already configured (env, auth, run location) is the
@@ -255,7 +263,7 @@ export class McpInstallTool implements Tool {
             )
             sealedFiles.push(f.path)
           } catch (err) {
-            workspace.setAgentConfig(config) // declarations + env applied so far still persist
+            save() // declarations + env applied so far still persist
             return { content: JSON.stringify({
               success: false, already_installed: true, name: serverName, configured: true,
               ...(storedKeys.length ? { stored_keys: storedKeys } : {}),
@@ -265,7 +273,8 @@ export class McpInstallTool implements Tool {
           }
         }
       }
-      workspace.setAgentConfig(config)
+      const refused = save()
+      if (refused) return refused
       if (!wantsAuth) {
         return { content: JSON.stringify({
           success: true, already_installed: true, credentials_updated: true, name: serverName,
@@ -438,7 +447,8 @@ export class McpInstallTool implements Tool {
 
     // Append to config
     config.mcp.servers.push(serverConfig)
-    workspace.setAgentConfig(config)
+    const refused = save()
+    if (refused) return refused
 
     // Connect the server and discover tools (awaited so tools are ready when we return)
     let discoveredTools = 0
@@ -460,12 +470,15 @@ export class McpInstallTool implements Tool {
     } catch (error) {
       connectionError = error instanceof Error ? error.message : String(error)
     }
+    const saved = workspace.getAgentConfig()
+    const asks = saved.tools?.some((t) => mcpToolServer(t.name, saved.mcp?.servers ?? [])?.name === serverName && toolIsRestricted(t.name, saved))
+    const discovered = `${discoveredTools} tools discovered and enabled${asks ? ', and protected by human approval' : ''}.`
 
     // Report where the server actually ran, not where the caller asked it to run
     const isHttpServer = serverConfig.transport === 'http'
     const wantsHost = attachReg ? serverConfig.run_location === 'host' : !!host
     const location = outcome?.location
-      ?? (isHttpServer ? 'remote http' : wantsHost ? 'host' : (shouldIsolate(config) ? 'isolated container' : 'shared container'))
+      ?? (isHttpServer ? 'remote http' : wantsHost ? 'host' : (shouldIsolate(config, this.networks.get(config.id)) ? 'isolated container' : 'shared container'))
     if (connectionError) {
       return {
         content: JSON.stringify({
@@ -509,8 +522,8 @@ export class McpInstallTool implements Tool {
         ...(discoveredTools === 0 && outcome?.stderrTail?.length ? { stderr_tail: outcome.stderrTail } : {}),
         message: discoveredTools > 0
           ? attachReg
-            ? `Attached existing server "${serverName}" configured in ADF Studio Settings (${location}). ${discoveredTools} tools discovered, enabled, and protected by human approval.`
-            : `Server "${serverName}" installed (${location}). ${discoveredTools} tools discovered, enabled, and protected by human approval.`
+            ? `Attached existing server "${serverName}" configured in ADF Studio Settings (${location}). ${discovered}`
+            : `Server "${serverName}" installed (${location}). ${discovered}`
           : `Server "${serverName}" ${attachReg ? 'attached from Settings' : 'configured'} (${location}) but no tools discovered. ${failureDetail || 'The server may need correct args, credentials, or a restart to connect.'}`,
       }),
       isError: false,

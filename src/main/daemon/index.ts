@@ -11,6 +11,7 @@ import { CodeSandboxService } from '../runtime/code-sandbox'
 import { MeshManager } from '../runtime/mesh-manager'
 import { createProvider, resolveAgentProviderConfig } from '../providers/provider-factory'
 import { seedMandatoryReasoningModels, setMandatoryReasoningPersister } from '../providers/ai-sdk-provider'
+import { AgentNetworks } from '../services/agent-network'
 import { createComputeService } from '../services/compute-service-factory'
 import { setManagedBrowserEnsurer } from '../services/managed-browser-hook'
 import { SandboxPackagesService } from '../services/sandbox-packages.service'
@@ -30,7 +31,7 @@ import { remoteAccessTestProbes } from './remote-access/test-probes'
 import { isLoopbackName } from './request-guard'
 import { DaemonEventBus } from './event-bus'
 import { defaultSettingsPath, FileSettingsStore } from './file-settings-store'
-import { noteAutostartReport } from './tracked-dirs'
+import { autostartWaitingAgents, noteAutostartReport } from './tracked-dirs'
 import { TrackedDirWatcher } from './dir-watcher'
 import { createMeshControls, createMeshServerBinder } from './mesh-controls'
 import { ensureDaemonEncKey, type DaemonEncKey } from './daemon-enc-key'
@@ -40,7 +41,7 @@ import { DaemonIdentity, readBootPassphrase, SecretStoreSelectionError } from '.
 import { DaemonAgentFactory } from './daemon-agent-factory'
 import { setWorkspaceIdentityHooks } from '../runtime/identity-provisioner'
 import { setChildTrustRegistrar } from '../runtime/child-trust'
-import { markConfigReviewed } from '../services/agent-review'
+import { AgentReviews } from '../services/agent-review'
 import { withSource } from '../runtime/execution-context'
 import { registerDaemonEventBus, emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { getLanAddresses } from '../utils/network'
@@ -60,9 +61,12 @@ import { wireRuntimeToMesh } from './runtime-mesh-wiring'
 import { processAgentLeases } from '../runtime/agent-lease'
 import { createBootEnvelopeSweep } from './boot-envelope-sweep'
 import { sweepMcpSignIns } from './mcp-sign-in-sweep'
+import { trackedLimits } from '../services/compute-inventory'
 import { prewarmSharedContainer } from './shared-container-prewarm'
 import { testSeamsAllowed } from '../utils/test-seams'
-import { sweepStaleSnapshots } from './file-ops'
+import { STALE_SNAPSHOT_MS, sweepStaleSnapshots } from './file-ops'
+import { maxDepthOf, storedDirs } from './tracked-dirs'
+import { removeTrialLeftovers } from '../adf/db-trial'
 
 // Defined by the builds that ship the daemon (electron.vite.config.ts for
 // out/main/daemon.js, scripts/build-npm.mjs for the npm package).
@@ -214,9 +218,7 @@ settings.setProviderKeyVault(ownerIdentity.providerKeys)
 // §5.3), then the daemon's own runtime-enc-key, then the owner key.
 setWorkspaceIdentityHooks(ownerIdentity.workspaceHooks())
 // Children spawned via sys_create_adf are trusted (see child-trust.ts). RuntimeService also wires the per-agent hook.
-setChildTrustRegistrar((childConfig) => {
-  settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), childConfig))
-})
+setChildTrustRegistrar((childConfig, childPath) => new AgentReviews(settings).accept(childConfig, childPath))
 // Seed + persist the set of OpenRouter models that mandate reasoning (they 400
 // on an explicit disable). Persisting means a model fails at most once, ever.
 seedMandatoryReasoningModels((settings.get('openrouterMandatoryReasoningModels') as string[] | undefined) ?? [])
@@ -247,7 +249,9 @@ codeSandboxService.setUserPackages(sandboxPackagesService.getBasePath(), () =>
 const sandboxStdlibService = new SandboxStdlibService()
 // ADF_COMPUTE=fake (test seam, never in a packaged app): no podman/wsl at all.
 loadComputePolicy(settings.get('compute'))
-const podmanService = createComputeService()
+// The agents' network limits, as saved now. A change takes a restart.
+const networks = new AgentNetworks(() => settings.get('compute'), () => trackedLimits(settings))
+const podmanService = createComputeService({ networks })
 // Container MCP servers that attach over CDP ask for the managed browser before spawning.
 setManagedBrowserEnsurer((containerName) => podmanService.ensureManagedBrowserUp(containerName))
 podmanService.setSettingsAccessor(() => readComputeSettings(settings.get('compute')))
@@ -262,8 +266,8 @@ const uvxPackageResolver = new UvxPackageResolver(uvManager)
 uvxPackageResolver.repairManifest().catch((err) =>
   console.warn('[UvxPackageResolver] Manifest repair failed:', err)
 )
-const meshManager = new MeshManager(trackedDirs)
-const wsConnectionManager = new WsConnectionManager(meshManager.createWsDelegate())
+const meshManager = new MeshManager(trackedDirs, networks)
+const wsConnectionManager = new WsConnectionManager(meshManager.createWsDelegate(), networks)
 meshManager.setWsConnectionManager(wsConnectionManager)
 // /ping advertises the runtime DID + delegation the daemon signs with (Studio's
 // only when adopted), not whatever the shared settings file holds.
@@ -318,6 +322,7 @@ function discoveryRuntimeDid(): string | undefined {
 }
 const agentRuntimeBuilder = new AgentRuntimeBuilder({
   settings,
+  networks,
   codeSandboxService,
   sandboxPackagesService,
   podmanService,
@@ -338,6 +343,7 @@ const agentRuntimeBuilder = new AgentRuntimeBuilder({
 })
 const runtime = new RuntimeService({
   settings,
+  networks,
   // The agent's own providers[] entry (base URL,
   // params, per-agent key) wins; the daemon's settings supply the rest.
   providerFactory: (config, _filePath, context) => createProvider(
@@ -356,19 +362,21 @@ const runtime = new RuntimeService({
 ownerIdentity.onReady(() => {
   runtime.refreshAgentCredentials('owner identity ready')
     .catch(err => console.error('[ADF Daemon] Credential re-check failed:', err))
+  withSource('system:daemon', () => autostartWaitingAgents(runtime, settings))
+    .catch(err => console.error('[ADF Daemon] Autostart of the waiting agents failed:', err))
 })
 // Same when the daemon starts or stops using Studio's runtime identity.
 ownerIdentity.onRuntimeChange((adoption) => {
   runtime.refreshAgentCredentials(`runtime identity ${adoption.state}`)
     .catch(err => console.error('[ADF Daemon] Credential re-check failed:', err))
 })
-// While any agent is degraded, re-check once a minute: picks up a keychain
+// While any agent is degraded or waits for the owner key, re-check once a minute: picks up a keychain
 // phrase, a Studio runtime entry or a trusted-daemon slot Studio wrote, with
 // no daemon restart. Silent while nothing changes; every unlock is logged +
 // evented.
 const CREDENTIAL_RECHECK_MS = 60_000
 setInterval(() => {
-  if (!runtime.hasDegradedAgents()) return
+  if (!runtime.hasDegradedAgents() && !runtime.hasWaitingAgents()) return
   try {
     ownerIdentity.refresh() // a transition fires onReady / onRuntimeChange
   } catch (err) {
@@ -444,10 +452,17 @@ const remoteAccess = new RemoteAccessService({
 getSubscriptionUsageService().onChange((state) => client.sessions.publishPush('subscription_usage', state))
 runtimeDiscovery.onPeersChanged(() => client.sessions.publishPush('remote_access', { type: 'peers_changed' }))
 agentFactory.startTemplatesWatcher()
-// Snapshot folders a previous run left in the temp dir (killed mid-download): they can hold a full .adf.
-void sweepStaleSnapshots().then((removed) => {
-  if (removed.length > 0) console.log(`[ADF Daemon] Removed ${removed.length} leftover snapshot folder(s) from the temp dir: ${removed.join(', ')}`)
-}).catch((err) => console.warn('[ADF Daemon] Leftover snapshot sweep failed:', err instanceof Error ? err.message : err))
+// Copies a previous run left unfinished (killed meanwhile): they can hold a full .adf.
+// Once more when those it left just before this start are old enough to be told from live ones.
+const sweepCopies = (): void => {
+  void sweepStaleSnapshots({ tracked: storedDirs(settings), maxDepth: maxDepthOf(settings) }).then((removed) => {
+    if (removed.length > 0) console.log(`[ADF Daemon] Removed ${removed.length} leftover copies: ${removed.join(', ')}`)
+  }).catch((err) => console.warn('[ADF Daemon] Leftover copy sweep failed:', err instanceof Error ? err.message : err))
+}
+sweepCopies()
+setTimeout(sweepCopies, STALE_SNAPSHOT_MS + 60_000).unref()
+// Copies of agents' tables a previous run left behind (killed during a slow db_execute).
+void removeTrialLeftovers()
 
 // `adf compute cp`: the owner's copy, with the agent's own compute capabilities.
 const computeTransfer = createComputeTransfer({ runtime, podmanService, settings })
@@ -670,7 +685,11 @@ withSource('system:daemon', () => {
       })
 
       // Deferred and fire-and-forget, so it never competes with boot.
-      setTimeout(() => { void prewarmSharedContainer(podmanService) }, 5_000).unref?.()
+      setTimeout(() => {
+        void podmanService.stopOutdatedLimits()
+          .catch(err => console.warn('[Compute] Could not check for containers of older network limits:', err instanceof Error ? err.message : err))
+          .then(() => prewarmSharedContainer(podmanService))
+      }, 5_000).unref?.()
 
       const maxDepth = (settings.get('maxDirectoryScanDepth') as number | undefined) ?? 5
       ensureMeshServer()

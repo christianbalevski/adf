@@ -27,6 +27,7 @@ import {
 import { getChatGptAuthManager } from '../providers/chatgpt-subscription/auth-manager'
 import { getGrokAuthManager } from '../providers/grok-subscription/auth-manager'
 import { getClaudeAuthManager } from '../providers/claude-subscription/auth-manager'
+import { releaseClaudeSessions } from '../providers/claude-subscription/provider'
 import type { ClaudeAuthStatus } from '../providers/claude-subscription/types'
 import { MIN_CLAUDE_CODE_VERSION } from '../providers/claude-subscription/claude-code'
 import { listProviderModelCatalog } from '../providers/model-catalog'
@@ -42,12 +43,15 @@ import type { AdapterInstanceConfig, AdapterRegistration } from '../../shared/ty
 import { withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { getLanAddresses } from '../utils/network'
 import { registerIdentityRoutes, requireLocalCaller, type IdentityRouteDeps } from './identity-routes'
+import { gzipJsonAnswer } from './gzip-json'
 import { behindProxyFromEnv, type LocalAccessOptions } from './local-access'
 import { requireLocalProof } from './routes/identity-import-routes'
 import { DaemonRequestGuard, type DaemonRequestGuardOptions } from './request-guard'
 import { isWebStudioRoute, registerWebStudio, type WebStudioOptions } from './web/routes'
 import fastifyWebsocket from '@fastify/websocket'
 import { remoteListenerOf } from './remote-access/listeners'
+import type { IncomingMessage } from 'node:http'
+import type { Socket } from 'node:net'
 import { setRequestAuth } from './remote-access/request-auth'
 import { registerTemplateRoutes } from './template-routes'
 import { registerProviderRoutes } from './provider-routes'
@@ -69,6 +73,7 @@ import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provide
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
 import { SECRET_STORAGE_POLICY_KEY, SETTINGS_SECRET_KEYS, isSecretSettingsKey } from '../services/secret-storage-policy'
 import { decodeArchiveCursor } from '../adf/archived-loop-page'
+import { serverError } from './routes/route-helpers'
 
 export interface DaemonHttpApiOptions {
   /** The shared Studio renderer served at /studio/. Disable with enabled: false. */
@@ -635,6 +640,8 @@ interface ReviewQuery {
 
 interface ReviewAcceptBody {
   filePath?: string
+  /** `summary.digest` of the review the owner was shown. */
+  digest?: string
   /** Claim & Open: a fresh identity under this owner (Studio's FILE_REVIEW_ACCEPT claim). */
   claim?: boolean
   /** The model chosen in the review dialog: { provider, model_id }. */
@@ -670,6 +677,9 @@ const SETTINGS_WRITE_DENY_KEYS = [
   'daemonRuntimeDelegation',
   // A forged "seed-derived" flag would stop Studio's legacy migration.
   'ownerDidSeedDerived',
+  // Set by the owner's confirmation (/identity/confirm-backup); a switch of owner relies on it.
+  'ownerSeedBackupConfirmed',
+  'daemonLegacyRuntimeDids',
 ]
 
 // Placeholder returned in place of providers[].apiKey on GET; writes that echo
@@ -760,6 +770,27 @@ function recoverAfterSignIn(runtime: RuntimeService, providerType: string, label
   }
 }
 
+const GZIP_MIN_BYTES = 8 * 1024
+/**
+ * GET routes whose large answers are gzipped for other computers: reads of
+ * agent, fleet and catalog content. Any other route is sent uncompressed;
+ * credentials, identity, sign-in, settings, pairing and MCP server
+ * administration stay that way (see gzipJsonAnswer).
+ */
+const GZIP_ROUTES = new Set([
+  '/openapi.json',
+  '/agents',
+  ...['batch', 'header', 'config', 'document', 'mind', 'chat', 'chat/archived', 'loop', 'context', 'tools', 'timers', 'tasks',
+    'files', 'files/content', 'logs', 'logs/after', 'tables', 'tables/:table', 'umbilical/events',
+    'inbox', 'inbox/:messageId', 'outbox', 'vitals', 'activity'].map(path => `/agents/:id/${path}`),
+  '/files/agent/config', '/files/agent/tables', '/fs/browse',
+  '/tracked-dirs/agents', '/tracked-dirs/agents/all', '/tracked-dirs/tree',
+  '/approvals', '/approvals/history', '/approvals/input',
+  '/fleet/mesh', '/fleet/status', '/fleet/burn', '/fleet/map', '/fleet/recent-tools', '/fleet/vitals', '/fleet/activity',
+  '/dashboard/quick-stats', '/dashboard/agent-stats', '/runtime/usage', '/runtime/models', '/runtime/tools/descriptions',
+  '/templates', '/templates/:id', '/catalog/skills', '/catalog/skills/package', '/registry/agents', '/registry/mcp',
+])
+
 export function createDaemonHttpApi(
   runtime: RuntimeService,
   opts: DaemonHttpApiOptions = {},
@@ -779,6 +810,19 @@ export function createDaemonHttpApi(
       try { raw.destroy() } catch { /* already gone */ }
     }
     sseClients.clear()
+    done()
+  })
+
+  // A WebSocket upgrade refused by a hook below: Node hands an upgraded socket
+  // over for good (no error listener, no close after the answer), and
+  // @fastify/websocket sees only the requests that pass the hooks.
+  const upgradedSocket = (raw: IncomingMessage): Socket | null => (raw as { upgrade?: boolean }).upgrade ? raw.socket : null
+  server.addHook('onRequest', (request, _reply, done) => {
+    upgradedSocket(request.raw)?.on('error', () => { /* the client went away; 'close' follows */ })
+    done()
+  })
+  server.addHook('onResponse', (request, _reply, done) => {
+    upgradedSocket(request.raw)?.destroySoon()
     done()
   })
 
@@ -817,8 +861,10 @@ export function createDaemonHttpApi(
   // Every 4xx/5xx JSON error body carries a machine-readable `code`: routes
   // set specific ones; anything without one (Fastify's own 404, a route
   // error without a code) gets the status default.
-  server.addHook('onSend', (_request, reply, payload, done) => {
-    done(null, withDefaultErrorCode(reply.statusCode, reply.getHeader('content-type'), payload))
+  server.addHook('onSend', (request, reply, payload, done) => {
+    if (reply.statusCode === 200 && request.method === 'GET' && GZIP_ROUTES.has(request.routeOptions.url ?? '')) {
+      gzipJsonAnswer(request, reply, payload, GZIP_MIN_BYTES).then(body => done(null, body), done)
+    } else done(null, withDefaultErrorCode(reply.statusCode, reply.getHeader('content-type'), payload))
   })
 
   registerOpenDocumentGuards(server, runtime, opts)
@@ -975,11 +1021,17 @@ export function createDaemonHttpApi(
     const containers = await opts.computeService.listContainers()
     if (request.query.inventory !== '1') return { containers }
     const loaded = runtime.listLiveAgents()
-    const agents = new Map(loaded.map(a => [a.agentId, computeAgent(a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath)]))
+    const listed = (id: string, config: AgentConfig, filePath: string | null) => computeAgent(config, filePath, runtime.networks.peek(id, null),
+      runtime.getAgentIdentityPurposes(id, 'provider:').purposes.length > 0, opts.settingsStore?.get('providers'))
+    const agents = new Map(loaded.map(a => [a.agentId, listed(a.agentId, a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath)]))
     for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
-      if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath))
+      if (!agents.has(a.id)) agents.set(a.id, listed(a.id, runtime.getAgentConfig(a.id).config, a.filePath))
     }
-    return { containers, ...await includeTrackedAgents([...agents.values()], runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath), opts.settingsStore), policy: activePolicy() }
+    const locked = runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath)
+    const tracked = await includeTrackedAgents([...agents.values()], locked, opts.settingsStore, runtime.networks)
+    // What applies after a restart.
+    for (const agent of tracked.agents) agent.savedNetwork = runtime.networks.saved(agent.id)
+    return { containers, ...tracked, policy: activePolicy() }
   })
 
   server.post('/compute/start', async (request, reply) => {
@@ -1533,6 +1585,8 @@ export function createDaemonHttpApi(
     flow.completion
       .then(() => {
         console.log('[ADF Daemon] Claude auth completed.')
+        // A kept process stays on the account it was started with.
+        releaseClaudeSessions('account changed')
         recoverAfterSignIn(runtime, 'claude-subscription', 'Claude')
       })
       .catch(err => console.error('[ADF Daemon] Claude auth failed:', err))
@@ -1558,6 +1612,7 @@ export function createDaemonHttpApi(
   server.post('/auth/claude/logout', async (_request, reply) => {
     try {
       await getClaudeAuthManager().logout()
+      releaseClaudeSessions('account changed')
     } catch (err) {
       return badRequest(reply, err instanceof Error ? err.message : String(err))
     }
@@ -2501,7 +2556,7 @@ export function createDaemonHttpApi(
       // A load is a deliberate start: reopen the runtime gate an emergency
       // stop closed, as POST /agents/:id/start does (RuntimeService.startAgent).
       RuntimeGate.resume()
-      return await runtime.loadAgent(filePath, { enforceReviewGate: request.body?.requireReview === true })
+      return await runtime.loadAgent(filePath, { enforceReviewGate: request.body?.requireReview !== false })
     } catch (err) {
       return handleRuntimeError(reply, err)
     }
@@ -2510,7 +2565,7 @@ export function createDaemonHttpApi(
   // Studio's FILE_CHECK_REVIEW / FILE_REVIEW_ACCEPT (review-ops.ts): the
   // summary with identity scenario, provider usability and willRelocate;
   // accept with claim, model override, auto-locked fields and provisioning.
-  const reviewDeps = { settings: opts.settingsStore ?? runtime.getSettingsStore(), identity: opts.identity }
+  const reviewDeps = { networks: runtime.networks, settings: opts.settingsStore ?? runtime.getSettingsStore(), identity: opts.identity }
 
   server.get<{ Querystring: ReviewQuery }>('/agents/review', async (request, reply) => {
     const filePath = request.query.filePath
@@ -2526,12 +2581,14 @@ export function createDaemonHttpApi(
     const filePath = request.body?.filePath
     if (!filePath) return badRequest(reply, 'filePath is required')
     if (request.body.claim !== undefined && typeof request.body.claim !== 'boolean') return badRequest(reply, 'claim must be a boolean')
+    if (request.body.digest !== undefined && typeof request.body.digest !== 'string') return badRequest(reply, 'digest must be a string')
     const model = request.body.model
     if (model !== undefined && (!isRecord(model) || typeof model.provider !== 'string' || typeof model.model_id !== 'string')) {
       return badRequest(reply, 'model needs provider and model_id strings')
     }
     try {
       const accepted = await acceptAgentReview(runtime, filePath, {
+        digest: request.body.digest,
         claim: request.body.claim === true,
         ...(model ? { model: { provider: model.provider as string, model_id: model.model_id as string } } : {}),
       }, reviewDeps)
@@ -2808,8 +2865,9 @@ const LEASE_CHECK_EXEMPT = new Set(['/agents/:id/start', '/agents/:id/stop', '/a
  * Open documents (design D4) in the HTTP layer:
  *
  * - Studio's FILE_OPEN identity steps run for each newly opened document:
- *   the lazy legacy-DID restamp and ensureWorkspaceIdentity, keys minted only
- *   for a reviewed file (unlock-only while the owner identity is not ready).
+ *   the lazy legacy-DID restamp (a reviewed file, or one that is provably the
+ *   owner's) and ensureWorkspaceIdentity, keys minted only for a reviewed file
+ *   (unlock-only while the owner identity is not ready).
  * - A write through an open document that is not running is refused (409
  *   agent_leased, naming the holder) while another live runtime holds the
  *   file's agent lease: an open document takes no lease (opening is not
@@ -2822,7 +2880,7 @@ function registerOpenDocumentGuards(server: FastifyInstance, runtime: RuntimeSer
     ...(identity ? {
       onOpen: (workspace, { filePath, reviewed }) => {
         if (!identity.isReady()) return // the open already ran the envelope unlock
-        const { restamped } = identity.service.restampAndAttest(workspace)
+        const restamped = (reviewed || identity.service.vouchesFor(filePath)) && identity.service.restampAndAttest(workspace).restamped
         if (restamped) console.log(`[ADF Daemon] Restamped the legacy owner DID of ${filePath} on open`)
         identity.service.ensureWorkspaceIdentity(workspace, { mintKeys: reviewed })
       },
@@ -3486,9 +3544,7 @@ function handleRuntimeError(reply: FastifyReply, err: unknown) {
     })
   }
 
-  return reply.code(500).send({
-    error: err instanceof Error ? err.message : String(err),
-  })
+  return serverError(reply, err)
 }
 
 function single(value: string | string[] | undefined): string | undefined {

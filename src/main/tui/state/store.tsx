@@ -8,9 +8,11 @@
 import { createContext, useContext, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { randomUUID } from 'node:crypto'
 import * as commandRulesNs from '../../../shared/utils/agent-commands'
+import * as reviewTextNs from '../../../shared/utils/review-text'
 import { cjs } from '../interop'
 import type { AskAnswer } from '../../../shared/utils/ask-form'
 const { parseAuthorizeToken } = cjs(commandRulesNs)
+const { FILE_PASSWORD_TEXT } = cjs(reviewTextNs)
 
 /**
  * The oldest client API whose sessions this app reads. Version 2 added turn
@@ -49,6 +51,7 @@ import { localId, unresolvedTasks } from './transcript'
 import { notInEffectText } from './model'
 import { writeOver, type StaleRevision } from '../util/revisions'
 import { clientFrameEffects, TUI_CLIENT_NAME } from './client-stream'
+import { createAgentReads, type Refreshed } from './agent-reads'
 import {
   parseTranscriptKey,
   transcriptKey,
@@ -62,7 +65,7 @@ import {
   type WebState,
 } from './types'
 import { bindsAll, parseLan, parseMeshAgents, parseServer, serverText } from '../web/model'
-import { findTracked, isTrackedKey, loadedIdForPath, trackedPath } from './tracked'
+import { cannotLoad, findTracked, isTrackedKey, loadedIdForPath, trackedPath } from './tracked'
 
 export interface ConfirmOptions {
   title: string
@@ -75,7 +78,11 @@ export interface ConfirmOptions {
 
 export interface TuiActions {
   // fleet
-  refreshAgents(): Promise<void>
+  /**
+   * Re-read the roster, then every agent (through the capped background
+   * queue). With `changed`: only those agents and any not read yet.
+   */
+  refreshAgents(changed?: string[]): Promise<void>
   refreshAgent(agentId: string): Promise<void>
   refreshLoops(agentId: string): Promise<void>
   refreshHil(agentId: string): Promise<void>
@@ -89,7 +96,6 @@ export interface TuiActions {
   /** Hard abort: the daemon leaves that loop's executor stopped until the agent is reloaded. */
   abort(agentId?: string, loop?: string): Promise<void>
   setDisplayState(agentId: string, state: DisplayState): Promise<void>
-  loadAgentFile(filePath: string): Promise<void>
   /** Re-read the tracked folders' agents (GET /tracked-dirs/agents/all) into `state.tracked`. Quiet on failure (the state keeps the error). */
   refreshTracked(): Promise<void>
   /**
@@ -196,6 +202,12 @@ export interface TuiStore {
   getState(): TuiState
   dispatch(action: TuiAction): void
   subscribe(listener: () => void): () => void
+  /**
+   * A read nobody is waiting on: it shares the store's request cap, and its
+   * result applies with the next frame. Resolves once applied (or dropped,
+   * when the daemon changed meanwhile). Handle the read's own errors in `read`.
+   */
+  background(agentId: string, what: string, read: (client: DaemonClient) => Promise<Refreshed>): Promise<void>
   /** Initial snapshot + live events. Resolves once the first agent list attempt settles. */
   start(): Promise<void>
   stop(): void
@@ -299,6 +311,10 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     const next = tuiReducer(state, action)
     if (next === state) return
     if (action.type === 'select/agent') selectionRevision++
+    commit(next)
+  }
+  const commit = (next: TuiState) => {
+    if (next === state) return
     state = next
     for (const listener of listeners) listener()
     // The session follows the agent whose chat view is open.
@@ -329,10 +345,13 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     try {
       return await fn(client)
     } catch (err) {
-      if (err instanceof DaemonError && err.unreachable) dispatch({ type: 'daemon/reachable', reachable: false })
-      toast(`${label}: ${describe(err)}`, 'error')
+      failedCall(label, err)
       return undefined
     }
+  }
+  const failedCall = (label: string, err: unknown) => {
+    if (err instanceof DaemonError && err.unreachable) dispatch({ type: 'daemon/reachable', reachable: false })
+    toast(`${label}: ${describe(err)}`, 'error')
   }
 
   const selectedLoopOf = (agentId: string) => state.selectedLoop[agentId] ?? MAIN_LOOP
@@ -391,6 +410,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       for (const timer of debounced.values()) clearTimeout(timer)
       debounced.clear()
       dropFrames()
+      restartReads()
       staleTranscripts.clear()
       client = next
       plain = next
@@ -404,7 +424,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       return true
     },
 
-    async refreshAgents() {
+    async refreshAgents(changed) {
       const c = client
       try {
         const agents = await c.agents()
@@ -412,15 +432,24 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
         dispatch({ type: 'daemon/reachable', reachable: true })
         const requested = selectionRevision === 0 ? initialAgent : undefined
         initialAgent = undefined
+        const known = new Set(state.agentOrder)
         const match = requested && agents.find(({ id, handle, name }) =>
           requested.identifier === id || requested.identifier === handle || requested.identifier === name)
         dispatch({ type: 'agents/loaded', agents, initialSelection: match ? { agentId: match.id, loop: requested?.loop } : undefined })
         if (requested && !match) toast(`No loaded agent "${requested.identifier}"`, 'warn')
-        const initialHistory = match && actions.ensureTranscript(match.id, selectedLoopOf(match.id))
-        await Promise.all([initialHistory, ...agents.map(agent => actions.refreshAgent(agent.id))])
+        const showSelected = async () => {
+          const selected = state.selectedAgentId
+          if (selected && !isTrackedKey(selected)) await actions.ensureTranscript(selected, selectedLoopOf(selected))
+        }
+        const ids = agents.map(agent => agent.id)
+        // One changed agent is the one the owner just acted on: never behind the queue.
+        const acted = changed?.length === 1 ? ids.find(id => id === changed[0]) : undefined
+        // Agents that are new, not fully read yet, or whose last read failed are read with it.
+        const unread = (id: string) => !known.has(id) || reads.unread(id)
+        const others = changed ? ids.filter(id => id !== acted && (changed.includes(id) || unread(id))) : ids
+        await Promise.all([showSelected(), acted && actions.refreshAgent(acted), reads.many(others)])
         if (stale(c)) return
-        const selected = state.selectedAgentId
-        if (selected && !isTrackedKey(selected)) await actions.ensureTranscript(selected, selectedLoopOf(selected))
+        await showSelected()
       } catch (err) {
         if (stale(c)) return
         dispatch({ type: 'daemon/reachable', reachable: !(err instanceof DaemonError && err.unreachable) })
@@ -429,49 +458,19 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     },
 
     async refreshAgent(agentId) {
-      const c = client
-      await Promise.all([
-        c.status(agentId)
-          .then(status => { if (!stale(c)) dispatch({ type: 'agent/status', agentId, status }) })
-          .catch(err => { if (!stale(c)) dispatch({ type: 'agent/error', agentId, error: describe(err) }) }),
-        actions.refreshLoops(agentId),
-        actions.refreshHil(agentId),
-        c.config(agentId)
-          .then(result => { if (!stale(c)) dispatch({ type: 'agent/config', ...result, agentId }) })
-          .catch(() => { /* status carries the agent's error state */ }),
-      ])
+      await Promise.all([reads.status(agentId), reads.loops(agentId), reads.hil(agentId), reads.config(agentId)])
     },
 
-    async refreshLoops(agentId) {
-      const c = client
-      try {
-        const result = await c.loops(agentId)
-        if (!stale(c)) dispatch({ type: 'loops/loaded', agentId, loops: result.loops })
-      } catch (err) {
-        if (!stale(c)) dispatch({ type: 'loops/error', agentId, error: describe(err) })
-      }
+    refreshLoops(agentId) {
+      return reads.loops(agentId)
     },
 
-    async refreshHil(agentId) {
-      const c = client
-      try {
-        const [tasks, asks] = await Promise.all([
-          c.tasks(agentId, { status: 'pending_approval' }),
-          c.asks(agentId),
-        ])
-        if (stale(c)) return
-        dispatch({ type: 'hil/loaded', agentId, tasks: tasks.tasks, asks: asks.asks })
-      } catch {
-        // HIL counts are advisory; the agent entry shows its own error state.
-      }
+    refreshHil(agentId) {
+      return reads.hil(agentId)
     },
 
-    async loadConfig(agentId) {
-      const c = client
-      const result = await run('Config', cl => cl.config(agentId))
-      if (stale(c)) return undefined
-      if (result) dispatch({ type: 'agent/config', ...result, agentId })
-      return result?.config
+    loadConfig(agentId) {
+      return reads.config(agentId, err => failedCall('Config', err))
     },
 
     async saveConfig(label, agentId, config, baseRevision) {
@@ -492,7 +491,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async stopAgent(agentId) {
       const result = await run('Stop', c => c.stop(agentId))
       if (result) toast(`Stopped ${agentLabel(agentId)}`, 'success')
-      await actions.refreshAgents()
+      await actions.refreshAgents([agentId])
     },
 
     async interrupt(agentId, loop) {
@@ -526,15 +525,6 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       await actions.refreshAgent(agentId)
     },
 
-    async loadAgentFile(filePath) {
-      const ref = await run('Load', c => c.load(filePath))
-      if (ref) {
-        toast(`Loaded ${ref.config?.name ?? filePath}`, 'success')
-        await actions.refreshAgents()
-        actions.selectAgent(ref.id)
-      }
-    },
-
     refreshTracked() {
       return refreshTracked(true)
     },
@@ -550,12 +540,12 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       const { agent, folder } = entry
       const filePath = agent.filePath
       if (state.tracked?.busy[filePath]) return null
-      if (agent.status === 'unreadable') {
+      if (cannotLoad(agent)) {
         toast(`${agent.name}: ${agent.error ?? 'not a readable .adf'}`, 'error', 6000)
         return null
       }
       if (agent.status === 'password_protected') {
-        toast(`${agent.name}: its identity is password-protected. Load it with /load ${filePath} and unlock it`, 'warn', 8000)
+        toast(`${agent.name}: ${FILE_PASSWORD_TEXT}`, 'warn', 8000)
         return null
       }
       const review = () => {
@@ -600,7 +590,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       toast(text, level, 5000)
       const selectedBefore = state.selectedAgentId
       const wasSelected = selectedBefore === key || selectedBefore === entry.key
-      await actions.refreshAgents()
+      await actions.refreshAgents([ref.id])
       void actions.refreshTracked()
       // The refresh already maps this file's tracked row to its loaded id. A
       // selection that moved anywhere else while it ran is the owner's: never
@@ -616,6 +606,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       dispatch({ type: 'select/agent', agentId })
       if (isTrackedKey(agentId)) return
       if (agentId) {
+        reads.promote(agentId)
         void actions.ensureTranscript(agentId, selectedLoopOf(agentId))
         if (!state.agents[agentId]?.config) void actions.loadConfig(agentId)
       }
@@ -944,14 +935,14 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       try {
         const identity = await c.identity()
         if (stale(c)) return state.identity
-        dispatch({ type: 'identity/set', identity })
+        setIdentity(identity)
         return identity
       } catch (err) {
         if (stale(c)) return state.identity
         // Unreachable: keep what we knew (the connection dot says offline).
         // 404/503: a daemon without identity routes — show no identity UI.
         if (err instanceof DaemonError && err.unreachable) return state.identity
-        dispatch({ type: 'identity/set', identity: null })
+        setIdentity(null)
         return null
       }
     },
@@ -959,7 +950,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async createIdentity(passphrase) {
       const result = await attempt(c => c.createIdentity(passphrase))
       if (result.ok) {
-        dispatch({ type: 'identity/set', identity: result.value.identity })
+        setIdentity(result.value.identity)
         toast('Owner identity created', 'success')
       }
       return result
@@ -968,7 +959,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async restoreIdentity(mnemonic, passphrase) {
       const result = await attempt(c => c.restoreIdentity(mnemonic, passphrase))
       if (!result.ok) return result
-      dispatch({ type: 'identity/set', identity: result.value.identity })
+      setIdentity(result.value.identity)
       toast('Owner identity restored', 'success')
       return { ok: true, value: result.value.identity }
     },
@@ -976,7 +967,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async unlockIdentity(passphrase) {
       const result = await attempt(c => c.unlockIdentity(passphrase))
       if (!result.ok) return result
-      dispatch({ type: 'identity/set', identity: result.value.identity })
+      setIdentity(result.value.identity)
       toast('Owner identity unlocked', 'success')
       return { ok: true, value: result.value.identity }
     },
@@ -984,7 +975,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async lockIdentity() {
       const result = await attempt(c => c.lockIdentity())
       if (!result.ok) { toast(`Lock: ${result.error}`, 'error'); return result }
-      dispatch({ type: 'identity/set', identity: result.value.identity })
+      setIdentity(result.value.identity)
       toast('Owner identity locked', 'success')
       return { ok: true, value: result.value.identity }
     },
@@ -992,7 +983,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     async confirmIdentityBackup() {
       const result = await attempt(c => c.confirmIdentityBackup())
       if (!result.ok) { toast(`Backup: ${result.error}`, 'error'); return result }
-      dispatch({ type: 'identity/set', identity: result.value.identity })
+      setIdentity(result.value.identity)
       toast('Seed phrase backup confirmed', 'success')
       return { ok: true, value: result.value.identity }
     },
@@ -1006,12 +997,19 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       if (!result.ok) return result
       const created = result.value
       toast(`Created ${created.name}${created.started ? ' and started it' : ''}`, 'success')
-      await actions.refreshAgents()
+      await actions.refreshAgents([created.agentId])
       if (state.agents[created.agentId]) actions.selectAgent(created.agentId)
       return result
     },
 
     run,
+  }
+
+  function setIdentity(identity: IdentityStatus | null) {
+    const before = state.identity?.status
+    dispatch({ type: 'identity/set', identity })
+    // Which stopped agents wait for an unlock depends on it.
+    if (before && identity && identity.status !== before) invalidateTracked()
   }
 
   /** A daemon call whose failure the caller shows (identity dialogs): never throws. */
@@ -1023,7 +1021,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
         if (err.unreachable) dispatch({ type: 'daemon/reachable', reachable: false })
         const body = err.body as { code?: unknown; identity?: IdentityStatus } | null
         // A 409 identity_not_ready carries the current status: keep it.
-        if (body && typeof body === 'object' && body.identity && typeof body.identity === 'object') dispatch({ type: 'identity/set', identity: body.identity })
+        if (body && typeof body === 'object' && body.identity && typeof body.identity === 'object') setIdentity(body.identity)
         return { ok: false, error: err.message, code: body && typeof body.code === 'string' ? body.code : undefined, status: err.status, body: err.body }
       }
       return { ok: false, error: describe(err), status: null }
@@ -1038,35 +1036,72 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
   // Frames are applied in batches, at most every EVENT_FLUSH_MS: a busy
   // stream renders once per batch, not once per socket read, so keys stay
   // responsive while events pour in. A frame after a quiet spell applies at once.
+  // Snapshot reads share the batch and apply before its frames, so an event
+  // that arrived beside an answer is never undone by it.
   let pendingFrames: DaemonEventFrame[] = []
+  let pendingReads: Array<Exclude<Refreshed, null>> = []
   let flushTimer: ReturnType<typeof setTimeout> | null = null
   let lastFlushAt = 0
+  /** Callers waiting until the pending batch applies (or is dropped). */
+  let waiters: Array<() => void> = []
   const dropFrames = () => {
     if (flushTimer) clearTimeout(flushTimer)
     flushTimer = null
-    const frames = pendingFrames
+    const pending = { frames: pendingFrames, answers: pendingReads }
     pendingFrames = []
-    return frames
+    pendingReads = []
+    for (const resolve of waiters) resolve()
+    waiters = []
+    return pending
   }
   const flushFrames = () => {
     lastFlushAt = Date.now()
-    const frames = dropFrames()
-    if (frames.length) dispatch({ type: 'events', frames })
+    const { frames, answers } = dropFrames()
+    let next = state
+    for (const change of answers) {
+      try { next = tuiReducer(next, typeof change === 'function' ? change(next) : change) } catch { /* a malformed answer changes nothing */ }
+    }
+    if (frames.length) next = tuiReducer(next, { type: 'events', frames })
+    commit(next)
+  }
+  const scheduleFlush = () => {
+    flushTimer ??= setTimeout(flushFrames, Math.max(0, lastFlushAt + EVENT_FLUSH_MS - Date.now()))
+  }
+  const applySoon = (change: Refreshed) => {
+    if (!change || stopped) return
+    pendingReads.push(change)
+    scheduleFlush()
+  }
+  const applied = (): Promise<void> => pendingReads.length === 0 ? Promise.resolve() : new Promise(resolve => { waiters.push(resolve) })
+
+  const readsOfDaemon = () => createAgentReads({
+    client: () => client,
+    getState,
+    applySoon,
+    applied,
+    readAgain: (what, agentId) => debounce(`${what}:${agentId}`, () => { void (what === 'loops' ? actions.refreshLoops(agentId) : actions.loadConfig(agentId)) }),
+  })
+  let reads = readsOfDaemon()
+  /** Nothing read or noted so far counts from here on. */
+  const restartReads = () => {
+    reads.close()
+    reads = readsOfDaemon()
   }
 
   function onFrame(frame: DaemonEventFrame) {
     pendingFrames.push(frame)
-    flushTimer ??= setTimeout(flushFrames, Math.max(0, lastFlushAt + EVENT_FLUSH_MS - Date.now()))
+    scheduleFlush()
     const { event } = frame
     const agentId = event.agent_id
     switch (event.event_type) {
       case 'agent.loaded':
       case 'agent.unloaded':
+        if (agentId) reads.rosterChanged(agentId)
         debounce('agents', () => {
           const c = client
           // Read the roster before listing ghosts so the old live row
           // cannot hide a just-unloaded file.
-          void actions.refreshAgents().then(() => { if (!stale(c) && !stopped) invalidateTracked() })
+          void actions.refreshAgents(reads.takeRosterChanges()).then(() => { if (!stale(c) && !stopped) invalidateTracked() })
         }, 250)
         // The daemon (re)starts / rebinds its web server as agents register.
         debounce('web', () => { void actions.refreshWeb() }, WEB_EVENT_DEBOUNCE_MS)
@@ -1077,6 +1112,9 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     const loop = eventLoop(event)
     const key = transcriptKey(agentId, loop)
     switch (event.event_type) {
+      case 'agent.state.changed':
+        reads.changed(loop === MAIN_LOOP ? 'status' : 'loops', agentId)
+        break
       case 'context.injected':
         // Legacy /events and unfocused sessions carry provenance only. Read
         // the durable record; no model turn is needed for this notification.
@@ -1092,12 +1130,10 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       case 'turn.completed':
         if (event.event_type === 'turn.completed' && state.transcripts[key]?.loaded) debounce(`t:${key}`, () => refreshTranscript(agentId, loop))
         debounce(`loops:${agentId}`, () => { void actions.refreshLoops(agentId) })
-        debounce(`status:${agentId}`, () => {
-          const c = client
-          void c.status(agentId).then(status => { if (!stale(c)) dispatch({ type: 'agent/status', agentId, status }) }).catch(() => {})
-        })
+        debounce(`status:${agentId}`, () => { void reads.status(agentId, true) })
         break
       case 'config.changed': {
+        reads.changed('config', agentId)
         const keys = Array.isArray(event.payload?.changed_keys) ? event.payload.changed_keys as string[] : []
         if (keys.length === 0 || keys.includes('loops')) debounce(`loops:${agentId}`, () => { void actions.refreshLoops(agentId) })
         if (state.agents[agentId]?.config) debounce(`config:${agentId}`, () => { void actions.loadConfig(agentId) })
@@ -1117,6 +1153,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       case 'hil.resolved':
       case 'ask.requested':
       case 'ask.resolved':
+        reads.hilChanged(agentId, loop, event)
         debounce(`hil:${agentId}`, () => { void actions.refreshHil(agentId) }, 300)
         break
     }
@@ -1248,6 +1285,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       // Every missed event was replayed into the transcripts: refresh the
       // snapshots that are not evented, skip reloading every transcript.
       toast('Reconnected to daemon — no events missed', 'info', 2500)
+      reads.releaseSlots()
       void Promise.all([actions.refreshIdentity(), actions.refreshAuth(), actions.refreshAgents(), actions.refreshWeb()])
       if (!sessionId) invalidateTracked()
       return
@@ -1412,6 +1450,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
   async function resync() {
     const c = client
     lastResyncAt = Date.now()
+    reads.releaseSlots()
     await Promise.all([actions.refreshIdentity(), actions.refreshAuth(), actions.refreshAgents(), actions.refreshWeb()])
     if (stale(c) || stopped) return
     void actions.refreshTracked()
@@ -1430,6 +1469,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     if (webTick) { clearInterval(webTick); webTick = null }
     resetTracked()
     dropFrames()
+    restartReads()
     for (const timer of toastTimers.values()) clearTimeout(timer)
     for (const timer of debounced.values()) clearTimeout(timer)
     toastTimers.clear()
@@ -1460,6 +1500,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     getState,
     dispatch,
     subscribe,
+    background: (agentId, what, read) => reads.background(agentId, what, read),
     start,
     stop: () => { void stop() },
     close,

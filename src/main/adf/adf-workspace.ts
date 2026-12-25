@@ -30,7 +30,10 @@ import type {
   TaskEntry,
   TaskStatus
 } from '@shared/types/adf-v02.types'
-import { AdfDatabase, type LoopEntryRow } from './adf-database'
+import { AdfDatabase, type AdfOpenOptions, type DbWriteOutcome, type LoopEntryRow, type StatementAnalysis, type WriteCheck } from './adf-database'
+import type { DbReadOptions, DbReadOutcome } from './db-reader'
+import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
+import { refuseOwnerFile } from './network-file'
 import { SkillIndexer, skillsRegistryRefusal, type SkillIndexResult, type SkillIndexRunResult } from './skill-indexer'
 import { existsAlready, fileRevision, staleRevision, staleRevisionMessage } from '../runtime/resource-revisions'
 import { FILE_BATCH_MAX_BYTES, FILE_BATCH_MAX_FILES } from '../../shared/utils/file-batch'
@@ -312,8 +315,8 @@ export class AdfWorkspace {
   /** Randomized start delay for the checkpoint interval — see startAutoCheckpoint. */
   private autoCheckpointStartTimer: NodeJS.Timeout | null = null
   private static readonly AUTO_CHECKPOINT_MS = 10_000
-  /** Unwrapped envelope DEKs, per open workspace instance. Never persisted. */
-  private envelopeDeks = new Map<EnvelopeName, Buffer>()
+  /** Unwrapped envelope DEKs with the descriptor each belongs to, per open workspace instance. Never persisted. Read through dekFor(). */
+  private envelopeDeks = new Map<EnvelopeName, { dek: Buffer; descriptor: string | null }>()
   private onFileChangeCallback: ((change: WorkspaceFileChange) => void) | null = null
   private onDataChangeCallback: ((scope: WorkspaceDataScope) => void) | null = null
   /** Abort handles of the task runs in flight, by task id — see startTaskRun. Memory only. */
@@ -345,8 +348,8 @@ export class AdfWorkspace {
     this.startAutoCheckpoint()
   }
 
-  static open(filePath: string): AdfWorkspace {
-    const db = AdfDatabase.open(filePath)
+  static open(filePath: string, options?: AdfOpenOptions): AdfWorkspace {
+    const db = AdfDatabase.open(filePath, options)
     const workspace = new AdfWorkspace(db, filePath)
     workspace.materializeSkillRegistry()
     return workspace
@@ -460,7 +463,7 @@ export class AdfWorkspace {
     if (!row) return null
     const envelope = envelopeFromAlgo(row.encryption_algo)
     if (envelope) {
-      const dek = this.envelopeDeks.get(envelope)
+      const dek = this.dekFor(envelope)
       if (!dek) return null
       return openWithDek(row.value, dek)?.toString('utf-8') ?? null
     }
@@ -478,7 +481,7 @@ export class AdfWorkspace {
    */
   setIdentity(purpose: string, value: string, codeAccess = false): void {
     const envelope = envelopeForPurpose(purpose)
-    const dek = envelope ? this.envelopeDeks.get(envelope) : undefined
+    const dek = envelope ? this.dekFor(envelope) : undefined
     if (envelope && dek) {
       const existed = this.db.getIdentityRow(purpose) !== null
       this.db.setIdentityRaw(purpose, sealWithDek(Buffer.from(value, 'utf-8'), dek), envelopeAlgo(envelope), null, null)
@@ -530,7 +533,7 @@ export class AdfWorkspace {
     if (!envelope) {
       throw new Error(`Cannot seal identity value for "${purpose}" — the purpose is not covered by an envelope.`)
     }
-    const dek = this.envelopeDeks.get(envelope)
+    const dek = this.dekFor(envelope)
     if (!dek) {
       throw new Error(
         `Cannot store "${purpose}" — the ${envelope} envelope is locked in this runtime, and this value must never be written unsealed. ` +
@@ -619,20 +622,22 @@ export class AdfWorkspace {
     // only wrapped material and must stay readable for slot inspection;
     // env:* rows are already sealed and are skipped by the 'plain' guard.
     const rows = this.db.getAllIdentityRaw()
-    for (const row of rows) {
-      if (row.encryption_algo !== 'plain') continue
-      if (row.purpose.startsWith(ENVELOPE_PURPOSE_PREFIX)) continue
-      const plaintext = row.value
-      const { ciphertext, iv } = encrypt(plaintext, derivedKey)
-      this.db.setIdentityRaw(
-        row.purpose, ciphertext, 'aes-256-gcm', iv,
-        JSON.stringify(kdfParams)
-      )
-    }
+    this.db.scrubbed(() => {
+      for (const row of rows) {
+        if (row.encryption_algo !== 'plain') continue
+        if (row.purpose.startsWith(ENVELOPE_PURPOSE_PREFIX)) continue
+        const plaintext = row.value
+        const { ciphertext, iv } = encrypt(plaintext, derivedKey)
+        this.db.setIdentityRaw(
+          row.purpose, ciphertext, 'aes-256-gcm', iv,
+          JSON.stringify(kdfParams)
+        )
+      }
 
-    // Store salt and kdf params in identity
-    this.db.setIdentity('crypto:kdf:salt', salt.toString('hex'))
-    this.db.setIdentity('crypto:kdf:params', JSON.stringify(kdfParams))
+      // Store salt and kdf params in identity
+      this.db.setIdentity('crypto:kdf:salt', salt.toString('hex'))
+      this.db.setIdentity('crypto:kdf:params', JSON.stringify(kdfParams))
+    })
 
     return derivedKey
   }
@@ -642,17 +647,19 @@ export class AdfWorkspace {
    */
   removePassword(derivedKey: Buffer): void {
     const rows = this.db.getAllIdentityRaw()
-    for (const row of rows) {
-      if (row.encryption_algo === 'plain') continue
-      if (!row.salt) continue
-      const plaintext = decrypt(row.value, derivedKey, row.salt)
-      this.db.setIdentityRaw(
-        row.purpose, plaintext, 'plain', null, null
-      )
-    }
-    // Clear KDF params from identity
-    this.db.deleteIdentity('crypto:kdf:salt')
-    this.db.deleteIdentity('crypto:kdf:params')
+    this.db.scrubbed(() => {
+      for (const row of rows) {
+        if (row.encryption_algo === 'plain') continue
+        if (!row.salt) continue
+        const plaintext = decrypt(row.value, derivedKey, row.salt)
+        this.db.setIdentityRaw(
+          row.purpose, plaintext, 'plain', null, null
+        )
+      }
+      // Clear KDF params from identity
+      this.db.deleteIdentity('crypto:kdf:salt')
+      this.db.deleteIdentity('crypto:kdf:params')
+    })
   }
 
   /**
@@ -664,25 +671,27 @@ export class AdfWorkspace {
     const newDerivedKey = deriveKey(newPassword, newSalt, kdfParams)
 
     const rows = this.db.getAllIdentityRaw()
-    for (const row of rows) {
-      // env:* rows (salt-less) and envelope descriptors are not password-keyed
-      if (row.purpose.startsWith(ENVELOPE_PURPOSE_PREFIX)) continue
-      let plaintext: Buffer
-      if (row.encryption_algo === 'plain') {
-        plaintext = row.value
-      } else {
-        if (!row.salt) continue
-        plaintext = decrypt(row.value, oldDerivedKey, row.salt)
+    this.db.scrubbed(() => {
+      for (const row of rows) {
+        // env:* rows (salt-less) and envelope descriptors are not password-keyed
+        if (row.purpose.startsWith(ENVELOPE_PURPOSE_PREFIX)) continue
+        let plaintext: Buffer
+        if (row.encryption_algo === 'plain') {
+          plaintext = row.value
+        } else {
+          if (!row.salt) continue
+          plaintext = decrypt(row.value, oldDerivedKey, row.salt)
+        }
+        const { ciphertext, iv } = encrypt(plaintext, newDerivedKey)
+        this.db.setIdentityRaw(
+          row.purpose, ciphertext, 'aes-256-gcm', iv,
+          JSON.stringify(kdfParams)
+        )
       }
-      const { ciphertext, iv } = encrypt(plaintext, newDerivedKey)
-      this.db.setIdentityRaw(
-        row.purpose, ciphertext, 'aes-256-gcm', iv,
-        JSON.stringify(kdfParams)
-      )
-    }
 
-    this.db.setIdentity('crypto:kdf:salt', newSalt.toString('hex'))
-    this.db.setIdentity('crypto:kdf:params', JSON.stringify(kdfParams))
+      this.db.setIdentity('crypto:kdf:salt', newSalt.toString('hex'))
+      this.db.setIdentity('crypto:kdf:params', JSON.stringify(kdfParams))
+    })
 
     return newDerivedKey
   }
@@ -752,6 +761,39 @@ export class AdfWorkspace {
     this.db.setIdentity(ENVELOPE_PURPOSE_PREFIX + name, JSON.stringify({ v: 1, slots }))
   }
 
+  private cacheDek(name: EnvelopeName, dek: Buffer): void {
+    this.envelopeDeks.set(name, { dek, descriptor: this.db.getIdentity(ENVELOPE_PURPOSE_PREFIX + name) })
+  }
+
+  /**
+   * The envelope's cached DEK, or undefined when it is not unlocked here.
+   * Another connection to the file may have replaced the key
+   * (replaceSharePassword) after this one cached it: a value sealed under the
+   * old key could never be opened again. So a DEK whose descriptor changed is
+   * checked first, and forgotten when it is no longer the envelope's.
+   */
+  private dekFor(name: EnvelopeName): Buffer | undefined {
+    const cached = this.envelopeDeks.get(name)
+    if (!cached) return undefined
+    const descriptor = this.db.getIdentity(ENVELOPE_PURPOSE_PREFIX + name)
+    if (descriptor === cached.descriptor) return cached.dek
+    if (descriptor !== null && this.isEnvelopeDek(name, cached)) {
+      cached.descriptor = descriptor
+      return cached.dek
+    }
+    this.envelopeDeks.delete(name)
+    return undefined
+  }
+
+  /** Whether a DEK cached under an earlier descriptor still is the envelope's: it opens a sealed row or, with none sealed, a slot is unchanged. */
+  private isEnvelopeDek(name: EnvelopeName, cached: { dek: Buffer; descriptor: string | null }): boolean {
+    const algo = envelopeAlgo(name)
+    const sealed = this.db.getAllIdentityRaw().filter((r) => r.encryption_algo === algo)
+    if (sealed.length > 0) return sealed.some((r) => openWithDek(r.value, cached.dek) !== null)
+    const earlier = cached.descriptor ?? ''
+    return (this.readEnvelopeSlots(name) ?? []).some((s) => earlier.includes(JSON.stringify(s.wrapped_dek)))
+  }
+
   /**
    * Create both envelopes with owner + runtime key slots (D5/D6). Idempotent —
    * an existing descriptor is left untouched. DEKs are cached, so subsequent
@@ -765,12 +807,12 @@ export class AdfWorkspace {
         createKeySlot(dek, name, 'owner', recipients.ownerDid, recipients.ownerEncPublicKey),
         createKeySlot(dek, name, 'runtime', recipients.runtimeDid, recipients.runtimeEncPublicKey)
       ])
-      this.envelopeDeks.set(name, dek)
+      this.cacheDek(name, dek)
     }
   }
 
   getEnvelopeState(name: EnvelopeName): EnvelopeState {
-    if (this.envelopeDeks.has(name)) return 'unlocked'
+    if (this.dekFor(name)) return 'unlocked'
     const slots = this.readEnvelopeSlots(name)
     if (!slots) return 'absent'
     return slots.some((s) => s.type === 'password') ? 'locked' : 'foreign'
@@ -788,7 +830,7 @@ export class AdfWorkspace {
     reWrapRuntime?: { did: string; encPublicKey: Buffer }
   }): Record<EnvelopeName, EnvelopeState> {
     for (const name of ENVELOPE_NAMES) {
-      if (this.envelopeDeks.has(name)) continue
+      if (this.dekFor(name)) continue
       const slots = this.readEnvelopeSlots(name)
       if (!slots) continue
 
@@ -807,7 +849,7 @@ export class AdfWorkspace {
       }
       if (!dek) continue
 
-      this.envelopeDeks.set(name, dek)
+      this.cacheDek(name, dek)
       if (viaOwner && keys.reWrapRuntime) {
         const kept = slots.filter(
           (s) => s.type === 'password' || s.type === 'owner' || (s as KeySlotRecord).recipient_did !== keys.reWrapRuntime!.did
@@ -824,14 +866,14 @@ export class AdfWorkspace {
 
   /** Try a password slot (D12 recipient flow). Returns true when the envelope unlocks. */
   unlockEnvelopeWithPassword(name: EnvelopeName, password: string): boolean {
-    if (this.envelopeDeks.has(name)) return true
+    if (this.dekFor(name)) return true
     const slots = this.readEnvelopeSlots(name)
     if (!slots) return false
     for (const slot of slots) {
       if (slot.type !== 'password') continue
       const dek = openPasswordSlot(slot as PasswordSlotRecord, password)
       if (dek) {
-        this.envelopeDeks.set(name, dek)
+        this.cacheDek(name, dek)
         return true
       }
     }
@@ -845,7 +887,7 @@ export class AdfWorkspace {
    */
   addEnvelopePasswordSlot(name: EnvelopeName, password: string): void {
     if (name === 'identity') throw new Error('The identity envelope cannot carry a password slot')
-    const dek = this.envelopeDeks.get(name)
+    const dek = this.dekFor(name)
     if (!dek) throw new Error(`Envelope "${name}" is not unlocked`)
     const slots = this.readEnvelopeSlots(name) ?? []
     slots.push(createPasswordSlot(dek, password))
@@ -866,7 +908,7 @@ export class AdfWorkspace {
     recipientPublicRaw: Buffer
   ): void {
     if (name === 'identity') throw new Error('The identity envelope cannot gain additional key slots')
-    const dek = this.envelopeDeks.get(name)
+    const dek = this.dekFor(name)
     if (!dek) throw new Error(`Envelope "${name}" is not unlocked`)
     const slots = (this.readEnvelopeSlots(name) ?? []).filter(
       (s) => s.type === 'password' || (s as KeySlotRecord).recipient_did !== recipientDid
@@ -887,20 +929,62 @@ export class AdfWorkspace {
       (s) => s.type === 'password' || (s as KeySlotRecord).recipient_did !== recipientDid
     )
     if (kept.length === slots.length) return false
-    this.writeEnvelopeSlots(name, kept)
+    this.db.scrubbed(() => this.writeEnvelopeSlots(name, kept))
     return true
   }
 
   /**
-   * Drop password slots. Only the explicit owner controls call this
-   * (share-password remove, and set/legacy-convert replacing a slot) —
-   * adoption and claim never do: password slots persist through both.
+   * Replace the credentials password slots with one for `password`, or drop
+   * them (null). Only the explicit owner controls call this (share-password
+   * set and remove, legacy convert) — adoption and claim never do: password
+   * slots persist through both.
+   *
+   * A password that is replaced or removed takes the DEK with it: whoever
+   * opened an earlier copy with it holds that DEK, and must not open what is
+   * stored later. So the credentials rows are re-sealed under a new DEK and
+   * the key slots wrapped to it, for which `slotKeys` gives each recipient's
+   * X25519 public key by slot label (recipient_did). The DEK stays when that
+   * would cost someone their access: a key slot whose public key is not known
+   * here (another install of the owner), no key slot left to open the
+   * envelope, or an envelope that is not unlocked here.
+   *
+   * One transaction: a failure leaves the file, and the DEK held here, as
+   * they were.
    */
-  removeEnvelopePasswordSlots(name: EnvelopeName): void {
-    const slots = this.readEnvelopeSlots(name)
-    if (!slots) return
-    const kept = slots.filter((s) => s.type !== 'password')
-    if (kept.length !== slots.length) this.writeEnvelopeSlots(name, kept)
+  replaceSharePassword(password: string | null, slotKeys: ReadonlyMap<string, Buffer> = new Map()): { replaced: boolean; rekeyed: boolean } {
+    const name = 'credentials'
+    if (password !== null && !this.dekFor(name)) throw new Error(`Envelope "${name}" is not unlocked`)
+    if (password === null && !(this.readEnvelopeSlots(name) ?? []).some((s) => s.type === 'password')) {
+      return { replaced: false, rekeyed: false }
+    }
+    const result = this.db.scrubbed(() => {
+      const dek = this.dekFor(name)
+      const slots = this.readEnvelopeSlots(name) ?? []
+      const keySlots = slots.filter((s): s is KeySlotRecord => s.type !== 'password')
+      const replaced = keySlots.length !== slots.length
+      const rekeyed = !!dek && replaced &&
+        (password !== null || keySlots.length > 0) &&
+        keySlots.every((s) => (s.type === 'owner' || s.type === 'runtime') && slotKeys.has(s.recipient_did))
+      const nextDek = rekeyed ? generateDek() : dek
+      const next: EnvelopeSlot[] = rekeyed
+        ? keySlots.map((s) => createKeySlot(nextDek!, name, s.type, s.recipient_did, slotKeys.get(s.recipient_did)!))
+        : [...keySlots]
+      if (password !== null) next.push(createPasswordSlot(nextDek!, password))
+      if (rekeyed) {
+        const algo = envelopeAlgo(name)
+        for (const row of this.db.getAllIdentityRaw()) {
+          if (row.encryption_algo !== algo) continue
+          // A row the current DEK does not open is unreadable already; it is left as it is.
+          const plaintext = openWithDek(row.value, dek!)
+          if (plaintext) this.db.setIdentityRaw(row.purpose, sealWithDek(plaintext, nextDek!), algo, null, null)
+        }
+      }
+      this.writeEnvelopeSlots(name, next)
+      return { replaced, rekeyed, dek: nextDek }
+    })
+    // Only after the commit: until then the DEK held here is the file's.
+    if (result.dek) this.cacheDek(name, result.dek)
+    return { replaced: result.replaced, rekeyed: result.rekeyed }
   }
 
   /**
@@ -913,7 +997,7 @@ export class AdfWorkspace {
    * share-password remove/change controls.
    */
   adoptEnvelope(name: EnvelopeName, recipients: EnvelopeRecipients): void {
-    const dek = this.envelopeDeks.get(name)
+    const dek = this.dekFor(name)
     if (!dek) throw new Error(`Envelope "${name}" is not unlocked`)
     const passwordSlots = (this.readEnvelopeSlots(name) ?? []).filter((s) => s.type === 'password')
     this.writeEnvelopeSlots(name, [
@@ -945,14 +1029,16 @@ export class AdfWorkspace {
    * rows so a fresh envelope can be provisioned. Returns true when dropped.
    */
   dropDeadCredentialsEnvelope(): boolean {
-    if (this.envelopeDeks.has('credentials')) return false // unlocked/adopted — keep
+    if (this.dekFor('credentials')) return false // unlocked/adopted — keep
     const slots = this.readEnvelopeSlots('credentials')
     if (!slots) return false // absent
     if (slots.some((s) => s.type === 'password')) return false // recoverable via password
     const algo = envelopeAlgo('credentials')
     const rows = this.db.getAllIdentityRaw().filter((r) => r.encryption_algo === algo)
-    for (const row of rows) this.db.deleteIdentity(row.purpose)
-    this.db.deleteIdentity(ENVELOPE_PURPOSE_PREFIX + 'credentials')
+    this.db.scrubbed(() => {
+      for (const row of rows) this.db.deleteIdentity(row.purpose)
+      this.db.deleteIdentity(ENVELOPE_PURPOSE_PREFIX + 'credentials')
+    })
     return true
   }
 
@@ -963,17 +1049,21 @@ export class AdfWorkspace {
    * Returns the number of rows sealed.
    */
   sealPlainRowsIntoEnvelopes(): number {
-    let sealed = 0
+    const toSeal: Array<{ purpose: string; value: Buffer; envelope: EnvelopeName; dek: Buffer }> = []
     for (const row of this.db.getAllIdentityRaw()) {
       if (row.encryption_algo !== 'plain') continue
       const envelope = envelopeForPurpose(row.purpose)
       if (!envelope) continue
-      const dek = this.envelopeDeks.get(envelope)
-      if (!dek) continue
-      this.db.setIdentityRaw(row.purpose, sealWithDek(row.value, dek), envelopeAlgo(envelope), null, null)
-      sealed++
+      const dek = this.dekFor(envelope)
+      if (dek) toSeal.push({ purpose: row.purpose, value: row.value, envelope, dek })
     }
-    return sealed
+    if (toSeal.length === 0) return 0
+    this.db.scrubbed(() => {
+      for (const { purpose, value, envelope, dek } of toSeal) {
+        this.db.setIdentityRaw(purpose, sealWithDek(value, dek), envelopeAlgo(envelope), null, null)
+      }
+    })
+    return toSeal.length
   }
 
   /** True if any plain row is covered by an envelope — i.e. migration has work to do. */
@@ -1044,7 +1134,7 @@ export class AdfWorkspace {
     const rawPubKey = extractRawPublicKey(keyPair.publicKey)
     const did = publicKeyToDid(rawPubKey)
 
-    const identityDek = this.envelopeDeks.get('identity')
+    const identityDek = this.dekFor('identity')
     if (identityDek) {
       // Envelope-provisioned file: private key sealed, public key plain (D6).
       this.db.setIdentityRaw('crypto:signing:private_key', sealWithDek(keyPair.privateKey, identityDek), envelopeAlgo('identity'), null, null)
@@ -1089,7 +1179,7 @@ export class AdfWorkspace {
       if (privRow.encryption_algo === 'plain') {
         privateKey = privRow.value
       } else if (envelopeFromAlgo(privRow.encryption_algo)) {
-        const dek = this.envelopeDeks.get('identity')
+        const dek = this.dekFor('identity')
         if (!dek) return null
         const opened = openWithDek(privRow.value, dek)
         if (!opened) return null
@@ -1227,6 +1317,7 @@ export class AdfWorkspace {
 
   /** Emit an umbilical event from a workspace choke point. Never throws. */
   private emitUmbilical(eventType: string, payload: Record<string, unknown>): void {
+    if (this.heldEvents) { this.heldEvents.push(() => this.emitUmbilical(eventType, payload)); return }
     try {
       // A forLoop() view stamps its loop: owner actions (clear, compact,
       // loop delete) run with no loop in the async context.
@@ -1781,7 +1872,7 @@ export class AdfWorkspace {
     const buf = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data)
     // Audit blobs come with the file, so an imported .adf's are untrusted.
     assertSafeBrotliRuntime()
-    const decompressed = brotliDecompressSync(buf)
+    const decompressed = brotliDecompressSync(buf, { maxOutputLength: ARCHIVE_MAX_SNAPSHOT_BYTES })
     return JSON.parse(decompressed.toString('utf-8'))
   }
 
@@ -1943,6 +2034,10 @@ export class AdfWorkspace {
 
   hasInboxMessage(source: string, messageId: string): boolean {
     return this.db.hasInboxMessage(source, messageId)
+  }
+
+  findInboxMessage(from: string, messageId: string): string | null {
+    return this.db.findInboxMessage(from, messageId)
   }
 
   addToInbox(msg: Omit<InboxMessage, 'id'>): string {
@@ -2138,6 +2233,7 @@ export class AdfWorkspace {
 
   /** A new file gets `protection` (default: defaultProtection); an existing one keeps its own. */
   private writeStoredFile(path: string, content: Buffer, mimeType: string | undefined, protection?: FileProtectionLevel): void {
+    refuseOwnerFile(path)
     // getFileMeta reads past the BLOB; created-vs-modified alone is a SELECT 1.
     const meta = this.fileChangeMeta(path)
     const existed = this.onFileChangeCallback ? meta !== null : this.db.fileExists(path)
@@ -2207,6 +2303,7 @@ export class AdfWorkspace {
         plan.push({ file, existed: !!meta, previous: this.diffBase(file.path, meta, file.mimeType ?? null) })
       }
       for (const { file } of plan) {
+        refuseOwnerFile(file.path)
         this.db.writeFile(file.path, file.content, file.mimeType ?? this.getMimeType(file.path), defaultProtection(file.path))
       }
       return plan
@@ -2223,6 +2320,30 @@ export class AdfWorkspace {
         console.error('[AdfWorkspace] writeFilesAtomic: a change listener failed after the commit', file.path, err)
       }
     }
+  }
+
+  /** Events of the `atomically` call that runs, sent after its commit. */
+  private heldEvents: Array<() => void> | null = null
+
+  /**
+   * Run `fn` as ONE transaction: a throw undoes every write in it and nothing
+   * is announced. The events of its writes follow the commit; a listener that
+   * throws then is logged and does not undo it. `fn` must be synchronous.
+   */
+  atomically<T>(fn: () => T): T {
+    if (this.heldEvents) return fn()
+    const events: Array<() => void> = []
+    this.heldEvents = events
+    let result: T
+    try {
+      result = this.db.immediateTransaction(fn)
+    } finally {
+      this.heldEvents = null
+    }
+    for (const emit of events) {
+      try { emit() } catch (err) { console.error('[AdfWorkspace] a change listener failed after the commit', err) }
+    }
+    return result
   }
 
   /** File metadata for a change event — skipped entirely when no sink is registered. */
@@ -2256,6 +2377,7 @@ export class AdfWorkspace {
    * "not found" — check getFileProtection first and fail plainly.
    */
   deleteFile(relativePath: string, opts?: { force?: boolean }): boolean {
+    refuseOwnerFile(relativePath)
     const audit = this.getAuditConfig()
     const metadata = this.fileChangeMeta(relativePath)
     if (audit.files) {
@@ -2331,6 +2453,7 @@ export class AdfWorkspace {
   }
 
   renameInternalFile(oldPath: string, newPath: string): boolean {
+    refuseOwnerFile(oldPath, newPath)
     const metadata = this.fileChangeMeta(oldPath)
     const previous = this.diffBase(oldPath, metadata)
     // The rename and the references that follow it commit together.
@@ -2357,6 +2480,7 @@ export class AdfWorkspace {
       content: this.diffBase(file.path, file),
       metadata: this.onFileChangeCallback ? { ...file, mime_type: file.mime_type ?? null } : null
     }))
+    refuseOwnerFile(...moved.flatMap(file => [file.path, file.newPath]))
     const count = this.db.transaction(() => {
       const changed = this.db.renameFolder(from, to)
       if (changed > 0) {
@@ -2406,6 +2530,7 @@ export class AdfWorkspace {
   }
 
   private emitDataChange(scope: WorkspaceDataScope): void {
+    if (this.heldEvents) { this.heldEvents.push(() => this.emitDataChange(scope)); return }
     try {
       this.onDataChangeCallback?.(scope)
     } catch { /* notification is best-effort — never fail the write */ }
@@ -2455,6 +2580,7 @@ export class AdfWorkspace {
     previousContent: Buffer | undefined,
     metadata: WorkspaceFileChange['metadata'],
   ): void {
+    if (this.heldEvents) { this.heldEvents.push(() => this.emitFileChange(path, operation, content, previousContent, metadata)); return }
     // Loaded media for this path no longer matches the file.
     this.db.getFileRefRegistry().invalidate(path)
     // Ahead of the callback guard: skill indexing must happen for every writer
@@ -2500,6 +2626,7 @@ export class AdfWorkspace {
   }
 
   setFileProtection(path: string, protection: FileProtectionLevel): boolean {
+    refuseOwnerFile(path)
     return this.db.setFileProtection(path, protection)
   }
 
@@ -2806,6 +2933,20 @@ export class AdfWorkspace {
     return this.db.querySQLPreview(sql, params, limit)
   }
 
+  schemaVersion(): number {
+    return this.db.schemaVersion()
+  }
+
+  canReadElsewhere(): boolean {
+    return this.db.canReadElsewhere()
+  }
+
+  readElsewhere(
+    sql: string, params: unknown[] | undefined, limit: number | undefined, schemaVersion: number, opts?: DbReadOptions,
+  ): Promise<DbReadOutcome> {
+    return this.db.readElsewhere(sql, params, limit, schemaVersion, opts)
+  }
+
   /**
    * Static analysis of the objects a statement resolves to (see
    * AdfDatabase.analyzeStatement). Used by db_query/db_execute to enforce
@@ -2814,15 +2955,38 @@ export class AdfWorkspace {
   analyzeSQL(
     sql: string,
     params?: unknown[]
-  ): { readonly: boolean; reads: Set<string>; writes: Set<string>; usesVirtualTable: boolean } {
+  ): StatementAnalysis {
     return this.db.analyzeStatement(sql, params)
   }
 
-  executeSQL(sql: string, params?: unknown[]): { changes: number } {
-    const result = this.db.executeSQL(sql, params)
+  executeSQL(sql: string, params?: unknown[], verify?: WriteCheck): { changes: number } {
+    const result = this.db.executeSQL(sql, params, verify)
     // DDL (CREATE/DROP/ALTER) reports 0 changes but still mutates — emit unconditionally.
     this.emitDataChange('tables')
     return result
+  }
+
+  /** The slow write in progress on this file, if any (see AdfDatabase.asSlowWrite). */
+  slowWrite(): Promise<void> | null {
+    return this.db.slowWrite
+  }
+
+  asSlowWrite<T>(run: () => Promise<T>): Promise<T> {
+    return this.db.asSlowWrite(run)
+  }
+
+  isQuickWrite(sql: string, params: unknown[] | undefined, analysis: StatementAnalysis): boolean {
+    return this.db.isQuickWrite(sql, params, analysis)
+  }
+
+  /** Off the event loop, for a statement that may be slow: see AdfDatabase.executeElsewhere. */
+  async executeElsewhere(
+    sql: string, params: unknown[] | undefined, analysis: StatementAnalysis, schemaVersion: number,
+    confirm: () => boolean, attempt: number, opts?: DbReadOptions & { verify?: WriteCheck },
+  ): Promise<DbWriteOutcome> {
+    const outcome = await this.db.executeElsewhere(sql, params, analysis, schemaVersion, confirm, attempt, opts)
+    if (outcome.status === 'ok') this.emitDataChange('tables')
+    return outcome
   }
 
   // ===========================================================================

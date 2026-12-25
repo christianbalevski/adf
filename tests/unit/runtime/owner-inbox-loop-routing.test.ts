@@ -11,6 +11,7 @@
  * main holds a row it never processes.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -74,7 +75,7 @@ function ownerInboxDispatch(opts: {
 function executorFor(loopName: string, config: AgentConfig): { executor: AgentExecutor; session: AgentSession } {
   const view = ws.forLoop(loopName)
   const session = new AgentSession(view)
-  const executor = new AgentExecutor(config, provider, new ToolRegistry(), session, '', {})
+  const executor = new AgentExecutor(config, provider, new ToolRegistry(), session, '', {}, undefined, undefined, new AgentNetworks())
   return { executor, session }
 }
 

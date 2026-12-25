@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -143,7 +144,7 @@ describe('DaemonRequestGuard', () => {
 
 describe('createDaemonHttpApi without host rules (tests / embedding)', () => {
   it('still refuses any browser Origin and sends no CORS headers', async () => {
-    const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }))
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }))
     try {
       const res = await server.inject({ method: 'POST', url: '/agents/x/start', headers: { origin: 'http://127.0.0.1:7385' } })
       expect(res.statusCode).toBe(403)
@@ -166,7 +167,7 @@ describe('DaemonHost over real HTTP', () => {
   beforeEach(async () => {
     const { RuntimeGate } = await import('../src/main/runtime/runtime-gate')
     ;(RuntimeGate as unknown as { _resetForTests?: () => void })._resetForTests?.()
-    runtime = new RuntimeService({ enforceReviewGate: false })
+    runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false })
     agentId = runtime.createAgent({ name: 'agent-1', provider: new MockLLMProvider() }).id
     host = new DaemonHost({ runtime, host: '127.0.0.1', port: 0, token: TOKEN, installSignalHandlers: false })
     await host.start()
@@ -224,7 +225,7 @@ describe('DaemonHost over real HTTP', () => {
 describe('loopback-only identity routes', () => {
   it('lock and confirm-backup refuse non-loopback callers', async () => {
     const identity = { lock: () => ({ status: 'locked' }), confirmBackup: () => ({ status: 'ready' }), status: () => ({}) }
-    const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), { identity: identity as never })
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { identity: identity as never })
     try {
       for (const url of ['/identity/lock', '/identity/confirm-backup']) {
         const remote = await server.inject({ method: 'POST', url, remoteAddress: '192.168.1.5' })
@@ -244,9 +245,9 @@ describe('local-only routes behind a reverse proxy', () => {
   const LOCAL_ROUTES = ['/identity/lock', '/identity/confirm-backup', '/daemon/shutdown']
 
   it('forwarded headers make a loopback request non-local (they never grant local)', async () => {
-    const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), { identity: identity as never, requestShutdown: () => {} })
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { identity: identity as never, requestShutdown: () => {} })
     try {
-      for (const header of ['x-forwarded-for', 'forwarded', 'x-real-ip', 'x-forwarded-host', 'via']) {
+      for (const header of ['x-forwarded-for', 'forwarded', 'x-real-ip', 'x-forwarded-host', 'x-forwarded-proto', 'via', 'cf-connecting-ip']) {
         for (const url of LOCAL_ROUTES) {
           const res = await server.inject({ method: 'POST', url, headers: { [header]: '127.0.0.1' } })
           expect(res.statusCode, `${header} ${url}`).toBe(403)
@@ -267,7 +268,7 @@ describe('local-only routes behind a reverse proxy', () => {
   it('proxy mode: a bare loopback request is refused; this machine’s local proof admits it', async () => {
     const dir = tempDir()
     const { proof } = mintLocalProof(dir)
-    const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
       identity: identity as never,
       security: { behindProxy: true, localProof: proof },
     })
@@ -288,7 +289,7 @@ describe('local-only routes behind a reverse proxy', () => {
   })
 
   it('proxy mode without a proof refuses everything; the env flag turns it on', async () => {
-    const server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), { identity: identity as never, security: { behindProxy: true } })
+    const server = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), { identity: identity as never, security: { behindProxy: true } })
     try {
       expect((await server.inject({ method: 'POST', url: '/identity/lock', headers: { 'x-adf-local-proof': 'a'.repeat(43) } })).statusCode).toBe(403)
     } finally {

@@ -6,12 +6,14 @@
  * capabilities and an optional explicit target parameter.
  */
 
+import type { NetworkRule } from './agent-network'
 import type { ExecutionTarget } from '../types/compute.types'
 import { registeredEndpoint, registeredName } from './compute-targets'
 
 export type ComputeTarget = string
 
 export interface ComputeCapabilities {
+  network?: NetworkRule
   /** Agent has an isolated container (compute.enabled && podman available) */
   hasIsolated: boolean
   /** Shared container is available (podman available) */

@@ -13,17 +13,17 @@ import { mkdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { browseRoots } from '../file-ops'
 import { containsPath } from '../../utils/tracked-paths'
+import { isWindowsDeviceName } from '../../../shared/utils/agent-file-name'
 import type { DaemonRouteContext } from './index'
 
 const INVALID_NAME = /[<>:"/\\|?*\u0000-\u001f\u007f]/
-const DEVICE_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i
 
 /** Why `name` is not a folder name, or null. */
 export function folderNameProblem(name: unknown): string | null {
   if (typeof name !== 'string' || !name.trim()) return 'name must be a folder name'
   const n = name.trim()
   if (n === '.' || n === '..' || n.length > 255) return 'name must be a folder name'
-  if (INVALID_NAME.test(n) || n.endsWith('.') || DEVICE_NAME.test(n)) return 'name contains characters not allowed in folder names'
+  if (INVALID_NAME.test(n) || n.endsWith('.') || isWindowsDeviceName(n)) return 'name contains characters not allowed in folder names'
   return null
 }
 

@@ -33,6 +33,9 @@ interface TrackedDirsState extends TrackedDirsSlice {
 
 const EMPTY_SLICE: TrackedDirsSlice = { directories: [], filesByDir: {} }
 
+/** Entries are plain data; a rescan that found nothing new must not render the tree again. */
+const sameData = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+
 const isTop = (runtimeId?: RuntimeId | null): boolean => !runtimeId || runtimeId === LOCAL_RUNTIME
 
 /** The slice of `runtimeId` (omitted or `local`: the top-level one). */
@@ -56,9 +59,12 @@ export const useTrackedDirsStore = create<TrackedDirsState>((set) => ({
   activeDir: null,
   byRuntime: {},
 
-  setDirectories: (directories, runtimeId) => set((s) => onSlice(s, runtimeId, () => ({ directories }))),
+  setDirectories: (directories, runtimeId) =>
+    set((s) => (sameData(selectTrackedSlice(s, runtimeId).directories, directories) ? s : onSlice(s, runtimeId, () => ({ directories })))),
   setFilesForDir: (dirPath, files, runtimeId) =>
-    set((s) => onSlice(s, runtimeId, (slice) => ({ filesByDir: { ...slice.filesByDir, [dirPath]: files } }))),
+    set((s) => sameData(selectTrackedSlice(s, runtimeId).filesByDir[dirPath], files)
+      ? s
+      : onSlice(s, runtimeId, (slice) => ({ filesByDir: { ...slice.filesByDir, [dirPath]: files } }))),
   setActiveDir: (dirPath) => set({ activeDir: dirPath }),
   removeDir: (dirPath, runtimeId) =>
     set((s) => {

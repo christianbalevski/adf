@@ -7,6 +7,7 @@
  * turn produces (its LLM calls, tool calls, logs, outbox, task creations) never
  * wake it — otherwise every turn schedules the next one. `error` stays gated.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -52,8 +53,8 @@ async function startAgent(
   workspace.setAgentConfig(config)
   setup?.(workspace)
   const registry = new ToolRegistry()
-  registerBuiltInTools(registry)
-  const agent = assembleAgent({ profile: 'headlessLive', workspace, config: workspace.getAgentConfig(), provider, registry })
+  registerBuiltInTools(registry, new AgentNetworks())
+  const agent = assembleAgent({ networks: new AgentNetworks(), profile: 'headlessLive', workspace, config: workspace.getAgentConfig(), provider, registry })
   agents.push(agent)
   await agent.start()
   return { agent, workspace }

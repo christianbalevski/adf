@@ -5,7 +5,7 @@ import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import { currentSourceOrUnknown } from '../../runtime/execution-context'
 import { withFileLock } from '../file-lock'
-import { skillsRegistryRefusal } from '../../adf/skill-indexer'
+import { ownedFileRefusal } from '../../adf/network-file'
 
 const EditSchema = z.object({
   old_text: z.string().min(1).describe('Exact text to find.'),
@@ -61,19 +61,25 @@ export class FsWriteTool implements Tool {
     const isOverride = parsed._protection_override === true
 
     // Runtime-owned: refused plainly, with no override to approve.
-    const refusal = skillsRegistryRefusal(path, 'write')
+    const refusal = ownedFileRefusal(path, 'write')
     if (refusal) return { content: refusal, isError: true }
+
+    // The document's two names lead to one stored file (writeDocument), whose
+    // protection and lock apply. A base64 write goes to the literal path.
+    const isDocument = path === 'README.md' || path === 'document.md'
+    const target = isDocument && !(mode === 'write' && parsed.encoding === 'base64')
+      ? workspace.getDocumentPath?.() ?? path : path
 
     // File protection check. Only read_only blocks writes (no_delete permits
     // edits). Authorized code bypasses — same privilege as UI.
-    const protection = workspace.getFileProtection(path)
+    const protection = workspace.getFileProtection(target)
     if (!isAuthorized && !isOverride && protection === 'read_only') {
       return {
         content: `Cannot write to "${path}": file is read-only.`,
         isError: true,
         protection: {
-          kind: 'file_protection', target: path, level: 'read_only',
-          description: `Overwrite "${path}" — file is read-only`
+          kind: 'file_protection', target, level: 'read_only',
+          description: `Overwrite "${target}" — file is read-only`
         }
       }
     }
@@ -82,7 +88,7 @@ export class FsWriteTool implements Tool {
     // Serialize all operations on this file (per agent, across every loop) to
     // prevent read-modify-write clobbering under concurrency. withFileLock keys
     // by workspace.getRoot(), so a per-loop view shares the host's lock.
-    const result = await withFileLock(workspace, path, () => {
+    const result = await withFileLock(workspace, target, () => {
       try {
         if (mode === 'write') {
           if (parsed.content === undefined) return { content: 'write mode requires "content".', isError: true }
@@ -112,8 +118,8 @@ export class FsWriteTool implements Tool {
       const reason = isOverride
         ? 'human-approved override'
         : `authorized code bypass (${currentSourceOrUnknown()})`
-      workspace.insertLog?.('warn', 'protection', 'bypass', path,
-        `Wrote protected read-only file "${path}" — ${reason}`)
+      workspace.insertLog?.('warn', 'protection', 'bypass', target,
+        `Wrote protected read-only file "${target}" — ${reason}`)
       return {
         ...result,
         content: `${result.content} (⚠ protection override: read_only, ${isOverride ? 'human-approved' : 'authorized'}).`

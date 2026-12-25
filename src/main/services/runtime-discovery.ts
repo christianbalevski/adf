@@ -27,6 +27,8 @@ import { DirectoryFetchCache } from './directory-fetch-cache'
 import { TailnetDiscovery } from './tailnet-discovery'
 import { verifyAttestation } from './attestation.service'
 import { verifyCardSignature } from './mesh-server'
+import { PEER_FETCH } from './peer-fetch'
+import { guardedFetch } from '../utils/guarded-fetch'
 import { getOrCreateRuntimeId } from '../utils/runtime-id'
 import type { AlfAgentCard, AlfAttestation } from '../../shared/types/adf-v02.types'
 import type { MeshEvent } from '../../shared/types/ipc.types'
@@ -68,7 +70,7 @@ export interface RuntimeDiscoveryOptions {
   createMdns?: () => MdnsService
   createTailnet?: (opts: ConstructorParameters<typeof TailnetDiscovery>[0]) => DiscoveryTailnet
   directoryCache?: DirectoryFetchCache
-  /** /ping fetch for peer metadata. Defaults to global fetch. */
+  /** /ping fetch for peer metadata (tests). Default: guardedFetch, as the directory read. */
   fetchFn?: typeof fetch
   /** Server-state poll. Default 2 s; the network check runs every fifth poll, as Studio's 10 s watch. */
   pollIntervalMs?: number
@@ -112,6 +114,8 @@ const RUNTIME_META_TTL_MS = 30_000
 const VERIFY_MEMO_TTL_MS = 30_000
 const VERIFY_MEMO_MAX = 512
 const PING_TIMEOUT_MS = 4_000
+/** A /ping answer is a few fields and one attestation. */
+const PING_MAX_BYTES = 64 * 1024
 const NETWORK_CHECK_EVERY = 5
 const DEMAND_MS = 60_000
 const PEERS_DEBOUNCE_MS = 250
@@ -121,7 +125,7 @@ const FLEET_PEER_REFRESH_MS = 5_000
 export class RuntimeDiscovery {
   private readonly opts: RuntimeDiscoveryOptions
   private readonly directoryCache: DirectoryFetchCache
-  private readonly fetchFn: typeof fetch
+  private readonly fetchFn: typeof fetch | null
   private mdns: MdnsService | null = null
   /** The mDNS library failed to start; retried only after a network change. */
   private mdnsUnavailable = false
@@ -152,7 +156,7 @@ export class RuntimeDiscovery {
   constructor(opts: RuntimeDiscoveryOptions) {
     this.opts = opts
     this.directoryCache = opts.directoryCache ?? new DirectoryFetchCache()
-    this.fetchFn = opts.fetchFn ?? fetch
+    this.fetchFn = opts.fetchFn ?? null
   }
 
   /** Begin watching. Idempotent. */
@@ -362,7 +366,8 @@ export class RuntimeDiscovery {
         ...card,
         card_verified: cardVerified,
         owner_attested: !!ownerAtt,
-        ...(ownerAtt ? { attested_owner_did: ownerAtt.issuer } : {}),
+        // Always set: the card is wire data and may carry its own claim.
+        attested_owner_did: ownerAtt?.issuer,
       }
     })
     return {
@@ -507,8 +512,14 @@ export class RuntimeDiscovery {
     if (cached && cached.expiresAt > now) return cached.meta
     let meta: RuntimeMeta | null = null
     try {
-      const res = await this.fetchFn(`${baseUrl.replace(/\/+$/, '')}/ping`, { signal: AbortSignal.timeout(PING_TIMEOUT_MS) })
-      if (res.ok) meta = (await res.json()) as RuntimeMeta
+      const url = `${baseUrl.replace(/\/+$/, '')}/ping`
+      if (this.fetchFn) {
+        const res = await this.fetchFn(url, { signal: AbortSignal.timeout(PING_TIMEOUT_MS) })
+        if (res.ok) meta = (await res.json()) as RuntimeMeta
+      } else {
+        const res = await guardedFetch(url, { ...PEER_FETCH, maxBytes: PING_MAX_BYTES, timeoutMs: PING_TIMEOUT_MS })
+        if (!('error' in res)) meta = JSON.parse(res.bytes.toString('utf8')) as RuntimeMeta
+      }
     } catch {
       meta = null
     }

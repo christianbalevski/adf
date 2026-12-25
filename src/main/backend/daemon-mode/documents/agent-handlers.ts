@@ -102,14 +102,14 @@ async function mapSettled<T>(items: readonly string[], limit: number, fn: (item:
 /**
  * Start a background agent: load the file and dispatch its startup turn
  * (POST /agents/load assembles without it; POST /agents/:id/start on the
- * loaded agent dispatches it). `requireReview` is the daemon's review gate.
+ * loaded agent dispatches it), behind the daemon's review gate.
  * `kills`: killCount when the caller's action began; a Kill sent since then
  * refuses the start, or stops what reached the daemon after the Kill did.
  */
-async function startInBackground(ctx: DaemonModeContext, client: DaemonClient, filePath: string, requireReview: boolean, kills: number): Promise<string> {
+async function startInBackground(ctx: DaemonModeContext, client: DaemonClient, filePath: string, kills: number): Promise<string> {
   const killed = () => killCount(ctx) !== kills
   if (killed()) throw new Error(KILL_IN_PROGRESS_ERROR)
-  const ref = await client.request<{ id: string }>('POST', '/agents/load', { body: { filePath, requireReview }, timeoutMs: 120_000 })
+  const ref = await client.request<{ id: string }>('POST', '/agents/load', { body: { filePath, requireReview: true }, timeoutMs: 120_000 })
   if (!killed()) await client.request('POST', `/agents/${enc(ref.id)}/start`, { timeoutMs: 120_000 })
   if (killed()) {
     await client.request('POST', `/agents/${enc(ref.id)}/stop`, { timeoutMs: 60_000 }).catch(() => {})
@@ -248,7 +248,7 @@ export const AGENT_HANDLERS: DaemonHandlerTable = {
       return { success: false, error: 'Agent is password-protected. Open it in the foreground and unlock first.' }
     }
     try {
-      await startInBackground(ctx, client, filePath, true, kills)
+      await startInBackground(ctx, client, filePath, kills)
       return { success: true }
     } catch (err) {
       const code = daemonCode(err)
@@ -367,7 +367,7 @@ export const AGENT_HANDLERS: DaemonHandlerTable = {
         // Loaded already: running, or the open file held as a document (also when reached through a link).
         if (await ctx.runningAgentAt(filePath)) return
         try {
-          await startInBackground(ctx, client, filePath, false, kills)
+          await startInBackground(ctx, client, filePath, kills)
         } catch (err) {
           ctx.log.warn(`[Backend] DIRECTORY_START_ALL: ${filePath} did not start: ${errorMessage(err)}`)
           throw new Error('Failed to start agent')

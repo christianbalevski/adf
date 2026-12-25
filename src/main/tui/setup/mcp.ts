@@ -16,6 +16,7 @@ import { cjs } from '../interop'
 
 const { MCP_REGISTRY, registrationFromRegistryEntry, hasUnresolvedPlaceholderArgs, REGISTRY_ARG_PLACEHOLDER_RE } = cjs(registryNs)
 const { buildMcpServerConfigFromRegistration } = cjs(mcpConfigNs)
+export const { mcpStatusText } = cjs(mcpConfigNs)
 
 export type McpSourceKind = 'catalog' | 'npm' | 'python' | 'http'
 

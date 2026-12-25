@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -33,7 +34,7 @@ describe('GET /agents/:id/tools', () => {
   it('lists built-in, MCP and declared tools with their declared state', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-tools-'))
     const filePath = join(dir, 'tools-agent.adf')
-    const seeded = createHeadlessAgent({ filePath, name: 'tools-agent', provider: new MockLLMProvider(), createOptions: { handle: 'tools-agent' } })
+    const seeded = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'tools-agent', provider: new MockLLMProvider(), createOptions: { handle: 'tools-agent' } })
     const config = seeded.workspace.getAgentConfig()
     config.tools = config.tools.map(t => (t.name === 'fs_delete' ? { ...t, enabled: true, visible: true, restricted: true, locked: true } : t))
     config.tools.push({ name: 'mcp_github_search', enabled: true, visible: false })
@@ -41,7 +42,7 @@ describe('GET /agents/:id/tools', () => {
     seeded.workspace.setAgentConfig(config)
     seeded.dispose()
 
-    const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
     const ref = await runtime.loadAgent(filePath)
     const server = createDaemonHttpApi(runtime)
     servers.push(server)

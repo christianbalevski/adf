@@ -1,9 +1,9 @@
 /** Tables the owner leaves out of a shared copy one by one (Share, "With history"). */
 
 import type Database from 'better-sqlite3'
-import * as sqliteVec from 'sqlite-vec'
 import { isShareOptional, parseShareOmit, SHARE_OPTIONAL_TABLES } from '../../shared/utils/share-tables'
 import { stripRunMeta } from './agent-history'
+import { vecExtensionPath } from './vec-extension'
 
 /** A table that cannot be left out, or is not there. */
 export class ShareOmitError extends Error {
@@ -36,7 +36,7 @@ export function omitShareTables(db: Database.Database, omit: string[]): void {
     if (owner && !virtual.includes(name)) throw new ShareOmitError(`The table ${name} belongs to ${owner}; leave that out instead`)
   }
   // Dropping a vector table needs its module.
-  if (omit.some((name) => virtual.includes(name))) sqliteVec.load(db)
+  if (omit.some((name) => virtual.includes(name))) db.loadExtension(vecExtensionPath())
   for (const name of omit) {
     const quoted = `"${name.replaceAll('"', '""')}"`
     if (!builtIn(name)) db.prepare(`DROP TABLE ${quoted}`).run()

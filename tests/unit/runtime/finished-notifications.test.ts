@@ -4,6 +4,7 @@
  * Studio announces it like an approval (bell, in-app notice, OS notification),
  * under the Settings → Notifications switches.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -199,12 +200,12 @@ describe('executor: which turns are announced', () => {
   async function buildAgent(label: string) {
     const dir = mkdtempSync(join(tmpdir(), `adf-finished-${label}-`))
     const filePath = join(dir, 'scout.adf')
-    createHeadlessAgent({ filePath, name: 'scout', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'scout', provider: new MockLLMProvider() }).dispose()
     const workspace = AdfWorkspace.open(filePath)
     const base = workspace.getAgentConfig()
     const config = { ...base, tools: [...base.tools, { name: 'test_count', enabled: true, visible: true }] }
     const provider = new ScriptedProvider()
-    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider })
+    const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config, provider })
     agent.registry.register(countTool)
     return { agent, provider, filePath }
   }

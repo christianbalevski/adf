@@ -56,7 +56,8 @@ export type TuiAction =
   | { type: 'connection'; info: ConnectionInfo }
   | { type: 'daemon/reachable'; reachable: boolean }
   | { type: 'agents/loaded'; agents: AgentSummary[]; initialSelection?: { agentId: string; loop?: string } }
-  | { type: 'agent/status'; agentId: string; status: AgentStatus }
+  /** `keepState`: an event changed main's executor state after this status was asked for; the event's state stands. */
+  | { type: 'agent/status'; agentId: string; status: AgentStatus; keepState?: boolean }
   | { type: 'agent/config'; agentId: string; config: AgentConfig; modelNotInEffect?: ModelNotInEffect[] }
   | { type: 'agent/error'; agentId: string; error: string | undefined }
   | { type: 'agent/removed'; agentId: string }
@@ -231,7 +232,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         ...agent,
         status: action.status,
         modelNotInEffect: action.status.modelNotInEffect,
-        executorState: action.status.runtimeState as ExecutorState,
+        executorState: action.keepState ? agent.executorState : action.status.runtimeState as ExecutorState,
         error: undefined,
       }))
     case 'agent/config':

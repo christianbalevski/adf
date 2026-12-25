@@ -267,7 +267,8 @@ const sqlite3Handler: CommandHandler = {
 
       const toolInput: Record<string, unknown> = { sql }
       if (params !== undefined) toolInput.params = params
-      const result = await ctx.toolRegistry.executeTool(toolName, toolInput, ctx.workspace)
+      // The signal carries the shell's timeout too: it stops a running query.
+      const result = await ctx.toolRegistry.executeTool(toolName, toolInput, ctx.workspace, { signal: ctx.signal })
       if (result.isError) {
         const msg = result.content
         if (msg.includes('restricted') || msg.includes('not allowed')) {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { mayBacktrack, OFFLOAD_MIN_BYTES } from '../../../src/main/tools/shell/commands/regex-worker'
+import { mayBacktrack, OFFLOAD_MIN_BYTES, shouldOffload } from '../../../src/main/tools/shell/commands/regex-worker'
 
 /**
  * grep/sed compile AGENT-SUPPLIED patterns into JS RegExp. Matching is
@@ -57,6 +57,56 @@ describe('mayBacktrack', () => {
     expect(mayBacktrack('(cat|dog)s?')).toBe(false)
     expect(mayBacktrack('[(+*]+')).toBe(false) // quantifiers inside a class
   })
+})
+
+describe('shouldOffload', () => {
+  it.each(['(aa?)+b', '(a|a)*b', 'a*a*a*b', '.*.*.*x', 'a?a?a?a?a?aaaaa', '(?:a|a)(?:a|a)(?:a|a)(?:a|a)(?:a|a)b', '(a?){30}a{30}', '(?:){99999999}', '(?<n>a)\\k<n>', '[]a]+(b+)+'])(
+    'sends %s to a worker', (source) => { expect(shouldOffload(source, ['a'], 1)).toBe(true) })
+
+  it('sends a single quantifier there only for a long line', () => {
+    expect(shouldOffload('a+b', ['a'.repeat(5000)], 5000)).toBe(true)
+    expect(shouldOffload('a+b', Array(100).fill('a'.repeat(50)), 5000)).toBe(false)
+    expect(shouldOffload('needle', ['a'.repeat(5000)], 5000)).toBe(false)
+  })
+})
+
+describe('other agent-supplied patterns', () => {
+  const name = 'a'.repeat(60) + '!'
+  const glob = '*a'.repeat(20) + 'b'
+
+  it('a glob with many stars is stopped off-thread: grep --include, find -name', async () => {
+    for (const [mod, cmd, args, flags] of [
+      ['text', 'grep', ['x'], { r: true, include: glob }],
+      ['filesystem', 'find', ['-name', glob], {}],
+    ] as const) {
+      const handler = await getHandler(mod, cmd)
+      const ctx = ctxOf({ args: [...args], flags, timeoutMs: 500 })
+      ctx.workspace.listFiles = () => [{ path: name }]
+      const { max, result } = await loopDelay(() => handler.execute(ctx))
+      expect((result as { exit_code: number }).exit_code, cmd).toBe(124)
+      expect(max).toBeLessThan(400)
+    }
+  }, 20000)
+
+  it('find -name still matches with several stars', async () => {
+    const find = await getHandler('filesystem', 'find')
+    const ctx = ctxOf({ args: ['-name', '*foo*.md'] })
+    ctx.workspace.listFiles = () => [{ path: 'docs/a-foo-b.md' }, { path: 'docs/bar.md' }, { path: 'foo.txt' }]
+    expect((await find.execute(ctx)).stdout).toBe('docs/a-foo-b.md')
+  })
+
+  it('sed parses its expression in linear time and as before', async () => {
+    const sed = await getHandler('text', 'sed')
+    const { max, result } = await loopDelay(() => sed.execute(ctxOf({ args: ['s' + 'a'.repeat(60_000) + 'b'], stdin: 'x' })))
+    expect((result as { stderr: string }).stderr).toContain('unsupported expression')
+    expect(max).toBeLessThan(400)
+    for (const [expr, stdin, out] of [
+      ['s/a/b/', 'aa', 'ba'], ['s/A/b/gi', 'aa', 'bb'], ['s|a/b|c|', 'a/b', 'c'], ['s/a//', 'ab', 'b'], ['s/a/b/c/', 'a', 'b/c'],
+    ]) expect((await sed.execute(ctxOf({ args: [expr], stdin }))).stdout, expr).toBe(out)
+    for (const expr of ['s/a/b', 's//b/', 's/a/b/p', 's', 's/']) {
+      expect((await sed.execute(ctxOf({ args: [expr], stdin: 'a' }))).exit_code, expr).toBe(1)
+    }
+  }, 20000)
 })
 
 describe('grep ReDoS containment', () => {

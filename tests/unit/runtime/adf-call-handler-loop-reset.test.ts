@@ -10,6 +10,7 @@
  * the call any less inert).
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it } from 'vitest'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { withAuthorization } from '../../../src/main/runtime/authorization-context'
@@ -35,7 +36,7 @@ function makeHandler() {
     code_execution: {} as AgentConfig['code_execution'],
   } as unknown as AgentConfig
 
-  const handler = new AdfCallHandler({
+  const handler = new AdfCallHandler({ networks: new AgentNetworks(),
     toolRegistry: {
       get: (name: string) => ({ name }),
       executeTool: async (name: string) => {

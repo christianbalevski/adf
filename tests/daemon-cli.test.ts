@@ -58,6 +58,71 @@ describe('daemon access token', () => {
     expect(io.output()).not.toContain('other is not')
   })
 
+  it('adf mcp calls a server that waits for its first call idle; --json keeps the API status', async () => {
+    const io = () => fakeIo(async () => jsonResponse({ configured: [], states: [{ name: 'files', status: 'stopped', toolCount: 2 }] }))
+    const table = io()
+    expect(await runCli(['mcp', 'a'], table)).toBe(0)
+    expect(table.output()).toMatch(/files\s+idle\s+2/)
+    expect(table.output()).not.toContain('stopped')
+    const json = io()
+    expect(await runCli(['--json', 'mcp', 'a'], json)).toBe(0)
+    expect(JSON.parse(json.output()).states[0].status).toBe('stopped')
+  })
+
+  it('adf mcp <agent> restart <server> restarts it and says what came of it', async () => {
+    const seen: string[] = []
+    const answering = (body: unknown, status = 200) => fakeIo(async (url, init) => { seen.push(`${init?.method} ${url}`); return jsonResponse(body, status) })
+    const connected = answering({ agentId: 'a', serverName: 'my files', success: true, toolsDiscovered: 2, location: 'host' })
+    expect(await runCli(['mcp', 'a', 'restart', 'my files'], connected)).toBe(0)
+    expect(seen).toEqual(['POST http://127.0.0.1:7385/agents/a/mcp/servers/my%20files/restart'])
+    expect(connected.output()).toBe('my files is connected: 2 tools, runs in: host.\n')
+
+    const result = { agentId: 'a', serverName: 'files', success: false, toolsDiscovered: 0, error: 'Connection closed', stderrTail: ['no licence'], hostDenied: 'Host access is off.' }
+    const failed = answering(result)
+    expect(await runCli(['mcp', 'a', 'restart', 'files'], failed)).toBe(1)
+    expect(failed.output()).toBe('')
+    expect(failed.errorOutput()).toBe('files did not connect: Connection closed\n  no licence\nfiles is not on the host: Host access is off.\n')
+    const json = answering(result)
+    expect(await runCli(['--json', 'mcp', 'a', 'restart', 'files'], json)).toBe(1)
+    expect(JSON.parse(json.output())).toEqual(result)
+
+    const unknown = answering({ error: 'Agent has no MCP server "x".' }, 404)
+    expect(await runCli(['mcp', 'a', 'restart', 'x'], unknown)).toBe(1)
+    expect(unknown.errorOutput()).toContain('Agent has no MCP server "x".')
+  })
+
+  it('adf mcp refuses an unknown action without a request', async () => {
+    for (const args of [['restart'], ['start', 'files'], ['restart', 'files', 'extra']]) {
+      const io = fakeIo(async () => { throw new Error('no request expected') })
+      expect(await runCli(['mcp', 'a', ...args], io)).toBe(2)
+      expect(io.errorOutput()).toBe('Usage: adf mcp [agent] [restart <server> | approval <server> on|off]\n')
+    }
+  })
+
+  it('adf mcp shows and switches the approval of an MCP server as a whole', async () => {
+    const puts: Array<{ url: string; body: { tools: unknown; mcp: { servers: Array<{ name: string; restricted?: boolean }> } } }> = []
+    const config = { name: 'a', tools: [{ name: 'mcp_box_run', restricted: true }, { name: 'mcp_box_a_run', restricted: true }],
+      mcp: { servers: [{ name: 'box', restricted: true }, { name: 'box_a' }] } }
+    const run = async (...args: string[]) => {
+      const io = fakeIo(async (url, init) => {
+        if (init?.method === 'PUT') { puts.push({ url, body: JSON.parse(String(init.body)) }); return jsonResponse({ config }) }
+        return jsonResponse(url.endsWith('/runtime/mcp') ? { configured: [{ name: 'box', restricted: true, toolCount: 1 }, { name: 'box_a', toolCount: 1 }], states: [] } : { config, revision: 7 })
+      })
+      return { code: await runCli(['mcp', 'a', ...args], io), out: io.output(), err: io.errorOutput() }
+    }
+    expect((await run()).out).toMatch(/box .*each call\s*\n.*box_a .*per tool/)
+    expect(await run('approval', 'box', 'off')).toMatchObject({ code: 0, out: 'MCP server box no longer needs approval as a whole; 1 of its tools still does (see /tools in the terminal app)\n' })
+    expect(puts[0].url).toContain('/agents/a/config?baseRevision=7')
+    expect(puts[0].body).toEqual({ ...config, mcp: { servers: [{ name: 'box' }, { name: 'box_a' }] } })
+    expect((await run('approval', 'box_a', 'on')).out).toContain('each call of its tools waits for you')
+    expect(puts[1].body.mcp.servers.map(s => s.restricted)).toEqual([true, true])
+    expect((await run('approval', 'box_a', 'off')).out).toBe('MCP server box_a no longer needs approval as a whole, but its tools still do: MCP server box does, which covers every tool named mcp_box_…\n')
+    expect(await run('approval', 'nope', 'on')).toMatchObject({ code: 1, err: expect.stringContaining('It has: box, box_a.') })
+    expect((await run('approval', 'box')).code).toBe(2)
+    expect((await run('start', 'box')).code).toBe(2)
+    expect(puts).toHaveLength(3)
+  })
+
   it('--token is a one-shot option, not a TUI flag', async () => {
     const launched: string[][] = []
     const io = { ...fakeIo(async () => jsonResponse([])), launchTui: async (argv: string[]) => { launched.push(argv); return 0 } }
@@ -99,6 +164,71 @@ describe('daemon access token', () => {
     const io = fakeIo(async () => { throw new TypeError('fetch failed') })
     expect(await runCli(['--url', 'http://127.0.0.1:7386', 'agents'], io)).toBe(1)
     expect(io.errorOutput()).toMatch(/not this machine's daemon port[\s\S]*check the SSH tunnel/)
+  })
+})
+
+describe('text from agents and senders in the terminal', () => {
+  const HOSTILE = 'a\u001b[2J\u001b]8;;https://attacker.example\u0007b\r\u202ec'
+  // eslint-disable-next-line no-control-regex
+  const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202e]/
+  const FAMILY = '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}'
+
+  it('prints lists without sequences; --json stays exact', async () => {
+    const timers = { timers: [{ id: HOSTILE, payload: HOSTILE }, { id: `\u06cc\u200c${FAMILY}`, payload: 'x' }] }
+    const io = fakeIo(async () => jsonResponse(timers))
+    expect(await runCli(['timers', 'agent-1'], io)).toBe(0)
+    expect(io.output()).not.toMatch(UNSAFE)
+    expect(io.output()).toContain('abc')
+    expect(io.output()).toContain(FAMILY)
+    const json = fakeIo(async () => jsonResponse(timers))
+    expect(await runCli(['--json', 'timers', 'agent-1'], json)).toBe(0)
+    expect(json.output()).toBe(`${JSON.stringify(timers, null, 2)}\n`)
+  })
+
+  it('a cell is as wide as what is printed of it', async () => {
+    const files = { files: [{ path: `${HOSTILE}.md`, size: 1 }, { path: 'longer-name.md', size: 2 }] }
+    const io = fakeIo(async () => jsonResponse(files))
+    expect(await runCli(['files', 'agent-1'], io)).toBe(0)
+    const lines = io.output().replace(/\n$/, '').split('\n')
+    expect(lines).toHaveLength(4)
+    expect(io.output()).not.toMatch(UNSAFE)
+    expect(new Set(lines.map(line => line.length)).size).toBe(1)
+  })
+
+  it('prints events, errors and configs without sequences', async () => {
+    const event = { seq: 1, event: { type: HOSTILE, agentId: HOSTILE, payload: { text: HOSTILE } } }
+    const stream = fakeIo(async () => new Response(`data: ${JSON.stringify(event)}\n\ndata: not json ${HOSTILE.replace('\r', '')}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } }))
+    expect(await runCli(['events'], stream)).toBe(0)
+    expect(stream.output()).toContain('not json abc')
+    expect(stream.output()).not.toMatch(UNSAFE)
+
+    const failed = fakeIo(async () => jsonResponse({ error: HOSTILE }, 500))
+    expect(await runCli(['timers', 'agent-1'], failed)).toBe(1)
+    expect(failed.errorOutput()).toContain('abc')
+    expect(failed.errorOutput()).not.toMatch(UNSAFE)
+
+    const config = fakeIo(async () => jsonResponse({ name: 'x\u009b2J\u202ey' }))
+    expect(await runCli(['config', 'agent-1'], config)).toBe(0)
+    expect(config.output()).not.toMatch(UNSAFE)
+    expect(JSON.parse(config.output())).toEqual({ name: 'x\u009b2J\u202ey' })
+  })
+
+  it('adf file: exact in a pipe, without sequences in a terminal', async () => {
+    const content = `${HOSTILE}\r\n\u001b[31mred\u001b[0m`
+    const read = async (tty: boolean) => {
+      const own = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY')
+      Object.defineProperty(process.stdout, 'isTTY', { value: tty, configurable: true })
+      try {
+        const io = fakeIo(async () => jsonResponse({ encoding: 'utf-8', content }))
+        expect(await runCli(['file', 'agent-1', 'a.txt'], io)).toBe(0)
+        return io.output()
+      } finally {
+        if (own) Object.defineProperty(process.stdout, 'isTTY', own)
+        else delete (process.stdout as { isTTY?: boolean }).isTTY
+      }
+    }
+    expect(await read(false)).toBe(content)
+    expect(await read(true)).toBe('ab\u202ec\n\u001b[31mred\u001b[0m')
   })
 })
 

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -59,7 +60,7 @@ function makePair(opts: {
   const senderFile = join(senderDir, `${opts.senderHandle}.adf`)
   const recipientFile = join(recipientDir, `${opts.recipientHandle}.adf`)
 
-  const sender = createHeadlessAgent({
+  const sender = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath: senderFile,
     name: opts.senderHandle,
     provider: new MockLLMProvider(),
@@ -69,7 +70,7 @@ function makePair(opts: {
     }
   })
 
-  const recipient = createHeadlessAgent({
+  const recipient = createHeadlessAgent({ networks: new AgentNetworks(),
     filePath: recipientFile,
     name: opts.recipientHandle,
     provider: new MockLLMProvider(),
@@ -79,7 +80,7 @@ function makePair(opts: {
     }
   })
 
-  const mesh = new MeshManager([base])
+  const mesh = new MeshManager([base], new AgentNetworks())
   mesh.enableMesh()
 
   mesh.registerServableAgent(senderFile, sender.workspace.getAgentConfig(), sender.registry, sender.workspace, sender.executor)
@@ -226,26 +227,26 @@ describe('agent_discover visibility filtering', () => {
     const okFile = join(base, 'ok.adf')
     const offFile = join(base, 'off.adf')
 
-    const caller = createHeadlessAgent({
+    const caller = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath: callerFile,
       name: 'caller',
       provider: new MockLLMProvider(),
       createOptions: { handle: 'caller', messaging: { mode: 'proactive', visibility: 'localhost' } as never }
     })
-    const ok = createHeadlessAgent({
+    const ok = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath: okFile,
       name: 'ok',
       provider: new MockLLMProvider(),
       createOptions: { handle: 'ok', messaging: { mode: 'respond_only', visibility: 'localhost', receive: true } as never }
     })
-    const off = createHeadlessAgent({
+    const off = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath: offFile,
       name: 'off',
       provider: new MockLLMProvider(),
       createOptions: { handle: 'off', messaging: { mode: 'respond_only', visibility: 'off' } as never }
     })
 
-    const mesh = new MeshManager([base])
+    const mesh = new MeshManager([base], new AgentNetworks())
     mesh.enableMesh()
     mesh.registerServableAgent(callerFile, caller.workspace.getAgentConfig(), caller.registry, caller.workspace, caller.executor)
     mesh.registerServableAgent(okFile, ok.workspace.getAgentConfig(), ok.registry, ok.workspace, ok.executor)
@@ -272,20 +273,20 @@ describe('agent_discover visibility filtering', () => {
     const callerFile = join(base, 'caller.adf')
     const otherFile = join(base, 'other.adf')
 
-    const caller = createHeadlessAgent({
+    const caller = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath: callerFile,
       name: 'caller',
       provider: new MockLLMProvider(),
       createOptions: { handle: 'caller', messaging: { mode: 'respond_only', visibility: 'off' } as never }
     })
-    const other = createHeadlessAgent({
+    const other = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath: otherFile,
       name: 'other',
       provider: new MockLLMProvider(),
       createOptions: { handle: 'other', messaging: { mode: 'respond_only', visibility: 'localhost', receive: true } as never }
     })
 
-    const mesh = new MeshManager([base])
+    const mesh = new MeshManager([base], new AgentNetworks())
     mesh.enableMesh()
     mesh.registerServableAgent(callerFile, caller.workspace.getAgentConfig(), caller.registry, caller.workspace, caller.executor)
     mesh.registerServableAgent(otherFile, other.workspace.getAgentConfig(), other.registry, other.workspace, other.executor)
@@ -307,16 +308,16 @@ describe('hasAgentOfTier / hasAnyReachableAgent', () => {
     const aFile = join(base, 'a.adf')
     const bFile = join(base, 'b.adf')
 
-    const a = createHeadlessAgent({
+    const a = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath: aFile, name: 'a', provider: new MockLLMProvider(),
       createOptions: { handle: 'a', messaging: { mode: 'respond_only', visibility: 'localhost' } as never }
     })
-    const b = createHeadlessAgent({
+    const b = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath: bFile, name: 'b', provider: new MockLLMProvider(),
       createOptions: { handle: 'b', messaging: { mode: 'respond_only', visibility: 'lan' } as never }
     })
 
-    const mesh = new MeshManager([base])
+    const mesh = new MeshManager([base], new AgentNetworks())
     mesh.enableMesh()
     mesh.registerServableAgent(aFile, a.workspace.getAgentConfig(), a.registry, a.workspace, a.executor)
     mesh.registerServableAgent(bFile, b.workspace.getAgentConfig(), b.registry, b.workspace, b.executor)
@@ -338,11 +339,11 @@ describe('hasAgentOfTier / hasAnyReachableAgent', () => {
   it('reports no reachable agents when all visibilities are off', () => {
     const base = mkdtempSync(join(tmpdir(), 'adf-off-'))
     const file = join(base, 'ghost.adf')
-    const ghost = createHeadlessAgent({
+    const ghost = createHeadlessAgent({ networks: new AgentNetworks(),
       filePath: file, name: 'ghost', provider: new MockLLMProvider(),
       createOptions: { handle: 'ghost', messaging: { mode: 'proactive', visibility: 'off' } as never }
     })
-    const mesh = new MeshManager([base])
+    const mesh = new MeshManager([base], new AgentNetworks())
     mesh.enableMesh()
     mesh.registerServableAgent(file, ghost.workspace.getAgentConfig(), ghost.registry, ghost.workspace, ghost.executor)
     try {

@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { EventEmitter } from 'events'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -26,7 +27,7 @@ interface Internals {
 }
 
 function serviceWithSlowPs(): Internals {
-  const service = new PodmanService()
+  const service = new PodmanService({ networks: new AgentNetworks() })
   vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
   const internals = service as unknown as Internals
   internals.exec0 = vi.fn(async (_bin: string, args: string[]) => {

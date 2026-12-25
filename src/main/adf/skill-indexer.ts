@@ -351,7 +351,7 @@ function buildRegistryObject(
 
 /** The slice of AdfWorkspace the indexer needs. Kept structural for testability. */
 export interface SkillIndexerHost {
-  listFiles(): Array<{ path: string; size: number }>
+  listFilePage(prefix: string, limit: undefined): { files: Array<{ path: string; size: number }> }
   readFile(path: string): string | null
   writeFile(path: string, content: string, protection?: FileProtectionLevel): void
   getFileMeta(path: string): { protection: FileProtectionLevel } | null
@@ -443,7 +443,8 @@ export class SkillIndexer {
   private runIndex(): SkillIndexRunResult | null {
     try {
       const host = this.host
-      const sources: SkillSource[] = host.listFiles()
+      // By prefix: listing every file reads through all their contents.
+      const sources: SkillSource[] = host.listFilePage(SKILLS_ROOT, undefined).files
         .filter(file => isSkillManifestPath(file.path))
         .map(file => ({
           path: file.path,

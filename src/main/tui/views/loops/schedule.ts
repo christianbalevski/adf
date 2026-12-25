@@ -1,16 +1,16 @@
 // Schedule drafts → timer requests. Apart from model.ts so cron-parser loads
 // only with the dialogs that build timers.
 
-import * as cronParserNs from 'cron-parser'
+import * as cronNs from '../../../utils/cron'
 import { cjs } from '../../interop'
 import { MAIN_LOOP, type TimerInput } from '../../api/types'
 import { describeCron, formatDuration, formatWhen, pad2, parseClock, parseDuration, parseWhen, type ScheduleDraft } from './model'
 
-const { CronExpressionParser } = cjs(cronParserNs)
+const { parseCron } = cjs(cronNs)
 
 function nextCron(cron: string, now = Date.now()): number | null {
   try {
-    return CronExpressionParser.parse(cron, { currentDate: new Date(now) }).next().getTime()
+    return parseCron(cron, now).next().getTime()
   } catch {
     return null
   }

@@ -8,6 +8,7 @@
  * remote-approval lambda) on main's handler and a loop's.
  */
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { z } from 'zod'
@@ -50,15 +51,15 @@ beforeEach(async () => {
   workspace = AdfWorkspace.create(join(dir, 'agent.adf'), { name: 'approvals', start_in_state: 'idle' })
   const config = workspace.getAgentConfig()
   registry = new ToolRegistry()
-  registerBuiltInTools(registry)
+  registerBuiltInTools(registry, new AgentNetworks())
   const provider = new MockLLMProvider()
-  agent = assembleAgent({
+  agent = assembleAgent({ networks: new AgentNetworks(),
     profile: 'headlessLive',
     workspace,
     config,
     provider,
     registry,
-    adfCallHandler: new AdfCallHandler({ toolRegistry: registry, workspace, config, provider }),
+    adfCallHandler: new AdfCallHandler({ networks: new AgentNetworks(), toolRegistry: registry, workspace, config, provider }),
   })
   await agent.loopPool.createLoop({ name: 'reflector', goal: 'Notice what main missed.', enabled: true, tools: [] })
 })

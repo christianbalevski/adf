@@ -1,10 +1,12 @@
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
-import type { Tool } from '../tool.interface'
+import type { Tool, ToolCallContext } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
+import type { StatementAnalysis, WriteCheck } from '../../adf/adf-database'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import { sanitizeSQL } from './sql-sanitizer'
 import { emitUmbilicalEvent } from '../../runtime/emit-umbilical'
+import { liveExecutionTimeout } from '../../runtime/live-execution-timeout'
 
 const InputSchema = z.object({
   sql: z.string().describe(
@@ -80,6 +82,21 @@ function splitVtabArgs(args: string): string[] {
   return out
 }
 
+/** Replace SQL comments with a space, keeping quoted parts whole. */
+function stripComments(sql: string): string {
+  return sql.replace(/'[^']*'|"[^"]*"|`[^`]*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    part => part.startsWith('--') || part.startsWith('/*') ? ' ' : part)
+}
+
+/**
+ * Whether a module option sets the content table. FTS5 takes any prefix of an
+ * option name and tries `content` before `contentless_*` and `content_rowid`,
+ * so every shorter form is `content`; those two need a letter past it.
+ */
+function isContentOption(name: string): boolean {
+  return name !== '' && 'content'.startsWith(name)
+}
+
 /**
  * Reject a CREATE VIRTUAL TABLE that would read tables other than its own.
  * An external-content FTS index reads its content table through internal
@@ -90,22 +107,43 @@ function splitVtabArgs(args: string): string[] {
  */
 export function checkVirtualTable(sql: string): { error: string } | { contentTables: string[] } {
   const contentTables: string[] = []
-  const m = sql.match(/^\s*create\s+virtual\s+table\s+[\s\S]*?\busing\s+([a-z0-9_]+)\s*(?:\(([\s\S]*)\))?\s*;?\s*$/i)
+  // The table name is matched as an identifier: a quoted one can contain
+  // anything, "using" and parentheses included.
+  const m = stripComments(sql).match(new RegExp(
+    String.raw`^\s*create\s+virtual\s+table\s+(?:if\s+not\s+exists\s+)?${IDENTIFIER}\s*using\s+([a-z0-9_]+)\s*(?:\(([\s\S]*)\))?\s*;?\s*$`, 'i'))
   if (!m) return { error: 'Could not parse CREATE VIRTUAL TABLE.' }
   const module = m[1].toLowerCase()
   if (!VTAB_MODULES.has(module)) {
     return { error: `Virtual table module "${module}" is not allowed. Supported: ${[...VTAB_MODULES].join(', ')}.` }
   }
   for (const arg of splitVtabArgs(m[2] ?? '')) {
-    const opt = arg.match(/^\s*content\s*=\s*([\s\S]*?)\s*$/i)
+    const opt = arg.match(/^\s*['"`[]?([a-z0-9_]*)['"`\]]?\s*=\s*([\s\S]*)$/i)
     if (!opt) continue
-    const target = normalizeIdentifier(opt[1].replace(/^'([\s\S]*)'$/, '"$1"')).toLowerCase()
-    if (target === '') continue
+    const target = normalizeIdentifier(opt[2].trim().replace(/^'([\s\S]*)'$/, '"$1"')).toLowerCase()
+    // No option of any module has a reason to name a system table.
+    if (/^(?:adf|sqlite)_/.test(target)) return { error: `Option "${opt[1]}" cannot name a system table (got "${target}").` }
+    if (!isContentOption(opt[1].toLowerCase()) || target === '') continue
     if (!target.startsWith('local_')) return { error: `content= must name a local_* table (got "${target}").` }
     contentTables.push(target)
   }
   return { contentTables }
 }
+
+/**
+ * What a new table may refer to. Checked on the parsed schema, wherever the
+ * table is made: a quoted parent name is not in the sanitized text.
+ */
+const referencesOnlyLocal = (tableName: string): WriteCheck => (query) => {
+  const parents = query('SELECT "table" AS parent FROM pragma_foreign_key_list(?)', [tableName]) as Array<{ parent: string }>
+  const foreign = parents.find(({ parent }) => !parent.toLowerCase().startsWith('local_'))
+  if (foreign) throw new Error(`a foreign key may only reference a local_* table ("${foreign.parent}")`)
+}
+
+/** Runs of one slow statement, each after a new check: its tables can change before it is done. */
+const MAX_ATTEMPTS = 5
+
+/** Whoever asked for the statement has been told that it did not run. */
+const STOPPED: ToolResult = { content: 'SQL error: the statement was stopped', isError: true }
 
 export class DbExecuteTool implements Tool {
   readonly name = 'db_execute'
@@ -115,7 +153,7 @@ export class DbExecuteTool implements Tool {
   readonly inputSchema = InputSchema
   readonly category = 'database' as const
 
-  async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
+  async execute(input: unknown, workspace: AdfWorkspace, call?: ToolCallContext): Promise<ToolResult> {
     const { sql, params } = input as z.infer<typeof InputSchema>
 
     const trimmed = sql.trim().toLowerCase()
@@ -145,6 +183,7 @@ export class DbExecuteTool implements Tool {
       return { content: 'Cannot modify adf_* system tables. Only local_* tables are allowed.', isError: true }
     }
 
+    let contentTables: string[] = []
     if (sanitizedTrimmed.startsWith('create')) {
       if (!tableName?.startsWith('local_')) {
         return { content: 'CREATE TABLE must use the local_ prefix (e.g. local_my_data).', isError: true }
@@ -152,14 +191,7 @@ export class DbExecuteTool implements Tool {
       if (/^create\s+virtual\b/.test(sanitizedTrimmed)) {
         const vtab = checkVirtualTable(sql)
         if ('error' in vtab) return { content: vtab.error, isError: true }
-        // A local_* view could itself select from adf_*; the index would read
-        // through it unseen. Content tables must be real tables.
-        for (const t of vtab.contentTables) {
-          const rows = workspace.querySQL('SELECT type FROM sqlite_master WHERE lower(name) = ?', [t]) as Array<{ type: string }>
-          if (rows.some(r => r.type !== 'table')) {
-            return { content: `content= must name a table, not a ${rows[0].type} ("${t}").`, isError: true }
-          }
-        }
+        contentTables = vtab.contentTables
       }
     }
 
@@ -175,6 +207,77 @@ export class DbExecuteTool implements Tool {
       }
     }
 
+    const isAuthorized = (input as Record<string, unknown>)?._authorized === true
+    const check = () => this.checkAccess(sql, params, workspace, { sanitized: sanitizedTrimmed, verb, tableName, contentTables, isAuthorized })
+    const verify = verb === 'CREATE' && tableName ? referencesOnlyLocal(tableName) : undefined
+    try {
+      // A slow write that was asked for earlier goes first.
+      if (workspace.canReadElsewhere()) {
+        for (let earlier = workspace.slowWrite(); earlier; earlier = workspace.slowWrite()) await untilAborted(earlier, call?.signal)
+      }
+      if (call?.signal?.aborted) return STOPPED
+      const access = check()
+      if ('denied' in access) return access.denied
+      // Quick, or only this connection can do it.
+      if (workspace.isQuickWrite(sql, params, access.analysis) || !workspace.canReadElsewhere()) {
+        return this.report(sql, params, workspace.executeSQL(sql, params, verify).changes)
+      }
+      return await workspace.asSlowWrite(() => this.executeSlow(sql, params, workspace, check, verify, call?.signal))
+    } catch (error) {
+      return { content: `SQL error: ${String(error)}`, isError: true }
+    }
+  }
+
+  /** In a process of its own, so it can be stopped and holds up nobody else. */
+  private async executeSlow(
+    sql: string, params: unknown[] | undefined, workspace: AdfWorkspace,
+    check: () => { denied: ToolResult } | { analysis: StatementAnalysis }, verify: WriteCheck | undefined, signal: AbortSignal | undefined,
+  ): Promise<ToolResult> {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      if (signal?.aborted) return STOPPED
+      const schemaVersion = workspace.schemaVersion()
+      const access = check()
+      if ('denied' in access) return access.denied
+      const write = await workspace.executeElsewhere(sql, params, access.analysis, schemaVersion, () => !('denied' in check()), attempt, {
+        timeoutMs: liveExecutionTimeout(workspace)(),
+        signal,
+        verify,
+      })
+      if (write.status === 'ok') return this.report(sql, params, write.changes)
+      if (write.status === 'error') return { content: `SQL error: ${write.message}`, isError: true }
+      if (write.status === 'unavailable') {
+        if (signal?.aborted) return STOPPED
+        const still = check()
+        return 'denied' in still ? still.denied : this.report(sql, params, workspace.executeSQL(sql, params, verify).changes)
+      }
+    }
+    return { content: 'SQL error: the tables kept changing while the statement ran. Try again.', isError: true }
+  }
+
+  private report(sql: string, params: unknown[] | undefined, changes: number): ToolResult {
+    emitUmbilicalEvent({
+      event_type: 'db.write',
+      payload: { sql, params: params ?? [], changes }
+    })
+    return { content: JSON.stringify({ changes }), isError: false }
+  }
+
+  /** What depends on the schema and the config: the refusal, or what the statement touches. */
+  private checkAccess(
+    sql: string, params: unknown[] | undefined, workspace: AdfWorkspace,
+    { sanitized, verb, tableName, contentTables, isAuthorized }: { sanitized: string; verb: string; tableName: string | null; contentTables: string[]; isAuthorized: boolean },
+  ): { denied: ToolResult } | { analysis: StatementAnalysis } {
+    const denied = (content: string) => ({ denied: { content, isError: true } })
+
+    // A local_* view could itself select from adf_*; the index would read
+    // through it unseen. Content tables must be real tables.
+    for (const t of contentTables) {
+      const rows = workspace.querySQL('SELECT type FROM sqlite_master WHERE lower(name) = ?', [t]) as Array<{ type: string }>
+      if (rows.some(r => r.type !== 'table')) {
+        return denied(`content= must name a table, not a ${rows[0].type} ("${t}").`)
+      }
+    }
+
     // Fail-closed enforcement on the objects the statement actually touches,
     // resolved statically. Text checks above are defeated by quoted identifiers
     // (SQLite accepts 'adf_identity' as a table name, and sanitizeSQL blanks it
@@ -184,45 +287,35 @@ export class DbExecuteTool implements Tool {
     //   - no adf_* table may be read or written (blocks CTAS exfil into local_*)
     //   - every write target must be a local_* table (or an internal
     //     sqlite_* b-tree touched as DDL/autoincrement bookkeeping)
-    try {
-      const analysis = workspace.analyzeSQL?.(sql, params)
-      if (analysis) {
-        const touched = [...analysis.reads, ...analysis.writes]
-        const adf = touched.find(t => t.startsWith('adf_'))
-        if (adf) {
-          return { content: `Cannot access adf_* system tables from db_execute ("${adf}"). Only local_* tables are allowed.`, isError: true }
-        }
-        const badWrite = [...analysis.writes].find(t => !(t.startsWith('local_') || t.startsWith('sqlite_')))
-        if (badWrite) {
-          return { content: `Write operations are only allowed on local_* tables ("${badWrite}").`, isError: true }
-        }
-      }
-    } catch (error) {
-      return { content: `SQL error: ${String(error)}`, isError: true }
+    const analysis = workspace.analyzeSQL(sql, params)
+    const adf = [...analysis.reads, ...analysis.writes].find(t => t.startsWith('adf_'))
+    if (adf) {
+      return denied(`Cannot access adf_* system tables from db_execute ("${adf}"). Only local_* tables are allowed.`)
+    }
+    const badWrite = [...analysis.writes].find(t => !(t.startsWith('local_') || t.startsWith('sqlite_')))
+    if (badWrite) {
+      return denied(`Write operations are only allowed on local_* tables ("${badWrite}").`)
     }
 
     if (tableName?.startsWith('local_')) {
-      const isAuthorized = (input as Record<string, unknown>)?._authorized === true
-      const protection = workspace.getAgentConfig?.().security?.table_protections?.[tableName] ?? 'none'
-      if (protection === 'append_only' && (verb === 'DELETE' || verb === 'UPDATE' || verb === 'DROP')) {
+      // SQLite table names are case-insensitive, so the protection is too.
+      const protections = Object.entries(workspace.getAgentConfig?.().security?.table_protections ?? {})
+        .filter(([name]) => name.toLowerCase() === tableName).map(([, level]) => level)
+      // The sanitizer drops comments, so words can be adjacent.
+      const structure = sanitized.replace(/"[^"]*"|`[^`]*`|\[[^\]]*\]/g, '""')
+      if (protections.includes('append_only')
+        && (/^insert\s+or\s+replace\b/.test(structure) || /on\s*conflict[\s\S]*do\s*update/.test(structure))) {
+        return denied(`Cannot replace or update rows in "${tableName}": table is append-only.`)
+      }
+      if (protections.includes('append_only') && (verb === 'DELETE' || verb === 'UPDATE' || verb === 'DROP')) {
         const action = verb === 'DROP' ? 'drop' : verb.toLowerCase()
-        return { content: `Cannot ${action} "${tableName}": table is append-only.`, isError: true }
+        return denied(`Cannot ${action} "${tableName}": table is append-only.`)
       }
-      if (protection === 'authorized' && !isAuthorized && verb !== 'CREATE') {
-        return { content: `Cannot write to "${tableName}": requires authorized code.`, isError: true }
+      if (protections.includes('authorized') && !isAuthorized && verb !== 'CREATE') {
+        return denied(`Cannot write to "${tableName}": requires authorized code.`)
       }
     }
-
-    try {
-      const result = workspace.executeSQL(sql, params)
-      emitUmbilicalEvent({
-        event_type: 'db.write',
-        payload: { sql, params: params ?? [], changes: result.changes }
-      })
-      return { content: JSON.stringify({ changes: result.changes }), isError: false }
-    } catch (error) {
-      return { content: `SQL error: ${String(error)}`, isError: true }
-    }
+    return { analysis }
   }
 
   toProviderFormat(): ToolProviderFormat {
@@ -232,4 +325,17 @@ export class DbExecuteTool implements Tool {
       input_schema: zodToJsonSchema(this.inputSchema) as Record<string, unknown>
     }
   }
+}
+
+function untilAborted(work: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return work
+  return new Promise((resolve, reject) => {
+    const stop = (): void => reject('the statement was stopped')
+    if (signal.aborted) return stop()
+    signal.addEventListener('abort', stop, { once: true })
+    void work.then(() => {
+      signal.removeEventListener('abort', stop)
+      resolve()
+    })
+  })
 }

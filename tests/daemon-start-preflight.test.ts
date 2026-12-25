@@ -1,5 +1,6 @@
 // POST /agents/:id/start?preflight=1: Studio's AGENT_START provider gate for
 // client-initiated starts. Without the flag the route is unchanged.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -16,7 +17,7 @@ afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn(
 function setup() {
   const dir = realpathSync.native(mkdtempSync(join(process.env.ADF_USER_DATA_DIR!, 'sp-')))
   const filePath = join(dir, 'agent-1.adf')
-  const created = createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() })
+  const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() })
   created.workspace.setAgentConfig({ ...created.workspace.getAgentConfig(), model: { provider: 'anthropic', model_id: 'claude-x' } as AgentConfig['model'] })
   created.dispose()
   const state = { providers: [] as ProviderConfig[], valid: false, factoryCalls: 0, validationCalls: 0, beforeValidation: async () => {} }
@@ -31,7 +32,7 @@ function setup() {
     }
     return provider
   }
-  const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: factory, settings: { get: (k) => (k === 'providers' ? state.providers : undefined) } })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: factory, settings: { get: (k) => (k === 'providers' ? state.providers : undefined) } })
   const server = createDaemonHttpApi(runtime, {})
   cleanups.push(() => server.close())
   cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }) })
@@ -130,9 +131,9 @@ describe('POST /agents/:id/start?preflight=1 and the review gate', () => {
   it('answers 403 for an unreviewed file before its provider is called', async () => {
     const dir = realpathSync.native(mkdtempSync(join(process.env.ADF_USER_DATA_DIR!, 'spr-')))
     const filePath = join(dir, 'agent-1.adf')
-    createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+    createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
     let calls = 0
-    const runtime = new RuntimeService({ providerFactory: () => { calls++; return new MockLLMProvider() }, settings: { get: () => undefined } })
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), providerFactory: () => { calls++; return new MockLLMProvider() }, settings: { get: () => undefined } })
     const server = createDaemonHttpApi(runtime, {})
     cleanups.push(() => server.close())
     const res = await server.inject({ method: 'POST', url: `/agents/${encodeURIComponent(filePath)}/start?preflight=1` })

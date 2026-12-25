@@ -1,3 +1,4 @@
+import type { NetworkRule } from '../shared/utils/agent-network'
 import type { OwnerCommandResult } from '../shared/types/owner-command.types'
 import type { AskAnswer } from '../shared/utils/ask-form'
 import type { QueueHandoverEntry, AppUpdateState, AppUpdateCheckResult, SpellcheckDownloadResult, FileOperationResult, AgentStatusResult, AgentExecutionEvent, AppSettings, TrackedDirEntry, MeshStatusResult, MeshEvent, MeshDebugInfo, FleetPendingInteraction, NotificationsSnapshot, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, FleetBurnResult, BackgroundAgentStatus, RendererBackgroundAgentEvent, TokenUsageData, ContextBreakdown, McpServerStatusEvent, McpCredentialFileInfo, McpRegistrationTestResult, McpRegistryGetResult, AdapterStatusEvent, AdapterCredentialFileInfo, ProviderCredentialFileInfo, AgentProviderKeySource, AgentConfigSummary, DashboardQuickStats, DashboardProviderTests, DashboardContainers, DashboardAgentStats, AgentRegistryGetResult, AgentRegistryBringHomeResult,
@@ -232,7 +233,7 @@ export interface AdfApi {
   /** Same summary shape as `checkAgentReview`, computed for the template file without opening it as the current agent. */
   checkTemplateReview: (id: string) => Promise<{ needsReview: boolean; configSummary?: AgentConfigSummary }>
   /** Claims the template file for the owner (fresh identity, credentials adopted or dropped). Instances need no claim. */
-  acceptTemplateReview: (args: { id: string; password?: string }) => Promise<{ success: boolean; error?: string }>
+  acceptTemplateReview: (args: { id: string; digest: string | undefined; password?: string }) => Promise<{ success: boolean; error?: string }>
   /** Whole-window zoom (1 = 100%). Menu zoomIn/zoomOut layer on top of it. */
   setZoomFactor: (factor: number) => void
 
@@ -253,6 +254,8 @@ export interface AdfApi {
   computeSetup: (args: { step: 'install' | 'machine_init' | 'machine_start' | 'check'; installCommand?: string }) => Promise<ComputeSetupResult>
   computeContainerDetail: (args: { name: string; tab?: import('../shared/types/compute.types').ComputeTabName }) => Promise<Record<string, unknown>>
   computeExecLog: (args: { name?: string }) => Promise<{ entries: unknown[] }>
+  /** Rejects with the reason when the owner may not enter this limit. */
+  computeCheckNetwork: (rule: NetworkRule) => Promise<unknown>
   computeTestExecutionTarget: (target: ExecutionTarget) => Promise<ExecutionTargetProbeResult>
   onBrowserSession: (callback: (event: BrowserSessionEvent) => void) => () => void
   getBrowserSessionInfo: (args: { agentName: string; agentId: string }) => Promise<BrowserSessionInfo>
@@ -738,9 +741,9 @@ export interface AdfApi {
   /** Save the same identity-free copy to a path the user picks (no drag). */
   saveShareCopy: (filePath: string, contents?: ShareContents, lineage?: boolean, omit?: string[]) => Promise<{ success: boolean; filePath?: string; lineage?: boolean; error?: string }>
 
-  // Agent review (file open flow)
+  // Agent review (file open flow). `digest`: configSummary.digest of the review shown; accept refuses another file.
   checkAgentReview: () => Promise<{ needsReview: boolean; configSummary?: AgentConfigSummary }>
-  acceptAgentReview: (args: { claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string } }) => Promise<{ success: boolean; movedTo?: string; moveError?: string; error?: string }>
+  acceptAgentReview: (args: { digest: string | undefined; claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string } }) => Promise<{ success: boolean; movedTo?: string; moveError?: string; error?: string }>
 
   // ChatGPT Subscription Auth
   chatgptAuthStart: () => Promise<{ success: boolean; error?: string }>

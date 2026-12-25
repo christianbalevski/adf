@@ -5,14 +5,16 @@ import type { ExecutionTarget } from '../../../shared/types/compute.types'
 import { privateWorkspace } from '../../../shared/utils/compute-policy'
 import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
 import { activePolicy } from '../../services/compute-policy'
+import { AgentNetworks } from '../../services/agent-network'
 import { parseLambdaRef } from '../../../shared/utils/agent-commands'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
-import { UPDATABLE_STATES, RESERVED_AGENT_PATH_SEGMENTS, DEFAULT_TOOLS } from '../../../shared/types/adf-v02.types'
-import type { AgentConfig, ComputeConfig, ToolDeclaration } from '../../../shared/types/adf-v02.types'
+import { UPDATABLE_STATES, RESERVED_AGENT_PATH_SEGMENTS } from '../../../shared/types/adf-v02.types'
+import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
+import { declarationKey, saveAgentChange } from './config-restrictions'
 import { currentSourceOrUnknown } from '../../runtime/execution-context'
 import { AgentConfigSchema } from '../../adf/adf-schema'
 import { selectsProvider } from '../../providers/provider-selection'
@@ -92,14 +94,6 @@ function expectsNumber(path: string): boolean {
 const DECLARATION_ARRAYS = new Set([
   'commands', 'tools', 'serving.api', 'ws_connections', 'stream_bindings', 'umbilical_taps', 'mcp.servers'
 ])
-
-function declarationKey(value: unknown): string | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const obj = value as Record<string, unknown>
-  if (typeof obj.name === 'string' && obj.name) return obj.name
-  if (typeof obj.id === 'string' && obj.id) return obj.id
-  return null
-}
 
 /** The targets a config opens. A built-in one may still be off, but the agent can turn compute on itself. */
 function reachableTargets(c: ComputeConfig | undefined): string[] {
@@ -191,16 +185,6 @@ function describeTargets(granted: Array<{ id: string; endpoint?: Endpoint }>): s
   return `Grant access to compute target${names.length > 1 ? 's' : ''} ${names.join(', ')}`
 }
 
-/** Restriction baseline for a tool: current declaration, else the built-in default. */
-function effectiveToolRestrictions(config: AgentConfig, name: string): { restricted: boolean; locked: boolean } {
-  const decl = config.tools?.find((t) => t.name === name) as ToolDeclaration | undefined
-  const fallback = DEFAULT_TOOLS.find((t) => t.name === name)
-  return {
-    restricted: decl?.restricted ?? fallback?.restricted ?? false,
-    locked: decl?.locked ?? false
-  }
-}
-
 function cloneConfig(config: AgentConfig): AgentConfig {
   return JSON.parse(JSON.stringify(config)) as AgentConfig
 }
@@ -262,6 +246,8 @@ type Segment = string | number
 type LockViolation = { message: string; target: string; level: 'locked' | 'locked_fields' }
 
 export class SysUpdateConfigTool implements Tool {
+  constructor(private readonly networks: AgentNetworks) {}
+
   readonly name = 'sys_update_config'
   readonly description =
     'Update your operational configuration using a dot-path. ' +
@@ -376,9 +362,21 @@ export class SysUpdateConfigTool implements Tool {
       const resolved = this.resolveNamedSegments(config, segments)
       if (typeof resolved === 'string') return this.err(resolved)
 
+      // Ways out that no site list covers. Before the owner is asked: approving a lock does not lift a limit.
+      let publicQuestion: string | null = null
+      if (this.networks.get(config.id)) {
+        const after = cloneConfig(config)
+        if (!this.applyChange(after, resolved, value, action, index, true)) {
+          const limited = this.networks.configRefusal(config.id, config, after)
+          if (limited) return this.err(limited)
+          publicQuestion = this.networks.publicQuestion(config.id, config, after)
+        }
+      }
+
       // Lock check. We compute it even for authorized/override callers so a
       // bypass of a REAL lock can be audited + marked below (No Secrets).
-      let lockViolation = this.checkLocks(config, resolved)
+      let lockViolation = this.checkLocks(config, resolved) ?? (publicQuestion
+        ? { message: publicQuestion, target: 'messaging.visibility', level: 'locked_fields' } : null)
       if (lockViolation && !isAuthorized && !isOverride) {
         const after = cloneConfig(config)
         // One approval covers the lock and the grant, so it names both.
@@ -438,7 +436,13 @@ export class SysUpdateConfigTool implements Tool {
         }
       }
 
-      workspace.setAgentConfig(config)
+      const { error, lock, kept } = saveAgentChange(workspace, config, { authorized: isAuthorized, approved: isOverride, removes: action === 'remove' }, snapshot)
+      if (error) {
+        restoreConfig(config, snapshot)
+        return lock ? this.errProtected(
+          { message: `'${lock}' is locked. Update individual fields instead.`, target: lock, level: 'locked' },
+          this.lockDescription(path, value, action)) : this.err(error)
+      }
       const failed = this.onConfigChanged?.(config)
 
       // No Secrets: a locked setting changed by an authorized/human bypass must
@@ -452,6 +456,8 @@ export class SysUpdateConfigTool implements Tool {
           `Changed locked setting "${lockViolation.target}" (${lockViolation.level}) — ${reason}`)
         marker = ` (⚠ protection override: ${lockViolation.level}, ${isOverride ? 'human-approved' : 'authorized'})`
       }
+
+      if (kept.length > 0) marker += ` Kept ${kept.join(', ')}: only the owner can change it.`
 
       // The model's provider could not be built: setting what selects it is an
       // error, also when repeated (it changes nothing). Any other change took,
@@ -725,13 +731,9 @@ export class SysUpdateConfigTool implements Tool {
    * Stops the "fresh declaration" self-de-restriction route. The path-segment
    * guard blocks `tools.sys_update_config.restricted`, but an
    * `append` of `{ name: 'sys_update_config', restricted: false }` contains no
-   * banned segment and would shadow the restricted entry. Two rules:
-   *
-   *  1. An appended (or newly set) declaration may not reuse the `name`/`id` of
-   *     an existing element in that array — duplicates are always shadowing.
-   *  2. A declaration may not carry `restricted: false` / `locked: false` when
-   *     the tool's effective declaration (current config, else DEFAULT_TOOLS)
-   *     has that flag true.
+   * banned segment and would shadow the restricted entry. So an appended (or
+   * newly set) declaration may not reuse the `name`/`id` of an existing element
+   * in that array. What it says about `restricted` is saveAgentChange's part.
    */
   private checkDeclarationIntegrity(
     config: AgentConfig,
@@ -774,23 +776,6 @@ export class SysUpdateConfigTool implements Tool {
           `Update the existing entry instead of adding a duplicate.`
       }
       seen.add(key)
-
-      const decl = entry as Record<string, unknown>
-      if (normalized === 'tools') {
-        const effective = effectiveToolRestrictions(config, key)
-        if (effective.restricted && decl.restricted === false) {
-          return `Cannot declare '${key}' with restricted: false — it is a restricted tool.`
-        }
-        if (effective.locked && decl.locked === false) {
-          return `Cannot declare '${key}' with locked: false — it is locked.`
-        }
-      } else {
-        // Routes/connections/taps: never let a write clear an existing lock.
-        const current = siblings.find((el) => declarationKey(el) === key) as Record<string, unknown> | undefined
-        if (current?.locked === true && decl.locked === false) {
-          return `Cannot declare '${key}' with locked: false — it is locked.`
-        }
-      }
     }
     return null
   }

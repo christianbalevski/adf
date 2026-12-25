@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { spawnSync } from 'child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
@@ -10,7 +11,7 @@ const SWIFTSHADER_FLAG = '--enable-unsafe-swiftshader'
 /** The script Studio installs: taken from the real install exec, where it
  *  travels as a base64 blob. */
 async function installedScript(): Promise<string> {
-  const service = new PodmanService()
+  const service = new PodmanService({ networks: new AgentNetworks() })
   const exec0 = vi.fn<(bin: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>>(async () => ({ code: 0, stdout: '', stderr: '' }))
   const internals = service as unknown as Record<string, unknown>
   internals.exec0 = exec0

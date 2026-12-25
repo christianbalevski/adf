@@ -7,6 +7,7 @@
  * evaluator must therefore not gate on the executor's working states
  * (thinking / tool_use / awaiting_*): those are not display states.
  */
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -49,8 +50,8 @@ describe('on_task_complete while the agent is mid-turn', () => {
     })({ tokensPerResponse: 4 })
 
     const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
-    const agent = assembleAgent({ profile: 'headlessLive', workspace, config: workspace.getAgentConfig(), provider, registry })
+    registerBuiltInTools(registry, new AgentNetworks())
+    const agent = assembleAgent({ networks: new AgentNetworks(), profile: 'headlessLive', workspace, config: workspace.getAgentConfig(), provider, registry })
     agents.push(agent)
     await agent.start()
 

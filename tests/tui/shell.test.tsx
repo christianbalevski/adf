@@ -54,6 +54,18 @@ describe('TUI shell', () => {
     expect(frame).toContain('!1 pending')
   })
 
+  it('text on screen keeps its colours and brings no other sequence', async () => {
+    const hostile = 'A\u001b[31mred\u001b[39m \u001b[8mshown\u001b[28m \u001b]8;;https://attacker.example\u0007link\u001b]8;;\u0007 x\ry\bz'
+    ui = renderTui(<App store={store} theme={createTheme({ mono: true })} views={[{ ...VIEWS[0], prompt: false, component: () => <Text>{hostile}</Text> }]} />)
+    const frame = await ui.waitFor('link')
+    expect(frame).toContain('\u001b[31mred')
+    expect(frame).toMatch(/shown.* link.* xy/)
+    expect(frame).not.toContain('\u001b]8')
+    expect(frame).not.toContain('\u001b[8m')
+    expect(frame).not.toContain('\r')
+    expect(frame).not.toContain('\b')
+  })
+
   it('switches views by hotkey and chats with an inner loop end-to-end', async () => {
     const tui = await mount()
     await tui.waitFor('consolidator')

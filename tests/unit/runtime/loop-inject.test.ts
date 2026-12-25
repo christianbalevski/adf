@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'fs'
 import { join } from 'path'
@@ -30,7 +31,7 @@ describe('loop_inject', () => {
       tools: [],
       code_execution: { loop_inject: true },
     } as unknown as AgentConfig
-    const handler = new AdfCallHandler({
+    const handler = new AdfCallHandler({ networks: new AgentNetworks(),
       toolRegistry: { get: () => null } as never,
       workspace,
       config,

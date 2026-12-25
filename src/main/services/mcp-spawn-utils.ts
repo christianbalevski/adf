@@ -128,16 +128,41 @@ function managedFastPathPackageIndex(args: string[]): number {
   return idx
 }
 
-export interface McpSpawnDeps {
+/** Where the packages installed for host servers are looked up. */
+export interface McpInstalls {
   npmResolver: {
     getInstalled(pkg: string): McpInstalledPackage | undefined
   }
   uvxResolver?: {
     getInstalled(pkg: string): McpInstalledPackage | undefined
   }
-  uvBinPath?: string
   /** Process facts for the bundled-server check (tests); default: this process. */
   bundledRuntime?: BundledMcpRuntime
+}
+
+export interface McpSpawnDeps extends McpInstalls {
+  uvBinPath?: string
+}
+
+/** The managed install a host server runs from, if there is one. */
+function managedInstall(serverCfg: McpServerConfig, deps: McpInstalls): McpInstalledPackage | undefined {
+  if (serverCfg.npm_package) return deps.npmResolver.getInstalled(serverCfg.npm_package)
+  if (serverCfg.pypi_package) return deps.uvxResolver?.getInstalled(serverCfg.pypi_package)
+  if (serverCfg.command !== 'npx' && serverCfg.command !== 'uvx') return undefined
+  // A command of a Claude Desktop import or a manual config.
+  const args = (serverCfg.args ?? []).filter(Boolean)
+  const pkgIdx = managedFastPathPackageIndex(args)
+  if (pkgIdx === -1) return undefined
+  const pkg = stripVersion(args[pkgIdx])
+  if (serverCfg.command === 'npx') return deps.npmResolver.getInstalled(pkg)
+  // Only direct executables — skip "<uv> tool run <pkg>" fallback strings
+  const installed = deps.uvxResolver?.getInstalled(pkg)
+  return installed?.command.includes(' tool run ') ? undefined : installed
+}
+
+/** The version of the package a host server runs from: shipped with this app or installed by it. Undefined for any other. */
+export function installedMcpVersion(serverCfg: McpServerConfig, deps: McpInstalls): string | undefined {
+  return (resolveBundledMcpSpawn(serverCfg, deps.bundledRuntime)?.server ?? managedInstall(serverCfg, deps))?.version
 }
 
 /**
@@ -149,6 +174,7 @@ export function resolveMcpSpawnConfig(
   deps: McpSpawnDeps
 ): { command?: string; args?: string[] } {
   const userArgs = (serverCfg.args ?? []).filter(Boolean)
+  const installed = managedInstall(serverCfg, deps)
 
   // --- npm packages ---
   if (serverCfg.npm_package) {
@@ -156,7 +182,6 @@ export function resolveMcpSpawnConfig(
     // executable: ahead of any managed install, no system node/npx involved.
     const bundled = resolveBundledMcpSpawn(serverCfg, deps.bundledRuntime)
     if (bundled) return { command: bundled.command, args: bundled.args }
-    const installed = deps.npmResolver.getInstalled(serverCfg.npm_package)
     // Strip npx/entrypoint prefixes from user args
     let cleanArgs = [...userArgs]
     if (cleanArgs[0] === '-y' && cleanArgs[1] === serverCfg.npm_package) {
@@ -174,7 +199,6 @@ export function resolveMcpSpawnConfig(
 
   // --- uvx packages ---
   if (serverCfg.pypi_package) {
-    const installed = deps.uvxResolver?.getInstalled(serverCfg.pypi_package)
     if (installed) {
       return { command: installed.command, args: [...userArgs] }
     }
@@ -194,25 +218,16 @@ export function resolveMcpSpawnConfig(
   // Prefer the managed install when present — a direct `node <entry>` spawn
   // avoids the win32 cmd.exe shim whose close orphans the real server.
   if (serverCfg.command === 'npx') {
-    const pkgIdx = managedFastPathPackageIndex(userArgs)
-    if (pkgIdx !== -1) {
-      const installed = deps.npmResolver.getInstalled(stripVersion(userArgs[pkgIdx]))
-      if (installed) {
-        return { command: 'node', args: [installed.command, ...userArgs.slice(pkgIdx + 1)] }
-      }
+    if (installed) {
+      return { command: 'node', args: [installed.command, ...userArgs.slice(managedFastPathPackageIndex(userArgs) + 1)] }
     }
     return { command: resolveWindowsCommandPath('npx'), args: userArgs }
   }
 
   // --- command: "uvx" (Claude Desktop import or manual config) ---
   if (serverCfg.command === 'uvx') {
-    const pkgIdx = managedFastPathPackageIndex(userArgs)
-    if (pkgIdx !== -1) {
-      const installed = deps.uvxResolver?.getInstalled(stripVersion(userArgs[pkgIdx]))
-      // Only direct executables — skip "<uv> tool run <pkg>" fallback strings
-      if (installed && !installed.command.includes(' tool run ')) {
-        return { command: installed.command, args: userArgs.slice(pkgIdx + 1) }
-      }
+    if (installed) {
+      return { command: installed.command, args: userArgs.slice(managedFastPathPackageIndex(userArgs) + 1) }
     }
     if (deps.uvBinPath) {
       return { command: deps.uvBinPath, args: ['tool', 'run', ...userArgs] }

@@ -1282,6 +1282,42 @@ describe('consent per network in Studio (owner decision 2026-10-18 b)', () => {
     expect(quiet2).toEqual([])
   })
 
+  it('looks the networks up only while remote access or mesh LAN is on', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-netidle-'))
+    dirs.push(dir)
+    const store = createBackendSettingsStore({ boot: resolveBootBackend(join(dir, 'studio-backend.json'), {}, quiet), codec: fakeCodec(), log: quiet })
+    const daemon = createFakeRemoteDaemon({ loopback: LOOPBACK })
+    daemon.state.networks.splice(0, Infinity, net())
+    daemon.state.allowed = []
+    const reads: string[] = []
+    const fetch = ((input: string, init?: RequestInit) => {
+      const url = new URL(input)
+      if (url.pathname === '/remote-access') reads.push(url.search)
+      return daemon.fetch(input, init)
+    }) as typeof globalThis.fetch
+    const client = new DaemonClient({ baseUrl: LOOPBACK, credentials: staticCredentials(MASTER), fetch })
+    electronStub.handlers.clear()
+    const ipc = registerRemoteAccessHandlers({
+      daemon: () => ({ client: async () => client, status: () => ({ startedBy: 'studio' }) }), backend: store, codec: fakeCodec(), window: () => mainWindow as never, keepDaemonRunning: () => false, settingsDir: dir,
+      overrides: { consentPollMs: 0, discovery: { feed: () => null } },
+      log: quiet,
+    })
+    const check = async () => {
+      reads.length = 0
+      await ipc.consent.check()
+      return { reads: [...reads], notices: (await electronStub.handlers.get(IPC.NETWORK_NOTICES_GET)!({}) as unknown[]).length }
+    }
+    // A plain GET reads the network whenever remote access is off; refresh=0 never does.
+    expect(await check()).toEqual({ reads: ['?refresh=0'], notices: 0 })
+    daemon.state.meshLan = true
+    expect(await check()).toEqual({ reads: ['?refresh=0', ''], notices: 1 })
+    daemon.state.meshLan = false
+    expect(await check()).toEqual({ reads: ['?refresh=0'], notices: 0 })
+    daemon.state.enabled = true
+    expect((await check()).reads).toEqual(['?refresh=0', ''])
+    ipc.dispose()
+  })
+
   it('consent review 1: an unidentified network gets the notice, labelled "Unidentified network", with nothing to allow', async () => {
     const shown: NetworkQuestion[] = []
     const unidentified = net({ id: null, label: 'Unidentified network' })

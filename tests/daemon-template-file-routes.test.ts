@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -67,7 +68,7 @@ function makeDaemon(notifyTemplatesChanged?: () => void) {
     unlockEnvelopes: (ws) => identity.service.unlockWorkspaceEnvelopes(ws),
     canProvision: () => identity.isReady(),
   })
-  const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider() })
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime, notifyTemplatesChanged })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory })
   servers.push(server)

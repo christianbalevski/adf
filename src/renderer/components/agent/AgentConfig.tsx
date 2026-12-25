@@ -18,7 +18,8 @@ import { START_IN_STATES, MESSAGING_MODES, VISIBILITY_VALUES, LOG_LEVELS, CODE_E
 import type { AgentConfig as AgentConfigType, AdfProviderConfig, StartInState, ToolDeclaration, McpServerStatus, McpServerLogEntry, TriggerTypeV3, TriggerConfig, TriggerTarget, TriggerFilter, TriggersConfigV3, TriggerScopeV3, ServingApiRoute, WsConnectionConfig, UmbilicalTapConfig, CodeExecutionConfig, CodeExecutionPackage, MetaProtectionLevel, TableProtectionLevel, StreamBindingDeclaration, StreamBindTcpAllowRule, LoopConfig, ModelConfig } from '../../../shared/types/adf-v02.types'
 import { ReasoningLevelSelect, takesReasoningBudget } from './ReasoningLevelSelect'
 import { useProviderModels } from '../../hooks/useProviderModels'
-import { buildMcpServerConfigFromRegistration, registrationSourceIdentity } from '../../../shared/utils/mcp-config'
+import { buildMcpServerConfigFromRegistration, mcpToolServer, registrationSourceIdentity } from '../../../shared/utils/mcp-config'
+import { mcpToolPrefix, restrictedMethods, restrictingMcpServer, toolIsRestricted, withMcpServerRestricted } from '../../../shared/utils/tool-declarations'
 import { usedServerPlacement, allowHostPatch, allowHostTip, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { describeHostCommand, hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
@@ -44,7 +45,7 @@ import { ChangedElsewhereNotice } from '../editor/ChangedElsewhereNotice'
 import { McpServerLogs } from '../mcp/McpServerLogs'
 import {
   PERMISSION_TIPS, RESTRICTED_MIDDLEWARE_TIP, RESTRICTED_TABLE_TIP, tableProtectionLabel, toolRowGate, toolMatchesFilter, ASK_AUTONOMOUS_TIP,
-  approvalRemoved, restoreApproval, approvalRemovedMessage, saveFailureReason, type ConfigSaveStatus,
+  approvalRemoved, restoreApproval, approvalRemovedMessage, type RemovedApproval, saveFailureReason, type ConfigSaveStatus,
 } from './config-panel-model'
 import {
   ApprovalIcon, ShieldIcon, LockIcon, EyeIcon, PERMISSION_ON_CLASS, PermissionLegend, LockBadge, RowWarning, McpStatusChip, ModelNotInEffectLine, SaveStatusLine, UndoToast,
@@ -779,6 +780,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
   const [privateDefault, setPrivateDefault] = useState(false)
   const isolatedWorkspace = privateWorkspace(local?.compute, { workspace: privateDefault ? 'private' : 'shared' })
   const [runtimeHostEnabled, setRuntimeHostEnabled] = useState(false)
+  /** A network limit keeps its MCP servers in the private workspace: there is no location to choose or approve. */
+  const [networkLimited, setNetworkLimited] = useState(false)
   const [runtimeMcpOnHost, setRuntimeMcpOnHost] = useState(false)
   // The runtime's host approvals: shown in each MCP server's Runs on, changed only by a confirmed Allow.
   const [runtimeHostApproved, setRuntimeHostApproved] = useState<string[]>([])
@@ -819,7 +822,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
   const saveSeqRef = useRef(0)
   const lastSavedSeqRef = useRef(0)
   /** Undo for a bulk change that removed approval gates. */
-  const [approvalUndo, setApprovalUndo] = useState<string[] | null>(null)
+  const [approvalUndo, setApprovalUndo] = useState<RemovedApproval | null>(null)
   const [toolFilter, setToolFilter] = useState('')
   /** Live MCP server states for the open agent (status, last error). */
   const [mcpStates, setMcpStates] = useState<Record<string, { status: McpServerStatus; error?: string; hostDenied?: string }>>({})
@@ -1349,20 +1352,21 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
     [local, save]
   )
 
-  /** A bulk tools change. One that takes approval off tools offers Undo. */
-  const saveBulkTools = useCallback(
-    (tools: ToolDeclaration[]) => {
+  /** A change of many tools. One that takes approval off tools offers Undo. */
+  const saveBulk = useCallback(
+    (next: AgentConfigType) => {
       if (!local) return
-      const removed = approvalRemoved(local.tools, tools)
-      save({ ...local, tools })
-      if (removed.length > 0) setApprovalUndo(removed)
+      const removed = approvalRemoved(local, next)
+      save(next)
+      if (removed) setApprovalUndo(removed)
     },
     [local, save]
   )
+  const saveBulkTools = (tools: ToolDeclaration[]) => { if (local) saveBulk({ ...local, tools }) }
 
   const undoApprovalRemoval = useCallback(() => {
     if (!local || !approvalUndo) return
-    save({ ...local, tools: restoreApproval(local.tools, approvalUndo) })
+    save(restoreApproval(local, approvalUndo))
     setApprovalUndo(null)
   }, [local, approvalUndo, save])
 
@@ -2330,7 +2334,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               const eligibleEnabled = eligibleTools.filter(t => t.enabled)
               const enabledState = computeTriState(eligibleTools, t => t.enabled)
               const visibleState = computeTriState(eligibleEnabled, t => !!t.visible)
-              const restrictedState = computeTriState(eligibleTools, t => !!t.restricted)
+              const restrictedState = computeTriState(eligibleTools, t => toolIsRestricted(t.name, local))
               const sectionDisabled = eligibleTools.length === 0
               const visibleSectionDisabled = sectionDisabled || eligibleEnabled.length === 0
               const showSectionRestricted = !isTurn
@@ -2433,7 +2437,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                   {groupTools.map((tool) => {
                     const i = local.tools.findIndex((t) => t.name === tool.name)
                     const showRestricted = !isTurn
-                    const isRestricted = tool.restricted ?? false
+                    const isRestricted = toolIsRestricted(tool.name, local)
                     const isLocked = tool.locked ?? false
                     const gate = gateOf(tool.name)
                     const groupDisabled = gate !== null
@@ -2640,8 +2644,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               const ce = { ...CODE_EXECUTION_DEFAULTS, ...local.code_execution }
               const enabled = ce[method]
               // Mirror the runtime fallback: no explicit list means the defaults apply.
-              const restrictedMethods = local.code_execution?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
-              const isRestricted = restrictedMethods.includes(method)
+              const methodsRestricted = restrictedMethods(local)
+              const isRestricted = methodsRestricted.includes(method)
               return (
                 <div
                   key={method}
@@ -2662,8 +2666,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                       title={PERMISSION_TIPS.restricted}
                       onClick={() => {
                         const updated = isRestricted
-                          ? restrictedMethods.filter(m => m !== method)
-                          : [...restrictedMethods, method]
+                          ? methodsRestricted.filter(m => m !== method)
+                          : [...methodsRestricted, method]
                         // Always persist the array — undefined would fall back to the
                         // defaults at runtime, silently re-restricting attestation_issue.
                         save({
@@ -2695,7 +2699,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               const idx = local.tools.findIndex((t) => t.name === 'chat_info')
               const entry = idx >= 0 ? local.tools[idx] : undefined
               const enabled = entry?.enabled ?? false
-              const isRestricted = entry?.restricted === true
+              const isRestricted = toolIsRestricted('chat_info', local)
               const updateChatInfo = (patch: Partial<ToolDeclaration>) => {
                 const tools = [...local.tools]
                 if (idx >= 0) {
@@ -2835,13 +2839,14 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               template={!!template}
               onChange={(compute) => save({ ...local, compute })}
               onHostPermission={setRuntimeHostEnabled}
+              onNetworkLimit={setNetworkLimited}
               onEnableCommands={() => save({ ...local, tools: local.tools.map((tool) => tool.name === 'compute_exec' ? { ...tool, enabled: true, visible: true } : tool) })}
               onSettings={() => { requestSettingsRuntime(openRuntime); useAppStore.getState().openSettingsAt('compute') }}
             />
 
             {/* Per-server Runs on: the agent's choice AND the runtime's approval (mcp-host-placement.ts).
                 Clicking a location changes only this agent's config; Allow is the one way to the runtime's. */}
-            {(local.mcp?.servers ?? []).length > 0 && (() => {
+            {!networkLimited && (local.mcp?.servers ?? []).length > 0 && (() => {
               const runtimeApproval: RuntimeHostApproval = { isolatedWorkspace, hostAccessEnabled: runtimeHostEnabled, hostApproved: runtimeHostApproved, hostApprovedSources: runtimeHostApprovedSources, hostApprovedCommands: runtimeHostApprovedCommands, mcpOnHost: runtimeMcpOnHost }
               const choices: McpLocation[] = [...(isolatedWorkspace ? ['Isolated' as const] : []), 'Shared', 'Host']
               const allowHost = async (server: NonNullable<typeof local.mcp>['servers'][number]) => {
@@ -3012,8 +3017,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           const handleRemoveServer = (serverName: string) => {
             if (!window.confirm(`Remove "${serverName}"? Its tools will be removed from this agent.`)) return
             const servers = myServers.filter((s) => s.name !== serverName)
-            const toolPrefix = `mcp_${serverName}_`
-            const tools = local.tools.filter((t) => !t.name.startsWith(toolPrefix))
+            const tools = local.tools.filter((t) => mcpToolServer(t.name, myServers)?.name !== serverName)
             // Clean up identity entries
             if (!template) openApi()?.deleteIdentityByPrefix(`mcp:${serverName}:`)
             save({ ...local, mcp: servers.length > 0 ? { servers } : undefined, tools })
@@ -3083,8 +3087,12 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                   const enabledTools = eligibleTools.filter((tool) => tool.enabled)
                   const enabledState = computeTriState(eligibleTools, tool => tool.enabled)
                   const visibleState = computeTriState(enabledTools, tool => !!tool.visible)
-                  const restrictedState = computeTriState(eligibleTools, tool => !!tool.restricted)
+                  const serverRestricted = srv.restricted === true
+                  /** A restricted server covers every tool whose name begins with its own: this one, or another. */
+                  const restrictedBy = restrictingMcpServer(mcpToolPrefix(srv.name), local)
+                  const restrictedState = restrictedBy ? 'all' : computeTriState(eligibleTools, tool => toolIsRestricted(tool.name, local))
                   const bulkDisabled = eligibleTools.length === 0
+                  const restrictBulkDisabled = !serverRestricted && eligibleTools.every(tool => restrictingMcpServer(tool.name, local))
                   const visibilityBulkDisabled = enabledTools.length === 0
                   /** Live status from the agent's MCP manager (absent while the agent is off). */
                   const live = template ? undefined : mcpStates[srv.name]
@@ -3108,14 +3116,17 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                     })
                     saveBulkTools(tools)
                   }
+                  const setWholeServer = (on: boolean) => saveBulk(withMcpServerRestricted(local, srv.name, on))
+                  /** Off also lifts the approval of the server itself. */
                   const toggleServerRestricted = () => {
-                    if (bulkDisabled) return
+                    if (restrictBulkDisabled) return
                     const target = restrictedState !== 'all'
                     const tools = local.tools.map((tool) => {
                       if (!serverToolNames.has(tool.name) || tool.locked) return tool
                       return { ...tool, restricted: target || undefined }
                     })
-                    saveBulkTools(tools)
+                    const next = { ...local, tools }
+                    saveBulk(target ? next : withMcpServerRestricted(next, srv.name, false))
                   }
 
                   return (
@@ -3129,12 +3140,12 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                         <span className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            disabled={bulkDisabled}
-                            title={`${PERMISSION_TIPS.approval} Toggles every tool from this server.`}
+                            disabled={restrictBulkDisabled}
+                            title={`${PERMISSION_TIPS.approval} ${serverRestricted ? 'Turns it off for the server and every tool from it.' : 'Toggles every tool from this server.'}`}
                             aria-label="Needs approval for all tools from this server"
                             onClick={toggleServerRestricted}
                             className={`flex items-center justify-center rounded transition-colors ${
-                              bulkDisabled
+                              restrictBulkDisabled
                                 ? 'cursor-not-allowed text-neutral-300 dark:text-neutral-700'
                                 : restrictedState === 'all'
                                   ? PERMISSION_ON_CLASS.approval
@@ -3185,11 +3196,23 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                                 label: 'Logs',
                                 onSelect: () => setMcpLogsFor(mcpLogsFor === srv.name ? null : srv.name),
                               }] : []),
+                              ...(!serverRestricted ? [{ label: 'Need approval for the whole server', onSelect: () => setWholeServer(true) }] : []),
                               { label: 'Remove', onSelect: () => handleRemoveServer(srv.name), danger: true },
                             ]}
                           />
                         </span>
                       </div>
+                      {serverRestricted && (
+                        <p className="text-[10px] text-violet-700 dark:text-violet-400">
+                          The whole server needs approval: each call of its tools waits for you, whatever the tool&apos;s own setting is.{' '}
+                          <button type="button" className="underline font-medium" onClick={() => setWholeServer(false)}>Turn off</button>
+                        </p>
+                      )}
+                      {restrictedBy && !serverRestricted && (
+                        <p className="text-[10px] text-violet-700 dark:text-violet-400">
+                          Each call of its tools waits for you, because the server {cleanText(restrictedBy)} needs approval: that covers every tool named {mcpToolPrefix(cleanText(restrictedBy))}…
+                        </p>
+                      )}
                       {!template && liveFailed && live?.error && (
                         <p className="text-[10px] text-red-500 dark:text-red-400 break-words" role="alert">Error: {live.error}</p>
                       )}
@@ -3241,7 +3264,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                             if (!toolDecl) return null
                             const ti = local.tools.findIndex((t) => t.name === toolName)
 
-                            const mcpRestricted = toolDecl.restricted ?? false
+                            const byServer = restrictingMcpServer(toolName, local)
+                            const mcpRestricted = toolIsRestricted(toolName, local)
                             const mcpLocked = toolDecl.locked ?? false
 
                             return (
@@ -3263,10 +3287,11 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                                   )}
                                   <button
                                     type="button"
+                                    disabled={byServer !== undefined}
                                     aria-pressed={mcpRestricted}
                                     aria-label="Needs approval"
-                                    className={`flex items-center justify-center rounded transition-colors ${mcpRestricted ? PERMISSION_ON_CLASS.approval : 'text-[var(--adf-ui-icon-muted)] hover:text-[var(--adf-ui-text-subtle)]'}`}
-                                    title={PERMISSION_TIPS.approval}
+                                    className={`flex items-center justify-center rounded transition-colors ${mcpRestricted ? PERMISSION_ON_CLASS.approval : 'text-[var(--adf-ui-icon-muted)] hover:text-[var(--adf-ui-text-subtle)]'} ${byServer ? 'cursor-not-allowed opacity-50' : ''}`}
+                                    title={byServer ? `Needs approval because the server ${cleanText(byServer)} does. Turn it off on that server.` : PERMISSION_TIPS.approval}
                                     onClick={() => {
                                       const tools = [...local.tools]
                                       tools[ti] = { ...tools[ti], restricted: !mcpRestricted || undefined }
@@ -5688,7 +5713,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
       </MaybeConfigNav>
       {!template && approvalUndo && (
         <UndoToast
-          message={approvalRemovedMessage(approvalUndo.length)}
+          message={approvalRemovedMessage(approvalUndo.count)}
           onUndo={undoApprovalRemoval}
           onDismiss={() => setApprovalUndo(null)}
         />

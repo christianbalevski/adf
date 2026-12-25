@@ -23,7 +23,9 @@ import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../
 import { generateMnemonic, validateMnemonic, deriveOwnerIdentity, deriveOwnerEncryptionKey } from '../crypto/mnemonic-identity'
 import { envelopeForPurpose, generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
 import { appendAdfAttestation, createAttestation, issueOwnerAttestation, readAdfAttestations, upgradeOwnAttestations, verifyAttestation } from './attestation.service'
-import { getReviewedIds } from './agent-review'
+import { AgentReviews } from './agent-review'
+import type { FileIdentity } from '../runtime/identity-provisioner'
+import { identitySlots, openIdentityDek, readSigningIdentity } from '../adf/share-lineage'
 
 /** `locked`: a value is stored but cannot be decrypted here (keychain denied or changed). */
 export type SecretStatus = 'absent' | 'ok' | 'locked'
@@ -54,6 +56,16 @@ export const OWNER_SEED_DERIVED_KEY = 'ownerDidSeedDerived'
 export function ownerMnemonicSupersededKey(ownerDid: string): string {
   return `ownerMnemonicSuperseded:${ownerDid}`
 }
+
+/**
+ * What an agent file proves about its owner. adf_owner_did alone proves nothing:
+ * - 'held': this owner's keys open its identity, or its signing key is the one
+ *   this owner attested (or is still under a legacy file password)
+ * - 'certified': this owner attested the DID the file names; the key is not proven
+ * - 'none'
+ * - 'unknown': nothing proven, and the owner key is not readable here
+ */
+export type FileOwnership = 'held' | 'certified' | 'none' | 'unknown'
 
 export interface RestampResult {
   restamped: number
@@ -413,6 +425,44 @@ export class OwnerIdentityService {
     }
   }
 
+  /** Read-only; see FileOwnership. */
+  ownershipOf(filePath: string): FileOwnership {
+    let proof: 'held' | 'certified' | null = null
+    try {
+      proof = AdfDatabase.peek(filePath, (db) => {
+        if (openIdentityDek(db, this)) return 'held'
+        const did = (db.prepare("SELECT value FROM adf_meta WHERE key = 'adf_did'").get() as { value: string } | undefined)?.value
+        if (!did) return null
+        const own = new Set([this.getOwnerDid(), ...((this.settings.get('legacyOwnerDids') as string[] | undefined) ?? [])])
+        const certified = (db.prepare("SELECT raw_json FROM adf_attestations WHERE role = 'owner'").all() as Array<{ raw_json: string }>)
+          .map((row) => JSON.parse(row.raw_json) as AlfAttestation)
+          .some((att) => own.has(att.issuer) && verifyAttestation(att, { expectedSubject: did }))
+        if (!certified) return null
+        const key = db.prepare("SELECT encryption_algo FROM adf_identity WHERE purpose = 'crypto:signing:private_key'").get() as { encryption_algo: string } | undefined
+        return key?.encryption_algo === 'aes-256-gcm' || readSigningIdentity(db, null) ? 'held' : 'certified'
+      })
+    } catch { /* unreadable: nothing proven */ }
+    return proof ?? (this.hasOwnerKey() ? 'none' : 'unknown')
+  }
+
+  /** Read-only; see FileIdentity. `otherMachineKey`: a further encryption key of this machine. */
+  fileIdentity(filePath: string, otherMachineKey?: Buffer): FileIdentity {
+    try {
+      return AdfDatabase.peek(filePath, (db) => {
+        const machine = [this.getRuntimeEncPrivateKey(), otherMachineKey ?? null]
+          .map((key) => ({ getRuntimeEncPrivateKey: () => key, getOwnerEncPrivateKey: () => null }))
+          .find((keys) => openIdentityDek(db, keys))
+        const opensWith = machine ? 'machine' : openIdentityDek(db, this) ? 'owner' : null
+        return {
+          did: readSigningIdentity(db, machine ?? this)?.did ?? null,
+          opensWith,
+          ownerKeyMissing: !opensWith && !this.hasOwnerKey() && identitySlots(db).some((slot) => slot.type === 'owner'),
+        }
+      })
+    } catch { /* unreadable: nothing proven */ }
+    return { did: null, opensWith: null, ownerKeyMissing: false }
+  }
+
   /** Runtime X25519 encryption private key (PKCS8 DER) — day-to-day envelope unwrapping. */
   getRuntimeEncPrivateKey(): Buffer | null {
     const b64 = this.settings.getSecret('runtimeEncPrivateKey')
@@ -762,7 +812,8 @@ export class OwnerIdentityService {
       }
     }
 
-    const reviewedIds = new Set(getReviewedIds(this.settings.get('reviewedAgents')))
+    const reviews = new AgentReviews(this.settings)
+    const provisioned: Array<{ id: string; filePath: string }> = []
 
     for (const filePath of files) {
       await new Promise<void>((resolve) => setImmediate(resolve))
@@ -783,7 +834,7 @@ export class OwnerIdentityService {
         }
         if (
           !(status.schemaVersion !== null && status.schemaVersion >= ADF_LATEST_SCHEMA_VERSION) ||
-          !status.agentId || !reviewedIds.has(status.agentId)
+          !status.agentId || !reviews.covers({ id: status.agentId }, filePath)
         ) {
           result.needUpgradeOrReview.push(filePath)
           continue
@@ -802,6 +853,7 @@ export class OwnerIdentityService {
           const { keysGenerated, sealed } = opts.provision ? opts.provision(workspace, busy) : this.ensureWorkspaceIdentity(workspace, busy)
           if (keysGenerated) result.provisioned++
           result.sealed += sealed
+          provisioned.push({ id: status.agentId, filePath })
         } finally {
           workspace.close()
         }
@@ -809,6 +861,8 @@ export class OwnerIdentityService {
         result.failures.push(`${filePath}: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
+    // Last, so that every copy of an agent from before sealed identities is sealed first.
+    for (const { id, filePath } of provisioned) reviews.covers({ id }, filePath)
     return result
   }
 
@@ -819,7 +873,8 @@ export class OwnerIdentityService {
   /**
    * Rewrite adf_owner_did / adf_runtime_did in every tracked .adf whose value
    * is a legacy DID, and re-issue owner attestations for files with an agent
-   * DID. Idempotent (membership test against legacy lists). Files that are
+   * DID. Idempotent (membership test against legacy lists). A file that is
+   * neither reviewed nor provably the owner's is not opened. Files that are
    * busy or unreadable are reported and retried on next launch / lazy open.
    * Files `skip` names (the daemon: leased by another runtime, which is the
    * one writer of the file) are not opened; they are restamped when next
@@ -845,6 +900,8 @@ export class OwnerIdentityService {
         continue
       }
       try {
+        const { config } = AdfDatabase.peekBootStatusDetailed(filePath)
+        if (config && !new AgentReviews(this.settings).covers(config, filePath) && !this.vouchesFor(filePath)) continue
         const workspace = AdfWorkspace.open(filePath)
         try {
           const { restamped, attested } = this.restampAndAttest(workspace)
@@ -860,9 +917,15 @@ export class OwnerIdentityService {
     return result
   }
 
+  /** Whether an unreviewed file is provably the owner's: its adf_owner_did alone never earns a restamp or an attestation. */
+  vouchesFor(filePath: string): boolean {
+    const ownership = this.ownershipOf(filePath)
+    return ownership === 'held' || ownership === 'certified'
+  }
+
   /**
    * Restamp + re-attest a single already-open workspace if its owner/runtime
-   * DID is legacy. Also the lazy fallback on FILE_OPEN for files outside
+   * DID is legacy. The caller checks that the file is reviewed, or vouchesFor. Also the lazy fallback on FILE_OPEN for files outside
    * tracked directories or busy during boot migration.
    */
   restampAndAttest(workspace: AdfWorkspace): { restamped: boolean; attested: boolean } {

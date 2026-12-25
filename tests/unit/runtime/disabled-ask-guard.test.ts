@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,14 +45,14 @@ async function start(tools: ToolDeclaration[], leading: ContentBlock[] = []) {
   const respond = responder(leading)
   const dir = mkdtempSync(join(tmpdir(), 'adf-ask-guard-'))
   const filePath = join(dir, 'agent-1.adf')
-  createHeadlessAgent({ filePath, name: 'agent-1', provider: new ScriptedProvider(respond), createOptions: { tools } }).dispose()
+  createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'agent-1', provider: new ScriptedProvider(respond), createOptions: { tools } }).dispose()
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.tools = tools
   config.recovery = { ...(config.recovery ?? {}), auto_retry: false }
   workspace.setAgentConfig(config)
   const provider = new ScriptedProvider(respond)
-  const agent = await new AgentRuntimeBuilder({}).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+  const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
   cleanup.push(async () => {
     try { await agent.disposeAsync() } catch { /* cleanup */ }
     try { rmSync(dir, { recursive: true, force: true }) } catch { /* cleanup */ }

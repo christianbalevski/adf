@@ -27,7 +27,8 @@ each tool with enabled, shown, approval required and locked:
 |---|---|
 | `Space`, `Enter` | Enable / disable (on a group header: the whole group, locked tools skipped) |
 | `v` | Show / hide in the agent's tool list (hidden tools stay callable from code) |
-| `r` | Require approval: a model call waits for you |
+| `r` | Require approval: a model call waits for you. On the header of an MCP server, off also lifts the server's own setting |
+| `s` | On a row of an MCP server: require approval for the whole server, whatever its tools' own setting is |
 | `l` | Lock / unlock a built-in tool for the agent |
 | `/` | Filter |
 

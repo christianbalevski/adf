@@ -8,11 +8,11 @@
 // the event loop), `exit` (unload and leave).
 // stdout: `READY <pid>`, `REPORT <json>`, `BLOCKED`, `BYE`.
 
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { createInterface } from 'node:readline'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { RuntimeService } from '../../../src/main/runtime/runtime-service'
 import { MockLLMProvider } from '../../../src/main/runtime/headless'
-import { markConfigReviewed } from '../../../src/main/services/agent-review'
 import { AgentLeaseRegistry } from '../../../src/main/runtime/agent-lease'
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -22,10 +22,10 @@ if (!dir) throw new Error('Expected a tracked directory')
 const noLease = process.argv.includes('--no-lease')
 
 // Every agent in the directory counts as reviewed on this host.
-let reviewed: unknown = undefined
+const reviewed: string[] = []
 for (const name of readdirSync(dir).filter((n) => n.endsWith('.adf'))) {
   const ws = AdfWorkspace.open(join(dir, name))
-  try { reviewed = markConfigReviewed(reviewed, ws.getAgentConfig()) } finally { ws.dispose() }
+  try { reviewed.push(ws.getAgentConfig().id) } finally { ws.dispose() }
 }
 
 const settings = {
@@ -33,7 +33,7 @@ const settings = {
 }
 
 const leases = noLease ? null : new AgentLeaseRegistry({ kind: 'daemon', settingsPath: join(dir, 'adf-settings.json'), controlUrl: 'http://127.0.0.1:1' })
-const runtime = new RuntimeService({
+const runtime = new RuntimeService({ networks: new AgentNetworks(),
   settings,
   providerFactory: () => new MockLLMProvider({ tokensPerResponse: 10 }),
   agentLeases: leases,

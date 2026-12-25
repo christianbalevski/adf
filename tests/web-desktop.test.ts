@@ -1,6 +1,7 @@
 // The Computer tab in browser Studio, end to end on loopback: a stand-in noVNC
 // server (websockify echo), the daemon's desktop route in front of it, and the
 // browser's cookie-authenticated stream route in front of that.
+import { AgentNetworks } from '../src/main/services/agent-network'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -27,7 +28,7 @@ async function fakeNovnc(): Promise<number> {
 async function setup() {
   const novnc = await fakeNovnc()
   let port = 0
-  const api = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
+  const api = createDaemonHttpApi(new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false }), {
     computeService: { getNovncHostPort: async (name: string) => (name === CONTAINER ? novnc : null) } as never,
     security: { token: TOKEN, localProof: PROOF, allowedHosts: () => daemonHostAllowList('127.0.0.1', port) },
   })

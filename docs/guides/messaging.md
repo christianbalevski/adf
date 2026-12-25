@@ -41,7 +41,7 @@ The `source_context` field stores platform-specific metadata from the originatin
 - **WhatsApp (linked number):** `chat_id` (JID), `chat_type` (`dm`/`group`), `message_id`, `username` (push name), `sender_jid` (author inside a group), `sender_phone_jid` (phone JID when the sender is addressed by a privacy id), `reply_to_message_id` (quoted message stanza id)
 - **WhatsApp (official agent):** `chat_id` (`user:<id>`), `chat_type` (`dm`), `message_id` (wamid), `username` (profile name), `reply_to_message_id`
 
-The `original_message` field stores the raw platform message before ADF normalization (the full RFC 822 email source, the Telegram/Slack/Discord/WhatsApp message JSON). It is stripped from `msg_read` results by default; pass `include_original: true` to read it when the normalized fields aren't enough.
+The `original_message` field stores the raw platform message before ADF normalization (the RFC 822 email source, the Telegram/Slack/Discord/WhatsApp message JSON). In an email, the body of each attachment that was saved as a file is replaced by a line naming that file. It is stripped from `msg_read` results by default; pass `include_original: true` to read it when the normalized fields aren't enough.
 
 > **Agent-facing quick reference**: the dense contract reference for all of this — addressing, content types, form render contracts, answer flow — is [channels.md](channels.md). This guide is the narrative/setup documentation.
 
@@ -267,6 +267,11 @@ Same-runtime in-process delivery goes through the same check; the `msg_send` too
 
 Lowering the tier also closes the agent's open inbound WebSockets from callers the new tier refuses.
 
+A request from this computer counts as `localhost`, with two exceptions that count as `lan`, because a website open in a browser here can send them:
+
+- The request names this server by a public host name on the mesh port. `localhost`, IP addresses, this computer's name, names without a dot, `.local`, `.internal`, `.test`, `.lan`, `.home.arpa` and `.ts.net` names, and a tunnel or proxy whose public address uses another port (443, for example) are not affected. For a tunnel on the mesh port itself, set its address in the agent's card endpoint overrides or `reply_to`.
+- A WebSocket upgrade has the `Origin` of another website. The agent's own pages, pages on this computer, clients that send no `Origin`, and upgrades through a proxy that adds a header such as `X-Forwarded-For` are not affected.
+
 ### Runtime Network Binding
 
 The runtime's mesh server binding follows the highest declared tier:
@@ -341,7 +346,18 @@ Attachments are transferred **by value** — the actual file data is copied, not
 2. Include the file path in `msg_send` attachments
 3. Runtime reads the file from the sender's file store
 
-A file larger than the sender's `limits.max_file_write_bytes` (default 5,000,000 bytes) is not sent; the outbox row lists it with `skipped: true` and a `reason`.
+A message is sent with all its attachments or not at all. When a file is missing or too large, `msg_send` fails before anything is sent, names the file, and adds nothing to the outbox.
+
+| Recipient | Per file | All files of a message |
+|---|---|---|
+| An agent on another runtime, over HTTP | 25 MiB | 25.5 MiB, or 19.1 MiB encrypted (`security.level` 2) |
+| An agent on another runtime, over a WebSocket connection | 25 MiB | 48 MiB, or 36 MiB encrypted |
+| An agent on this runtime | 25 MiB | 100 MiB |
+| A channel (`telegram:…`, `email:…`) | The limit of that platform | 100 MiB, or the limit of that platform |
+
+No setting raises these limits: split the files over several messages, or send a link. When a platform refuses a file, the error says what was delivered and what was not.
+
+`limits.max_file_write_bytes` limits what the agent writes with `fs_write`. It does not apply to attachments.
 
 ### Receiving Attachments
 
@@ -352,9 +368,13 @@ A file larger than the sender's `limits.max_file_write_bytes` (default 5,000,000
 
 An inline attachment from another runtime is not written when its data is not valid base64, when the decoded size differs from `size_bytes`, or when it decodes to more than 25 MiB. The message is still delivered; the attachment keeps its record with `skipped: true` and a `reason`, and the recipient's log gets a `mesh` / `attachment_rejected` warning.
 
+A message and its files are stored together. When one of them cannot be written, nothing is kept and the delivery fails, so the sender can send it again.
+
 ### Cross-Machine Transport
 
-For HTTP and WebSocket transport (another runtime), the file bytes are base64-encoded in the attachment's `data` field before the message is signed, so the signature covers them. The HTTP inbox (`POST /agents/{handle}/inbox`) accepts request bodies up to 34 MiB, which fits 25 MiB of attachments after base64 encoding. Same-runtime delivery copies the file directly and does not put the bytes in the message.
+For HTTP and WebSocket transport (another runtime), the file bytes are base64-encoded in the attachment's `data` field before the message is signed, so the signature covers them. The HTTP inbox (`POST /agents/{handle}/inbox`) accepts request bodies up to 34 MiB, which fits 25 MiB of attachments after base64 encoding. A WebSocket connection carries messages up to 64 MiB. A message over the limit, text included, is not sent, and `msg_send` returns its size and the limit.
+
+Over a WebSocket connection the protocol has no answer to a message, so "delivered" means that it was handed to the connection. The size is checked before sending; when the recipient refuses the message for another reason, only its own log says so. Same-runtime delivery copies the file directly and does not put the bytes in the message.
 
 ### Per-Message Audit
 
@@ -422,9 +442,10 @@ If an encrypted message arrives for an agent whose keys can't open it (wrong rec
 Not every identity field on an inbox row is equally trustworthy — only some are runtime-verified facts; the rest are unverified sender claims:
 
 - **`from` (verified DID)** — authoritative. When the message signature verifies, `from` is attributable to that DID.
+- **`to` and `id` of a signed message** — a message from another runtime whose signature verifies is accepted only when `to` is the agent's DID or one of its earlier DIDs (otherwise `403`). A repeat with the same `from` and `id` is answered like the first delivery while that message is in the inbox, and is not stored again.
 - **`sender_alias`** — an **unverified** display claim carried in the payload. A remote peer can put anything here. The runtime **strips reserved aliases** (`owner`, `system`, `user`) on ingress, because the runtime assigns those itself for locally-originated messages; a wire-supplied reserved alias is dropped and the verified `from` DID is shown instead. (The original claim survives verbatim only in the tombstoned `original_message`.)
 - **`owner`** — retained on the inbox row **only when the message is cryptographically verified** (`meta.message_verified === true`), so an ownership claim is always attributable to the DID in `from`. An unsigned peer cannot plant an `owner` claim that reads as identity downstream.
-- **`meta.identity_verified`** — **transport-derived**, set by the ingress path from the WebSocket authentication handshake, never taken from the wire (a sender-supplied `identity_verified` / `ws_remote_did` is always discarded). It is present only on WS-delivered messages; **HTTP-delivered messages carry no `identity_verified`**. See [WebSocket Connections](websocket.md#identity-verification).
+- **`meta.identity_verified`** — **transport-derived**, `true` when the message signature verified and `from` is the DID of the WebSocket authentication handshake. It is set by the ingress path, never taken from the wire (a sender-supplied `identity_verified` / `ws_remote_did` is always discarded). It is present only on WS-delivered messages; **HTTP-delivered messages carry no `identity_verified`**. See [WebSocket Connections](websocket.md#identity-verification).
 
 ### Message Receive Endpoint
 
@@ -836,7 +857,7 @@ The adapter can be configured per-agent. The `config` object is optional — wit
 |-------------|---------|-------------|
 | `config.address` | `EMAIL_USERNAME` | Email address (defaults to the username credential) |
 | `config.imap` | Auto-detected | IMAP host and port |
-| `config.smtp` | Auto-detected | SMTP host and port |
+| `config.smtp` | Auto-detected | SMTP host and port. Port 465 uses TLS; on other ports the server must support STARTTLS, unless `host` is a loopback or private address or a local name such as `mail.lan`. For a mail server on your own network that has a public-looking name and no TLS, set `host` to its private IP address |
 | `config.poll_interval` | `30000` | Polling interval in ms (used in poll-only mode) |
 | `config.idle` | `true` | Use IMAP IDLE with a fixed 60-second polling fallback; set `false` for poll-only mode |
 
@@ -847,9 +868,11 @@ The adapter can be configured per-agent. The `config` object is optional — wit
 - Attachments downloaded to `imported/email_{sender}/` with size limits
 - Threading via `References` and `In-Reply-To` headers → `thread_id` and `parent_id`
 - Dedup via IMAP `\Seen` flag — processed messages are not re-fetched
-- Policy filtering: `dm` mode with `all`, `allowlist`, or `none` (email has no group concept)
+- Policy filtering: `dm` mode with `all`, `allowlist`, or `none` (email has no group concept). `allowlist` also refuses mail from a listed address when it names more than one From address, or when the mailbox provider's `Authentication-Results` header reports that DMARC failed, that the DMARC result is about another domain, or that both SPF and DKIM failed for the sender's domain. Mail without such a header is accepted, so the check is as good as the provider's
+- Refused mail from a listed address stays unread in the mailbox. The agent log names the sender, the subject and the reason. It is not fetched again until the adapter restarts. Mail from other addresses is marked as read without a log entry
+- A message that cannot be parsed is skipped after three attempts and stays unread
 - `source_context` captures `message_id`, `to`, `cc`, `in_reply_to`, `references` for reply routing
-- `original_message` stores the raw RFC 822 email source for forensic access
+- `original_message` stores the raw RFC 822 email source: all headers, the text and HTML parts, and attachments that were not saved. The body of each attachment that was saved as a file is replaced by a line with its path, type and size. Signed and encrypted parts are kept whole.
 
 **Outbound features:**
 

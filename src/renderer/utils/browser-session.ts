@@ -20,6 +20,8 @@ export interface BrowserPushStatus {
 export interface BrowserSessionControls {
   busy: boolean
   signOut: () => Promise<void>
+  /** Load the page again, with unsaved text saved or kept for recovery. */
+  reload?: () => Promise<void>
   pushUnavailable?: string
   push?: (action: 'status' | 'enable' | 'disable' | 'previews', value?: boolean) => Promise<BrowserPushStatus>
   shareFile?: (filePath: string, contents: ShareContents, lineage: boolean, omit: string[]) => Promise<{ file: File; lineage: boolean }>

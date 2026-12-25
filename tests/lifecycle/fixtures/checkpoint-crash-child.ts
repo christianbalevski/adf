@@ -1,3 +1,4 @@
+import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type {
   CreateMessageOptions,
@@ -39,7 +40,7 @@ class CrashBoundaryProvider implements LLMProvider {
   }
 }
 
-const agent = createHeadlessAgent({
+const agent = createHeadlessAgent({ networks: new AgentNetworks(),
   filePath,
   name: 'checkpoint-crash-child',
   provider: new CrashBoundaryProvider(),
