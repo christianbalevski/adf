@@ -1,7 +1,8 @@
 /**
  * Runs an agent's read queries in a separate process, on a read-only
  * connection of its own, so a slow or endless one can be stopped and never
- * holds the event loop every agent shares.
+ * holds the event loop every agent shares. The same processes try out slow
+ * writes, on a copy: see db-trial.ts.
  *
  * A process, not a worker thread like the shell's regex and jq workers:
  * better-sqlite3 has no interrupt, and Worker.terminate() cannot stop native
@@ -20,6 +21,7 @@ import { spawn, type ChildProcess } from 'child_process'
 import { createRequire } from 'node:module'
 import { minimalNodeEnv } from '../utils/child-env'
 import { clampTimerDelay } from '../utils/timer-delay'
+import { ranOutOfMemory, TRIAL_SRC, type DbTrialRequest, type DbTrialResult } from './db-trial'
 
 export interface DbReadRequest {
   path: string
@@ -44,6 +46,9 @@ export type DbReadOutcome =
   /** No reader process can start here. */
   | { status: 'unavailable' }
 
+/** `ran`: to completion, or to an error of its own (result.error). Without a result: quick enough to run in place. */
+export type DbTrialOutcome = { status: 'ran'; result: DbTrialResult | null } | Exclude<DbReadOutcome, { status: 'ok' }>
+
 export interface DbReadOptions {
   timeoutMs?: number
   signal?: AbortSignal
@@ -55,6 +60,8 @@ const MAX_READERS_PER_FILE = 2
 const FILE_IDLE_MS = 250
 const READER_IDLE_MS = 60_000
 const BOOT_TIMEOUT_MS = 30_000
+/** For copying tables and comparing them, around a trial: work of a known size, so only against a hang. */
+const COPY_TIMEOUT_MS = 10 * 60_000
 
 /**
  * The reader (CJS, run with -e). `preview` and `blobs` mirror
@@ -143,16 +150,18 @@ function read(job) {
   })()
 }
 
+${TRIAL_SRC}
+
 process.on('message', (m) => {
   if (m.t === 'init') {
     Database = require(m.sqlite)
     process.send({ t: 'ready' })
   } else if (m.t === 'release') {
     release()
-  } else if (m.t === 'read') {
+  } else if (m.t === 'job') {
     clearTimeout(idle)
     let outcome
-    try { outcome = read(m.job) } catch (e) { outcome = { status: 'error', message: String(e) } }
+    try { outcome = (m.trial ? trial : read)(m.job) } catch (e) { outcome = { status: 'error', message: String(e) } }
     process.send({ t: 'done', outcome })
     idle = setTimeout(release, m.fileIdleMs)
   }
@@ -166,14 +175,16 @@ if (process.platform !== 'win32') {
 }
 `
 
-type ReaderMessage = { t: 'ready' } | { t: 'released' } | { t: 'done'; outcome: DbReadOutcome }
+type Outcome = DbReadOutcome | DbTrialOutcome
+
+type ReaderMessage = { t: 'ready' } | { t: 'released' } | { t: 'running' } | { t: 'ran' } | { t: 'done'; outcome: Outcome }
 
 interface Job {
   /** Pool key of the file (AdfDatabase.canonicalPathKey). */
   file: string
-  request: DbReadRequest
+  request: DbReadRequest | DbTrialRequest
   timeoutMs: number
-  settle: (outcome: DbReadOutcome) => void
+  settle: (outcome: Outcome) => void
   reader?: Reader
 }
 
@@ -185,7 +196,7 @@ interface Reader {
   job: Job | null
   releasing: boolean
   /** Set when killed: what its job settles with once the process is gone. */
-  killed: DbReadOutcome | null
+  killed: Outcome | null
   timer: ReturnType<typeof setTimeout> | undefined
 }
 
@@ -193,9 +204,18 @@ const readers = new Set<Reader>()
 const waiting: Job[] = []
 
 /** Run one checked, read-only statement. Never throws. Resolves only once the query has stopped. */
-export function readElsewhere(file: string, request: DbReadRequest, opts: DbReadOptions = {}): Promise<DbReadOutcome> {
+export function readElsewhere(file: string, request: DbReadRequest, opts?: DbReadOptions): Promise<DbReadOutcome> {
+  return enqueue(file, request, opts) as Promise<DbReadOutcome>
+}
+
+/** Run one checked write statement on a copy of its tables. Never throws, and like readElsewhere never leaves it running. */
+export function tryElsewhere(file: string, request: DbTrialRequest, opts?: DbReadOptions): Promise<DbTrialOutcome> {
+  return enqueue(file, request, opts) as Promise<DbTrialOutcome>
+}
+
+function enqueue(file: string, request: DbReadRequest | DbTrialRequest, opts: DbReadOptions = {}): Promise<Outcome> {
   const { signal } = opts
-  const stopped: DbReadOutcome = { status: 'error', message: 'the query was stopped' }
+  const stopped: Outcome = { status: 'error', message: `the ${noun(request)} was stopped` }
   if (signal?.aborted) return Promise.resolve(stopped)
   return new Promise((resolve) => {
     const onAbort = (): void => {
@@ -273,7 +293,7 @@ function assign(reader: Reader, job: Job): void {
   reader.child.ref()
   reader.child.channel?.ref()
   try {
-    reader.child.send({ t: 'read', job: job.request, fileIdleMs: FILE_IDLE_MS })
+    reader.child.send({ t: 'job', trial: isTrial(job.request), job: job.request, fileIdleMs: FILE_IDLE_MS })
   } catch (err) {
     // A parameter that cannot be sent.
     kill(reader, { status: 'error', message: String(err) })
@@ -283,12 +303,25 @@ function assign(reader: Reader, job: Job): void {
   else reader.timer = setTimeout(() => kill(reader, { status: 'unavailable' }), BOOT_TIMEOUT_MS)
 }
 
-/** Runs from the moment the query can: waiting for a reader is not its fault. */
-function startClock(reader: Reader, job: Job): void {
+function isTrial(request: DbReadRequest | DbTrialRequest): request is DbTrialRequest {
+  return 'dir' in request
+}
+
+function noun(request: DbReadRequest | DbTrialRequest): string {
+  return isTrial(request) ? 'statement' : 'query'
+}
+
+/** Runs from the moment the query can: waiting for a reader is not its fault. Nor is the copying around a trial. */
+function startClock(reader: Reader, job: Job, copying = isTrial(job.request)): void {
   clearTimeout(reader.timer)
   reader.timer = setTimeout(
-    () => kill(reader, { status: 'error', message: `the query timed out after ${job.timeoutMs} ms (limits.execution_timeout_ms)` }),
-    job.timeoutMs,
+    () => kill(reader, {
+      status: 'error',
+      message: copying
+        ? 'copying the tables of the statement took too long'
+        : `the ${noun(job.request)} timed out after ${job.timeoutMs} ms (limits.execution_timeout_ms)`,
+    }),
+    copying ? COPY_TIMEOUT_MS : job.timeoutMs,
   )
 }
 
@@ -317,6 +350,8 @@ function onMessage(reader: Reader, m: ReaderMessage): void {
   if (m.t === 'ready') {
     reader.ready = true
     if (reader.job) startClock(reader, reader.job)
+  } else if (m.t === 'running' || m.t === 'ran') {
+    if (reader.job) startClock(reader, reader.job, m.t === 'ran')
   } else if (m.t === 'released') {
     // With a job, it crossed the job on its way here: the file is open again.
     if (reader.job) return
@@ -338,7 +373,7 @@ function onMessage(reader: Reader, m: ReaderMessage): void {
 }
 
 /** The job settles when the process is gone, so nobody sees a stopped query that still runs. */
-function kill(reader: Reader, outcome: DbReadOutcome): void {
+function kill(reader: Reader, outcome: Outcome): void {
   if (reader.killed) return
   clearTimeout(reader.timer)
   reader.killed = outcome
@@ -349,6 +384,13 @@ function kill(reader: Reader, outcome: DbReadOutcome): void {
 function onGone(reader: Reader): void {
   if (!readers.delete(reader)) return
   clearTimeout(reader.timer)
-  reader.job?.settle(reader.killed ?? (reader.ready ? { status: 'error', message: 'the query process ended unexpectedly' } : { status: 'unavailable' }))
+  if (reader.job) reader.job.settle(reader.killed ?? (reader.ready ? { status: 'error', message: endedItself(reader.job.request) } : { status: 'unavailable' }))
   pump()
+}
+
+function endedItself(request: DbReadRequest | DbTrialRequest): string {
+  if (isTrial(request) && ranOutOfMemory(request)) {
+    return `the statement needs more than ${Math.round(request.maxMemoryBytes / 1_048_576)} MB of memory for sorting or temporary results`
+  }
+  return `the ${noun(request)} process ended unexpectedly`
 }

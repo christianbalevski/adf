@@ -145,6 +145,8 @@ Cannot query `adf_meta`, `adf_config`, or `adf_identity` — use `sys_get_config
 
 Execute INSERT, UPDATE, DELETE, CREATE TABLE, CREATE VIRTUAL TABLE, or DROP TABLE statements on `local_*` tables only. Cannot modify `adf_*` system tables. Supports creating `vec0` virtual tables for vector search — see [Vector Search](documents-and-files.md#vector-search).
 
+A statement still running after `limits.execution_timeout_ms` is stopped with an error and changes nothing. So is one that adds more than 1 GB to the database, or needs more than 1 GB of memory (a quarter of the machine's memory if that is less) for sorting and temporary results.
+
 ## Messaging Tools
 
 Tools for inter-agent communication. See [Messaging](messaging.md) for the full protocol.
