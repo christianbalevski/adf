@@ -3,7 +3,7 @@
  * background mapping, push topics, `stream.gap` resync; and the interim
  * client-session frame translation (W2-B wire frames, the turn ends executor frames carry).
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { IPC } from '../../src/shared/constants/ipc-channels'
 import { DaemonClient } from '../../src/shared/daemon-client'
 import type { BackgroundAgentEvent } from '../../src/shared/types/ipc.types'
@@ -19,7 +19,7 @@ const FILE_1 = 'C:/agents/agent-1.adf'
 const FILE_2 = 'C:/agents/agent-2.adf'
 const BASE = 'http://127.0.0.1:47385'
 
-function setup() {
+function setup(drained?: () => Promise<void>) {
   const pushes: Array<{ channel: string; args: unknown[]; all?: boolean }> = []
   const batched: BackgroundAgentEvent[] = []
   const daemon = createFakeDaemon(BASE)
@@ -33,6 +33,7 @@ function setup() {
     output: {
       send: (channel, ...args) => { pushes.push({ channel, args }) },
       sendAll: (channel, ...args) => { pushes.push({ channel, args, all: true }) },
+      drained,
     },
     batcher: { push: (e) => { batched.push(e) }, flush: () => {} },
     client: () => client,
@@ -258,6 +259,29 @@ describe('event bridge', () => {
       { type: 'agent_started', payload: { filePath: FILE_1, state: 'idle', loopStates: { reflector: 'active', critic: 'idle' } }, timestamp: 1003 },
       { type: 'agent_loops_changed', payload: { filePath: FILE_1, activeLoops: 1 }, timestamp: 1003 },
     ])
+  })
+
+  it('a resync loads each chat only once the client took the one before, and one asked for meanwhile runs again', async () => {
+    const releases: Array<() => void> = []
+    const { pushes, daemon, session, bridge } = setup(() => new Promise<void>(resolve => { releases.push(resolve) }))
+    daemon.routes.set('GET /agents', () => [{ id: AGENT_1, filePath: FILE_1, name: 'agent-1', handle: 'agent-1', autostart: false }])
+    daemon.routes.set(`GET /agents/${AGENT_1}/status`, () => ({ id: AGENT_1, filePath: FILE_1, name: 'agent-1', handle: 'agent-1', autostart: false, runtimeState: 'idle', targetState: null, loopCount: 2 }))
+    daemon.routes.set(`GET /agents/${AGENT_1}/loops`, () => ({ agentId: AGENT_1, loops: [{ name: 'main' }, { name: 'tender' }] }))
+    daemon.routes.set(`GET /agents/${AGENT_1}/chat`, () => ({ agentId: AGENT_1, chatHistory: { version: 1, uiLog: [], llmMessages: [], total: 0, earlierCount: 0 } }))
+    await focus(session, FILE_1, AGENT_1)
+    const chats = () => pushes.filter(p => p.channel === IPC.AGENT_EVENT).length
+    const first = bridge.resyncAnew()
+    await vi.waitFor(() => expect(releases).toHaveLength(1))
+    expect(chats()).toBe(0)
+    const again = Promise.all([bridge.resyncAnew(), bridge.resyncAnew()])
+    releases[0]()
+    await vi.waitFor(() => expect(releases).toHaveLength(2))
+    expect(chats()).toBe(1)
+    releases[1]()
+    await first
+    for (const n of [3, 4]) { await vi.waitFor(() => expect(releases).toHaveLength(n)); releases[n - 1]() }
+    await again
+    expect(chats()).toBe(4)
   })
 
   it('a resync step that fails does not stop the others', async () => {

@@ -1,4 +1,5 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { get as httpGet } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -635,6 +636,62 @@ describe('browser Studio authentication and transport', () => {
       await vi.waitFor(() => expect(f.resync).toHaveBeenCalledTimes(1))
       expect(f.createTab).toHaveBeenCalledTimes(1)
     } finally { secondController.abort() }
+  })
+  describe('large frames', () => {
+    const chat = (loop: string) => ({ loop, uiLog: 'x'.repeat(1_400_000) })
+    async function openTab(f: ReturnType<typeof factory>) {
+      const { login, scopeFor, baseUrl } = await start({ createTab: f.createTab })
+      const cookie = await login()
+      const url = `${baseUrl}/web/events?clientId=${CLIENT}&storageScope=${scopeFor(cookie)}`
+      return { url, cookie, connect: async () => (await fetch(url, { headers: { cookie } })).body!.getReader() }
+    }
+    it('delivers one chat above 1 MiB on an idle stream, and what follows it', async () => {
+      const f = factory()
+      const { connect } = await openTab(f)
+      const reader = await connect()
+      f.opened[0].send('changed', chat('main'))
+      f.opened[0].send('changed', 'config')
+      const text = await readThrough(reader, '"config"')
+      expect(text).toContain(JSON.stringify(chat('main')))
+      await f.opened[0].drained!()
+      await reader.cancel()
+    })
+    it('converges in one resync when several loops each send a large chat back to back', async () => {
+      const f = factory()
+      const { connect } = await openTab(f)
+      await (await connect()).cancel()
+      const loops = ['main', 'loop-1', 'loop-2', 'loop-3', 'loop-4']
+      f.resync.mockImplementation(async () => { for (const loop of loops) f.opened[0].send('changed', chat(loop)); f.opened[0].send('changed', 'done') })
+      // Too large to keep while no stream is open: the next one resynchronizes.
+      f.opened[0].send('changed', chat('dropped'))
+      const reader = await connect()
+      const text = await readThrough(reader, '"done"')
+      expect(text).not.toContain('"dropped"')
+      for (const loop of loops) expect(text).toContain(`"loop":"${loop}"`)
+      expect(f.resync).toHaveBeenCalledTimes(1)
+      await reader.cancel()
+    })
+    it('still cuts a stalled client off, and resynchronizes it when it returns', async () => {
+      const f = factory()
+      const { url, cookie, connect } = await openTab(f)
+      const closed = new Promise<void>((resolve, reject) => {
+        const request = httpGet(url, { headers: { cookie } }, response => {
+          response.pause()
+          response.on('error', () => {})
+          response.on('close', resolve)
+          // Far more than the bound plus every kernel buffer on the way.
+          for (let n = 0; n < 40; n++) f.opened[0].send('changed', chat('main'))
+          // Without a cut the paused response never ends.
+          response.resume()
+          response.on('end', () => reject(new Error('The stream was not cut')))
+        })
+        request.on('error', reject)
+      })
+      await closed
+      const reader = await connect()
+      await vi.waitFor(() => expect(f.resync).toHaveBeenCalledTimes(1))
+      await reader.cancel()
+    })
   })
   it('announces the tab generation before events and rejects mutations from an old generation', async () => {
     const f = factory()

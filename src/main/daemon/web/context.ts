@@ -33,6 +33,8 @@ export interface WebTabOptions {
   token: string
   version: string
   send(channel: string, ...args: unknown[]): void
+  /** Resolves once the browser took every frame so far, or its stream is gone. */
+  drained?(): Promise<void>
   /** Client appearance is isolated from the desktop and survives tab reloads. */
   settings: Record<string, unknown>
   appearanceChanged?: (changed: Record<string, unknown>) => void
@@ -57,7 +59,7 @@ export async function createWebTab(options: WebTabOptions): Promise<WebTab> {
   }
   const session = new DaemonModeSession(cs, console, (message) => console.warn('[Web Studio]', message), true)
   const batcher = new BackgroundEventBatcher((events) => send(IPC.BACKGROUND_AGENT_EVENT_BATCH, events))
-  const bridge = new EventBridge({ session, output: { send, sendAll: send }, batcher, client: () => client, trackCreatedFiles: false })
+  const bridge = new EventBridge({ session, output: { send, sendAll: send, drained: options.drained }, batcher, client: () => client, trackCreatedFiles: false })
   const installs = new InstallProgressRelay(send)
   const picker = new RemotePicker({ send: (request) => { send(IPC.REMOTE_PICKER_REQUEST, request); return true }, host: () => 'ADF daemon', log: console })
   const allowedSettings = new Set<string>(CLIENT_SETTINGS_KEYS)
@@ -187,7 +189,7 @@ export async function createWebTab(options: WebTabOptions): Promise<WebTab> {
       return ctx.raw('/files/snapshot', { path: target, mode: 'share', ...(contents ? { contents } : {}), ...(lineage ? { lineage } : {}), ...(omit ? { omit } : {}) })
     },
     setConnected: connected => { if (!closed) session.setWindowOpen(connected) },
-    resync: () => closed ? Promise.resolve() : bridge.resync(),
+    resync: () => closed ? Promise.resolve() : bridge.resyncAnew(),
     close() {
       if (closePromise) return closePromise
       closed = true

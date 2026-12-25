@@ -88,6 +88,8 @@ export interface BridgeOutput {
   send(channel: string, ...args: unknown[]): void
   /** webContents.send on every window. */
   sendAll(channel: string, ...args: unknown[]): void
+  /** Browser tabs: resolves once the client took every frame so far. A resync waits for it before each chat, so chats never pile up. */
+  drained?: () => Promise<void>
 }
 
 export interface BatcherLike {
@@ -503,6 +505,12 @@ export class EventBridge {
     this.log.warn(`[Backend] The client event stream lost frames (${gap.reason}${gap.dropped !== undefined ? `, ${gap.dropped} dropped` : ''}); resyncing`)
     // A wait whose end was among the lost frames settles when its loop is not busy (resync reads it, or the next state change says so).
     for (const w of this.waiters) w.lenient = true
+    return this.resyncAnew()
+  }
+
+  /** A resync that starts after this call: one already running may have sent frames that were lost since. */
+  async resyncAnew(): Promise<void> {
+    if (this.resyncing) await this.resyncing
     return this.resync()
   }
 
@@ -961,6 +969,7 @@ export class EventBridge {
         const { loops } = await client.request<{ loops: Array<{ name: string }> }>('GET', `/agents/${encodeURIComponent(focusedId)}/loops`)
           .catch(() => ({ loops: [{ name: 'main' }] }))
         for (const { name } of loops) {
+          await this.deps.output.drained?.()
           // A turn still streaming repaints itself; a chat_updated now would
           // replace the live entries.
           // Its frames were lost, though: refresh once the turn settles.

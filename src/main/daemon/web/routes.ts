@@ -4,7 +4,6 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
-import type { ServerResponse } from 'node:http'
 import WebSocket from 'ws'
 import { pipeWebSockets } from '../../services/ws-pipe'
 import { isLoopbackName, type DaemonRequestGuard } from '../request-guard'
@@ -19,6 +18,7 @@ import { IPC } from '../../../shared/constants/ipc-channels'
 import type { WebTab, WebTabOptions } from './context'
 import { findWebRoot } from './assets'
 import { BrowserPush, type PushOptions } from './push'
+import { TabStream } from './tab-stream'
 import { approvalHub } from '../../runtime/approval-hub'
 export { findWebRoot } from './assets'
 
@@ -31,6 +31,7 @@ const SESSION_MS = 8 * 60 * 60_000
 const TAB_IDLE_MS = 5 * 60_000
 const MAX_SESSIONS = 128
 const MAX_TABS = 16
+/** Kept for a tab while it has no event stream. */
 const MAX_PENDING_BYTES = 1024 * 1024
 const CLIENT_ID = /^[a-zA-Z0-9_-]{16,128}$/
 const BUILD_ASSET = /^assets\/[^/]+-[a-zA-Z0-9_-]{8}\.(?:js|css|wasm|woff2?)$/
@@ -49,7 +50,7 @@ function acceptsGzip(header: string | undefined): boolean {
 interface TabEntry {
   generation: string
   tab: Promise<WebTab>
-  responses: Set<ServerResponse>
+  streams: Set<TabStream>
   pending: string[]
   bytes: number
   needsResync: boolean
@@ -161,8 +162,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   const endTab = (entry: TabEntry): void => {
     if (entry.closed) return
     entry.closed = true
-    for (const response of entry.responses) response.end()
-    entry.responses.clear()
+    for (const stream of entry.streams) stream.end()
+    entry.streams.clear()
     entry.pending = []; entry.bytes = 0
     entry.closing = entry.tab.then(tab => tab.close()).catch(() => {})
   }
@@ -189,11 +190,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
       const verdict = guard.authenticate('POST', '/web/invoke', { authorization: `Bearer ${session.token}`, host: loopbackHost() }, { remoteListener: session.remote })
       if (session.expires <= now || deviceSignedOut(session.deviceId) || verdict.rejection) { endSession(id); continue }
       for (const [key, entry] of session.tabs) {
-        if (entry.responses.size === 0 && entry.lastUsed + TAB_IDLE_MS < now) { session.tabs.delete(key); endTab(entry) }
-        else for (const response of entry.responses) {
-          if (response.writableLength > MAX_PENDING_BYTES) response.destroy()
-          else response.write(': heartbeat\n\n')
-        }
+        if (entry.streams.size === 0 && entry.lastUsed + TAB_IDLE_MS < now) { session.tabs.delete(key); endTab(entry) }
+        else for (const stream of entry.streams) stream.heartbeat()
       }
       for (const desktop of session.desktops) {
         if (unanswered.has(desktop)) { desktop.terminate(); continue }
@@ -279,13 +277,10 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   function sendTab(entry: TabEntry, channel: string, ...args: unknown[]): void {
     if (entry.closed) return
     const data = `data: ${JSON.stringify({ channel, args })}\n\n`
-    const bytes = Buffer.byteLength(data)
-    if (entry.responses.size > 0) {
-      for (const response of entry.responses) {
-        if (response.writableLength + bytes > MAX_PENDING_BYTES) { entry.needsResync = true; response.destroy(); continue }
-        response.write(data)
-      }
+    if (entry.streams.size > 0) {
+      for (const stream of entry.streams) if (!stream.send(data)) entry.needsResync = true
     } else {
+      const bytes = Buffer.byteLength(data)
       if (entry.bytes + bytes > MAX_PENDING_BYTES) { entry.pending = []; entry.bytes = 0; entry.needsResync = true }
       if (bytes <= MAX_PENDING_BYTES) { entry.pending.push(data); entry.bytes += bytes }
     }
@@ -295,10 +290,11 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     let entry = session.tabs.get(clientId)
     if (!entry) {
       if (session.tabs.size >= MAX_TABS) { reject(reply, 429, 'Too many Studio tabs. Close unused tabs and try again.', 'too_many_tabs'); return null }
-      const created: TabEntry = { generation: randomBytes(16).toString('hex'), tab: null!, responses: new Set(), pending: [], bytes: 0, needsResync: false, lastUsed: Date.now(), closed: false }
+      const created: TabEntry = { generation: randomBytes(16).toString('hex'), tab: null!, streams: new Set(), pending: [], bytes: 0, needsResync: false, lastUsed: Date.now(), closed: false }
       created.tab = createTab({
         baseUrl: `http://${loopbackHost()}`, token: session.token, version: options.version ?? process.env.ADF_VERSION ?? '0.0.0', settings: session.settings,
         send: (channel, ...args) => sendTab(created, channel, ...args),
+        drained: async () => { await Promise.all([...created.streams].map(stream => stream.drained())) },
         appearanceChanged: (changed) => {
           if (created.closed) return
           if (session.deviceId && typeof changed.finishedNotificationsEnabled === 'boolean') {
@@ -642,21 +638,22 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     }
     if (reply.raw.destroyed) return reply
     // A browser tab owns one stream. A reconnect supersedes the old socket.
-    if (entry.responses.size > 0) entry.needsResync = true
-    for (const response of entry.responses) response.end()
-    entry.responses.clear()
+    if (entry.streams.size > 0) entry.needsResync = true
+    for (const old of entry.streams) old.end()
+    entry.streams.clear()
     reply.hijack()
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff' })
-    entry.responses.add(reply.raw)
+    const stream = new TabStream(reply.raw)
+    entry.streams.add(stream)
     streamTab.setConnected?.(true)
-    reply.raw.write(': connected\n\n')
-    reply.raw.write(`data: ${JSON.stringify({ channel: 'web:tab-generation', args: [entry.generation] })}\n\n`)
-    for (const pending of entry.pending) reply.raw.write(pending)
+    stream.send(': connected\n\n')
+    stream.send(`data: ${JSON.stringify({ channel: 'web:tab-generation', args: [entry.generation] })}\n\n`)
+    for (const pending of entry.pending) stream.send(pending)
     entry.pending = []; entry.bytes = 0
     request.raw.on('close', () => {
       // A successful write only queues bytes: the last frames may never have
       // reached the browser. Reconcile on every reconnect, not just overflow.
-      if (entry.responses.delete(reply.raw) && !entry.closed) {
+      if (entry.streams.delete(stream) && !entry.closed) {
         entry.needsResync = true
         streamTab.setConnected?.(false)
       }
