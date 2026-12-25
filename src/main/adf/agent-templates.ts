@@ -1,4 +1,5 @@
-import { NETWORK_FILE, parseNetwork, readNetworkFile } from '../../shared/utils/agent-network'
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
+import { enteredNetwork, readNetworkFile } from '../services/network-rules'
 import { writeNetworkFile } from './network-file'
 /**
  * Agent templates: the `.adf` files in `<userData>/templates`.
@@ -897,7 +898,7 @@ export class AgentTemplatesService {
     try {
       const workspace = AdfWorkspace.open(path)
       try {
-        if (file === NETWORK_FILE) writeNetworkFile(workspace.getDatabase(), parseNetwork(JSON.parse(args.content)))
+        if (file === NETWORK_FILE) writeNetworkFile(workspace.getDatabase(), enteredNetwork(JSON.parse(args.content)))
         else workspace.writeFile(file, args.content ?? '')
       } finally {
         workspace.close()

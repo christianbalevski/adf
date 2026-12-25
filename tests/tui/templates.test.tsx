@@ -134,10 +134,10 @@ describe('templates model', () => {
     const detail: TemplateDetail = {
       template: { id: 'research', name: 'Research', filePath: '/t/research.adf', templateDescription: 'Reads papers.', warning: 'Fetches the web.', reviewed: true, modifiedAt: 0, hasHistory: false },
       isDefault: false, defaultId: 'standard',
-      contents: { config: { name: 'Research', instructions: 'Be brief.', model: { provider: 'anthropic', model_id: 'claude' }, tools: [{ name: 'fs_read', enabled: true }] } as never, files: { readme: '# R', mind: '', soul: '' }, extra: [{ path: 'a.csv', size: 2048, mime: 'text/csv' }] },
+      contents: { network: { mode: 'allowlist', domains: ['a.org'] }, config: { name: 'Research', instructions: 'Be brief.', model: { provider: 'anthropic', model_id: 'claude' }, tools: [{ name: 'fs_read', enabled: true }] } as never, files: { readme: '# R', mind: '', soul: '' }, extra: [{ path: 'a.csv', size: 2048, mime: 'text/csv' }] },
     }
     const text = detailLines(detail, 80).map(l => l.map(s => s.text).join('')).join('\n')
-    for (const want of ['Reads papers.', '! Fetches the web.', 'anthropic / claude', '1 on / 1: fs_read', 'Be brief.', 'README.md', 'mind.md     empty', 'a.csv', '2.0 KB', 'except its identity and history']) expect(text).toContain(want)
+    for (const want of ['Reads papers.', '! Fetches the web.', 'anthropic / claude', 'network     Allowed sites: a.org', '1 on / 1: fs_read', 'Be brief.', 'README.md', 'mind.md     empty', 'a.csv', '2.0 KB', 'except its identity and history']) expect(text).toContain(want)
   })
 
   it('/templates is a builtin with no name conflicts', () => {

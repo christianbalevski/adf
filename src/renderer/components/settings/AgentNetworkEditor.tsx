@@ -1,64 +1,63 @@
 import { useState } from 'react'
-import { expandsNetwork, networkEdit, networkLabel, intersectNetwork, type NetworkRule, type NetworkEdit } from '../../../shared/utils/agent-network'
+import { NETWORK_LABELS, NETWORK_LIMIT_NOTE, describeNetwork, effectiveNetwork, networkGain, networkSites,
+  type NetworkEdit, type NetworkRule, type NetworkSetting } from '../../../shared/utils/agent-network'
 import { Button, Select, TextInput } from '../ui'
 import { useConfirm } from '../common/ConfirmDialog'
 
-export function describeNetwork(rule?: NetworkRule) {
-  return rule?.mode === 'allowlist' ? rule.domains.join(', ') : rule ? 'Offline' : 'Runtime defaults'
-}
-
 interface Props {
+  /** Edits what new agents of a template start with, not one agent. */
   template?: boolean
-  saved?: NetworkRule
+  saved?: NetworkSetting
+  /** The limit in the agent's own file. */
   inherited?: NetworkRule
   active?: NetworkRule
   save: (edit: NetworkEdit) => Promise<void>
 }
 
+/** The network limit of one agent or template. The daemon checks the sites, and the save shows its error. */
 export function AgentNetworkEditor({ template, saved, inherited, active, save }: Props) {
-  const [mode, setMode] = useState<NetworkEdit['mode']>(saved?.mode ?? 'inherit')
-  const [text, setText] = useState(saved?.mode === 'allowlist' ? saved.domains.join(', ') : '')
+  const savedMode = saved?.mode ?? (inherited ? 'inherit' : 'unlimited')
+  const savedSites = saved?.mode === 'allowlist' ? saved.domains : []
+  const [mode, setMode] = useState<NetworkEdit['mode']>(savedMode)
+  const [text, setText] = useState(savedSites.join(', '))
   const [busy, setBusy] = useState(false)
   const [dialog, confirm] = useConfirm()
-  let edit: NetworkEdit | undefined
-  let error = ''
-  try { edit = networkEdit(mode, mode === 'allowlist' ? text : '') }
-  catch (e) { error = (e as Error).message }
-  const draft = edit?.mode === 'inherit' ? undefined : edit
-  const next = intersectNetwork(inherited, draft)
-  const changed = JSON.stringify(draft) !== JSON.stringify(saved)
-  const apply = async (value: NetworkEdit) => {
-    // Agent changes are reviewed together with their compute defaults in reviewCompute.
-    if (template && expandsNetwork(saved, draft)
-      && !await confirm({ title: 'Change network access?', body: 'This could allow additional destinations. Review the new access before saving.', confirmLabel: 'Save', danger: true })) return
+  const sites = networkSites(text)
+  const edit: NetworkEdit = mode === 'allowlist' ? { mode, domains: sites } : { mode }
+  const next = effectiveNetwork(edit, inherited)
+  const changed = mode !== savedMode || (mode === 'allowlist' && sites.join() !== savedSites.join())
+  const apply = async () => {
+    // One agent's change is confirmed together with where its commands run (compute-review).
+    const gain = template && networkGain('New agents of this template', effectiveNetwork(saved), next)
+    if (gain && !await confirm({ title: 'Change the network limit?', body: gain, confirmLabel: 'Save', danger: true })) return
     setBusy(true)
-    try { await save(value) } finally { setBusy(false) }
+    try { await save(edit) } finally { setBusy(false) }
   }
   return <div className="w-full space-y-2 rounded-lg bg-[var(--adf-ui-surface-hover)] p-3 text-xs">
     <div className="flex flex-wrap items-center gap-3">
-      <label className="flex items-center gap-2 font-medium">Network access
-        <Select aria-label="Network access" value={mode} disabled={busy} onChange={e => setMode(e.target.value as NetworkEdit['mode'])}>
-          <option value="inherit">{inherited ? 'Use template' : networkLabel()}</option>
-          <option value="offline">Offline</option>
-          <option value="allowlist">Allowed sites</option>
+      <label className="flex items-center gap-2 font-medium">Network limit
+        <Select aria-label="Network limit" value={mode} disabled={busy} onChange={e => setMode(e.target.value as NetworkEdit['mode'])}>
+          {inherited && <option value="inherit">{NETWORK_LABELS.inherit}</option>}
+          <option value="unlimited">{NETWORK_LABELS.unlimited}</option>
+          <option value="allowlist">{NETWORK_LABELS.allowlist}</option>
+          <option value="offline">{NETWORK_LABELS.offline}</option>
         </Select>
       </label>
-      <Button size="compact" disabled={!changed || busy || !edit} onClick={() => edit && void apply(edit)}>Save network</Button>
+      <Button size="compact" disabled={!changed || busy || (mode === 'allowlist' && !sites.length)} onClick={() => void apply()}>Save limit</Button>
     </div>
     {mode === 'allowlist' && <label className="block space-y-1">
-      <span>Domains, separated by commas</span>
+      <span>Sites, separated by commas</span>
       <TextInput aria-label="Allowed sites" value={text} disabled={busy} placeholder="example.com, *.example.com" onChange={e => setText(e.target.value)} />
     </label>}
-    {error && <p role="alert" className="text-[var(--adf-ui-danger)]">{error}</p>}
     <div className="space-y-1 break-words text-[var(--adf-ui-text-muted)]">
-      {template ? <p>New agents inherit these limits. Existing agents keep their own copy.</p> : <>
-        {inherited && <p>Template limit · {describeNetwork(inherited)}. Only sites allowed by both rules are available.</p>}
-        <p>Active · {describeNetwork(active)}</p>
-        {edit && <p>After runtime restart · {describeNetwork(next)}</p>}
+      {template ? <p>New agents start with this limit. Existing agents keep theirs.</p> : <>
+        {inherited && <p>{NETWORK_LABELS.inherit} · {describeNetwork(inherited)}</p>}
+        <p>Now · {describeNetwork(active)}</p>
+        <p>After the runtime restarts · {describeNetwork(next)}</p>
       </>}
-      {next && <p>Private workspace only. Shared MCP, host, external targets and direct network connections are blocked.</p>}
-      {next?.mode === 'allowlist' && <p>HTTPS and secure WebSockets use port 443. *.example.com includes subdomains only. Add example.com separately. ADF checks the TLS server name and leaves traffic encrypted. Only allow sites you trust.</p>}
-      {!template && changed && <p>Restart the runtime to apply. Changing access selects a separate workspace. The previous disk is retained.</p>}
+      {next?.mode === 'allowlist' && <p>HTTPS and secure WebSockets on port 443. *.example.com covers its subdomains. Add example.com separately.</p>}
+      {next && <p>Commands run in the agent’s private workspace only. Shared MCP, the host and other targets are off.</p>}
+      {next && <p>{NETWORK_LIMIT_NOTE}</p>}
     </div>
     {dialog}
   </div>

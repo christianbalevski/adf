@@ -723,7 +723,7 @@ export function AgentTemplatesTab({ providers, defaultProviderId, onOpenProvider
       </SettingsGroup>
 
       {contents && <AgentNetworkEditor key={selected.id + JSON.stringify(contents.network)} template saved={contents.network}
-        save={rule => runWrite(selected.id, () => rule.mode === 'inherit'
+        save={rule => runWrite(selected.id, () => rule.mode === 'unlimited'
           ? api.removeTemplateFile({ id: selected.id, path: NETWORK_FILE })
           : api.setTemplateFile({ id: selected.id, path: NETWORK_FILE, content: JSON.stringify(rule) }))} />}
       {contents && (

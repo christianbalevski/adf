@@ -7,6 +7,7 @@ import { defaultUserDataPath } from '../utils/user-data-path'
 import { withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { createSettingsDefaults } from '../../shared/constants/settings-defaults'
 import { applySettingsMigrations, mergeSettingsValue } from '../../shared/utils/settings-migrations'
+import { applyNetworkEdit } from '../services/network-rules'
 import { writeJsonAtomic, readJsonOrQuarantine } from '../utils/atomic-json'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE, type ProviderKeyVault } from './provider-key-vault'
 import { CLIENT_SETTINGS_KEYS } from '../../shared/constants/client-settings-keys'
@@ -139,8 +140,13 @@ export class FileSettingsStore implements ProviderSettingsStore {
     // partial body cannot erase hostAccessEnabled/hostApproved/executionTargets.
     // Onto the file as it is now: a host approval removed there stays removed.
     this.refreshFromDiskIfChanged()
-    this.data[key] = mergeSettingsValue(this.data[key], key, key === 'providers' ? this.sealProviderKeys(value) : value)
+    this.data[key] = this.merged(key, key === 'providers' ? this.sealProviderKeys(value) : value)
     this.save([key])
+  }
+
+  private merged(key: string, value: unknown): unknown {
+    const current = this.data[key]
+    return mergeSettingsValue(current, key, key === 'compute' ? applyNetworkEdit(current, value) : value)
   }
 
   /** False while the last change of `key` is in memory only (its save failed and is retried). */
@@ -158,7 +164,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
   update(values: Record<string, unknown>): void {
     this.refreshFromDiskIfChanged()
     // All or nothing: every value is checked before the vault or memory changes.
-    const merged = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, mergeSettingsValue(this.data[key], key, value)]))
+    const merged = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, this.merged(key, value)]))
     if ('providers' in merged) merged.providers = this.sealProviderKeys(merged.providers)
     Object.assign(this.data, merged)
     this.save(Object.keys(values))

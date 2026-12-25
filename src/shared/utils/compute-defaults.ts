@@ -5,6 +5,7 @@
  */
 import type { ComputeConfig } from '../types/adf-v02.types'
 import type { ComputeAgent, ComputeAppSettings, ComputeInventory, ComputePolicy, ExecutionTarget } from '../types/compute.types'
+import { effectiveNetwork, networkGain, type NetworkEdit } from './agent-network'
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace } from './compute-policy'
 import { availableTargets, resolveTarget } from './compute-target'
 import { registeredEndpoint, resolveExecutionTargetAliases } from './compute-targets'
@@ -114,17 +115,24 @@ export function settingsChanges(stored: PlaceSettings, patch: PlaceSettings, fou
   const removes = stored.executionTargets?.some(t => !after.settings.executionTargets?.some(n => n.id === t.id))
   const affects = removes || before.policy.workspace !== after.policy.workspace || !!stored.hostAccessEnabled !== !!after.settings.hostAccessEnabled
   // Compare both saved defaults as they would run after restart. activeNetwork
-  // can still reflect an earlier edit, and a template survives an owner reset.
+  // can still reflect an earlier edit.
   const isolated: DefaultPlace = { id: 'isolated', alias: 'isolated', host: false }
   const changes = (found.agents ?? []).map(agent => {
     const compute = agentCompute(agent)
     const edit = patch.networkEdit?.agentId === agent.id ? patch.networkEdit.rule : undefined
-    const saved = edit ? edit.mode !== 'inherit' : !!agent.savedNetwork
-    const from = agent.templateNetwork || agent.savedNetwork ? isolated : defaultPlace(compute, before)
-    const to = agent.templateNetwork || saved ? isolated : defaultPlace(compute, after)
+    const from = effectiveNetwork(agent.savedNetwork, agent.templateNetwork) ? isolated : defaultPlace(compute, before)
+    const to = effectiveNetwork(edit ?? agent.savedNetwork, agent.templateNetwork) ? isolated : defaultPlace(compute, after)
     return { name: agent.name, from, to, pinned: false, gains: [] }
   }).filter(movesDefault)
   return { changes, ...(affects && uncheckedAgents(found) && { unchecked: uncheckedAgents(found) }) }
+}
+
+/** An agent's network limit before and after an edit, as it will be after a restart. `gain` is what the owner has to confirm, or ''. */
+export function networkChange(agent: ComputeAgent, edit: NetworkEdit, stored: PlaceSettings, shown: (name: string) => string) {
+  const before = effectiveNetwork(agent.savedNetwork, agent.templateNetwork)
+  const after = effectiveNetwork(edit, agent.templateNetwork)
+  const gain = networkGain(shown(agent.name), before, after, !!stored.hostAccessEnabled && !!agentCompute(agent).host_access)
+  return { after, gain: gain && 'After the runtime restarts, ' + gain, lifted: !!before && !after }
 }
 
 /** The agents that are missing from an inventory. A daemon that does not count them leaves their number open. */

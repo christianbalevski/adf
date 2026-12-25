@@ -1,6 +1,7 @@
 import { AgentNetworks } from '../../services/agent-network'
 import { OWNER_FILE_ERROR, writeNetworkFile } from '../../adf/network-file'
-import { NETWORK_FILE, NETWORK_FILE_LIMIT, readNetworkFile, intersectNetwork, type NetworkRule } from '../../../shared/utils/agent-network'
+import { NETWORK_FILE, type NetworkRule } from '../../../shared/utils/agent-network'
+import { NETWORK_FILE_SITES, intersectNetwork, readNetworkFile } from '../../services/network-rules'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import { dirname, join, resolve, isAbsolute } from 'path'
@@ -355,7 +356,7 @@ const InputSchema = z.object({
 function childNetwork(parent: NetworkRule | undefined, template: TemplateData | null): NetworkRule | undefined {
   const file = template?.files.find(f => f.path === NETWORK_FILE)
   const rule = intersectNetwork(parent, readNetworkFile(file?.content.toString() ?? null))
-  if (rule?.mode === 'allowlist' && rule.domains.length > NETWORK_FILE_LIMIT) {
+  if (rule?.mode === 'allowlist' && rule.domains.length > NETWORK_FILE_SITES) {
     throw new Error('The network limits of this agent and the template allow too many sites together. Use fewer sites in one of them.')
   }
   return rule

@@ -5,6 +5,7 @@ import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compu
 import { availableTargets } from '../../../src/main/tools/built-in/compute-target'
 import { POLICY_DEFAULTS, withWorkspace } from '../../../src/shared/utils/compute-policy'
 import { digestCovers } from '../../../src/shared/utils/mcp-host-approval'
+import { applyNetworkEdit } from '../../../src/main/services/network-rules'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 import type { AgentConfig, ComputeConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ComputeAgent, ComputeAppSettings, ExecutionTarget } from '../../../src/shared/types/compute.types'
@@ -31,7 +32,7 @@ function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeCo
       if (method === 'GET') return { value: structuredClone(state.settings) }
       const { value } = body as { value: Record<string, unknown> }
       state.settingsWrites.push(value)
-      state.settings = (state.older ? { ...state.settings, ...value } : mergeSettingsValue(state.settings, 'compute', value)) as ComputeAppSettings
+      state.settings = (state.older ? { ...state.settings, ...value } : mergeSettingsValue(state.settings, 'compute', applyNetworkEdit(state.settings, value))) as ComputeAppSettings
       return { value: structuredClone(state.settings) }
     }
     if (path === '/agents/x/mcp/servers/files/restart') return state.restart()
@@ -51,6 +52,32 @@ describe('network changes to command defaults', () => {
     expect(r.state.settingsWrites).toEqual([])
     await r.run('network', agent.id, 'offline', '--yes')
     expect(r.state.settingsWrites).toEqual([{ networkEdit: { agentId: agent.id, rule: { mode: 'offline' } } }])
+  })
+
+  it.each([
+    [['allowlist', 'a.org', 'b.org'], 'commas: allowlist a.org,b.org'], [['allowlist'], 'Name the allowed sites'],
+    [['sites', 'a.org'], 'Unknown limit sites. Use unlimited, allowlist, offline or inherit.'], [['none'], 'Unknown limit none'], [['offline', 'a.org'], 'Only allowlist takes sites'],
+    [['allowlist', 'https://a.org'], '"https://a.org" is not a site'], [['allowlist', '*.github.io'], 'sites of many owners'],
+  ])('%j names the mistake', async (args, error) => {
+    const r = runtime()
+    await expect(r.run('network', agent.id, ...args, '--yes')).rejects.toThrow(error)
+    expect(r.state.settings.networks).toBeUndefined()
+  })
+
+  it('lifts a limit that the agent’s file carries, and says what that allows', async () => {
+    const limit = { mode: 'allowlist' as const, domains: ['a.org'] }
+    const r = runtime({}, undefined, [{ ...agent, templateNetwork: limit, activeNetwork: limit }])
+    expect(await r.run('network', agent.id)).toMatchObject({ network: 'Allowed sites: a.org', fromTemplate: 'Allowed sites: a.org', restartRequired: false })
+    await expect(r.run('network', agent.id, 'unlimited')).rejects.toThrow(/researcher will have no network limit. This opens any address[\s\S]*--yes/)
+    await expect(r.run('network', agent.id, 'allowlist', 'a.org,b.org')).rejects.toThrow(/researcher will be able to open b.org\./)
+    await r.run('network', agent.id, 'unlimited', '--yes')
+    expect(r.state.settings.networks).toEqual({ [agent.id]: { mode: 'unlimited' } })
+  })
+
+  it('offers no host approval for a server of an agent with a limit', async () => {
+    const r = runtime({}, undefined, [{ ...agent, id: 'x', activeNetwork: { mode: 'offline' } }])
+    r.state.config.mcp = { servers: [{ name: 'files', transport: 'stdio', command: 'files' }] } as never
+    await expect(r.run('approve', 'x', 'files')).rejects.toThrow(/network limit \(Offline\).*never run on the host/)
   })
 
   it('requires both flags to restore a host default', async () => {
@@ -209,7 +236,7 @@ describe('list and agents', () => {
 
   it('refuses assignments and workdir edits while network limits force private compute', async () => {
     for (const args of [['agent', restricted.id, 'host=on'], ['agent', restricted.id, 'targets=shared'], ['workdir', restricted.id, 'add', 'docker-box', 'logs', '/logs']]) {
-      await expect(runCompute([...args, '--yes'], request)).rejects.toThrow('private compute only')
+      await expect(runCompute([...args, '--yes'], request)).rejects.toThrow('private workspace only')
     }
   })
 

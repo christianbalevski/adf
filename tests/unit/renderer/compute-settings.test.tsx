@@ -245,19 +245,34 @@ describe('A setting that moves where agents run commands', () => {
   const inherit = { networkEdit: { agentId: 'ada', rule: { mode: 'inherit' } } }
   const limited = (...ids: string[]) => ({ ...uses('ada', noDefault(...ids)), savedNetwork: { mode: 'offline' } })
 
+  it.each([['unlimited', 'From template · Offline'], ['allowlist', 'covers its subdomains']])('changes the limit from a template to %s', async (mode, shown) => {
+    agents = [{ ...uses('ada', noDefault('shared')), templateNetwork: { mode: 'offline' }, activeNetwork: { mode: 'offline' } }]
+    await computeTab()
+    await click('Agents (1)')
+    await click('Network limit for ada')
+    await change(field('Network limit'), mode)
+    if (mode === 'allowlist') await change(field('Allowed sites'), 'a.org b.org')
+    expect(mounted!.text()).toContain(shown)
+    if (mode === 'allowlist') expect(mounted!.text()).toContain('messages through the channels and model providers that you connected')
+    await click('Save limit')
+    expect(mounted!.text()).toContain(mode === 'allowlist' ? 'will be able to open a.org, b.org' : 'will have no network limit. This opens any address')
+    await click(mode === 'allowlist' ? 'Save' : 'Lift limit')
+    expect(setSettings).toHaveBeenCalledExactlyOnceWith({ compute: { networkEdit: { agentId: 'ada', rule: mode === 'allowlist' ? { mode, domains: ['a.org', 'b.org'] } : { mode } } } })
+  })
+
   it('reviews network and host restoration once in the agent editor', async () => {
     stored.hostAccessEnabled = true
     agents = [limited('host')]
     await computeTab()
     await click('Agents (1)')
-    await click('Network access for ada')
-    await change(field('Network access'), 'inherit')
-    await click('Save network')
-    expect(mounted!.text()).toContain('Restore saved access?')
+    await click('Network limit for ada')
+    await change(field('Network limit'), 'unlimited')
+    await click('Save limit')
+    expect(mounted!.text()).toContain('Lift the network limit?')
     expect(mounted!.text()).toContain('"ada": from isolated to host')
     expect(setSettings).not.toHaveBeenCalled()
-    await click('Restore host default')
-    expect(setSettings).toHaveBeenCalledExactlyOnceWith({ compute: inherit })
+    await click('Lift and use the host')
+    expect(setSettings).toHaveBeenCalledExactlyOnceWith({ compute: { networkEdit: { agentId: 'ada', rule: { mode: 'unlimited' } } } })
   })
 
   it('reviews a newly restored host default again before saving', async () => {
@@ -267,7 +282,7 @@ describe('A setting that moves where agents run commands', () => {
     await settle()
     expect(mounted!.text()).toContain('from isolated to shared')
     agents = [limited('host')]
-    await click('Restore access')
+    await click('Lift limit')
     expect(mounted!.text()).toContain('from isolated to host')
     await click('Cancel')
     expect(await result).toEqual({ ok: false, error: 'You canceled the change.' })
@@ -279,9 +294,9 @@ describe('A setting that moves where agents run commands', () => {
     agents = [{ ...limited('isolated', 'host'), compute: { ...noDefault('isolated', 'host'), enabled: true } }]
     const saved = write(inherit)
     await settle()
-    expect(mounted!.text()).toContain('regain access')
-    expect(mounted!.text()).toContain('host access grant')
-    await click('Restore access')
+    expect(mounted!.text()).toContain('no network limit')
+    expect(mounted!.text()).toContain('including the host')
+    await click('Lift limit')
     expect(await saved).toEqual({ ok: true })
   })
 

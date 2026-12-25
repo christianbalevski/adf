@@ -21,7 +21,8 @@ import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import { checkFetchTarget } from '../../../src/main/utils/ssrf-guard'
 import { addressCheck } from '../../../src/main/utils/guarded-fetch'
 import { runCompute } from '../../../src/main/cli/compute'
-import { networkEdit, readNetworkFile, NETWORK_FILE } from '../../../src/shared/utils/agent-network'
+import { NETWORK_FILE, networkGain } from '../../../src/shared/utils/agent-network'
+import { applyNetworkEdit, enteredNetwork, readNetworkFile } from '../../../src/main/services/network-rules'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 
 const rule = { mode: 'allowlist', domains: ['example.org'] } as const
@@ -63,6 +64,17 @@ describe('AgentNetworks', () => {
     expect(saved('a', { mode: 'allowlist', domains: [] }).get('a')).toEqual({ mode: 'offline' })
     for (const networks of [null, 'none', []]) expect(new AgentNetworks({ networks }).get('anyone')).toEqual({ mode: 'offline' })
     expect(new AgentNetworks({}).get('anyone')).toBeUndefined()
+  })
+
+  it('the owner’s setting replaces the limit in a file, also a broken one, and can lift it', () => {
+    const settings = { a: { mode: 'unlimited' }, b: { mode: 'allowlist', domains: ['another.org'] } }
+    const networks = new AgentNetworks({ networks: settings })
+    for (const id of ['a', 'b', 'c']) networks.bind(id, 'broken')
+    expect(networks.get('a')).toBeUndefined()
+    expect(networks.refusal('a', 'remoteMcp')).toBeNull()
+    expect(networks.get('b')).toEqual(settings.b)
+    expect(networks.get('c')).toEqual({ mode: 'offline' })
+    expect(networks.peek('a', offline)).toEqual({ active: undefined, inherited: { mode: 'offline' } })
   })
 
   it('names the limit and the owner setting in a refusal, and refuses nothing without one', () => {
@@ -180,12 +192,32 @@ describe('channels', () => {
 
 describe('Owner network limits', () => {
   it('normalizes exact names, rejects invalid lists and fails closed for corrupt data', () => {
-    expect(networkEdit('allowlist', 'Example.org, example.org')).toEqual(rule)
+    expect(enteredNetwork({ mode: 'allowlist', domains: ['Example.org', 'example.org'] })).toEqual(rule)
     for (const host of ['*', '*example.org', '', 'https://example.org', '127.0.0.1', 'a.local', 'name:80', 'example.org/path']) {
-      expect(() => networkEdit('allowlist', host)).toThrow()
+      expect(() => enteredNetwork({ mode: 'allowlist', domains: [host] })).toThrow(/is not a site/)
     }
     expect(readNetworkFile(null)).toBeUndefined()
     expect(readNetworkFile('{')).toEqual({ mode: 'offline' })
+  })
+
+  it('the owner lifts, clears and replaces one agent’s limit; a broken list is never overwritten', () => {
+    const stored = { networks: { a: 'broken', b: rule } }
+    const edit = (mode: string, extra = {}) => (applyNetworkEdit(stored, { networkEdit: { agentId: 'a', rule: { mode, ...extra } } }) as { networks: unknown }).networks
+    expect(edit('unlimited')).toEqual({ a: { mode: 'unlimited' }, b: rule })
+    expect(edit('inherit')).toEqual({ b: rule })
+    expect(edit('allowlist', { domains: ['new.org'] })).toEqual({ a: { mode: 'allowlist', domains: ['new.org'] }, b: rule })
+    expect(() => edit('none')).toThrow(/No limit, Allowed sites or Offline/)
+    expect(() => edit('allowlist', { domains: ['*.github.io'] })).toThrow(/many owners/)
+    expect(() => applyNetworkEdit({ networks: 'broken' }, { networkEdit: { agentId: 'a', rule: { mode: 'unlimited' } } })).toThrow(/compute.networks/)
+  })
+
+  it('says what a change makes possible, and nothing for a narrower one', () => {
+    const sites = (...domains: string[]) => ({ mode: 'allowlist' as const, domains })
+    expect(networkGain('Ada', { mode: 'offline' }, undefined, true)).toMatch(/^Ada will have no network limit. This opens any address.*MCP servers at a URL.*including the host/)
+    expect(networkGain('Ada', rule as never, undefined)).not.toContain('host')
+    expect(networkGain('Ada', sites('a.org'), sites('a.org', 'b.org'))).toBe('Ada will be able to open b.org.')
+    for (const after of [sites('a.org'), { mode: 'offline' as const }]) expect(networkGain('Ada', sites('a.org', 'b.org'), after)).toBe('')
+    expect(networkGain('Ada', undefined, sites('a.org'))).toBe('')
   })
 
   it.each(['podman', 'firecracker', 'jailer', 'qemu'])('leaves only the private workspace on %s, under its usual name', backend => {
@@ -218,15 +250,15 @@ describe('Owner network limits', () => {
   it('saves a single agent through the CLI without clobbering peers, and uses template files for defaults', async () => {
     let settings: unknown = { networks: { other: { mode: 'offline' } } }
     const request = vi.fn(async (method: string, path: string, body?: unknown) => {
-      if (path.startsWith('/compute/containers')) return { agents: [config] }
+      if (path.startsWith('/compute/containers')) return { agents: [{ ...config, targets: [], savedNetwork: new AgentNetworks(settings).setting(config.id) }] }
       if (path === '/settings/compute' && method === 'GET') return { value: settings }
-      if (path === '/settings/compute') settings = mergeSettingsValue(settings, 'compute', (body as { value: unknown }).value)
+      if (path === '/settings/compute') settings = mergeSettingsValue(settings, 'compute', applyNetworkEdit(settings, (body as { value: unknown }).value))
       return { contents: { network: rule } }
     })
     const args = ['network', config.id, 'allowlist', 'example.org']
     await expect(runCompute(args, request)).rejects.toThrow(/--yes/)
-    expect(await runCompute([...args, '--yes'], request)).toMatchObject({ afterRestart: rule, restartRequired: true })
-    expect(mergeSettingsValue(settings, 'compute', { networks: {} })).toEqual({ networks: { researcher: rule, other: { mode: 'offline' } } })
+    expect(await runCompute([...args, '--yes'], request)).toEqual({ id: config.id, network: 'No limit', afterRestart: 'Allowed sites: example.org', restartRequired: true })
+    expect(mergeSettingsValue(settings, 'compute', applyNetworkEdit(settings, { networks: {} }))).toEqual({ networks: { researcher: rule, other: { mode: 'offline' } } })
     await runCompute(['network', '--template', 'test', 'allowlist', 'example.org', '--yes'], request)
     expect(request).toHaveBeenCalledWith('PUT', '/templates/test/files', { path: NETWORK_FILE, content: JSON.stringify(rule) }, undefined)
   })

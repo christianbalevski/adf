@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { expandsNetwork, intersectNetwork, matchesDomain, parseNetwork, readNetworkFile } from '../../../src/shared/utils/agent-network'
+import { enteredNetwork, intersectNetwork, matchesDomain, readNetworkFile } from '../../../src/main/services/network-rules'
 import { checkConnectTarget, checkFetchTarget, checkLiteralConnectTarget } from '../../../src/main/utils/ssrf-guard'
 import { addressCheck } from '../../../src/main/utils/guarded-fetch'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
@@ -10,7 +10,7 @@ const lookup = vi.hoisted(() => vi.fn(async (_host: string) => [{ address: '8.8.
 vi.mock('node:dns/promises', () => ({ lookup }))
 afterEach(() => { lookup.mockClear() })
 
-const allow = (...domains: string[]) => parseNetwork({ mode: 'allowlist', domains })
+const allow = (...domains: string[]) => enteredNetwork({ mode: 'allowlist', domains })
 const guard = { allowedDomains: ['*.example.org'], allowLocal: true, allowLinkLocal: true }
 
 it('accepts one leading wildcard and requires a registrable base, including private suffixes', () => {
@@ -23,12 +23,23 @@ it('accepts one leading wildcard and requires a registrable base, including priv
   }
 })
 
-it('canonicalizes redundant names and distinguishes narrowing from granting new sites', () => {
-  const all = allow('*.example.org')
-  expect(allow('*.dev.example.org', '*.example.org', 'app.example.org')).toEqual(all)
-  expect(expandsNetwork(all, allow('app.example.org', '*.dev.example.org'))).toBe(false)
-  expect(expandsNetwork(all, allow('example.org'))).toBe(true)
-  expect(expandsNetwork(allow('app.example.org'), all)).toBe(true)
+it('a wildcard never reaches the sites of another customer of the same service', () => {
+  const amazon = allow('*.amazonaws.com')
+  expect(matchesDomain('sts.amazonaws.com', ['*.amazonaws.com'])).toBe(true)
+  for (const bucket of ['x.s3.amazonaws.com', 's3.amazonaws.com', 'a.b.s3.amazonaws.com']) expect(matchesDomain(bucket, ['*.amazonaws.com']), bucket).toBe(false)
+  expect(matchesDomain('x.s3.amazonaws.com', ['x.s3.amazonaws.com'])).toBe(true)
+  // Kept beside the wildcard, and not granted by it to a child.
+  expect(allow('*.amazonaws.com', 'x.s3.amazonaws.com')).toEqual({ mode: 'allowlist', domains: ['*.amazonaws.com', 'x.s3.amazonaws.com'] })
+  expect(intersectNetwork(amazon, allow('x.s3.amazonaws.com'))).toEqual({ mode: 'offline' })
+})
+
+it('a saved rule stays as it is when its wildcard becomes a public suffix, and then matches nothing', () => {
+  const stored = { mode: 'allowlist', domains: ['*.github.io', 'example.org'] }
+  expect(() => allow('*.github.io')).toThrow(/many owners/)
+  expect(readNetworkFile(JSON.stringify(stored))).toEqual(stored)
+  expect(new AgentNetworks({ networks: { a: stored } }).get('a')).toEqual(stored)
+  expect(matchesDomain('anyone.github.io', stored.domains)).toBe(false)
+  expect(matchesDomain('example.org', stored.domains)).toBe(true)
 })
 
 it('matches entire nested subdomains only and rejects malformed host input', () => {
@@ -81,5 +92,5 @@ it('preserves both sides of a large intersection when inherited by a child', () 
   const child = intersectNetwork(allow('*.example.org', ...names('example.net')), allow('*.example.net', ...names('example.org')))
   expect(child).toEqual({ mode: 'allowlist', domains: [...names('example.org'), ...names('example.net')].sort() })
   expect(readNetworkFile(JSON.stringify(child))).toEqual(child)
-  expect(() => parseNetwork(child)).toThrow(/100/)
+  expect(() => allow(...(child as { domains: string[] }).domains)).toThrow(/1 to 100/)
 })

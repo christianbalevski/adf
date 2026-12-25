@@ -1,5 +1,5 @@
 import { AgentNetworkEditor } from './AgentNetworkEditor'
-import { networkLabel, intersectNetwork } from '../../../shared/utils/agent-network'
+import { describeNetwork, effectiveNetwork, networkLabel } from '../../../shared/utils/agent-network'
 import { useSettingsSave } from './settings-save'
 import { useState } from 'react'
 import { useAdfFile } from '../../hooks/useAdfFile'
@@ -168,7 +168,7 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
         </div>
       }) : people.slice(start, start + PAGE_SIZE).map(a => {
         const workspace = managed.get(a.workspace)
-        const pending = JSON.stringify(intersectNetwork(a.savedNetwork, a.templateNetwork)) !== JSON.stringify(a.activeNetwork)
+        const pending = describeNetwork(effectiveNetwork(a.savedNetwork, a.templateNetwork)) !== describeNetwork(a.activeNetwork)
         return <div key={a.id} className={line}>
           <div className="min-w-28 flex-1"><strong className="block truncate font-medium" title={a.id}>{a.name}</strong><span className={muted}>{a.closed ? 'Closed · ' : ''}{a.locked ? 'Locked' : 'Self-managed'}{a.host ? ' · Host grant' : ''}</span></div>
           {status(workspace)}
@@ -178,9 +178,9 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
               return <button key={key} className={link + ' max-w-full truncate rounded bg-[var(--adf-ui-accent-subtle)] px-1.5 py-0.5'} disabled={!target} onClick={() => target && inspect(target.id)}>{names.get(key) ?? key}</button>
             })}
           </div>
-          <button className={link} aria-expanded={editing === a.id} aria-label={'Network access for ' + a.name}
+          <button className={link} aria-expanded={editing === a.id} aria-label={'Network limit for ' + a.name}
             onClick={() => setEditing(editing === a.id ? '' : a.id)}>
-            {a.activeNetwork ? networkLabel(a.activeNetwork) : 'Network'}{pending && ' · Restart pending'}
+            Network · {networkLabel(a.activeNetwork)}{pending && ' · Restart pending'}
           </button>
           {a.filePath && <button className={link} aria-label={'Configure ' + a.name} onClick={() => configure(a.filePath!)}>Configure</button>}
           {editing === a.id && <AgentNetworkEditor key={JSON.stringify(a.savedNetwork)} active={a.activeNetwork}

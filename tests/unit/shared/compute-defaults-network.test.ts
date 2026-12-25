@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { ComputeAgent, ExecutionTarget } from '../../../src/shared/types/compute.types'
-import { settingsChanges } from '../../../src/shared/utils/compute-defaults'
+import { networkChange, settingsChanges } from '../../../src/shared/utils/compute-defaults'
 
 const offline = { mode: 'offline' } as const
 const inherit = { networkEdit: { agentId: 'a', rule: { mode: 'inherit' } } } as const
@@ -38,6 +38,14 @@ it('keeps a template limit when clearing an owner limit or removing a target', (
   const stored = { ...settings, executionTargets: [box] }
   expect(settingsChanges(stored, inherit, found)).toEqual({ changes: [] })
   expect(settingsChanges(stored, { executionTargets: [] }, found).changes).toEqual([])
+})
+
+it('reviews the host again when the owner lifts the limit in the agent’s file', () => {
+  const lift = { networkEdit: { agentId: 'a', rule: { mode: 'unlimited' } } } as const
+  const found = inventory({ templateNetwork: offline, activeNetwork: offline })
+  expect(settingsChanges(settings, lift, found).changes.map(c => c.to)).toEqual([host])
+  expect(networkChange(found.agents[0], lift.networkEdit.rule, settings, name => name)).toEqual({
+    after: undefined, lifted: true, gain: expect.stringMatching(/After the runtime restarts, Alice will have no network limit.*including the host/) })
 })
 
 it('reviews host access after a pending removal, but ignores a pending restriction', () => {

@@ -18,11 +18,13 @@ let store: TuiStore
 let tui: RenderedTui
 let writes: Array<{ path: string; body: unknown }>
 let names: { agent: string }
+let limit: { mode: 'offline' } | undefined
 const INSTALL = 'winget install --exact --id RedHat.Podman --accept-package-agreements --accept-source-agreements'
 
 beforeEach(async () => {
   mock = await startMockDaemon({ stepMs: 5 })
   writes = []
+  limit = undefined
   names = { agent: 'agent-1' }
   const next = createInspectFixture(mock.url).fetch
   const answers: Record<string, unknown> = {
@@ -31,7 +33,7 @@ beforeEach(async () => {
     '/settings/compute': { value: { executionTargets: [{ id: 't1', name: 'Build box', alias: 'docker-build', engine: 'docker', kind: 'local-container', containerRef: 'build', workdir: '/w' }] } },
     '/compute/containers': {
       containers: [{ id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }],
-      agents: [{ id: AGENT_1_ID, get name() { return names.agent }, workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
+      agents: [{ id: AGENT_1_ID, get name() { return names.agent }, get templateNetwork() { return limit }, workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
     },
   }
   const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -78,6 +80,17 @@ describe('/compute', () => {
     expect(writes).toEqual([{ path: '/settings/compute', body: { value: { networkEdit: {
       agentId: AGENT_1_ID, rule: { mode: 'allowlist', domains: ['example.org'] },
     } } } }])
+  }, 15000)
+
+  it('lifts a limit only after saying what that allows', async () => {
+    limit = { mode: 'offline' }
+    await slash(`/compute network ${AGENT_1_ID} unlimited`)
+    await tui.waitFor('--yes')
+    expect(output()).toContain('agent-1 will have no network limit. This opens any address that this runtime allows')
+    expect(writes).toEqual([])
+    await slash(`/compute network ${AGENT_1_ID} unlimited --yes`)
+    await tui.waitFor('restartRequired')
+    expect(writes).toEqual([{ path: '/settings/compute', body: { value: { networkEdit: { agentId: AGENT_1_ID, rule: { mode: 'unlimited' } } } } }])
   }, 15000)
 
   it('copies a file to a named target, with quoted names', async () => {

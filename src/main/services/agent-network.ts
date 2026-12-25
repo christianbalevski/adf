@@ -1,6 +1,7 @@
 import type { FetchGuardOptions } from '../utils/ssrf-guard'
 import { pinnedFetch } from '../utils/guarded-fetch'
-import { intersectNetwork, networkLabel, parseNetwork, readNetworkFile, type NetworkRule } from '../../shared/utils/agent-network'
+import { effectiveNetwork, networkLabel, type NetworkRule, type NetworkSetting } from '../../shared/utils/agent-network'
+import { intersectNetwork, parseNetwork, readNetworkFile } from './network-rules'
 
 /** What a network limit takes away, whichever sites it allows. Completes "This agent has a network limit, so it cannot …". */
 const REFUSED = {
@@ -12,8 +13,9 @@ const REFUSED = {
   childRoutes: 'choose the channels or model providers of a new agent',
 } as const
 
-/** A saved rule. A broken one never means no limit. */
-function savedNetwork(value: unknown): NetworkRule {
+/** What the owner saved for an agent. A broken entry never means no limit. */
+function savedNetwork(value: unknown): NetworkSetting {
+  if ((value as { mode?: unknown } | null)?.mode === 'unlimited') return { mode: 'unlimited' }
   try { return parseNetwork(value) } catch { return { mode: 'offline' } }
 }
 
@@ -24,7 +26,7 @@ function savedNetwork(value: unknown): NetworkRule {
  * a program for an agent. Everything else asks it; nothing else keeps a rule.
  */
 export class AgentNetworks {
-  private readonly saved = new Map<string, NetworkRule>()
+  private readonly saved = new Map<string, NetworkSetting>()
   private readonly files = new Map<string, NetworkRule>()
   private readonly unreadable: boolean
 
@@ -36,7 +38,7 @@ export class AgentNetworks {
   }
 
   /** What the owner saved for this agent. */
-  setting(id: string): NetworkRule | undefined {
+  setting(id: string): NetworkSetting | undefined {
     return this.unreadable ? { mode: 'offline' } : this.saved.get(id)
   }
 
@@ -50,16 +52,12 @@ export class AgentNetworks {
   /** The rules of an agent that need not be loaded. Changes nothing. */
   peek(id: string, file: string | null): { active?: NetworkRule; inherited?: NetworkRule } {
     const inherited = this.files.get(id) ?? readNetworkFile(file)
-    return { active: this.effective(id, inherited), inherited }
+    return { active: effectiveNetwork(this.setting(id), inherited), inherited }
   }
 
   /** The rule in force, or undefined for an agent without a limit. */
   get(id: string): NetworkRule | undefined {
-    return this.effective(id, this.files.get(id))
-  }
-
-  private effective(id: string, inherited?: NetworkRule): NetworkRule | undefined {
-    return intersectNetwork(this.setting(id), inherited)
+    return effectiveNetwork(this.setting(id), this.files.get(id))
   }
 
   /** Why the agent may not do this, or null. */

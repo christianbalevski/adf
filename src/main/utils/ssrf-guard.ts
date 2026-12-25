@@ -1,7 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
-import { matchesDomain } from '../../shared/utils/agent-network'
+import { matchesDomain } from '../services/network-rules'
 
 // =============================================================================
 // SSRF / egress guard (shared)

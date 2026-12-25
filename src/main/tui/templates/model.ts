@@ -10,11 +10,13 @@ import * as computeTargetsNs from '../../../shared/utils/compute-targets'
 import { cjs } from '../interop'
 import * as reviewMcpNs from '../../../shared/utils/review-mcp'
 import * as reviewTextNs from '../../../shared/utils/review-text'
+import * as agentNetworkNs from '../../../shared/utils/agent-network'
 import type { Line, Segment } from '../views/inspect/format'
 
 const { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } = cjs(computePolicyNs)
 const { activeTargetIds } = cjs(computeTargetsNs)
 const { HOST_BINDING_OFF, hostCommands, mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
+const { describeNetwork } = cjs(agentNetworkNs)
 const { cleanText, shownList, shownProse, shownSummary, shownText } = cjs(reviewTextNs)
 
 // The wire types of the /templates routes live with the shared daemon client.
@@ -184,6 +186,7 @@ export function detailLines(detail: TemplateDetail, width: number, instructionLi
   if (mcp.length) lines.push(row('mcp', shownList(mcp.map(s => s.name)).join(', ')))
   const compute = computeGrants(config)
   lines.push(row('compute', compute.join(', ') || 'no target', compute.some(grant => grant.startsWith('host')) ? 'warn' : undefined))
+  lines.push(row('network', describeNetwork(detail.contents.network)))
   if (config.autostart) lines.push(row('autostart', 'yes'))
   if (t) lines.push(row('file', cleanText(t.filePath), 'dim'))
   lines.push([])

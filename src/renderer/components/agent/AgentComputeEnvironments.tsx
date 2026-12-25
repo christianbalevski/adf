@@ -1,4 +1,4 @@
-import { describeNetwork } from '../settings/AgentNetworkEditor'
+import { describeNetwork, type NetworkRule } from '../../../shared/utils/agent-network'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
 import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
@@ -23,12 +23,14 @@ interface Props {
   template?: boolean
   onChange: (compute: ComputeConfig) => void
   onHostPermission: (enabled: boolean) => void
+  /** Whether the agent has a network limit, once known. */
+  onNetworkLimit?: (limited: boolean) => void
   onEnableCommands: () => void
   onSettings: () => void
 }
 
 interface Snapshot {
-  network?: import('../../../shared/utils/agent-network').NetworkRule
+  network?: NetworkRule
   availability: PodmanAvailability
   containers: ContainerSummary[]
   policy?: import('../../../shared/types/compute.types').ComputePolicy
@@ -95,7 +97,7 @@ export function withoutEnvironment(allowed: string[], id: string): string[] {
 }
 
 /** The existing Compute form, with runtime status alongside its permission controls. */
-export function AgentComputeEnvironments({ config, name, targets, api, machine, template, onChange, onHostPermission, onEnableCommands, onSettings }: Props) {
+export function AgentComputeEnvironments({ config, name, targets, api, machine, template, onChange, onHostPermission, onNetworkLimit, onEnableCommands, onSettings }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [phases, setPhases] = useState<Record<string, ContainerPhaseEvent>>({})
   const [loading, setLoading] = useState(!template)
@@ -108,6 +110,8 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
   const inFlight = useRef(false)
   const onHostRef = useRef(onHostPermission)
   onHostRef.current = onHostPermission
+  const onLimitRef = useRef(onNetworkLimit)
+  onLimitRef.current = onNetworkLimit
   const latest = useRef({ compute: config.compute, onChange })
   latest.current = { compute: config.compute, onChange }
 
@@ -126,6 +130,7 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
       const network = inventory.agents?.find(a => a.id === config.id)?.activeNetwork
       setSnapshot({ network, availability: setup.availability, containers: inventory.containers, policy: inventory.policy, hostAllowed })
       onHostRef.current(hostAllowed)
+      onLimitRef.current?.(!!network)
       setErrorState(null)
     } catch (err) {
       if (alive.current) { setSnapshot(null); setErrorState({ text: err instanceof Error ? err.message : String(err), answers: 0 }) }
@@ -282,9 +287,9 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
   }
 
   if (!template && snapshot?.network) return <div className="space-y-1 text-xs">
-    <p className="font-medium">{privateLabel} · Network access</p>
+    <p className="font-medium">{privateLabel} · Network limit</p>
     <p className="break-words">{describeNetwork(snapshot.network)}</p>
-    <p>Network limits block shared MCP, host access and external targets.</p>
+    <p>Commands and MCP servers run in the agent’s private workspace only. Shared MCP, the host and other targets are off.</p>
     <button type="button" className="underline" onClick={onSettings}>Manage in Compute → Agents</button>
   </div>
   return <>

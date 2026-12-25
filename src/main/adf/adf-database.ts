@@ -1,4 +1,5 @@
-import { NETWORK_FILE, NETWORK_FILE_MAX_CHARS } from '../../shared/utils/agent-network'
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
+import { NETWORK_FILE_MAX_CHARS } from '../services/network-rules'
 /**
  * ADF Database Layer
  *

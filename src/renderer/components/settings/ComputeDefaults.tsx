@@ -63,7 +63,7 @@ export function ComputeDefaults({ active, advanced, saved, onSaved }: {
       </SettingsRow>
       <p className="px-4 py-2 text-xs text-[var(--adf-ui-text-muted)]">VMs use a separate disk on the Linux Podman engine. Build the matching supervisor first. Export important files before rebuilding.</p>
     </>}
-    <SettingsRow separator label="Network access" description="Podman uses a bridge by default. Choose Agents → Network to restrict an agent on any managed backend." />
+    <SettingsRow separator label="Network access" description="Podman uses a bridge by default. Agents → Network sets a limit for one agent, whichever backend it uses." />
     <SettingsRow label="Guest network" description={<>Default for managed VMs. Agent limits take priority. {guestNetwork(draft.vmNetwork).description}</>}
       help={<>Active policy · {guestNetwork(active?.vmNetwork).label}. Changing the network requires a restart and rebuilding affected VMs. Back up their files first. Other command targets and shared MCP keep their own access.</>}>
         <Select aria-label="Guest network" value={draft.vmNetwork} onChange={e => change({ vmNetwork: e.target.value as ComputePolicy['vmNetwork'] })}>
