@@ -18,6 +18,7 @@ import { keyProblem, keyProblemText } from '../providers/provider-ready'
 import { apiFor, openApi, openSliceRuntime } from '../../utils/runtime-api'
 import { choiceResetText, limitedAccessChoice } from '../../../shared/utils/limited-access'
 import { AuthorizedCode, LimitedAccessChoice } from './LimitedAccess'
+import { firstClick } from '../../utils/first-click'
 import { agentFileMoved } from '../../utils/agent-file-moved'
 import type { RuntimeId } from '../../../shared/runtime-tag'
 
@@ -675,6 +676,21 @@ export function AgentReviewDialog({ reviewedPathRef }: { reviewedPathRef: RefObj
   /** Limited access as the owner chose it; null: as preselected. */
   const [limited, setLimited] = useState<boolean | null>(null)
   const successRef = useRef(false)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const errorRef = useRef<HTMLParagraphElement>(null)
+  /**
+   * On the element of a step as it appears. The button that changed the step is
+   * gone, or is another one now: the focus goes to the step, from its top.
+   * After a failed accept it goes to the reason.
+   */
+  const showStep = useCallback((el: HTMLDivElement | null) => {
+    // Null with the first step: the dialog itself is only being built.
+    if (!el || !contentRef.current) return
+    if (errorRef.current) { errorRef.current.focus(); return }
+    contentRef.current.scrollTop = 0
+    // The password field took it already.
+    if (document.activeElement?.tagName !== 'INPUT') el.focus({ preventScroll: true })
+  }, [])
 
   // A template is always claimed: accepting it is what makes it usable.
   const needsClaim = templateMode || (summary?.identity.needsClaim ?? false)
@@ -882,7 +898,8 @@ export function AgentReviewDialog({ reviewedPathRef }: { reviewedPathRef: RefObj
     : needsClaim ? `Review ${shownName ?? 'agent'}` : 'Review Agent'
 
   return (
-    <Dialog lightDismiss={false} open={open} onClose={handleDialogClose} title={title} preventClose={loading} wide>
+    <Dialog lightDismiss={false} open={open} onClose={handleDialogClose} title={title} preventClose={loading} wide contentRef={contentRef}>
+      <div key={step} ref={showStep} tabIndex={-1} role="group" aria-label={step === 'claim' ? `Claim ${shownName ?? 'agent'}` : title} className="outline-none">
       {summary && (
         step === 'review'
           ? <ReviewContent summary={summary} />
@@ -906,11 +923,12 @@ export function AgentReviewDialog({ reviewedPathRef }: { reviewedPathRef: RefObj
               templateMode={templateMode}
             />
       )}
+      </div>
 
       {summary && !templateMode && <LimitedAccessChoice summary={summary} on={limited} onChange={setLimited} />}
 
       {acceptError && (
-        <p className="mt-4 text-[11px] text-[var(--adf-ui-danger)]" role="alert">
+        <p ref={errorRef} tabIndex={-1} className="mt-4 text-[11px] text-[var(--adf-ui-danger)] outline-none" role="alert">
           {acceptError}
         </p>
       )}
@@ -944,7 +962,7 @@ export function AgentReviewDialog({ reviewedPathRef }: { reviewedPathRef: RefObj
           )}
           {step === 'claim' && templateMode ? (
             <Button
-              onClick={() => void handleClaimTemplate()}
+              onClick={firstClick(handleClaimTemplate)}
               disabled={loading}
               loading={loading}
               variant="primary"
@@ -960,7 +978,7 @@ export function AgentReviewDialog({ reviewedPathRef }: { reviewedPathRef: RefObj
             </Button>
           ) : step === 'review' ? (
             <Button
-              onClick={handleAccept}
+              onClick={firstClick(handleAccept)}
               disabled={loading}
               loading={loading}
               variant="primary"
@@ -970,14 +988,14 @@ export function AgentReviewDialog({ reviewedPathRef }: { reviewedPathRef: RefObj
           ) : (
             <>
               <Button
-                onClick={() => handleClaim(false)}
+                onClick={firstClick(() => handleClaim(false))}
                 disabled={loading}
                 variant="ghost"
               >
                 Claim only
               </Button>
               <Button
-                onClick={() => handleClaim(true)}
+                onClick={firstClick(() => handleClaim(true))}
                 disabled={loading}
                 loading={loading}
                 variant="primary"

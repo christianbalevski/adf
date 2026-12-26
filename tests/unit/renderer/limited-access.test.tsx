@@ -10,7 +10,7 @@ import { AgentReviewDialog, ReviewContent } from '../../../src/renderer/componen
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import { useAppStore } from '../../../src/renderer/stores/app.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -28,13 +28,21 @@ const FILE = '/agents/agent-1.adf'
 const settle = () => new Promise(resolve => setTimeout(resolve, 20))
 const textOf = (node: HostNode): string => (node.text ?? '') + node.children.map(textOf).join('')
 const buttons = (label: string) => ui.find(n => n.type === 'button' && textOf(n) === label)
-const click = async (label: string) => {
+const click = async (label: string, detail = 1) => {
   expect(buttons(label), label).toHaveLength(1)
-  ;(buttons(label)[0].props.onClick as (e: unknown) => void)({ preventDefault() {}, stopPropagation() {} })
+  ;(buttons(label)[0].props.onClick as (e: unknown) => void)({ detail, preventDefault() {}, stopPropagation() {} })
   await settle()
 }
 const toggle = () => ui.find(n => n.props.role === 'switch' && n.props['aria-label'] === 'Limited access')[0]
 const flip = async () => { (toggle().props.onClick as (e: unknown) => void)({ preventDefault() {}, stopPropagation() {} }); await settle() }
+
+/** What a node is asked to do with the focus. */
+const watchFocus = (match: (n: HostNode) => boolean) => {
+  const [node] = ui.find(match) as Array<HostNode & { focus: unknown; scrollTop?: number }>
+  const focus = vi.fn()
+  node.focus = focus
+  return { focus }
+}
 
 const summary = (needsClaim: boolean, more: Record<string, unknown> = {}) => ({
   digest: 'd1', name: 'agent-1', description: '', computeTier: 'shared', autostart: false,
@@ -86,6 +94,59 @@ describe('the review of an agent', () => {
     expect(ui.text()).toContain('It was refused. Your choice of limited access was for the earlier file and was reset.')
   })
 
+  it.each([['Claim only', true], ['Claim & Run', true], ['Accept & Open', false]])('%s takes a first click or the keyboard, not the second click of a double click', async (label, needsClaim) => {
+    const accept = review(summary(needsClaim))
+    if (needsClaim) await click('Continue')
+    await click(label, 2)
+    await click(label, 3)
+    expect(accept).not.toHaveBeenCalled()
+    await click(label, 1)
+    expect(accept).toHaveBeenCalledTimes(1)
+    await click(label, 0)
+    expect(accept).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts each step at its top, with the focus on it', async () => {
+    review(summary(true))
+    const focus = vi.spyOn(ELEMENT_METHODS, 'focus')
+    const scrolls = ui.find(n => String(n.props.className).includes('overflow-y-auto'))[0] as HostNode & { scrollTop?: number }
+    expect(focus).not.toHaveBeenCalled()
+    for (const [button, label] of [['Continue', 'Claim agent-1'], ['← Back', 'Review agent-1']]) {
+      scrolls.scrollTop = 400
+      focus.mockClear()
+      await click(button)
+      expect(scrolls.scrollTop).toBe(0)
+      expect((focus.mock.contexts as unknown as HostNode[]).map(n => n.props['aria-label'])).toEqual([label])
+    }
+    focus.mockRestore()
+  })
+
+  it('says that nothing is left to limit whatever the switch says', async () => {
+    review(summary(false, { limitedAccess: { changes: [], remaining: [] } }))
+    for (let i = 0; i < 2; i++) {
+      expect(ui.text()).toContain('Nothing to change: the agent already has limited access.')
+      expect(ui.text()).not.toContain('Off:')
+      await flip()
+    }
+  })
+
+  it('speaks of authorized code only when there is some', () => {
+    review(summary(false))
+    expect(ui.text()).toContain('Off: the agent keeps the settings and the authorized code of its file.')
+    ui.unmount()
+    review(summary(false, { authorizedFiles: [] }))
+    expect(ui.text()).toContain('Off: the agent keeps the settings of its file.')
+  })
+
+  it('has the whole path of a shortened file in its tooltip, and its note in one piece', () => {
+    stubPanelWindow({})
+    const files = ['x', 'y'].map(part => `lib/${'a'.repeat(60)}${part}${'b'.repeat(60)}.ts`)
+    ui = mount(<AuthorizedCode files={files} />)
+    expect(ui.errors).toEqual([])
+    expect(ui.find(n => n.type === 'li').map(n => n.props.title)).toEqual(files)
+    expect(ui.find(n => n.props.className === 'whitespace-nowrap').map(textOf)).toEqual(files.map(f => `(shortened, ${f.length} characters)`))
+  })
+
   it('keeps the choice when the same file was refused', async () => {
     review(summary(false))
     await flip()
@@ -116,7 +177,9 @@ describe('the review of an agent', () => {
     stubPanelWindow({})
     ui = mount(<AuthorizedCode files={Array.from({ length: 13 }, (_, i) => `lib/job-${i}.ts`)} />)
     expect(ui.find(n => n.type === 'li')).toHaveLength(10)
+    const list = watchFocus(n => n.type === 'ul')
     await click('Show 3 more')
+    expect(list.focus).toHaveBeenCalledOnce()
     expect(ui.find(n => n.type === 'li')).toHaveLength(13)
     expect(ui.text()).not.toContain('more')
   })
@@ -139,7 +202,12 @@ describe('Config > Security', () => {
     expect(ui.text()).toContain('No access to this computer')
     expect(ui.text()).toContain('Still connects at each start: MCP server web')
     expect(limit).not.toHaveBeenCalled()
+    await click('Limit access', 2)
+    expect(limit).not.toHaveBeenCalled()
+    const focus = vi.spyOn(ELEMENT_METHODS, 'focus')
     await click('Limit access')
+    expect((focus.mock.contexts as unknown as HostNode[]).map(textOf)).toEqual(['Done. The agent has limited access now.'])
+    focus.mockRestore()
     expect(limit.mock.calls).toEqual([[{ expectedPath: FILE }]])
     expect(done).toHaveBeenCalledOnce()
     expect(ui.text()).toContain('Done. The agent has limited access now.')
@@ -163,5 +231,6 @@ describe('Config > Security', () => {
     security(check)
     await click('Show changes…')
     expect(ui.text()).toContain(text)
+    expect(buttons('Limit access')).toHaveLength(0)
   })
 })

@@ -241,7 +241,7 @@ describe('an accept names the review that was shown', () => {
     const { local, AgentReviewDialog } = await setup('d2')
     const { elements } = capture(() => renderToString(<AgentReviewDialog reviewedPathRef={{ current: null }} />))
     const button = elements.find(({ props }) => props.children === 'Accept & Open')!
-    ;(button.props.onClick as () => void)()
+    ;(button.props.onClick as (e: unknown) => void)({ detail: 1 })
     expect(local.calls.find(([name]) => name === 'acceptAgentReview')?.[1]).toEqual([expect.objectContaining({ digest: 'd1' })])
   })
 
