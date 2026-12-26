@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import type { McpAccessRow } from '../../../shared/types/mcp-access.types'
 import { accessWaits } from '../../../shared/utils/approval-text'
 import { cleanText } from '../../../shared/utils/review-text'
@@ -71,6 +71,11 @@ export function useAccessChange(row: McpAccessRow, api: McpAccessApi, { reload, 
   return { busy: busy || paused(), error, dialog, box, allow: () => press(() => change(true)), reject: () => press(() => change(false)), run: (action) => press(() => run(action)) }
 }
 
+/** For the button that gets the focus after an answer: Enter still held on that answer does not press it. */
+export function ignoreHeldEnter(e: KeyboardEvent): void {
+  if (e.repeat && e.key === 'Enter') e.preventDefault()
+}
+
 /** Not `disabled` while it takes no press: that takes the focus away, and lets a press through to what is under it. */
 function ActionButton({ busy, ...props }: ButtonProps & { busy: boolean }) {
   return <Button size="compact" aria-disabled={busy || undefined} className="aria-disabled:opacity-50" {...props} />
@@ -107,7 +112,7 @@ function AgentAccessCard({ row, api, connected, reload }: { row: McpAccessRow; a
       <p className={`break-words ${accessWaits(row) ? 'text-[var(--adf-ui-warning)]' : 'text-[var(--adf-ui-text-muted)]'}`}>{accessStatus(row, connected)}</p>
       <div className="flex flex-wrap items-center gap-2">
         <AccessActions row={row} change={change} />
-        <Button ref={toggle} size="compact" variant="ghost" aria-expanded={open} aria-controls={details} onClick={() => setOpen(!open)}>{open ? 'Hide details' : 'Details'}</Button>
+        <Button ref={toggle} size="compact" variant="ghost" aria-expanded={open} aria-controls={details} onClick={() => setOpen(!open)} onKeyDown={ignoreHeldEnter}>{open ? 'Hide details' : 'Details'}</Button>
       </div>
       {change.error && <p role="alert" className="break-words text-[var(--adf-ui-danger)]">{change.error}</p>}
       <div id={details} hidden={!open}>{open && <AccessDetails row={row} />}</div>

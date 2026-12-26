@@ -32,7 +32,7 @@ const pause = () => later(900)
 const poll = () => later(5_000)
 const element = ELEMENT_METHODS as unknown as Record<string, unknown>
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setInterval', 'clearInterval'] })
   runtimeId = `runtime-${runs++}`
   vi.stubGlobal('document', { hidden: false, activeElement: null, body: {}, addEventListener: () => {}, removeEventListener: () => {} })
   vi.stubGlobal('window', { innerHeight: 800, innerWidth: 1200, addEventListener() {}, removeEventListener() {} })

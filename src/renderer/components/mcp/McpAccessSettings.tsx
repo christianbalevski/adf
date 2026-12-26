@@ -7,7 +7,7 @@ import { UncheckedAgentFiles } from '../common/UncheckedAgentFiles'
 import { useSettingsApi } from '../settings/settings-runtime'
 import { useConfigureAgent } from '../settings/useConfigureAgent'
 import { SegmentedControl, SettingsGroup } from '../ui'
-import { AccessActions, AccessDetails, useAccessChange } from './McpAccess'
+import { AccessActions, AccessDetails, ignoreHeldEnter, useAccessChange } from './McpAccess'
 import { accessGroup, accessLabel, accessStatus, accessUses, agentLabel, agentName, agentPlaces, rowKey, sortAccess, type AccessFilter } from './mcp-access-model'
 import { useMcpAccess, type McpAccessApi } from './useMcpAccess'
 import { usePressPause } from './usePressPause'
@@ -47,8 +47,7 @@ function AccessRow({ row, place, api, reload, focus, paused, onQuestion, onOpen,
             aria-controls={details}
             aria-label={`Details of ${agentLabel(row, place)}, ${server}`}
             onClick={() => setOpen(!open)}
-            // Enter held on an answer: the focus came here from its button.
-            onKeyDown={(e) => { if (e.repeat && e.key === 'Enter') e.preventDefault() }}
+            onKeyDown={ignoreHeldEnter}
             className="flex w-full min-w-0 items-baseline gap-1.5 text-left after:absolute after:inset-0"
           >
             <span aria-hidden className="w-2 shrink-0 text-[var(--adf-ui-text-subtle)]">{open ? '▾' : '▸'}</span>
