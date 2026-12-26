@@ -1,6 +1,6 @@
 import type { McpAccessRow } from '../../../shared/types/mcp-access.types'
 import { ACCESS_CHANGED, accessWaits, hostBindingView } from '../../../shared/utils/approval-text'
-import { cleanText, shownNames, shownText } from '../../../shared/utils/review-text'
+import { cleanText, look } from '../../../shared/utils/review-text'
 import type { ConfirmOptions } from '../common/ConfirmDialog'
 
 /** What Studio says about an agent's use of an MCP server of the settings (McpAccess.tsx). */
@@ -11,6 +11,9 @@ export type AccessFilter = 'all' | AccessGroup
 export function accessGroup(row: McpAccessRow): AccessGroup {
   return accessWaits(row) ? 'waiting' : row.state === 'revoked' ? 'rejected' : 'allowed'
 }
+
+/** One agent's use of one server. */
+export const rowKey = (row: McpAccessRow): string => JSON.stringify([row.filePath, row.serverName])
 
 /** The status in a word or two. */
 export function accessLabel(row: McpAccessRow): string {
@@ -49,15 +52,25 @@ export function agentName(row: McpAccessRow): string {
   return cleanText(row.agentName).trim() || cleanText(part(row.filePath, 1) ?? row.filePath)
 }
 
-/** Whether a reader cannot tell the names apart: spaces and invisible characters make no difference. */
-const alike = (a: string, b: string): boolean => a === b || shownNames([a, b])[0] !== shownText(a)
-
-/** For an agent whose name another one has too: its file name, its folder or its path, whichever is its own. */
-export function agentPlace(row: McpAccessRow, rows: McpAccessRow[]): string | undefined {
-  const same = rows.filter(r => r.filePath !== row.filePath && alike(agentName(r), agentName(row)))
-  if (same.length === 0) return undefined
-  const own = [1, 2].find(n => part(row.filePath, n) && !same.some(r => part(r.filePath, n) === part(row.filePath, n)))
-  return cleanText(own ? part(row.filePath, own)! : row.filePath)
+/** For each agent file whose name another one has too: its file name, its folder or its path, whichever is its own. */
+export function agentPlaces(rows: McpAccessRow[]): Map<string, string> {
+  const files = new Map<string, Set<string>>()
+  for (const row of rows) {
+    const name = look(agentName(row))
+    files.set(name, (files.get(name) ?? new Set()).add(row.filePath))
+  }
+  const places = new Map<string, string>()
+  for (const same of files.values()) {
+    if (same.size === 1) continue
+    const used = new Map<string, number>()
+    const parts = (path: string): string[] => [1, 2].map(n => `${n} ${part(path, n) ?? ''}`)
+    for (const path of same) for (const p of parts(path)) used.set(p, (used.get(p) ?? 0) + 1)
+    for (const path of same) {
+      const own = parts(path).find(p => p.length > 2 && used.get(p) === 1)
+      places.set(path, cleanText(own ? own.slice(2) : path))
+    }
+  }
+  return places
 }
 
 /** The agent as the names of buttons say it. */

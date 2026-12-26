@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentMcpAccess, McpAccessWaiting } from '../../../src/renderer/components/mcp/McpAccess'
 import { McpAccessPrompt } from '../../../src/renderer/components/mcp/McpAccessPrompt'
 import { McpAccessSettings } from '../../../src/renderer/components/mcp/McpAccessSettings'
-import { accessStatus, accessUses, agentName, agentPlace, sortAccess } from '../../../src/renderer/components/mcp/mcp-access-model'
+import { accessStatus, accessUses, agentName, agentPlaces, sortAccess } from '../../../src/renderer/components/mcp/mcp-access-model'
 import { mcpStatusView } from '../../../src/renderer/components/agent/config-panel-model'
 import { describeAccess } from '../../../src/main/services/mcp-access'
 import { useAppStore } from '../../../src/renderer/stores/app.store'
@@ -353,7 +353,9 @@ describe('the table in Settings', () => {
     return { ...list, set: (next: McpAccessRow[]) => { servers = next } }
   }
   const toggles = () => mounted!.find(n => n.type === 'button' && 'aria-expanded' in n.props)
-  const agents = () => toggles().map(n => textOf(n.children[1]))
+  /** Its first text is the name, then the place. */
+  const agents = () => toggles().map(n => textOf(n.children[1].children[0]))
+  const dimmed = () => mounted!.find(n => n.props['aria-disabled'] === true).map(n => n.props['aria-label'])
   const filters = () => mounted!.find(n => n.props.role === 'radio').map(textOf)
   const chosen = () => mounted!.find(n => n.props.role === 'radio' && n.props['aria-checked'] === true).map(textOf)
   const labelled = (label: string) => mounted!.find(n => n.props['aria-label'] === label)[0]
@@ -409,16 +411,83 @@ describe('the table in Settings', () => {
     expect(chosen()).toEqual(['All'])
   })
 
-  it('a second press does not answer for the agent that moved under the pointer', async () => {
-    const list = await table([entry('one', 'off'), entry('two', 'off'), entry('three', 'off')])
+  it('a second press does not answer for the agent that moved under the pointer, and the buttons show it', async () => {
+    const list = await table([entry('one', 'off'), entry('three', 'off'), entry('two', 'off')])
+    expect(dimmed()).toEqual([])
     await click(labelled('Reject tracker for one'))
+    expect(dimmed()).toHaveLength(4)
     await later(200)
     for (const label of ['Reject tracker for two', 'Allow… tracker for two']) await click(labelled(label))
     expect(list.setMcpAccess).toHaveBeenCalledTimes(1)
     expect(mounted!.text()).not.toContain('Allow this agent')
     await later(600)
+    expect(dimmed()).toEqual([])
     await click(labelled('Reject tracker for two'))
     expect(list.setMcpAccess).toHaveBeenCalledTimes(2)
+  })
+
+  it('only a row that changed or moved pauses', async () => {
+    const list = await table([entry('one', 'off'), entry('two', 'off'), entry('three', 'off')])
+    // In the order of the table: one, three, two.
+    list.set([entry('one', 'off'), entry('two', 'changed'), entry('three', 'off')])
+    await poll()
+    expect(dimmed()).toEqual(['Allow… tracker for two', 'Reject tracker for two'])
+    await click(labelled('Reject tracker for two'))
+    expect(list.setMcpAccess).not.toHaveBeenCalled()
+    await click(labelled('Reject tracker for one'))
+    expect(list.setMcpAccess).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['Allow', 'Cancel'])('after %s in the question no row takes a press for a moment, also before the rows move', async (answer) => {
+    const list = await table([entry('one', 'off'), entry('two', 'off')])
+    let saved = () => {}
+    list.setMcpAccess.mockImplementationOnce(() => new Promise(resolve => { saved = () => resolve({ success: true }) }))
+    await click(labelled('Allow… tracker for one'))
+    await press(answer)
+    list.setMcpAccess.mockClear()
+    expect(dimmed()).toHaveLength(4)
+    await click(labelled('Reject tracker for two'))
+    expect(list.setMcpAccess).not.toHaveBeenCalled()
+    await pause()
+    await click(labelled('Reject tracker for two'))
+    expect(list.setMcpAccess).toHaveBeenCalledTimes(1)
+    saved()
+    await settle()
+  })
+
+  it('nor when the question goes away with its row', async () => {
+    const list = await table([entry('one', 'off'), entry('two', 'off')])
+    await click(labelled('Allow… tracker for two'))
+    list.set([entry('one', 'off')])
+    await poll()
+    expect(mounted!.text()).not.toContain('Allow this agent')
+    expect(dimmed()).toHaveLength(2)
+    await pause()
+    expect(dimmed()).toEqual([])
+  })
+
+  it('Enter held on an answer does not open the row that gets the focus', async () => {
+    await table([entry('one', 'off')])
+    const held = (key: string, repeat: boolean) => {
+      const preventDefault = vi.fn()
+      ;(toggles()[0].props.onKeyDown as (e: unknown) => void)({ key, repeat, preventDefault })
+      return preventDefault.mock.calls.length === 1
+    }
+    expect([held('Enter', true), held('Enter', false), held('Tab', true)]).toEqual([true, false, false])
+  })
+
+  it('agent and server names are never cut', async () => {
+    const name = 'Quarterly revenue reconciliation assistant for the finance team'
+    await table([entry(`${name} (copy)`, 'off', { serverName: 'snowflake-warehouse-readonly-production' }), entry(name, 'off')])
+    const cut: string[] = []
+    const walk = (n: HostNode, above: string) => {
+      const classes = `${above} ${String(n.props.className ?? '')}`
+      if (n.type === '#text' && /^(Quarterly|snowflake)/.test(n.text ?? '') && /truncate|line-clamp|text-ellipsis|overflow-hidden/.test(classes)) cut.push(n.text!)
+      n.children.forEach(c => walk(c, classes))
+    }
+    walk(mounted!.find(n => n.props.role === 'table')[0], '')
+    expect(cut).toEqual([])
+    expect(agents()).toEqual([name, `${name} (copy)`])
   })
 
   it('a second press on the same button is not a second answer', async () => {
@@ -518,7 +587,7 @@ describe('the table in Settings', () => {
   it('names that look the same count as the same, and a blank one is its file name', () => {
     const at = (agentName: string, file: string) => entry(agentName, 'off', { filePath: `/a/${file}.adf` })
     const rows = [at('invoice bot', '1'), at('invoice  bot ', '2'), at('Zo\u00eb', '3'), at('Zoe\u0308', '4'), at('  ', '5'), at('other', '6')]
-    expect(rows.map(r => agentPlace(r, rows))).toEqual(['1.adf', '2.adf', '3.adf', '4.adf', undefined, undefined])
+    expect(rows.map(r => agentPlaces(rows).get(r.filePath))).toEqual(['1.adf', '2.adf', '3.adf', '4.adf', undefined, undefined])
     expect(agentName(rows[4])).toBe('5.adf')
   })
 
@@ -532,9 +601,9 @@ describe('the table in Settings', () => {
   it('only agents with the same name show what tells their files apart', () => {
     const at = (filePath: string, agentName = 'agent') => entry(agentName, 'off', { filePath })
     const rows = [at('/x/agent.adf'), at('/y/agent.adf'), at('/y/other.adf'), at('/y/single.adf', 'single'), at('C:\\x\\n.adf', 'n'), at('C:\\y\\n.adf', 'n')]
-    expect(rows.map(r => agentPlace(r, rows))).toEqual(['x', '/y/agent.adf', 'other.adf', undefined, 'x', 'y'])
+    expect(rows.map(r => agentPlaces(rows).get(r.filePath))).toEqual(['x', '/y/agent.adf', 'other.adf', undefined, 'x', 'y'])
     // Two servers of one agent are one name.
-    expect(agentPlace(rows[3], [rows[3], { ...rows[3], serverName: 'second' }])).toBeUndefined()
+    expect(agentPlaces([rows[3], { ...rows[3], serverName: 'second' }]).size).toBe(0)
   })
 
   it('says in a few words what the agent gets of the owner', () => {

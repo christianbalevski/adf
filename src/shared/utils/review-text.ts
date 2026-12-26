@@ -60,7 +60,7 @@ export function shownProse(value: string): string {
 }
 
 /** The same key for texts a reader cannot tell apart: the filter keeps some invisible characters, HTML joins spaces, and fonts join composed letters. */
-const look = (shown: string): string => shown.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFC').replace(/ +/g, ' ').trim()
+export const look = (shown: string): string => shown.replace(/\p{Default_Ignorable_Code_Point}/gu, '').normalize('NFC').replace(/\s+/g, ' ').trim()
 
 /** The middle of `chars` left out, so that `max` remain. */
 function middleCut(chars: string[], max: number): string {

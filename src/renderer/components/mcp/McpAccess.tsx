@@ -19,6 +19,7 @@ import { setAccess, useMcpAccess, type McpAccessApi } from './useMcpAccess'
 const HOME_POLL_MS = 60_000
 
 export interface AccessChange {
+  /** The actions take no press now. */
   busy: boolean
   error: string | null
   /** The question before Allow, to render once. */
@@ -32,12 +33,16 @@ export interface AccessChange {
   box: RefObject<HTMLDivElement | null>
 }
 
-/**
- * `reload` reads the list again after an answer. `focus` is called before that
- * when the pressed button had the focus, as it goes away. A press while
- * `ignore` says so does nothing.
- */
-export function useAccessChange(row: McpAccessRow, api: McpAccessApi, { reload, focus, ignore }: { reload: () => Promise<void>; focus: () => void; ignore?: () => boolean }): AccessChange {
+interface AccessChangeOptions {
+  /** Reads the list again, after an answer. */
+  reload: () => Promise<void>
+  /** Called before that when the pressed button had the focus, as it goes away. */
+  focus: () => void
+  paused?: () => boolean
+  onQuestion?: (open: boolean) => void
+}
+
+export function useAccessChange(row: McpAccessRow, api: McpAccessApi, { reload, focus, paused = () => false, onQuestion }: AccessChangeOptions): AccessChange {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dialog, confirm] = useConfirm()
@@ -48,7 +53,12 @@ export function useAccessChange(row: McpAccessRow, api: McpAccessApi, { reload, 
     setBusy(false)
   }
   const change = async (allowed: boolean): Promise<void> => {
-    if (allowed && !await confirm(accessQuestion(row))) return
+    if (allowed) {
+      onQuestion?.(true)
+      const confirmed = await confirm(accessQuestion(row))
+      onQuestion?.(false)
+      if (!confirmed) return
+    }
     await run(async () => {
       const failed = await setAccess(api, row, allowed)
       const active = document.activeElement
@@ -57,16 +67,16 @@ export function useAccessChange(row: McpAccessRow, api: McpAccessApi, { reload, 
       return failed
     })
   }
-  const press = (action: () => Promise<void>): void => { if (!busy && !ignore?.()) void action() }
-  return { busy, error, dialog, box, allow: () => press(() => change(true)), reject: () => press(() => change(false)), run: (action) => press(() => run(action)) }
+  const press = (action: () => Promise<void>): void => { if (!busy && !paused()) void action() }
+  return { busy: busy || paused(), error, dialog, box, allow: () => press(() => change(true)), reject: () => press(() => change(false)), run: (action) => press(() => run(action)) }
 }
 
-/** Not `disabled` while it is busy: that takes the focus away, and lets a press through to what is under it. */
+/** Not `disabled` while it takes no press: that takes the focus away, and lets a press through to what is under it. */
 function ActionButton({ busy, ...props }: ButtonProps & { busy: boolean }) {
   return <Button size="compact" aria-disabled={busy || undefined} className="aria-disabled:opacity-50" {...props} />
 }
 
-/** `onOpen` opens the agent: in place of Allow… when the runtime cannot read all of it now. `place`: agentPlace. */
+/** `onOpen` opens the agent: in place of Allow… when the runtime cannot read all of it now. `place`: agentPlaces. */
 export function AccessActions({ row, place, change, onOpen }: { row: McpAccessRow; place?: string; change: AccessChange; onOpen?: () => Promise<string | null> }) {
   const group = accessGroup(row)
   const agent = agentLabel(row, place)
