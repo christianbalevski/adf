@@ -176,6 +176,9 @@ export function approvalFits(view: ApprovalView, width: number, lines: number): 
   return !view.cut && wrapRows(view.rows, width).length <= lines
 }
 
+/** Why an MCP server that was allowed waits again (state `changed`), after a colon. */
+export const ACCESS_CHANGED = 'what the agent supplies, or what the server holds of yours, is not what you allowed. If it still runs, it stops at its next start'
+
 /** An agent's use of an MCP server of the settings that waits for the owner's answer. A revoked one has it. */
 export function accessWaits({ state }: Pick<McpAccessRow, 'state'>): boolean {
   return state === 'off' || state === 'changed'

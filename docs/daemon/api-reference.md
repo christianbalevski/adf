@@ -24103,7 +24103,7 @@ One agent that uses an MCP server of the settings
 | `agentName` | string | yes |  |
 | `filePath` | string | yes |  |
 | `serverName` | string | yes | The server's name |
-| `state` | `"not_needed"` \| `"allowed"` \| `"off"` \| `"changed"` \| `"revoked"` | yes | `not_needed`: the server holds nothing of the owner and does not run on their computer, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: by the owner |
+| `state` | `"not_needed"` \| `"allowed"` \| `"off"` \| `"changed"` \| `"revoked"` | yes | `not_needed`: the server holds nothing of the owner and does not run on their computer, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: rejected or revoked by the owner; it stays off, also when no approval is needed |
 | `hasVariables` | boolean | yes | The agent supplies variables or credential files of its own for this server |
 | `reason` | string |  | Why it cannot be allowed now |
 | `details` | object[] | yes |  |

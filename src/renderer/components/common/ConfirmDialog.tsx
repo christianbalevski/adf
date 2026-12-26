@@ -21,7 +21,7 @@ export interface ConfirmOptions {
   danger?: boolean
   /** A statement the user must tick before the button works: an explicit acceptance of the risk. */
   acknowledge?: string
-  /** The button does not work yet. */
+  /** The button does not work yet, and the dialog does not close. */
   paused?: boolean
   /** Another name for Cancel, where it only puts the question off. */
   cancelLabel?: string
@@ -37,12 +37,13 @@ export function ConfirmDialog({ options, onAnswer }: { options: ConfirmOptions |
   const unread = commands.length > 0 && !read
   const blocked = unread || !!options?.paused || (!!options?.acknowledge && !acknowledged)
   return (
-    <Dialog open={!!options} onClose={() => onAnswer(false)} title={options?.title ?? ''} lightDismiss={false}>
+    <Dialog open={!!options} onClose={() => onAnswer(false)} title={options?.title ?? ''} lightDismiss={false} preventClose={options?.paused}>
       <div className="space-y-4">
         <div className="text-[13px] leading-5 text-[var(--adf-ui-text-muted)]">{options?.body}</div>
         {commands.length > 0 && (
           <ul ref={box} tabIndex={0} className="max-h-[40dvh] overflow-y-auto font-mono text-[12px] text-[var(--adf-ui-text-muted)]">
-            {commands.map((line, i) => <li key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line}</li>)}
+            {/* The rest of a long line hangs under it, so it cannot pass for a line of its own. */}
+            {commands.map((line, i) => <li key={i} className="whitespace-break-spaces pl-[2ch] -indent-[2ch] [overflow-wrap:anywhere]">{line}</li>)}
           </ul>
         )}
         {options?.acknowledge && (
@@ -52,7 +53,7 @@ export function ConfirmDialog({ options, onAnswer }: { options: ConfirmOptions |
           </label>
         )}
         <div className="flex justify-end gap-2">
-          {unread && <span className={`self-center text-[12px] text-[var(--adf-ui-text-muted)]${options?.extra ? ' min-w-0 flex-1' : ''}`}>Read to the end to allow</span>}
+          {unread && <span className="min-w-0 flex-1 self-center text-[12px] text-[var(--adf-ui-text-muted)]">Read to the end to allow</span>}
           {options?.extra && <Button onClick={options.extra.onAnswer} disabled={options.paused}>{options.extra.label}</Button>}
           <Button onClick={() => onAnswer(false)} variant="ghost">{options?.cancelLabel ?? 'Cancel'}</Button>
           <Button onClick={() => onAnswer(true)} variant={options?.danger ? 'danger' : 'primary'} disabled={blocked} autoFocus={!options?.acknowledge}>

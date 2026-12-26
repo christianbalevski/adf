@@ -7,27 +7,25 @@ import { reportFailure } from '../../stores/failure-notices.store'
 import { openApi } from '../../utils/runtime-api'
 import { ConfirmDialog } from '../common/ConfirmDialog'
 import { accessQuestion } from './mcp-access-model'
-import { setAccess, useMcpAccess } from './useMcpAccess'
+import { ANSWER_PAUSE_MS, setAccess, useMcpAccess } from './useMcpAccess'
 
 type Answer = 'allow' | 'reject' | 'later'
 
-/** Questions that had an answer, for as long as the window lives. */
+/** Questions not to ask again, for as long as the window lives: put off, or with an answer that is being saved or could not be. */
 const answered = new Set<string>()
-/** A second press meant for the last question must not answer the next one. */
-const QUESTION_PAUSE_MS = 700
 
-/** One question. It takes an answer after a moment: Enter pressed for the last one is on Close here, which is Not now. */
+/** One question. It takes an answer after a moment: the last press can be meant for the one before. */
 function McpAccessQuestion({ row, onAnswer }: { row: McpAccessRow; onAnswer: (answer: Answer) => void }) {
   const [shownAt] = useState(() => Date.now())
   const now = useNow(100)
-  const answer = (given: Answer): void => { if (Date.now() - shownAt >= QUESTION_PAUSE_MS) onAnswer(given) }
+  const answer = (given: Answer): void => { if (Date.now() - shownAt >= ANSWER_PAUSE_MS) onAnswer(given) }
   return (
     <ConfirmDialog
       options={{
         ...accessQuestion(row),
         cancelLabel: 'Not now',
         extra: { label: 'Reject', onAnswer: () => answer('reject') },
-        paused: now - shownAt < QUESTION_PAUSE_MS,
+        paused: now - shownAt < ANSWER_PAUSE_MS,
       }}
       onAnswer={(allowed) => answer(allowed ? 'allow' : 'later')}
     />
@@ -53,6 +51,8 @@ export function McpAccessPrompt({ runtime, filePath, waiting }: { runtime: strin
     const failed = await setAccess(api, row, given === 'allow')
     if (failed) reportFailure(`${cleanText(row.serverName)} was not ${given === 'allow' ? 'allowed' : 'rejected'}`, new Error(failed))
     await load()
+    // The agent can come back to this revision after another one.
+    if (!failed) answered.delete(keyOf(row))
   }
   return row ? <McpAccessQuestion key={keyOf(row)} row={row} onAnswer={(given) => { void answer(row, given) }} /> : null
 }

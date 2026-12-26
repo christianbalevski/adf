@@ -1,16 +1,17 @@
 import { useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
-import type { HostBindingList, HostBindingRow } from '../../../shared/types/host-bindings.types'
+import type { HostBindingRow } from '../../../shared/types/host-bindings.types'
 import type { StreamBindingDeclaration } from '../../../shared/types/adf-v02.types'
 import { usesHostProcess, type HostBindingDetail } from '../../../shared/utils/host-stream-bindings'
 import { hostBindingView } from '../../../shared/utils/approval-text'
 import { cleanText } from '../../../shared/utils/review-text'
-import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
+import { usePolledRead } from '../../hooks/usePolledRead'
 import { useSettingsApi } from '../settings/settings-runtime'
 import { useWholeOnScreen } from '../agent/ApprovalText'
 import { SettingsGroup } from '../ui'
 import { useConfirm } from './ConfirmDialog'
 import { DetailList } from './DetailList'
+import { UncheckedAgentFiles } from './UncheckedAgentFiles'
 
 /**
  * The owner's switch for stream bindings that run a program on the runtime's
@@ -39,20 +40,8 @@ export function waitingHostBindings(rows: HostBindingRow[]): HostBindingRow[] {
 }
 
 function useHostBindings(api: HostBindingsApi | undefined, agent: string | undefined, everyMs: number, enabled = true) {
-  const [listed, setListed] = useState<HostBindingList | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const load = async (): Promise<void> => {
-    if (!api) return
-    try {
-      setListed(await api.listHostBindings(agent ? { agent } : undefined))
-      setError(null)
-    } catch (err) {
-      setListed(null)
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-  usePollWhenVisible(() => { void load() }, everyMs, { enabled: enabled && !!api })
-  return { rows: listed?.bindings ?? null, unchecked: listed?.unchecked ?? [], error, load }
+  const { value, error, load } = usePolledRead(api && (() => api.listHostBindings(agent ? { agent } : undefined)), everyMs, { enabled })
+  return { rows: value?.bindings ?? [], unchecked: value?.unchecked ?? [], error, load }
 }
 
 /** Hidden environment values: read from the runtime only when the owner asks, and kept only while shown. */
@@ -160,16 +149,12 @@ export function HostBindingToggle({ binding, filePath, api }: { binding: StreamB
   const { rows, unchecked, error: failed, load } = useHostBindings(api, filePath ?? undefined, POLL_MS, host && !!filePath)
   if (!host) return null
   const error = failed ?? unchecked[0]?.reason
-  const row = rows?.find(r => r.bindingId === binding.id && !r.unreadable)
+  const row = rows.find(r => r.bindingId === binding.id && !r.unreadable)
   return (
     <div className="border-t border-neutral-200 pt-1.5 dark:border-neutral-700">
-      {row && api
-        ? <HostBindingItem row={row} api={api} onChanged={() => { void load() }} />
-        : (
-          <p className={`text-xs ${error ? 'text-[var(--adf-ui-danger)]' : 'text-[var(--adf-ui-text-muted)]'}`}>
-            {error ? `The switch for this computer could not be read: ${error}` : 'Runs a program on this computer. It is off until you allow it here, once the agent file is saved.'}
-          </p>
-        )}
+      {error && <p role="alert" className="break-words text-xs text-[var(--adf-ui-danger)]">{`The switch for this computer could not be read: ${error}`}</p>}
+      {row && api && <HostBindingItem row={row} api={api} onChanged={() => { void load() }} />}
+      {!row && !error && <p className="text-xs text-[var(--adf-ui-text-muted)]">Runs a program on this computer. It is off until you allow it here, once the agent file is saved.</p>}
     </div>
   )
 }
@@ -178,20 +163,15 @@ export function HostBindingToggle({ binding, filePath, api }: { binding: StreamB
 export function HostBindingsSettings() {
   const api = useSettingsApi()
   const { rows, unchecked, error, load } = useHostBindings(api, undefined, POLL_MS)
-  if (!error && !rows?.length && unchecked.length === 0) return null
+  if (!error && rows.length === 0 && unchecked.length === 0) return null
   return (
     <SettingsGroup title="Host bindings" description="Stream bindings that run a program directly on this computer. Each one is off until you allow it, and off again when it changes.">
       <div className="space-y-4 px-4 pb-4">
         {error && <p role="alert" className="break-words text-xs text-[var(--adf-ui-danger)]">{error}</p>}
-        {(rows ?? []).map((row, i, all) => row.unreadable
+        {rows.map((row, i, all) => row.unreadable
           ? <UnreadableBinding key={JSON.stringify([row.filePath, 'not readable', i])} named path={needsPath(row, all)} row={row} />
           : <HostBindingItem key={JSON.stringify([row.filePath, row.bindingId])} named path={needsPath(row, all)} row={row} api={api} onChanged={() => { void load() }} />)}
-        {unchecked.length > 0 && (
-          <div className="text-xs text-[var(--adf-ui-text)]">
-            <p>These agent files could not be checked:</p>
-            {unchecked.map(file => <p key={file.filePath} dir="ltr" className="break-all"><span className="font-mono">{cleanText(file.filePath)}</span> <span className="text-[var(--adf-ui-text-muted)]">{cleanText(file.reason)}</span></p>)}
-          </div>
-        )}
+        <UncheckedAgentFiles files={unchecked} />
       </div>
     </SettingsGroup>
   )
@@ -199,9 +179,9 @@ export function HostBindingsSettings() {
 
 /** Home: how many host bindings wait, one click from the list. */
 export function HostBindingsWaiting({ onOpen }: { onOpen: () => void }) {
-  const { rows } = useHostBindings(typeof window === 'undefined' ? undefined : window.adfApi, undefined, HOME_POLL_MS)
-  const waiting = waitingHostBindings(rows ?? []).length
-  if (waiting === 0) return null
+  const { rows, error } = useHostBindings(typeof window === 'undefined' ? undefined : window.adfApi, undefined, HOME_POLL_MS)
+  const waiting = waitingHostBindings(rows).length
+  if (error || waiting === 0) return null
   return (
     <button type="button" onClick={onOpen} className="rounded px-1 text-[var(--adf-ui-warning)] hover:underline">
       {waiting} host binding{waiting === 1 ? '' : 's'} not allowed

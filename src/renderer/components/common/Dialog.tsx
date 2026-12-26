@@ -40,7 +40,11 @@ export function Dialog({ open, onClose, title, children, wide, extraWide, preven
     <dialog
       data-studio-dialog={compactWeb || undefined}
       ref={dialogRef}
-      onClose={onClose}
+      onClose={() => {
+        // Chrome closes on a second Escape, whatever onCancel says.
+        if (open && preventClose) dialogRef.current?.showModal()
+        else onClose()
+      }}
       onCancel={(e) => { if (preventClose) e.preventDefault() }}
       onPointerDown={(e) => { backdropPressRef.current = e.target === dialogRef.current }}
       onClick={(e) => {

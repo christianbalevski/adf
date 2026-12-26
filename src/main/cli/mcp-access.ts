@@ -1,5 +1,5 @@
 import type { McpAccessChange, McpAccessList, McpAccessRow } from '../../shared/types/mcp-access.types'
-import { accessWaits, hostBindingView, wrapRows } from '../../shared/utils/approval-text'
+import { ACCESS_CHANGED, accessWaits, hostBindingView, wrapRows } from '../../shared/utils/approval-text'
 import { cleanText } from '../../shared/utils/review-text'
 import { exactCommand, uncheckedText } from './owner-approval'
 
@@ -13,9 +13,9 @@ const PROGRAM = 'adf mcp-access'
 
 export const mcpAccessHelp = (program = PROGRAM): string => [
   `${program} [AGENT]  (list the agents that use an MCP server of your settings)`,
-  `${program} allow AGENT SERVER [REVISION --yes]  (show what the agent gets and sets, then allow exactly that)`,
-  `${program} reject AGENT SERVER  (keep one that waits off for this agent)`,
-  `${program} revoke AGENT SERVER  (the same for one that is allowed: it ends)`,
+  `${program} allow AGENT SERVER [REVISION --yes]  (show what the agent gets, and the command that allows it)`,
+  `${program} reject AGENT SERVER  (reject one that waits: it stays off)`,
+  `${program} revoke AGENT SERVER  (end one that is allowed: it stays off)`,
   'AGENT is an id, a name or a full file path. When what an agent supplies changes, or the server holds more of yours, it is off for that agent until you allow it.',
 ].join('\n')
 
@@ -37,8 +37,8 @@ const ALLOWED: Record<McpAccessRow['state'], string> = {
   allowed: 'yes',
   not_needed: 'not needed: it holds nothing of yours and does not run on your computer',
   off: 'no',
-  changed: 'not any more: what the agent supplies, or what the server holds of yours, is not what you allowed. If it still runs, it stops at its next start',
-  revoked: 'no, you rejected it. "allow AGENT SERVER" allows it again',
+  changed: `not any more: ${ACCESS_CHANGED}`,
+  revoked: 'no, you rejected or revoked it',
 }
 
 export function formatMcpAccess(row: McpAccessRow, columns = Infinity): string {
@@ -56,13 +56,18 @@ export function formatMcpAccess(row: McpAccessRow, columns = Infinity): string {
 export function formatMcpAccessList({ servers, unchecked }: McpAccessList, program = PROGRAM, columns = Infinity, agent?: string): string {
   if (agent && servers.length === 0 && unchecked.length > 0) return uncheckedText(unchecked).join('\n\n')
   const waiting = servers.filter(accessWaits)
-  const allowed = servers.some(row => row.state === 'allowed')
+  const has = (state: McpAccessRow['state']): boolean => servers.some(row => row.state === state)
+  const hints = [
+    ...(waiting.length ? [`Look at one before you allow it: ${program} allow AGENT SERVER`, `Keep one that waits off: ${program} reject AGENT SERVER`] : []),
+    ...(has('allowed') ? [`End one that is allowed: ${program} revoke AGENT SERVER`] : []),
+    ...(has('revoked') ? [`Allow one again that you rejected or revoked: ${program} allow AGENT SERVER`] : []),
+  ]
   return [
     ...[...waiting, ...servers.filter(row => !accessWaits(row))].map(row => formatMcpAccess(row, columns)),
     ...uncheckedText(unchecked),
     servers.length === 0
       ? 'No agent uses an MCP server of your settings.'
-      : `${servers.length} in use, ${waiting.length} waiting for you.${waiting.length ? ` Look at one before you allow it: ${program} allow AGENT SERVER. To keep it off: ${program} reject AGENT SERVER.` : ''}${allowed ? ` To end one that is allowed: ${program} revoke AGENT SERVER.` : ''}`,
+      : [`${servers.length} in use, ${waiting.length} waiting for you.`, ...hints].join('\n'),
   ].join('\n\n')
 }
 
@@ -95,6 +100,7 @@ export async function runMcpAccess(argv: string[], request: Request, program = P
   }
   if (op !== 'allow') return change(false)
   const shown = formatMcpAccess(row, columns)
+  if (!yes && row.state === 'not_needed') return { data: { server: row }, text: `${shown}\n\nIt needs no approval.` }
   if (row.revision === null) throw new Error(`${shown}\n\nThis cannot be allowed now: ${cleanText(row.reason ?? 'it cannot be checked')}`)
   if (!yes) {
     const command = exactCommand(program, 'allow', [row.filePath, row.serverName], row.revision, program === PROGRAM)

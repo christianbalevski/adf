@@ -1888,9 +1888,9 @@ Commands:
                                   Allow or stop one; on shows it first, with the command that allows it
   mcp-access [agent]             List agents that use an MCP server of your settings
   mcp-access allow <agent> <server> [<revision> --yes]
-                                  Show it first, with the command that allows it
+                                  Show what the agent gets, and the command that allows it
   mcp-access reject|revoke <agent> <server>
-                                  Reject one that waits, or revoke one that is allowed
+                                  Reject one that waits, or end one that is allowed: it stays off
   network                        Show mesh and WebSocket diagnostics
   network mesh [enable|disable]  Control daemon mesh registration
   network server [start|stop|restart]

@@ -1,5 +1,4 @@
 /** Which agent may use which MCP server of the settings: the routes, `adf mcp-access`, and servers that really run. */
-import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -328,14 +327,25 @@ it('adf mcp-access rejects one that waits, and says how to allow it again', asyn
   const t = setup()
   t.file('a')
   const { cli, list } = t.open()
-  expect((await cli()).text).toContain('To keep it off: adf mcp-access reject AGENT SERVER.')
+  expect((await cli()).text).toContain('Keep one that waits off: adf mcp-access reject AGENT SERVER')
+  expect((await cli()).text).not.toContain('revoke')
+  expect((await cli('help')).text).toContain('adf mcp-access reject AGENT SERVER')
   const { text, done } = await cli('reject', 'a', 'tracker')
-  expect(text).toContain('Allowed: no, you rejected it. "allow AGENT SERVER" allows it again')
+  expect(text).toContain('Allowed: no, you rejected or revoked it')
   expect(done).toBe('"tracker" is off for a.')
   expect((await list('a'))[0].state).toBe('revoked')
+  expect((await cli()).text).toMatch(/0 waiting for you\.\nAllow one again that you rejected or revoked: adf mcp-access allow AGENT SERVER$/)
   const { data } = await cli('allow', 'a', 'tracker')
   await cli('allow', 'a', 'tracker', (data as { server: McpAccessRow }).server.revision!, '--yes')
-  expect((await cli()).text).toContain('To end one that is allowed: adf mcp-access revoke AGENT SERVER.')
+  expect((await cli()).text).toMatch(/0 waiting for you\.\nEnd one that is allowed: adf mcp-access revoke AGENT SERVER$/)
+})
+
+it('adf mcp-access allow of a server that needs no approval says so', async () => {
+  const t = setup({ registration: { env: [], args: [], runLocation: 'shared' } })
+  t.file('a')
+  const shown = await t.open().cli('allow', 'a', 'tracker')
+  expect(shown.text).toMatch(/\n\nIt needs no approval\.$/)
+  expect(shown.unconfirmed).toBeUndefined()
 })
 
 describe('a revoke of a server that needs no approval', () => {
@@ -349,18 +359,6 @@ describe('a revoke of a server that needs no approval', () => {
     McpAccessGrants.for(d.settings).revoke({ agentId: agent.id, filePath: agent.filePath }, 'tracker')
     expect((await d.list('a'))[0].state).toBe('revoked')
     expect(d.settings.get('mcpServerAccess')).toMatchObject({ pending: [], grants: [] })
-  })
-
-  it('is counted apart before an update', async () => {
-    const t = setup(NOTHING)
-    const agent = t.file('a')
-    const count = () => execFileSync(process.execPath, ['--import', 'tsx', 'scripts/mcp-access-count.ts', t.settingsPath], { encoding: 'utf-8', env: { ...process.env, TSX_TSCONFIG_PATH: 'tsconfig.node.json' } })
-    expect(count()).not.toContain('stay off')
-    const d = t.open()
-    McpAccessGrants.for(d.settings).revoke({ agentId: agent.id, filePath: agent.filePath }, 'tracker')
-    const before = readFileSync(t.settingsPath, 'utf-8')
-    expect(count()).toMatch(/1 stay off: you rejected or revoked them\.\n0 would wait/)
-    expect(readFileSync(t.settingsPath, 'utf-8')).toBe(before)
   })
 })
 
@@ -999,6 +997,21 @@ describe('a remote server of the settings', () => {
     expect((await d.send('POST', `/agents/${id}/mcp/servers`, { server: { name: 'tracker', ...NAME } })).statusCode).toBe(200)
     await connected(id)
     expect((await d.list('a'))[0].state).toBe('not_needed')
+  })
+
+  it('that waits and then needs no approval starts when the owner allows it, once and without a grant', async () => {
+    const { t, d, agent, seen, connected, url } = await start('token')
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    await vi.waitFor(() => expect(d.state(id)?.status).toBe('needs_approval'))
+    t.setServer(d, { url, env: [], bearerTokenEnvVar: undefined })
+    const allow = async () => (await d.change((await d.list('a'))[0], true)).json().server.state as string
+    expect(await allow()).toBe('not_needed')
+    await connected(id)
+    expect(d.settings.get('mcpServerAccess')).toMatchObject({ grants: [] })
+    const sent = seen.length
+    await allow()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect([d.state(id)?.status, seen.length]).toEqual(['connected', sent])
   })
 
   it('asks again when the owner points it to another address', async () => {

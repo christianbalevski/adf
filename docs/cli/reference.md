@@ -44,8 +44,8 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf host-bindings [agent] [--show-env]` | List stream bindings that run a program on this computer |
 | `adf host-bindings on\|off <agent> <binding> [<revision> --yes]` | Allow or stop one; on shows it first, with the command that allows it |
 | `adf mcp-access [agent]` | List agents that use an MCP server of your settings |
-| `adf mcp-access allow <agent> <server> [<revision> --yes]` | Show it first, with the command that allows it |
-| `adf mcp-access reject\|revoke <agent> <server>` | Reject one that waits, or revoke one that is allowed |
+| `adf mcp-access allow <agent> <server> [<revision> --yes]` | Show what the agent gets, and the command that allows it |
+| `adf mcp-access reject\|revoke <agent> <server>` | Reject one that waits, or end one that is allowed: it stays off |
 | `adf network` | Show mesh and WebSocket diagnostics |
 | `adf network mesh [enable\|disable]` | Control daemon mesh registration |
 | `adf network server [start\|stop\|restart]` | Control the mesh HTTP server |

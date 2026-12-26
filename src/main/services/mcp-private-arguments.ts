@@ -17,22 +17,24 @@ function programLength({ npmPackage, pypiPackage, command }: McpServerRegistrati
 const PRIVATE_SOURCE = /\/\/[^/]*@|\?/
 
 /** Anywhere in the name: --apikey, --db-pass and --authToken too. */
-const SECRET_FLAG = /key|token|secret|pass|pwd|cred|auth/i
-const FLAG = /^--?(?:[a-z]+(?:[._-][a-z]+)*\d?)?$/i
+const SECRET_FLAG = /key|token|secret|pass|pw|cred|auth/i
+/** A short flag can have its value attached (`-pS3cr3t`), so only a long one can have more than one digit: --http2-only, --i18n. */
+const FLAG = /^(?:-[a-z]{1,15}(?:[._-][a-z]{1,15})*\d?|--(?:(?:[a-z]{1,15}\d{0,3}|[a-z]\d{1,3}[a-z])(?:[._-](?:[a-z]{1,15}\d{0,3}|[a-z]\d{1,3}[a-z]))*)?)$/i
 /** Names and lists of names. A word of 16 letters or more can be a generated password, and one with a dot a host. */
 const WORDS = /^[a-z]{1,15}(?:[,_-][a-z]{1,15})*$/i
 /** A number, a version or a size; four parts are an IP address. */
-const NUMBER = /^-?v?\d{1,8}(?:\.\d{1,8}){0,2}(?:ms|[smhd]|[kmgt]i?b?|px|%)?$|^\d{1,5}[x,]\d{1,5}$/i
+const NUMBER = /^v?\d{1,8}(?:\.\d{1,8}){0,2}(?:ms|[smhd]|[kmgt]i?b?)?$|^\d{1,5}[x,]\d{1,5}$/i
+const TIME_ZONE = /^(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)(?:\/[A-Za-z_-]{1,20}){1,2}$/
 const MAX_LENGTH = 80
 
 const isHarmlessFlag = (arg: string): boolean => FLAG.test(arg) && !SECRET_FLAG.test(arg)
+const isHarmlessValue = (arg: string): boolean => WORDS.test(arg) || NUMBER.test(arg) || TIME_ZONE.test(arg)
 
 /** What is not known to be harmless is private: a key cannot be told from other text. */
 function isHarmless(arg: string): boolean {
   if (arg.length > MAX_LENGTH) return false
-  const [, flag, value] = /^(-[^=]*)=(.*)$/s.exec(arg) ?? []
-  if (flag !== undefined) return isHarmlessFlag(flag) && (value === '' || WORDS.test(value) || NUMBER.test(value))
-  return isHarmlessFlag(arg) || WORDS.test(arg) || NUMBER.test(arg)
+  const [, flag, value] = /^(-[^=]*)=(.*)$/.exec(arg) ?? []
+  return flag === undefined ? isHarmlessFlag(arg) || isHarmlessValue(arg) : isHarmlessFlag(flag) && isHarmlessValue(value)
 }
 
 /**
@@ -40,7 +42,8 @@ function isHarmless(arg: string): boolean {
  * key, an address, a path. A secret-like flag counts itself, whatever follows it.
  */
 export function hasPrivateArguments(registration: McpServerRegistration): boolean {
-  const args = (registration.args ?? []).filter(Boolean)
+  // An args list edited by hand can hold numbers.
+  const args = (registration.args ?? []).filter(Boolean).map(String)
   const program = programLength(registration, args)
   return args.slice(0, program).some(arg => PRIVATE_SOURCE.test(arg)) || !args.slice(program).every(isHarmless)
 }

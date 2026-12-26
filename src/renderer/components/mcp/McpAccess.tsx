@@ -1,11 +1,11 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { McpAccessRow } from '../../../shared/types/mcp-access.types'
 import { accessWaits } from '../../../shared/utils/approval-text'
 import { cleanText } from '../../../shared/utils/review-text'
 import { useConfirm } from '../common/ConfirmDialog'
 import { DetailList } from '../common/DetailList'
-import { Button } from '../ui'
-import { accessGroup, accessQuestion, accessStatus } from './mcp-access-model'
+import { Button, type ButtonProps } from '../ui'
+import { accessGroup, accessQuestion, accessStatus, agentLabel, agentName } from './mcp-access-model'
 import { setAccess, useMcpAccess, type McpAccessApi } from './useMcpAccess'
 
 /**
@@ -28,12 +28,20 @@ export interface AccessChange {
   reject: () => void
   /** Another action of the row; it answers why it failed, or null. */
   run: (action: () => Promise<string | null>) => void
+  /** For the element with the actions in it. */
+  box: RefObject<HTMLDivElement | null>
 }
 
-export function useAccessChange(row: McpAccessRow, api: McpAccessApi, onChanged: () => void): AccessChange {
+/**
+ * `reload` reads the list again after an answer. `focus` is called before that
+ * when the pressed button had the focus, as it goes away. A press while
+ * `ignore` says so does nothing.
+ */
+export function useAccessChange(row: McpAccessRow, api: McpAccessApi, { reload, focus, ignore }: { reload: () => Promise<void>; focus: () => void; ignore?: () => boolean }): AccessChange {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [dialog, confirm] = useConfirm()
+  const box = useRef<HTMLDivElement>(null)
   const run = async (action: () => Promise<string | null>): Promise<void> => {
     setBusy(true)
     setError(await action())
@@ -41,43 +49,55 @@ export function useAccessChange(row: McpAccessRow, api: McpAccessApi, onChanged:
   }
   const change = async (allowed: boolean): Promise<void> => {
     if (allowed && !await confirm(accessQuestion(row))) return
-    await run(() => setAccess(api, row, allowed))
-    onChanged()
+    await run(async () => {
+      const failed = await setAccess(api, row, allowed)
+      const active = document.activeElement
+      if (!failed && (!active || active === document.body || box.current?.contains(active))) focus()
+      await reload()
+      return failed
+    })
   }
-  return { busy, error, dialog, allow: () => { void change(true) }, reject: () => { void change(false) }, run: (action) => { void run(action) } }
+  const press = (action: () => Promise<void>): void => { if (!busy && !ignore?.()) void action() }
+  return { busy, error, dialog, box, allow: () => press(() => change(true)), reject: () => press(() => change(false)), run: (action) => press(() => run(action)) }
 }
 
-/** `onOpen` opens the agent: in place of Allow… when the runtime cannot read all of it now. */
-export function AccessActions({ row, change, onOpen }: { row: McpAccessRow; change: AccessChange; onOpen?: () => Promise<string | null> }) {
+/** Not `disabled` while it is busy: that takes the focus away, and lets a press through to what is under it. */
+function ActionButton({ busy, ...props }: ButtonProps & { busy: boolean }) {
+  return <Button size="compact" aria-disabled={busy || undefined} className="aria-disabled:opacity-50" {...props} />
+}
+
+/** `onOpen` opens the agent: in place of Allow… when the runtime cannot read all of it now. `place`: agentPlace. */
+export function AccessActions({ row, place, change, onOpen }: { row: McpAccessRow; place?: string; change: AccessChange; onOpen?: () => Promise<string | null> }) {
   const group = accessGroup(row)
-  const agent = cleanText(row.agentName)
+  const agent = agentLabel(row, place)
   const use = `${cleanText(row.serverName)} for ${agent}`
-  if (group === 'allowed') return <Button size="compact" disabled={change.busy} onClick={change.reject} aria-label={`Revoke ${use}`}>Revoke</Button>
+  if (group === 'allowed') return <ActionButton busy={change.busy} onClick={change.reject} aria-label={`Revoke ${use}`}>Revoke</ActionButton>
   return (
     <>
       {row.revision === null && onOpen
-        ? <Button size="compact" disabled={change.busy} onClick={() => change.run(onOpen)} title={row.reason && cleanText(row.reason)} aria-label={`Open agent ${agent}`}>Open agent</Button>
-        : <Button size="compact" disabled={change.busy || row.revision === null} onClick={change.allow} aria-label={`Allow… ${use}`}>Allow…</Button>}
-      {group === 'waiting' && <Button size="compact" disabled={change.busy} onClick={change.reject} aria-label={`Reject ${use}`}>Reject</Button>}
+        ? <ActionButton busy={change.busy} onClick={() => change.run(onOpen)} title={row.reason && cleanText(row.reason)} aria-label={`Open agent ${agent}`}>Open agent</ActionButton>
+        : <ActionButton busy={change.busy} disabled={row.revision === null} onClick={change.allow} aria-label={`Allow… ${use}`}>Allow…</ActionButton>}
+      {group === 'waiting' && <ActionButton busy={change.busy} onClick={change.reject} aria-label={`Reject ${use}`}>Reject</ActionButton>}
     </>
   )
 }
 
 /** All that the agent gets and sets, with the names whole. */
 export function AccessDetails({ row }: { row: McpAccessRow }) {
-  return <DetailList details={[{ label: 'Agent', value: cleanText(row.agentName) }, { label: 'File', value: cleanText(row.filePath) }, ...row.details]} />
+  return <DetailList details={[{ label: 'Agent', value: agentName(row) }, { label: 'File', value: cleanText(row.filePath) }, ...row.details]} />
 }
 
-function AgentAccessCard({ row, api, connected, onChanged }: { row: McpAccessRow; api: McpAccessApi; connected: boolean; onChanged: () => void }) {
-  const change = useAccessChange(row, api, onChanged)
+function AgentAccessCard({ row, api, connected, reload }: { row: McpAccessRow; api: McpAccessApi; connected: boolean; reload: () => Promise<void> }) {
+  const toggle = useRef<HTMLButtonElement>(null)
+  const change = useAccessChange(row, api, { reload, focus: () => toggle.current?.focus() })
   const [open, setOpen] = useState(false)
   const details = useId()
   return (
-    <div className="space-y-1.5 text-xs text-[var(--adf-ui-text)]">
+    <div ref={change.box} className="space-y-1.5 text-xs text-[var(--adf-ui-text)]">
       <p className={`break-words ${accessWaits(row) ? 'text-[var(--adf-ui-warning)]' : 'text-[var(--adf-ui-text-muted)]'}`}>{accessStatus(row, connected)}</p>
       <div className="flex flex-wrap items-center gap-2">
         <AccessActions row={row} change={change} />
-        <Button size="compact" variant="ghost" aria-expanded={open} aria-controls={details} onClick={() => setOpen(!open)}>{open ? 'Hide details' : 'Details'}</Button>
+        <Button ref={toggle} size="compact" variant="ghost" aria-expanded={open} aria-controls={details} onClick={() => setOpen(!open)}>{open ? 'Hide details' : 'Details'}</Button>
       </div>
       {change.error && <p role="alert" className="break-words text-[var(--adf-ui-danger)]">{change.error}</p>}
       <div id={details} hidden={!open}>{open && <AccessDetails row={row} />}</div>
@@ -90,9 +110,13 @@ function AgentAccessCard({ row, api, connected, onChanged }: { row: McpAccessRow
 export function AgentMcpAccess({ server, filePath, api, status }: { server: string; filePath: string | null | undefined; api: McpAccessApi | undefined; status?: string }) {
   const { rows, unchecked, error: failed, load } = useMcpAccess(api, { agent: filePath ?? undefined, enabled: !!filePath, status })
   const error = failed ?? unchecked[0]?.reason
-  if (error) return <p role="alert" className="break-words text-xs text-[var(--adf-ui-danger)]">Whether this agent may use the server could not be read: {error}</p>
   const row = rows.find(r => r.serverName === server)
-  return row && api ? <AgentAccessCard row={row} api={api} connected={status === 'connected'} onChanged={() => { void load() }} /> : null
+  return (
+    <>
+      {error && <p role="alert" className="break-words text-xs text-[var(--adf-ui-danger)]">Whether this agent may use the server could not be read: {error}</p>}
+      {row && api && <AgentAccessCard row={row} api={api} connected={status === 'connected'} reload={load} />}
+    </>
+  )
 }
 
 /** Home: how many wait, one click from the list. */

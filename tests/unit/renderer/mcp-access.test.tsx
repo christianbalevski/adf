@@ -4,9 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentMcpAccess, McpAccessWaiting } from '../../../src/renderer/components/mcp/McpAccess'
 import { McpAccessPrompt } from '../../../src/renderer/components/mcp/McpAccessPrompt'
 import { McpAccessSettings } from '../../../src/renderer/components/mcp/McpAccessSettings'
-import { accessUses, agentPlace, sortAccess } from '../../../src/renderer/components/mcp/mcp-access-model'
+import { accessStatus, accessUses, agentName, agentPlace, sortAccess } from '../../../src/renderer/components/mcp/mcp-access-model'
 import { mcpStatusView } from '../../../src/renderer/components/agent/config-panel-model'
-import { REVOKED_BY_OWNER } from '../../../src/shared/utils/approval-text'
+import { describeAccess } from '../../../src/main/services/mcp-access'
+import { useAppStore } from '../../../src/renderer/stores/app.store'
+import { useFailureNoticesStore } from '../../../src/renderer/stores/failure-notices.store'
+import { ACCESS_CHANGED, REVOKED_BY_OWNER } from '../../../src/shared/utils/approval-text'
+import type { McpServerConfig } from '../../../src/shared/types/adf-v02.types'
+import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 import type { McpAccessRow } from '../../../src/shared/types/mcp-access.types'
 import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
 
@@ -21,17 +26,20 @@ let mounted: Mounted | undefined
 /** Another runtime per test: a refused question stays refused in its own. */
 let runtimeId = ''
 let runs = 0
-/** Past the pause a new question makes before its button works. */
-const pause = async () => { await new Promise(resolve => setTimeout(resolve, 900)); await settle() }
+const later = async (ms: number) => { vi.advanceTimersByTime(ms); await settle() }
+/** Past the pause a new question, or a list that moved, makes before it takes an answer. */
+const pause = () => later(900)
+const poll = () => later(5_000)
 const element = ELEMENT_METHODS as unknown as Record<string, unknown>
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
   runtimeId = `runtime-${runs++}`
   vi.stubGlobal('document', { hidden: false, activeElement: null, body: {}, addEventListener: () => {}, removeEventListener: () => {} })
   vi.stubGlobal('window', { innerHeight: 800, innerWidth: 1200, addEventListener() {}, removeEventListener() {} })
   for (const name of ['Element', 'HTMLElement', 'Node']) vi.stubGlobal(name, class {})
   Object.assign(element, { clientHeight: 500, scrollTop: 0, scrollHeight: 400 })
 })
-afterEach(() => { mounted?.unmount(); mounted = undefined; for (const k of ['clientHeight', 'scrollTop', 'scrollHeight']) delete element[k]; vi.unstubAllGlobals() })
+afterEach(() => { mounted?.unmount(); mounted = undefined; for (const k of ['clientHeight', 'scrollTop', 'scrollHeight']) delete element[k]; vi.unstubAllGlobals(); vi.useRealTimers() })
 
 const textOf = (n: HostNode): string => (n.type === '#text' ? n.text ?? '' : n.children.map(textOf).join(''))
 const button = (label: string) => mounted!.find(n => n.type === 'button' && textOf(n) === label)[0]
@@ -187,6 +195,9 @@ it('Settings lists those that wait first, and the home page counts only them', a
   mounted = mount(<McpAccessWaiting onOpen={() => {}} />)
   await settle()
   expect(mounted.text()).toBe('1 MCP server waiting for approval')
+  list.listMcpAccess.mockRejectedValueOnce(new Error('not reachable'))
+  await later(60_000)
+  expect(mounted.text()).toBe('')
 })
 
 it('a server that runs although it needs approval now says so, and can be rejected', async () => {
@@ -248,14 +259,78 @@ it('Reject in the question is saved without reading to the end, after the pause,
   expect(mounted!.text()).not.toContain('Allow this agent')
 })
 
+describe('the question', () => {
+  const ask = async (runtime: unknown) => {
+    openRuntimeApi.api = runtime
+    mounted = mount(<McpAccessPrompt runtime={runtimeId} filePath="/a/agent.adf" waiting={['tracker']} />)
+    await settle()
+  }
+  const asked = () => mounted!.text().includes('Allow this agent')
+
+  it('goes away while the answer is saved, and the list is read again after it', async () => {
+    const runtime = api(row)
+    let saved = () => {}
+    runtime.setMcpAccess.mockImplementationOnce(() => new Promise(resolve => { saved = () => resolve({ success: true }) }))
+    await ask(runtime)
+    await pause()
+    await press('Reject')
+    expect(asked()).toBe(false)
+    expect(runtime.listMcpAccess).toHaveBeenCalledTimes(1)
+    saved()
+    await settle()
+    expect(runtime.listMcpAccess).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([['Allow', 'allowed'], ['Reject', 'rejected']])('a failed %s says that the server was not %s', async (answer, word) => {
+    useFailureNoticesStore.setState({ notices: [] } as never)
+    await ask(api(row, 'The disk is full.'))
+    await pause()
+    await press(answer)
+    expect(JSON.stringify(useFailureNoticesStore.getState())).toContain(`tracker was not ${word}`)
+    expect(asked()).toBe(false)
+  })
+
+  it('is not there without a revision, nor after a failed read', async () => {
+    await ask(api({ ...row, revision: null }))
+    expect(asked()).toBe(false)
+    mounted!.unmount()
+    const runtime = api(row)
+    await ask(runtime)
+    expect(asked()).toBe(true)
+    runtime.listMcpAccess.mockRejectedValueOnce(new Error('not reachable'))
+    await poll()
+    expect(asked()).toBe(false)
+  })
+
+  it('comes again when the agent goes back to what was allowed before', async () => {
+    let now: McpAccessRow = row
+    const runtime = { listMcpAccess: vi.fn(async () => ({ servers: [now], unchecked: [] })), setMcpAccess: vi.fn(async () => { now = { ...now, state: 'allowed' }; return { success: true } }) }
+    await ask(runtime)
+    for (const revision of ['rev-2', 'rev-1']) {
+      await pause()
+      await press('Allow')
+      expect(asked()).toBe(false)
+      now = { ...row, state: 'changed', revision }
+      await poll()
+      expect(asked()).toBe(true)
+    }
+  })
+})
+
 it('closing the question is Not now', async () => {
   const runtime = api(row)
   openRuntimeApi.api = runtime
   mounted = mount(<McpAccessPrompt runtime={runtimeId} filePath="/a/agent.adf" waiting={['tracker']} />)
   await settle()
+  // Too early: the dialog opens again.
+  const close = async () => { (mounted!.find(n => n.type === 'dialog')[0].props.onClose as () => void)(); await settle() }
+  const cancel = { preventDefault: vi.fn() }
+  ;(mounted.find(n => n.type === 'dialog')[0].props.onCancel as (e: unknown) => void)(cancel)
+  expect(cancel.preventDefault).toHaveBeenCalled()
+  await close()
+  expect(mounted.text()).toContain('Allow this agent')
   await pause()
-  ;(mounted.find(n => n.type === 'dialog')[0].props.onClose as () => void)()
-  await settle()
+  await close()
   expect(mounted.text()).not.toContain('Allow this agent')
   expect(runtime.setMcpAccess).not.toHaveBeenCalled()
 })
@@ -301,6 +376,7 @@ describe('the table in Settings', () => {
     await click(labelled('Reject tracker for one'))
     expect(list.setMcpAccess).toHaveBeenLastCalledWith({ agentId: 'one', filePath: '/a/one.adf', serverName: 'tracker', allowed: false })
     expect(agents()).toEqual(['two'])
+    await pause()
     await click(labelled('Reject tracker for two'))
     expect(list.setMcpAccess).toHaveBeenLastCalledWith({ agentId: 'two', filePath: '/a/two.adf', serverName: 'tracker', allowed: false })
     expect(chosen()).toEqual(['Waiting (0)'])
@@ -308,26 +384,67 @@ describe('the table in Settings', () => {
     await press('Rejected (3)')
     expect(agents()).toEqual(['no', 'one', 'two'])
     expect(button('Revoke')).toBeUndefined()
+    expect(button('Reject')).toBeUndefined()
     expect(mounted!.errors).toEqual([])
   })
 
   it('shows all when nothing waits, also when something waits later or a read fails', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-    const poll = async () => { vi.advanceTimersByTime(5_000); await settle() }
+    const list = await table([entry('has', 'allowed')])
+    expect(chosen()).toEqual(['All'])
+    list.set([entry('has', 'allowed'), entry('new', 'off')])
+    await poll()
+    expect(chosen()).toEqual(['All'])
+    expect(agents()).toEqual(['new', 'has'])
+    list.listMcpAccess.mockRejectedValueOnce(new Error('not reachable'))
+    await poll()
+    expect(mounted!.text()).toContain('not reachable')
+    expect(chosen()).toEqual(['All'])
+    expect(agents()).toEqual(['new', 'has'])
+    // Nor when the list is empty for a while.
+    list.set([])
+    await poll()
+    expect(mounted!.text()).toBe('')
+    list.set([entry('new', 'off')])
+    await poll()
+    expect(chosen()).toEqual(['All'])
+  })
+
+  it('a second press does not answer for the agent that moved under the pointer', async () => {
+    const list = await table([entry('one', 'off'), entry('two', 'off'), entry('three', 'off')])
+    await click(labelled('Reject tracker for one'))
+    await later(200)
+    for (const label of ['Reject tracker for two', 'Allow… tracker for two']) await click(labelled(label))
+    expect(list.setMcpAccess).toHaveBeenCalledTimes(1)
+    expect(mounted!.text()).not.toContain('Allow this agent')
+    await later(600)
+    await click(labelled('Reject tracker for two'))
+    expect(list.setMcpAccess).toHaveBeenCalledTimes(2)
+  })
+
+  it('a second press on the same button is not a second answer', async () => {
+    const list = await table([entry('one', 'off')])
+    let saved = () => {}
+    list.setMcpAccess.mockImplementationOnce(() => new Promise(resolve => { saved = () => resolve({ success: true }) }))
+    await click(labelled('Reject tracker for one'))
+    // It keeps the focus, and takes the press: `disabled` does neither.
+    expect(labelled('Reject tracker for one').props).toMatchObject({ 'aria-disabled': true })
+    expect(labelled('Reject tracker for one').props.disabled).toBeFalsy()
+    await click(labelled('Reject tracker for one'))
+    saved()
+    await settle()
+    expect(list.setMcpAccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('after an answer the focus goes to the next line, not to a button that answers', async () => {
+    const focused: unknown[] = []
+    vi.spyOn(ELEMENT_METHODS, 'focus').mockImplementation(function (this: HostNode) { focused.push(this.props['aria-label']) } as never)
     try {
-      const list = await table([entry('has', 'allowed')])
-      expect(chosen()).toEqual(['All'])
-      list.set([entry('has', 'allowed'), entry('new', 'off')])
-      await poll()
-      expect(chosen()).toEqual(['All'])
-      expect(agents()).toEqual(['new', 'has'])
-      list.listMcpAccess.mockRejectedValueOnce(new Error('not reachable'))
-      await poll()
-      expect(mounted!.text()).toContain('not reachable')
-      expect(chosen()).toEqual(['All'])
-      expect(agents()).toEqual(['new', 'has'])
+      await table([entry('one', 'off'), entry('two', 'off')])
+      focused.length = 0
+      await click(labelled('Reject tracker for one'))
+      expect(focused).toEqual(['Details of two, tracker'])
     } finally {
-      vi.useRealTimers()
+      vi.restoreAllMocks()
     }
   })
 
@@ -338,6 +455,7 @@ describe('the table in Settings', () => {
     expect(list.setMcpAccess).not.toHaveBeenCalled()
     await press('Allow')
     expect(list.setMcpAccess).toHaveBeenLastCalledWith({ agentId: 'one', filePath: '/a/one.adf', serverName: 'tracker', allowed: true, revision: 'rev-one' })
+    await pause()
     await click(labelled('Revoke tracker for one'))
     expect(list.setMcpAccess).toHaveBeenLastCalledWith({ agentId: 'one', filePath: '/a/one.adf', serverName: 'tracker', allowed: false })
   })
@@ -370,6 +488,47 @@ describe('the table in Settings', () => {
     expect(list.setMcpAccess).toHaveBeenCalledWith({ agentId: 'one', filePath: '/a/one.adf', serverName: 'tracker', allowed: false })
   })
 
+  it('Open agent leads to the approval; an open that another one replaced is no error, a thrown one is', async () => {
+    const closed = { reason: 'cannot be read while the agent is closed.', revision: null }
+    await table([entry('one', 'off', closed)])
+    useAppStore.setState({ showSettings: true, rightPanel: null, agentSubTab: 'loop', pendingConfigSection: null } as never)
+    openFile.mockResolvedValueOnce({ success: false, overtaken: true, error: 'A later open replaced this one.' })
+    await click(labelled('Open agent one'))
+    expect(mounted!.text()).not.toContain('A later open')
+    expect(useAppStore.getState()).toMatchObject({ showSettings: true, pendingConfigSection: null })
+    openFile.mockRejectedValueOnce(new Error('not reachable'))
+    await click(labelled('Open agent one'))
+    expect(mounted!.text()).toContain('not reachable')
+    openFile.mockResolvedValueOnce({ success: true, filePath: '/a/one.adf' })
+    await click(labelled('Open agent one'))
+    expect(useAppStore.getState()).toMatchObject({ showSettings: false, rightPanel: 'agent', agentSubTab: 'config', pendingConfigSection: 'MCP Servers' })
+  })
+
+  it('shows what the agent gets, and the place of a name that a hidden line has too, also to a screen reader', async () => {
+    const details = [{ label: 'Runs', value: 'on this computer, with your permissions' }, { label: 'Uses', value: 'your sign-in' }]
+    await table([entry('same', 'off', { filePath: '/x/one.adf', details }), entry('same', 'allowed', { filePath: '/x/two.adf' }), entry('shut', 'off', { filePath: '/x/a.adf', revision: null }), entry('shut', 'revoked', { filePath: '/x/b.adf' })])
+    expect(agents()).toEqual(['same', 'shut'])
+    expect(mounted!.text()).toContain('the host, your sign-in')
+    expect(mounted!.text()).toContain('same one.adf')
+    for (const label of ['Allow… tracker for same (one.adf)', 'Reject tracker for same (one.adf)', 'Details of same (one.adf), tracker', 'Open agent shut (a.adf)']) expect(labelled(label), label).toBeDefined()
+    await press('Allowed (1)')
+    expect(labelled('Revoke tracker for same (two.adf)')).toBeDefined()
+  })
+
+  it('names that look the same count as the same, and a blank one is its file name', () => {
+    const at = (agentName: string, file: string) => entry(agentName, 'off', { filePath: `/a/${file}.adf` })
+    const rows = [at('invoice bot', '1'), at('invoice  bot ', '2'), at('Zo\u00eb', '3'), at('Zoe\u0308', '4'), at('  ', '5'), at('other', '6')]
+    expect(rows.map(r => agentPlace(r, rows))).toEqual(['1.adf', '2.adf', '3.adf', '4.adf', undefined, undefined])
+    expect(agentName(rows[4])).toBe('5.adf')
+  })
+
+  it('a reason keeps the status in front of it', () => {
+    const reason = 'The credentials are locked.'
+    expect(accessStatus({ ...row, state: 'revoked', reason })).toBe(`Rejected. ${reason}`)
+    expect(accessStatus({ ...row, state: 'changed', reason })).toBe(`Waiting again. ${reason}`)
+    expect(accessStatus({ ...row, state: 'changed' })).toBe(`Waiting again: ${ACCESS_CHANGED}.`)
+  })
+
   it('only agents with the same name show what tells their files apart', () => {
     const at = (filePath: string, agentName = 'agent') => entry(agentName, 'off', { filePath })
     const rows = [at('/x/agent.adf'), at('/y/agent.adf'), at('/y/other.adf'), at('/y/single.adf', 'single'), at('C:\\x\\n.adf', 'n'), at('C:\\y\\n.adf', 'n')]
@@ -379,9 +538,10 @@ describe('the table in Settings', () => {
   })
 
   it('says in a few words what the agent gets of the owner', () => {
-    const uses = (...values: string[]) => values.map(value => ({ label: 'Uses', value }))
-    expect(accessUses({ details: [{ label: 'Server', value: 'x' }, { label: 'Runs', value: 'on this computer' }, ...uses('your values for A, B', 'your sign-in, if you have signed in')] })).toBe('this computer, your values, your sign-in')
-    expect(accessUses({ details: uses('your address, which can contain a key', 'your headers X-A, X-B', 'your credential files') })).toBe('your address, your headers, your credential files')
-    expect(accessUses({ details: row.details })).toBe('')
+    const uses = (registration: Partial<McpServerRegistration>, onHost: boolean) =>
+      accessUses({ details: describeAccess({ name: 'x' } as McpServerConfig, { id: 'x', name: 'x', ...registration } as McpServerRegistration, onHost, [{ name: 'A', value: 'b' }]) })
+    expect(uses({ command: 'x', args: ['--key=abc'], env: [{ key: 'A', value: '1' }, { key: 'B', value: '2' }], auth: { args: ['login'] }, credentialFiles: [{ path: 'c.json' }] } as never, true)).toBe('the host, your values, your arguments, your credential files, your sign-in')
+    expect(uses({ type: 'http', url: 'https://x.example/mcp?key=abc', bearerTokenEnvVar: 'T', env: [{ key: 'T', value: '1' }], headers: [{ key: 'X-A', value: '1' }, { key: 'X-B', value: '2' }] } as never, false)).toBe('your address, your token, your headers')
+    expect(uses({ command: 'x' }, false)).toBe('')
   })
 })

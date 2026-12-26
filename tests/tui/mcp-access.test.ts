@@ -31,10 +31,11 @@ it('lists, shows before it allows, allows by revision, revokes and rejects', asy
   expect(request).toHaveBeenLastCalledWith('PUT', '/mcp-access', { body: { agentId: 'id-1', filePath: '/a/agent.adf', serverName: 'tracker', allowed: true, revision: 'abc123' }, query: {} })
   expect(await run('revoke', 'agent', 'tracker')).toContain('Allowed: no')
   state = 'off'
-  expect(await run('reject', 'agent', 'tracker')).toContain('you rejected it')
+  expect(await run('reject', 'agent', 'tracker')).toContain('you rejected or revoked it')
   expect(request).toHaveBeenLastCalledWith('PUT', '/mcp-access', { body: { agentId: 'id-1', filePath: '/a/agent.adf', serverName: 'tracker', allowed: false }, query: {} })
   expect(print.mock.calls.map(([text]) => text)).toEqual(['"tracker" is allowed for agent.', '"tracker" is off for agent.', '"tracker" is off for agent.'])
   expect(command.complete!('re', {} as never)).toEqual(['reject ', 'revoke '])
   expect(await run('help')).not.toContain('adf ')
+  expect(await run('help')).toContain('/mcp-access reject AGENT SERVER')
   await expect(run('allow', 'agent', 'none')).rejects.toThrow(/List them with: \/mcp-access$/)
 })
