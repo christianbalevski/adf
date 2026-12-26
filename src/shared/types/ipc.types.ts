@@ -1244,6 +1244,10 @@ export interface AgentConfigSummary {
   hostBindings?: { id: string; command: string[]; cwd?: string; env?: HostProgramVariable[] }[]
   triggers: { type: string; enabled: boolean; targetCount: number }[]
   codeExecution: boolean
+  /** Files whose code the file marks as authorized: it uses tools without asking. Absent for a template and from an older daemon. */
+  authorizedFiles?: string[]
+  /** What limited access would change, one sentence each. Absent for a template and from an older daemon. */
+  limitedAccess?: { changes: string[] }
   messaging: { mode: string }
   network: {
     wsConnections: { url: string; did?: string; id: string }[]

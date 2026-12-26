@@ -739,6 +739,87 @@
         "description": "Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace. 409 `file_damaged` when SQLite finds the file damaged."
       }
     },
+    "/agents/limit-access": {
+      "post": {
+        "tags": [
+          "Agents"
+        ],
+        "summary": "Limit the access of an accepted agent",
+        "description": "A one-time change to the agent's file, with settings it already has: approval for tools that reach outside or change the agent, no access to this computer, no authorized code, unfinished tool calls cancelled, WebSocket connections and channels off. `summary.limitedAccess.changes` of GET /agents/review lists what it changes for this agent. The owner can change each setting afterwards. 409 `agent_running` while the agent runs, `review_required` when it is not accepted yet (accept it with `limitAccess`), `agent_leased` while another runtime runs the file.",
+        "operationId": "limitAgentAccess",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "filePath"
+                ],
+                "properties": {
+                  "filePath": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "agentId",
+                    "filePath",
+                    "changes"
+                  ],
+                  "properties": {
+                    "agentId": {
+                      "type": "string"
+                    },
+                    "filePath": {
+                      "type": "string"
+                    },
+                    "changes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "What changed, one sentence each"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
     "/agents/review/accept": {
       "post": {
         "tags": [
@@ -26628,6 +26709,10 @@
             "type": "boolean",
             "description": "Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required)."
           },
+          "limitAccess": {
+            "type": "boolean",
+            "description": "Accept it with limited access: `summary.limitedAccess.changes` in the same step, before anything of the agent runs. Absent or false accepts it as it is, its code authorizations included. 409 `agent_running` while it runs."
+          },
           "model": {
             "type": "object",
             "required": [
@@ -26689,6 +26774,21 @@
           },
           "config": {
             "$ref": "#/components/schemas/AgentConfig"
+          },
+          "limitedAccess": {
+            "type": "object",
+            "required": [
+              "changes"
+            ],
+            "properties": {
+              "changes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Accept with `limitAccess` only: what limited access changed"
           },
           "lockedFields": {
             "type": "array",
@@ -26920,6 +27020,28 @@
           },
           "codeExecution": {
             "type": "boolean"
+          },
+          "authorizedFiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Files whose code the file marks as authorized: that code uses tools without asking. Accepting the agent as it is keeps the marks, limited access removes them"
+          },
+          "limitedAccess": {
+            "type": "object",
+            "required": [
+              "changes"
+            ],
+            "properties": {
+              "changes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "What limited access would change now, one sentence each; empty when nothing is left to limit"
           },
           "messaging": {
             "type": "object",

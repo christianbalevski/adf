@@ -6,15 +6,14 @@ import { DaemonError, isReviewChanged, MAIN_LOOP, type AgentRef, type ReviewInfo
 import { transcriptKey, type AgentEntry, type ToastLevel } from '../../state/types'
 import type { TuiStore } from '../../state/store'
 import { cjs } from '../../interop'
-import * as reviewTextNs from '../../../../shared/utils/review-text'
-import * as agentNetworkNs from '../../../../shared/utils/agent-network'
+import * as limitedAccessNs from '../../../../shared/utils/limited-access'
 import { findTracked, isTrackedKey } from '../../state/tracked'
 import { agentName, describeAgent, lockedNote } from './model'
 import { refreshFleetData } from './data'
 import { acceptReview } from './folders'
+import { LIMIT_ACCESS_OVERLAY, REVIEW_OVERLAY, type LimitAccessOverlayProps, type ReviewOverlayProps } from './review'
 
-const { claimLines, cleanText, shownProse } = cjs(reviewTextNs)
-const { summarizeNetwork } = cjs(agentNetworkNs)
+const { LIMITED_ACCESS, NOTHING_TO_LIMIT } = cjs(limitedAccessNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
   const agent = store.getState().agents[agentId]
@@ -184,24 +183,46 @@ async function reviewAndAccept(store: TuiStore, filePath: string, changed = fals
     failure(store, null, `Review ${filePath}`, err)
     return false
   }
-  const { name, description, network, identity } = info.summary
-  const about = [name, description].filter(Boolean).map(shownProse).join(' — ')
-  const limit = network?.limit
-  const summary = [about, limit ? `Network limit: ${summarizeNetwork(limit)}` : '', ...claimLines(identity)].filter(Boolean).map(line => `\n${line}`).join('')
-  const ok = await store.actions.confirm({
-    title: 'Review required',
-    message: `${cleanText(filePath)} ${changed ? 'changed after you saw its review, so it was not accepted. This is its review now.' : 'has not been reviewed on this daemon.'}${summary}\nAccept the review and load it? Accepting also locks its security-sensitive settings against the agent's own edits, as Studio does.`,
-    confirmLabel: 'Accept + load',
-    danger: true,
+  const choice = await new Promise<{ limitAccess: boolean } | null>(onResolve => {
+    const props: ReviewOverlayProps = { filePath, info, onResolve, ...(changed ? { notice: 'It changed after you saw its review, so it was not accepted. This is its review now.' } : {}) }
+    store.actions.pushOverlay({ kind: REVIEW_OVERLAY, props: props as unknown as Record<string, unknown> })
   })
-  if (!ok) { store.actions.toast('Not loaded (review declined)', 'warn'); return false }
+  if (!choice) { store.actions.toast('Not loaded (review declined)', 'warn'); return false }
   try {
-    const accepted = await acceptReview(store, filePath, info)
-    store.actions.toast(`Review accepted for ${filePath}${lockedNote(accepted.lockedFields)}`, 'success', 6000)
+    const accepted = await acceptReview(store, filePath, info, choice.limitAccess)
+    store.actions.toast(`Review accepted for ${filePath}${accepted.limitedAccess ? ' with limited access' : ''}${lockedNote(accepted.lockedFields)}`, 'success', 6000)
     return true
   } catch (err) {
     if (isReviewChanged(err)) return reviewAndAccept(store, filePath, true)
     failure(store, null, 'Accept review', err)
+    return false
+  }
+}
+
+/** Limited access for an agent that is accepted already: shows what it changes, and stops the agent first when it runs. */
+export async function limitAgentAccess(store: TuiStore, agentId: string): Promise<boolean> {
+  const tracked = findTracked(store.getState(), agentId)
+  const filePath = tracked?.agent.filePath ?? store.getState().agents[agentId]?.summary.filePath
+  const name = tracked?.agent.name ?? labelOf(store, agentId)
+  if (!filePath) { store.actions.toast(`${name} has no file`, 'warn'); return false }
+  try {
+    const { reviewed, summary } = await store.client.review(filePath)
+    if (!reviewed) { store.actions.toast(`${name} is not reviewed yet: its review offers limited access`, 'warn', 5000); return false }
+    if (!summary.limitedAccess) { store.actions.toast('This daemon is older and does not know limited access. Update it first.', 'warn', 5000); return false }
+    const { changes } = summary.limitedAccess
+    if (changes.length === 0) { store.actions.toast(`${name}: ${NOTHING_TO_LIMIT}`, 'info', 4000); return false }
+    const ok = await new Promise<boolean>(onResolve => {
+      const props: LimitAccessOverlayProps = { name, changes, stops: !tracked, onResolve }
+      store.actions.pushOverlay({ kind: LIMIT_ACCESS_OVERLAY, props: props as unknown as Record<string, unknown> })
+    })
+    if (!ok) return false
+    if (!tracked && !(await stopAgent(store, agentId, { confirm: false }))) return false
+    await store.client.limitAccess(filePath)
+    store.actions.toast(`${name} has limited access now`, 'success', 5000)
+    void store.actions.refreshTracked()
+    return true
+  } catch (err) {
+    failure(store, null, `${LIMITED_ACCESS} for ${name}`, err)
     return false
   }
 }

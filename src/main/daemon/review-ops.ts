@@ -15,6 +15,9 @@
  *   in the same transaction. The move of an untracked file into the
  *   agents folder is POST /files/relocate (W1-E), which the client calls after.
  *
+ * - Limited access is applied in the accept's transaction, or later to an
+ *   accepted agent (POST /agents/limit-access). The review lists its changes.
+ *
  * Files open here (running or an open document, D4) are read and written
  * through their own workspace; a closed file is opened for the call.
  */
@@ -35,6 +38,7 @@ import type { AgentConfigSummary, ProviderConfig, ProviderKeyStatus, ReviewIdent
 import { canonicalizePath, isSameOrSubPath } from '../utils/tracked-paths'
 import type { DaemonIdentity } from './daemon-identity'
 import type { AgentNetworks } from '../services/agent-network'
+import { authorizedFiles, limitedAccessOf, limitWorkspaceAccess, type LimitedAccessContext } from '../services/limited-access'
 import { NETWORK_FILE } from '../../shared/utils/agent-network'
 import { leaseHolderElsewhere, resolveAgentsFolderSync } from './file-ops'
 import { AGENT_LEASED_CODE } from '../runtime/agent-lease'
@@ -157,10 +161,19 @@ function reviewIdentity(workspace: AdfWorkspace, filePath: string, deps: ReviewD
   })
 }
 
+const limitContext = (workspace: AdfWorkspace, config: AgentConfig, deps: ReviewDeps): LimitedAccessContext => ({
+  mcpServers: deps.settings?.get('mcpServers'),
+  network: deps.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active,
+})
+
 function summaryBase(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps): SummaryParts['base'] {
   const config = workspace.getAgentConfig()
-  return buildConfigSummary(config, reviewIdentity(workspace, filePath, deps), deps.settings && { compute: deps.settings.get('compute'), mcpServers: deps.settings.get('mcpServers'),
-    network: deps.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active }, workspace.getDatabase().getUnusableSwitches())
+  const context = limitContext(workspace, config, deps)
+  return {
+    ...buildConfigSummary(config, reviewIdentity(workspace, filePath, deps), deps.settings && { compute: deps.settings.get('compute'), ...context }, workspace.getDatabase().getUnusableSwitches()),
+    authorizedFiles: authorizedFiles(workspace),
+    limitedAccess: { changes: limitedAccessOf(workspace, config, context).changes },
+  }
 }
 
 /** `open`: the file is an open document or runs, and the dialog offers its own providers as if settings listed them. */
@@ -213,9 +226,10 @@ async function finishSummary(parts: SummaryParts, deps: ReviewDeps): Promise<Age
   }
 }
 
-/** Studio's buildReviewSummaryFor for a workspace the caller holds open (a template: relocatable false). */
+/** Studio's buildReviewSummaryFor for a template the caller holds open. Agents made from it get no code authorizations, and limited access is for agents. */
 export async function reviewSummaryFor(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps, opts: { relocatable: boolean; reviewed: boolean }): Promise<AgentConfigSummary> {
-  return finishSummary(workspace.transaction(() => summaryParts(workspace, filePath, deps, opts)), deps)
+  const { limitedAccess: _l, authorizedFiles: _a, ...summary } = await finishSummary(workspace.transaction(() => summaryParts(workspace, filePath, deps, opts)), deps)
+  return summary
 }
 
 export interface AgentReviewCheck {
@@ -248,6 +262,8 @@ export interface AgentReviewAcceptInput {
   digest?: string
   claim?: boolean
   model?: { provider: string; model_id: string }
+  /** Give the agent limited access before anything of it runs. False accepts it as it is. */
+  limitAccess?: boolean
 }
 
 export interface AgentReviewAccepted {
@@ -260,7 +276,11 @@ export interface AgentReviewAccepted {
   config: AgentConfig
   /** Security-sensitive fields this accept locked against the agent's own edits (Studio's autoLockFields); the client says which. */
   lockedFields: string[]
+  /** What limited access changed; absent when it was not asked for. */
+  limitedAccess?: { changes: string[] }
 }
+
+const RUNNING_LIMIT = 'Stop the agent before you limit its access: what already runs keeps its old settings.'
 
 /**
  * Another program writing the file (the identity mint's short wait, or an
@@ -307,6 +327,7 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
     if (!chosenProvider) throw new ReviewError(`Provider "${input.model.provider}" is not configured in Settings`, 400, 'provider_unknown')
   }
   if (input.claim && open?.running) throw new ReviewError('Stop the agent before claiming it: a claim gives it a new identity.', 409, 'agent_running')
+  if (input.limitAccess && open?.running) throw new ReviewError(RUNNING_LIMIT, 409, 'agent_running')
   const identity = deps.identity
 
   const result = withBusyAsReviewError(filePath, () => runtime.withAgentFile(filePath, (workspace, canonicalPath, keyCell) => acceptAtomically(workspace, () => {
@@ -346,8 +367,10 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
     for (const field of newlyLocked) locked.add(field)
     config.locked_fields = [...locked]
     // A closed file is written here; an open one through the runtime below (fan-out).
-    if (!open) workspace.setAgentConfig(config)
-    return { canonicalPath, config, claimed, did: workspace.getDid(), newlyLocked }
+    // Limited access is written here for both, with the claim or not at all.
+    const limited = input.limitAccess ? limitWorkspaceAccess(workspace, config, limitContext(workspace, config, deps)) : undefined
+    if (!open && !limited) workspace.setAgentConfig(config)
+    return { canonicalPath, config: limited?.config ?? config, claimed, did: workspace.getDid(), newlyLocked, limited }
   })))
   if (result.claimed) runtime.forgetFileDerivedKey(result.canonicalPath)
   let config = result.config
@@ -355,5 +378,31 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
   new AgentReviews(settings).accept(config, result.canonicalPath)
   if (open) runtime.surfaceFileProviders(config)
   console.log(`[ADF Daemon] Review accepted for ${result.canonicalPath}${result.claimed ? ' (claimed)' : ''}${result.newlyLocked.length ? `; locked against agent edits: ${result.newlyLocked.join(', ')}` : ''}`)
-  return { agentId: config.id, filePath: result.canonicalPath, reviewed: true, claimed: result.claimed, did: result.did, config, lockedFields: result.newlyLocked }
+  return { agentId: config.id, filePath: result.canonicalPath, reviewed: true, claimed: result.claimed, did: result.did, config, lockedFields: result.newlyLocked, ...(result.limited ? { limitedAccess: { changes: result.limited.changes } } : {}) }
+}
+
+export interface AgentAccessLimited {
+  agentId: string
+  filePath: string
+  changes: string[]
+}
+
+/** POST /agents/limit-access: limited access for an agent the owner accepted before. */
+export async function limitAgentAccess(runtime: RuntimeService, filePath: string, deps: ReviewDeps): Promise<AgentAccessLimited> {
+  const holder = runtime.getAgentWorkspaceByPath(filePath)?.running ? null : await leaseHolderElsewhere(runtime.agentLeaseRegistry, filePath)
+  if (holder) throw new ReviewError(`${holder} Stop it there first.`, 409, AGENT_LEASED_CODE)
+  // Nothing is awaited from here until the file is written.
+  const open = runtime.getAgentWorkspaceByPath(filePath)
+  if (open?.running) throw new ReviewError(RUNNING_LIMIT, 409, 'agent_running')
+  const { canonicalPath, config, changes } = withBusyAsReviewError(filePath, () => runtime.withAgentFile(filePath, (workspace, canonicalPath) => acceptAtomically(workspace, () => {
+    const config = workspace.getAgentConfig()
+    requireOwnerKey(config, canonicalPath, deps)
+    if (!new AgentReviews(deps.settings).covers(config, canonicalPath)) {
+      throw new ReviewError('This agent is not reviewed yet. Review it, and accept it with limited access.', 409, 'review_required')
+    }
+    return { canonicalPath, ...limitWorkspaceAccess(workspace, config, limitContext(workspace, config, deps)) }
+  })))
+  if (open) await runtime.setAgentConfig(open.agentId, config)
+  console.log(`[ADF Daemon] Limited the access of ${canonicalPath} (${changes.length} changes)`)
+  return { agentId: config.id, filePath: canonicalPath, changes }
 }

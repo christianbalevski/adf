@@ -674,8 +674,12 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
   // Agent review (file open flow)
   checkAgentReview: () =>
     ipcRenderer.invoke(IPC.FILE_CHECK_REVIEW),
-  acceptAgentReview: (args: { digest: string | undefined; claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string } }) =>
+  acceptAgentReview: (args: { digest: string | undefined; claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string }; limitAccess?: boolean }) =>
     ipcRenderer.invoke(IPC.FILE_REVIEW_ACCEPT, args),
+  checkLimitedAccess: () =>
+    ipcRenderer.invoke(IPC.FILE_LIMITED_ACCESS_CHECK),
+  limitAgentAccess: (args: { expectedPath: string }) =>
+    ipcRenderer.invoke(IPC.FILE_LIMIT_ACCESS, args),
 
   // ChatGPT Subscription Auth
   chatgptAuthStart: () =>

@@ -155,6 +155,27 @@ Nothing is replaced without that explicit choice.
 
 Agents you create here are reviewed and trusted automatically. An `.adf` from
 someone else shows `needs review`: its review lists what it can do (owner,
-compute, powerful tools, MCP servers, channels) before you accept and load
-it. Templates from someone else are reviewed the same way. See
+compute, powerful tools, authorized code, MCP servers, channels) before you
+accept and load it. Templates from someone else are reviewed the same way. See
 [Terminal app › Stopped agents](terminal-app.md#stopped-agents).
+
+From the shell:
+
+```bash
+adf review ./agent-1.adf
+```
+
+It prints the review, what [limited access](../guides/security-and-identity.md#limited-access)
+changes, and the two commands that accept exactly this file: `--limited` with
+limited access, `--as-is` without. The exit code is 1 until the file is
+accepted.
+
+For an agent you accepted before, stop it and use `/limit-access` in the
+terminal app, or:
+
+```bash
+adf limit-access agent-1
+adf limit-access agent-1 --yes
+```
+
+The first command shows the changes, the second makes them.

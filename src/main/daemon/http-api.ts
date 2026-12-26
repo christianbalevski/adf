@@ -70,7 +70,7 @@ import { convertOwnLegacyPassword } from '../services/envelope-actions'
 import { readFileProviderConfig } from './path-agent-ops'
 import { parseBaseRevision } from '../runtime/resource-revisions'
 import { FILE_BATCH_BODY_LIMIT } from '../runtime/file-batch'
-import { acceptAgentReview, checkAgentReview, ReviewError } from './review-ops'
+import { acceptAgentReview, checkAgentReview, limitAgentAccess, ReviewError } from './review-ops'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
 import { MCP_ACCESS_KEY } from '../services/mcp-access-grants'
@@ -649,6 +649,8 @@ interface ReviewAcceptBody {
   digest?: string
   /** Claim & Open: a fresh identity under this owner (Studio's FILE_REVIEW_ACCEPT claim). */
   claim?: boolean
+  /** Accept it with limited access; absent or false accepts it as it is. */
+  limitAccess?: boolean
   /** The model chosen in the review dialog: { provider, model_id }. */
   model?: { provider?: unknown; model_id?: unknown }
 }
@@ -2604,6 +2606,7 @@ export function createDaemonHttpApi(
     const filePath = request.body?.filePath
     if (!filePath) return badRequest(reply, 'filePath is required')
     if (request.body.claim !== undefined && typeof request.body.claim !== 'boolean') return badRequest(reply, 'claim must be a boolean')
+    if (request.body.limitAccess !== undefined && typeof request.body.limitAccess !== 'boolean') return badRequest(reply, 'limitAccess must be a boolean')
     if (request.body.digest !== undefined && typeof request.body.digest !== 'string') return badRequest(reply, 'digest must be a string')
     const model = request.body.model
     if (model !== undefined && (!isRecord(model) || typeof model.provider !== 'string' || typeof model.model_id !== 'string')) {
@@ -2613,9 +2616,20 @@ export function createDaemonHttpApi(
       const accepted = await acceptAgentReview(runtime, filePath, {
         digest: request.body.digest,
         claim: request.body.claim === true,
+        limitAccess: request.body.limitAccess === true,
         ...(model ? { model: { provider: model.provider as string, model_id: model.model_id as string } } : {}),
       }, reviewDeps)
       return { ...accepted, summary: (await checkAgentReview(runtime, accepted.filePath, reviewDeps)).summary }
+    } catch (err) {
+      return reviewError(reply, err)
+    }
+  })
+
+  server.post<{ Body: { filePath?: string } }>('/agents/limit-access', async (request, reply) => {
+    const filePath = request.body?.filePath
+    if (typeof filePath !== 'string' || !filePath) return badRequest(reply, 'filePath is required')
+    try {
+      return await limitAgentAccess(runtime, filePath, reviewDeps)
     } catch (err) {
       return reviewError(reply, err)
     }

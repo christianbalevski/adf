@@ -272,6 +272,40 @@ describe('fleet view', () => {
     await until(tui, 'Loaded agent-3')
   }, 10000)
 
+  it.each([
+    ['as preselected for an agent to claim', true, [], true],
+    ['as it is, when the owner turns it off', true, ['l'], undefined],
+    ['off for an own agent', false, [], undefined],
+    ['on for an own agent, when the owner turns it on', false, ['l'], true],
+  ] as const)('accepts with limited access %s', async (_what, needsClaim, keys, limitAccess) => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const tui = await mount({ unreviewed: [file], reviewIdentity: { scenario: needsClaim ? 'foreign' : 'mine', needsClaim }, authorizedFiles: ['lib/job.ts'], limitChanges: ['No access to this computer'] })
+    await typePrompt(tui, `/load ${file}`)
+    await until(tui, f => f.includes('Authorized code: lib/job.ts') && f.includes('can use tools without asking you'))
+    await until(tui, f => f.includes(needsClaim ? 'Limited access: on' : 'Limited access: off') && f.includes('- No access to this computer') === needsClaim)
+    for (const key of keys) await tui.press(key)
+    await until(tui, limitAccess ? 'Limited access: on' : 'Limited access: off')
+    await tui.press('y')
+    await until(tui, 'Loaded agent-3')
+    expect(fleetMock.sent).toEqual([{ filePath: file, digest: 'v1', ...(needsClaim ? { claim: true } : {}), ...(limitAccess ? { limitAccess } : {}) }])
+  }, 10000)
+
+  it('limits an accepted agent after it showed the changes, and stops it first', async () => {
+    const tui = await mount({ limitChanges: ['No access to this computer'] })
+    await typePrompt(tui, '/limit-access agent-1')
+    await until(tui, f => f.includes('- No access to this computer') && f.includes('The agent stops first'))
+    await tui.press('n')
+    expect(fleetMock.sent).toEqual([])
+    await typePrompt(tui, '/limit-access agent-1')
+    await until(tui, 'stop + limit access')
+    await tui.press('y')
+    await until(tui, 'has limited access now')
+    expect(fleetMock.sent).toHaveLength(1)
+    const stopped = fleetMock.calls.findIndex(c => /^POST .*\/(stop|unload)/.test(c))
+    expect(stopped).toBeGreaterThan(-1)
+    expect(stopped).toBeLessThan(fleetMock.calls.indexOf('POST /agents/limit-access'))
+  }, 10000)
+
   it('says what claiming does before it accepts, and loads nothing when the daemon refuses', async () => {
     const file = join(tmpdir(), 'agent-3.adf')
     const reviewIdentity = { scenario: 'foreign', needsClaim: true, credentialsLocked: true, sharePasswordSet: false }

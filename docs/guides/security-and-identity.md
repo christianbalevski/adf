@@ -192,6 +192,34 @@ Accepting covers exactly the file whose review you saw. If the file changes whil
 
 While a claim is not possible, because the file's password is locked or your owner identity is not ready, the review cannot be accepted and the refusal says what to do first.
 
+### Authorized code in the review
+
+A file can contain [authorized code](authorized-code.md). The review lists the files it is in. That code uses tools without asking you, including tools that need your approval, whoever authorized it. Accepting the agent as it is keeps these authorizations. Limited access removes them.
+
+### Limited access
+
+**Limited access** in the review changes the agent's settings in the same step as the accept, before anything of the agent runs. It is on for an agent you have to claim and off for your own. Turn it off to accept the agent as it is. The review lists what it changes for this agent:
+
+| Setting | With limited access |
+|---------|---------------------|
+| Authorized files | Not authorized |
+| `compute_exec`, `fs_transfer`, `stream_bind`, `sys_fetch`, `ws_connect`, `msg_send`, `sys_update_config`, `sys_create_adf`, the tools that install, restart or remove MCP servers and npm packages, and every MCP tool | Need your approval for each call. For `sys_update_config` there is no **Always approve** |
+| MCP tools of servers added later | Need your approval |
+| `task_resolve`, `get_identity`, `set_identity`, `attestation_issue` | Only for code you authorized |
+| Middleware | Runs only from code you authorized |
+| Compute | No access to this computer |
+| MCP servers that are only in the file | Run in a container. A server in your Settings runs where Settings says |
+| `stream_bind` | Starts no programs, opens no TCP connections |
+| WebSocket connections and channels | Off |
+| Requests to your local network, and the network of code | Off |
+| Tool calls that did not finish | Cancelled |
+
+These are ordinary settings of the agent, changed once. You can change each of them later in the agent's config, and **Always approve** on another tool ends the approvals for that tool. Code that is not authorized cannot call a tool that needs your approval: the call is refused, and the agent has to call the tool itself.
+
+Limited access does not turn off the agent's own web pages and API routes, or its autostart. Tools that work inside the agent, such as its files and database, do not ask.
+
+For an agent you accepted before, stop it and choose **Config → Security → Limited access → Show changes…**, run `/limit-access` in the terminal app, or run `adf limit-access <agent>`. Each shows the changes first.
+
 Claiming is always explicit and user-confirmed. An agent arriving on the wrong machine should never silently become someone else's.
 
 ## Attestations

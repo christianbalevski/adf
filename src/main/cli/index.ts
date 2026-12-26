@@ -305,6 +305,15 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         io.stdout((options.json ? JSON.stringify(result.data, null, 2) : result.text) + '\n')
         return result.unconfirmed || result.failed ? 1 : 0
       }
+      case 'review':
+      case 'limit-access': {
+        const { runLimitAccess, runReview } = await import('./review')
+        const result = await (command === 'review' ? runReview : runLimitAccess)(args, (method, path, body) => requestJson(io, options, path, {
+          method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+        }), isLocalDaemonUrl(options.daemonUrl, options.env))
+        io.stdout((options.json ? JSON.stringify(result.data, null, 2) : result.text) + '\n')
+        return result.unconfirmed ? 1 : 0
+      }
       case 'network':
         if (args[0]) return await networkAdmin(io, options, args)
         return await printGet(io, options, '/runtime/network', formatNetwork)
@@ -1838,6 +1847,17 @@ Commands:
   start <agent>                  Start an agent and fire startup when applicable
   stop <agent>                   Stop and unload an agent
   unload <agent>                 Alias for stop
+  review <file|agent>            Show what an agent file can do here, which of its
+                                  code is authorized, and what limited access
+                                  changes
+  review <file|agent> accept <revision> --limited|--as-is
+                                  Accept exactly that, with limited access or as
+                                  it is; the review prints both commands
+  limit-access <file|agent> [--yes]
+                                  Limited access for an accepted agent: approval
+                                  for tools that reach outside, no host access,
+                                  no authorized code. Shows the changes; --yes
+                                  makes them. Stop the agent first
   loops <agent>                  List the agent's loops: main plus its inner
                                   (side) loops, parallel threads with their own
                                   history, e.g. a memory consolidator on a timer

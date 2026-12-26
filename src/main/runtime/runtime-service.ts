@@ -762,6 +762,8 @@ export interface RuntimeReviewInfo {
   summary: AgentConfigSummary
   /** POST /agents/review/accept: the fields the accept locked against the agent's own edits. */
   lockedFields?: string[]
+  /** POST /agents/review/accept with limitAccess: what it changed. */
+  limitedAccess?: { changes: string[] }
 }
 
 export interface RuntimeAutostartOptions {

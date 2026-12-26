@@ -4,6 +4,7 @@ import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { AgentCommandsSection } from './AgentCommandsSection'
 import { HostBindingToggle } from '../common/HostBindings'
 import { AgentMcpAccess } from '../mcp/McpAccess'
+import { AgentLimitedAccess } from '../common/LimitedAccess'
 import { AGENT_COMMANDS_SECTION_LOCK, agentCommandsSaveError } from './agent-commands-config'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, createContext, useContext } from 'react'
 import { shallow } from 'zustand/shallow'
@@ -3622,6 +3623,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
 
         {/* Security */}
         <Section docs={DOCS.security} title="Security" locked={isSectionLocked('security')} onToggleLock={() => toggleSectionLock('security')} summary={(['Open', 'Signed', 'Encrypted', 'Advanced'] as const)[local.security?.level ?? 0]}>
+          {!template && <AgentLimitedAccess onDone={reloadConfig} />}
           <div className="flex items-center justify-between mb-0.5">
             <label className="block text-xs text-neutral-500 dark:text-neutral-400">Security level<InfoHint tip="Open: no signing. Signed: messages are cryptographically signed. Encrypted: signed, and payloads to DID recipients are encrypted end-to-end (encryption key derived from the recipient’s DID). Channel-adapter messages are not encrypted." /></label>
             {!isSectionLocked('security') && (

@@ -217,6 +217,28 @@ describe('review of the open file', () => {
     expect(recent).toContain(moved)
   })
 
+  it('FILE_REVIEW_ACCEPT sends limited access only when it is chosen', async () => {
+    await ctx.session.openFile(agent1, async () => null)
+    daemon.routes.set('POST /agents/review/accept', () => ({ status: 409, body: { error: 'Stop the agent first.', code: 'agent_running' } }))
+    expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, digest: 'd1', limitAccess: true })).toEqual({ success: false, error: 'Stop the agent first.' })
+    await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, digest: 'd1' })
+    expect(daemon.requests.filter((r) => r.path === '/agents/review/accept').map((r) => r.body)).toEqual([{ filePath: agent1, digest: 'd1', limitAccess: true }, { filePath: agent1, digest: 'd1' }])
+  })
+
+  it('FILE_LIMIT_ACCESS changes the open agent only, and the check says what an older daemon cannot do', async () => {
+    expect(await call(IPC.FILE_LIMIT_ACCESS, { expectedPath: agent1 })).toEqual({ success: false, error: 'No workspace open' })
+    await ctx.session.openFile(agent1, async () => null)
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { limitedAccess: { changes: ['a'] } } }))
+    expect(await call(IPC.FILE_LIMITED_ACCESS_CHECK)).toEqual({ reviewed: true, changes: ['a'] })
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: {} }))
+    expect(await call(IPC.FILE_LIMITED_ACCESS_CHECK)).toMatchObject({ changes: [], error: expect.stringContaining('older') })
+    daemon.routes.set('POST /agents/limit-access', () => ({ agentId: AGENT_1, filePath: agent1, changes: ['a'] }))
+    expect(await call(IPC.FILE_LIMIT_ACCESS, { expectedPath: join(dir, 'agent-2.adf') })).toMatchObject({ success: false })
+    expect(daemon.requests.some((r) => r.path === '/agents/limit-access')).toBe(false)
+    expect(await call(IPC.FILE_LIMIT_ACCESS, { expectedPath: agent1 })).toEqual({ success: true })
+    expect(daemon.requests.find((r) => r.path === '/agents/limit-access')?.body).toEqual({ filePath: agent1 })
+  })
+
   it('FILE_REVIEW_ACCEPT: the refusal sentences', async () => {
     await ctx.session.openFile(agent1, async () => null)
     daemon.routes.set('POST /agents/review/accept', () => ({ status: 409, body: { error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely.', code: 'identity_not_ready' } }))

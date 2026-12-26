@@ -148,7 +148,7 @@ export function hostCommandTexts(summary: AgentConfigSummary): string[] {
 const seg = (text: string, tone?: Segment['tone'], bold?: boolean): Segment => ({ text, ...(tone ? { tone } : {}), ...(bold ? { bold } : {}) })
 const row = (label: string, value: string, tone?: Segment['tone']): Line => [seg(label.padEnd(12), 'muted'), seg(value, tone)]
 
-function wrap(text: string, width: number): string[] {
+export function wrap(text: string, width: number): string[] {
   const out: string[] = []
   for (const raw of text.replace(/\r\n/g, '\n').split('\n')) {
     let line = raw

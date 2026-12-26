@@ -28,6 +28,8 @@ import type { ViewDefinition, ViewProps } from '../types'
 import { fleetCommands, LOAD_OVERLAY } from './commands'
 import { agentGlyph } from './Sidebar'
 import { LoadDialog } from './LoadDialog'
+import { LIMIT_ACCESS_OVERLAY, REVIEW_OVERLAY } from './review'
+import { LimitAccessOverlay, ReviewOverlay } from './ReviewModal'
 import { TrackDialog } from './TrackDialog'
 import { UntrackDialog } from './UntrackDialog'
 import { FILE_PASSWORD_TEXT, TRACK_OVERLAY, UNTRACK_OVERLAY } from './folders'
@@ -450,7 +452,7 @@ const fleet: ViewDefinition = {
       { keys: 'r', label: 'Refresh agents, timers, inbox and the daemon line' },
     ],
   }],
-  overlays: { [LOAD_OVERLAY]: LoadDialog, [TRACK_OVERLAY]: TrackDialog, [UNTRACK_OVERLAY]: UntrackDialog },
+  overlays: { [LOAD_OVERLAY]: LoadDialog, [TRACK_OVERLAY]: TrackDialog, [UNTRACK_OVERLAY]: UntrackDialog, [REVIEW_OVERLAY]: ReviewOverlay, [LIMIT_ACCESS_OVERLAY]: LimitAccessOverlay },
   ...fleetCommands,
 }
 

@@ -1,0 +1,111 @@
+import { useState } from 'react'
+import type { AgentConfigSummary } from '../../../shared/types/ipc.types'
+import { authorizedCodeText, LIMITED_ACCESS, LIMITED_ACCESS_NOTE, limitedAccessChoice, NOTHING_TO_LIMIT } from '../../../shared/utils/limited-access'
+import { useAgentStore } from '../../stores/agent.store'
+import { useDocumentStore } from '../../stores/document.store'
+import { openApi } from '../../utils/runtime-api'
+import { Button, Switch } from '../ui'
+import { Dialog } from './Dialog'
+
+/** Which code of the reviewed file is authorized, and what that means. */
+export function AuthorizedCode({ files }: { files: AgentConfigSummary['authorizedFiles'] }) {
+  const code = authorizedCodeText(files)
+  if (!code) return null
+  return (
+    <div>
+      <h4 className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wide mb-1">
+        Authorized code
+      </h4>
+      <div className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-warning)]/30 bg-[var(--adf-ui-warning-subtle)] px-3 py-2 text-[11px] text-[var(--adf-ui-warning)] space-y-1">
+        <ul className="font-mono break-all">
+          {code.files.map((file) => <li key={file}>{file}</li>)}
+        </ul>
+        <p>{code.note}</p>
+      </div>
+    </div>
+  )
+}
+
+function Changes({ changes }: { changes: string[] }) {
+  if (changes.length === 0) return <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{NOTHING_TO_LIMIT}</p>
+  return (
+    <>
+      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-neutral-700 dark:text-neutral-300 break-words">
+        {changes.map((change) => <li key={change}>{change}</li>)}
+      </ul>
+      <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{LIMITED_ACCESS_NOTE}</p>
+    </>
+  )
+}
+
+/** The choice in a review. `on` is null until the owner chooses: the preselection counts. */
+export function LimitedAccessChoice({ summary, on, onChange }: { summary: AgentConfigSummary; on: boolean | null; onChange: (on: boolean) => void }) {
+  const choice = limitedAccessChoice(summary)
+  if (!choice) return null
+  const checked = on ?? choice.preselected
+  return (
+    <div className="mt-4 rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-3 py-2 space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-[12px] font-medium text-[var(--adf-ui-text)]">{LIMITED_ACCESS}</span>
+        <Switch checked={checked} onChange={onChange} label={LIMITED_ACCESS} />
+      </div>
+      {checked ? <Changes changes={choice.changes} /> : <p className="text-[11px] text-[var(--adf-ui-text-muted)]">Off: the agent keeps the settings and the authorized code of its file.</p>}
+    </div>
+  )
+}
+
+/** Limited access for the open agent, accepted already. */
+export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
+  const running = useAgentStore((s) => s.state !== 'off')
+  const [shown, setShown] = useState<{ filePath: string; changes: string[]; error?: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const show = async () => {
+    const filePath = useDocumentStore.getState().filePath
+    if (!filePath) return
+    setBusy(true)
+    try {
+      const { reviewed, changes, error } = await openApi().checkLimitedAccess()
+      setShown({ filePath, changes, error: error ?? (reviewed ? undefined : 'This agent is not reviewed yet. Its review offers limited access.') })
+    } catch (err) {
+      setShown({ filePath, changes: [], error: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const apply = async () => {
+    if (!shown) return
+    setBusy(true)
+    try {
+      const result = await openApi().limitAgentAccess({ expectedPath: shown.filePath })
+      if (!result.success) { setShown({ ...shown, error: result.error ?? 'It could not be changed.' }); return }
+      setShown(null)
+      onDone()
+    } catch (err) {
+      setShown({ ...shown, error: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 mb-3">
+      <span className="text-xs text-neutral-500 dark:text-neutral-400">{LIMITED_ACCESS}</span>
+      <Button size="compact" disabled={busy} onClick={() => void show()}>Show changes…</Button>
+      <Dialog open={shown !== null} onClose={() => setShown(null)} title={LIMITED_ACCESS} preventClose={busy}>
+        {shown && (
+          <div className="space-y-3">
+            {(!shown.error || shown.changes.length > 0) && <Changes changes={shown.changes} />}
+            {running && shown.changes.length > 0 && <p className="text-[11px] text-[var(--adf-ui-warning)]">Stop the agent first: what already runs keeps its old settings.</p>}
+            {shown.error && <p role="alert" className="text-[11px] text-[var(--adf-ui-danger)]">{shown.error}</p>}
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" disabled={busy} onClick={() => setShown(null)}>Close</Button>
+              {shown.changes.length > 0 && <Button variant="primary" disabled={busy || running} loading={busy} onClick={() => void apply()}>Limit access</Button>}
+            </div>
+          </div>
+        )}
+      </Dialog>
+    </div>
+  )
+}

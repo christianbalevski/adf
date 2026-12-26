@@ -169,10 +169,10 @@ describe('accepting a review', () => {
   }
 
   it('claims the agent when its summary says so, and accepts nothing when the claim is refused', async () => {
-    expect(await accept(false)).toEqual({ outcome: 'accepted', sent: [{ digest: 'd1', claim: false }] })
-    expect(await accept(true)).toEqual({ outcome: 'accepted', sent: [{ digest: 'd1', claim: true }] })
+    expect(await accept(false)).toEqual({ outcome: 'accepted', sent: [{ digest: 'd1', claim: false, limitAccess: false }] })
+    expect(await accept(true)).toEqual({ outcome: 'accepted', sent: [{ digest: 'd1', claim: true, limitAccess: false }] })
     for (const code of ['identity_not_ready', 'password_required', 'agent_running']) {
-      expect(await accept(true, code)).toEqual({ outcome: 'refused', sent: [{ digest: 'd1', claim: true }] })
+      expect(await accept(true, code)).toEqual({ outcome: 'refused', sent: [{ digest: 'd1', claim: true, limitAccess: false }] })
     }
   })
 })

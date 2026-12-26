@@ -632,10 +632,15 @@ export class DaemonClient {
    * `digest`: `summary.digest` of the review the owner was shown; 409
    * review_changed when the file is another one now (isReviewChanged).
    * `claim` when the summary says `identity.needsClaim`: refused without it
-   * (409 claim_required).
+   * (409 claim_required). `limitAccess`: accept it with limited access.
    */
-  acceptReview(filePath: string, options: { digest: string | undefined; claim?: boolean }): Promise<ReviewInfo> {
-    return this.post('/agents/review/accept', { filePath, digest: options.digest, ...(options.claim ? { claim: true } : {}) })
+  acceptReview(filePath: string, options: { digest: string | undefined; claim?: boolean; limitAccess?: boolean }): Promise<ReviewInfo> {
+    return this.post('/agents/review/accept', { filePath, digest: options.digest, ...(options.claim ? { claim: true } : {}), ...(options.limitAccess ? { limitAccess: true } : {}) })
+  }
+
+  /** Limited access for an agent that is already accepted. It must not run (409 agent_running). */
+  limitAccess(filePath: string): Promise<{ agentId: string; filePath: string; changes: string[] }> {
+    return this.post('/agents/limit-access', { filePath })
   }
 
   start(agentId: string): Promise<StartAgentResult> {

@@ -393,6 +393,8 @@ export const IPC = {
   // Agent review (file open flow)
   FILE_CHECK_REVIEW: 'adf:file:check-review',
   FILE_REVIEW_ACCEPT: 'adf:file:review-accept',
+  FILE_LIMITED_ACCESS_CHECK: 'adf:file:limited-access-check',
+  FILE_LIMIT_ACCESS: 'adf:file:limit-access',
 
   // Open file request (main -> renderer)
   OPEN_FILE_REQUEST: 'adf:open-file-request',

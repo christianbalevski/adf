@@ -28,6 +28,9 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf start <agent>` | Start an agent and fire startup when applicable |
 | `adf stop <agent>` | Stop and unload an agent |
 | `adf unload <agent>` | Alias for stop |
+| `adf review <file\|agent>` | Show what an agent file can do here, which of its code is authorized, and what limited access changes |
+| `adf review <file\|agent> accept <revision> --limited\|--as-is` | Accept exactly that, with limited access or as it is; the review prints both commands |
+| `adf limit-access <file\|agent> [--yes]` | Limited access for an accepted agent: approval for tools that reach outside, no host access, no authorized code. Shows the changes; --yes makes them. Stop the agent first |
 | `adf loops <agent>` | List the agent's loops: main plus its inner (side) loops, parallel threads with their own history, e.g. a memory consolidator on a timer |
 | `adf interrupt <agent> [--loop <name>]` | End the running turn; the loop goes idle and keeps accepting chats, timers and triggers |
 | `adf abort <agent> [--loop <name>]` | Hard-abort the current turn without unloading; that loop stays stopped until the agent is reloaded (prefer interrupt) |
@@ -332,6 +335,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | `/start [agent]` |  | Start an agent (runs its startup turn when it starts active); a stopped tracked agent is loaded first |
 | `/stop [agent]` | `/unload` | Stop and unload an agent and all its loops (asks first) |
 | `/load [path.adf] [--start]` |  | Load an .adf into the daemon, after its review (no path: file picker with Tab completion) |
+| `/limit-access [agent]` |  | Limited access for an accepted agent: shows what changes in its settings, then asks |
 | `/switch <agent>[/loop]` | `/sw` | Jump to an agent (fuzzy) or one of its loops and open the chat |
 | `/autostart [dir…]` |  | Scan tracked directories and start every reviewed autostart agent (asks first) |
 | `/track [dir]` |  | Track a folder of agents (its reviewed autostart agents load now and at every daemon start); no dir: folder picker |
@@ -477,6 +481,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | Load agent file (.adf)… | Fleet | `o` |
 | Start selected agent | Fleet | `s` |
 | Stop + unload selected agent… | Fleet | `x` |
+| Limit access of selected agent… | Fleet |  |
 | Interrupt running turns of selected agent… | Fleet | `a` |
 | Hard abort selected agent’s running loops (stopped until reload)… | Fleet |  |
 | Autostart agents from tracked directories… | Fleet | `Shift+a` |
