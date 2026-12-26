@@ -14,7 +14,8 @@ const PROGRAM = 'adf mcp-access'
 export const mcpAccessHelp = (program = PROGRAM): string => [
   `${program} [AGENT]  (list the agents that use an MCP server of your settings)`,
   `${program} allow AGENT SERVER [REVISION --yes]  (show what the agent gets and sets, then allow exactly that)`,
-  `${program} revoke AGENT SERVER  (end the server for this agent)`,
+  `${program} reject AGENT SERVER  (keep one that waits off for this agent)`,
+  `${program} revoke AGENT SERVER  (the same for one that is allowed: it ends)`,
   'AGENT is an id, a name or a full file path. When what an agent supplies changes, or the server holds more of yours, it is off for that agent until you allow it.',
 ].join('\n')
 
@@ -37,7 +38,7 @@ const ALLOWED: Record<McpAccessRow['state'], string> = {
   not_needed: 'not needed: it holds nothing of yours and does not run on your computer',
   off: 'no',
   changed: 'not any more: what the agent supplies, or what the server holds of yours, is not what you allowed. If it still runs, it stops at its next start',
-  revoked: 'no, you revoked it',
+  revoked: 'no, you rejected it. "allow AGENT SERVER" allows it again',
 }
 
 export function formatMcpAccess(row: McpAccessRow, columns = Infinity): string {
@@ -55,12 +56,13 @@ export function formatMcpAccess(row: McpAccessRow, columns = Infinity): string {
 export function formatMcpAccessList({ servers, unchecked }: McpAccessList, program = PROGRAM, columns = Infinity, agent?: string): string {
   if (agent && servers.length === 0 && unchecked.length > 0) return uncheckedText(unchecked).join('\n\n')
   const waiting = servers.filter(accessWaits)
+  const allowed = servers.some(row => row.state === 'allowed')
   return [
     ...[...waiting, ...servers.filter(row => !accessWaits(row))].map(row => formatMcpAccess(row, columns)),
     ...uncheckedText(unchecked),
     servers.length === 0
       ? 'No agent uses an MCP server of your settings.'
-      : `${servers.length} in use, ${waiting.length} waiting for you.${waiting.length ? ` Look at one before you allow it: ${program} allow AGENT SERVER` : ''}`,
+      : `${servers.length} in use, ${waiting.length} waiting for you.${waiting.length ? ` Look at one before you allow it: ${program} allow AGENT SERVER. To keep it off: ${program} reject AGENT SERVER.` : ''}${allowed ? ` To end one that is allowed: ${program} revoke AGENT SERVER.` : ''}`,
   ].join('\n\n')
 }
 
@@ -74,7 +76,7 @@ export async function runMcpAccess(argv: string[], request: Request, program = P
 
   const list = async (agent?: string): Promise<McpAccessList> =>
     await request('GET', `/mcp-access${agent ? `?agent=${encodeURIComponent(agent)}` : ''}`) as McpAccessList
-  if (op !== 'allow' && op !== 'revoke') {
+  if (op !== 'allow' && op !== 'reject' && op !== 'revoke') {
     const [agent, extra] = op === 'list' ? args : words
     if (extra !== undefined) throw new Error(mcpAccessHelp(program))
     const listed = await list(agent)
@@ -91,7 +93,7 @@ export async function runMcpAccess(argv: string[], request: Request, program = P
     const done = `"${cleanText(serverName)}" is ${allowed ? 'allowed' : 'off'} for ${cleanText(row.agentName)}.`
     return { data: { server: now }, text: now ? formatMcpAccess(now, columns) : done, done }
   }
-  if (op === 'revoke') return change(false)
+  if (op !== 'allow') return change(false)
   const shown = formatMcpAccess(row, columns)
   if (row.revision === null) throw new Error(`${shown}\n\nThis cannot be allowed now: ${cleanText(row.reason ?? 'it cannot be checked')}`)
   if (!yes) {

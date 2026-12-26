@@ -4,7 +4,8 @@ import type { UncheckedAgentFile } from './host-bindings.types'
 /**
  * `not_needed`: the server holds nothing of the owner and does not run on their computer.
  * `changed`: allowed once, but the agent supplies something else now, or the server
- * holds more of the owner. `revoked`: only the owner allows it again.
+ * holds more of the owner. `revoked`: only the owner allows it again,
+ * also when the server needs no approval.
  */
 export type McpAccessState = 'not_needed' | 'allowed' | 'off' | 'changed' | 'revoked'
 

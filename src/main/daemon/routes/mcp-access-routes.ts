@@ -147,7 +147,7 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
       }
       grants.allow(whoIs(agent), found.use)
       console.log(`[McpAccess] Allowed: ${JSON.stringify(serverName)} for agent ${agentId}`)
-      return { server: { ...found.row, state: 'allowed' } satisfies McpAccessRow }
+      return { server: { ...found.row, state: accessState(found.use, grants, whoIs(agent)) } satisfies McpAccessRow }
     } catch (err) {
       return serverError(reply, err)
     }

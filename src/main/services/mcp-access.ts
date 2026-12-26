@@ -13,6 +13,7 @@ import type { AgentReviews } from './agent-review'
 import { computeRoutingSettings, runsOnHost, shouldIsolate } from './container-routing'
 import type { AccessUse, McpAccessAgent, McpAccessGrants } from './mcp-access-grants'
 import { credentialFilePurpose } from './mcp-credential-files'
+import { hasPrivateArguments } from './mcp-private-arguments'
 import { mcpCredentialOwner } from './mcp-server-home'
 import { agentScopedEnvKeys, resolveMcpEnvVars } from './mcp-spawn-utils'
 
@@ -116,7 +117,7 @@ function ownerValues(registration: McpServerRegistration): string[] {
   }
   return [
     ...(values.length ? [`your values for ${values.join(', ')}`] : []),
-    ...(registration.args?.some(Boolean) ? ['your arguments'] : []),
+    ...(hasPrivateArguments(registration) ? ['your arguments, which can contain a key, an address or a path'] : []),
     ...(registration.credentialFiles?.length ? [mcpCredentialOwner(registration, '').kind === 'app' ? 'your credential files' : 'credential files kept in the agent'] : []),
     ...(registration.auth ? ['your sign-in'] : []),
   ]
@@ -139,7 +140,7 @@ export function accessCovers(registration: McpServerRegistration, onHost: boolea
 
 function localCovers(registration: McpServerRegistration): string[] {
   return [
-    ...(registration.args?.some(Boolean) ? ['arguments'] : []),
+    ...(hasPrivateArguments(registration) ? ['arguments'] : []),
     ...(registration.credentialFiles ?? []).map(file => `file ${file.path}`),
     ...(registration.auth ? ['sign-in'] : []),
   ]
@@ -263,10 +264,13 @@ export function agentServerUses(config: AgentConfig, { registrations, compute, n
   return uses
 }
 
-/** The state of one use. What cannot be read cannot be compared: then the owner's last answer stands. */
+/**
+ * The state of one use. What cannot be read cannot be compared: then the
+ * owner's last answer stands. A revoke holds also where no approval is needed.
+ */
 export function accessState(use: AgentServerUse, grants: McpAccessGrants | null, agent: McpAccessAgent): McpAccessState {
-  if (!use.needed) return 'not_needed'
-  return grants?.state(agent, use, { variables: use.unreadable.length === 0 }) ?? 'off'
+  const answer = grants?.state(agent, use, { variables: use.unreadable.length === 0 }) ?? 'off'
+  return use.needed || answer === 'revoked' ? answer : 'not_needed'
 }
 
 /**

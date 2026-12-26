@@ -107,7 +107,7 @@ function stripVersion(spec: string): string {
  * npx/uvx flags that are known to take no value — the only flags allowed to
  * precede the package token on the managed-install fast path.
  */
-const BOOLEAN_FLAGS = new Set(['-y', '--yes', '-q', '--quiet'])
+export const BOOLEAN_FLAGS = new Set(['-y', '--yes', '-q', '--quiet'])
 
 /**
  * Index of the package token for the managed-install fast path, or -1 to fall
@@ -119,7 +119,7 @@ const BOOLEAN_FLAGS = new Set(['-y', '--yes', '-q', '--quiet'])
  * known boolean flag; anything else falls through to passthrough, where the
  * real npx/uvx applies its own semantics.
  */
-function managedFastPathPackageIndex(args: string[]): number {
+export function managedFastPathPackageIndex(args: string[]): number {
   const idx = args.findIndex((a) => !a.startsWith('-'))
   if (idx === -1) return -1
   for (let i = 0; i < idx; i++) {

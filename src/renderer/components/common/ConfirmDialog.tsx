@@ -23,6 +23,10 @@ export interface ConfirmOptions {
   acknowledge?: string
   /** The button does not work yet. */
   paused?: boolean
+  /** Another name for Cancel, where it only puts the question off. */
+  cancelLabel?: string
+  /** One more answer. It needs no reading to the end, and waits only for `paused`. */
+  extra?: { label: string; onAnswer: () => void }
 }
 
 export function ConfirmDialog({ options, onAnswer }: { options: ConfirmOptions | null; onAnswer: (confirmed: boolean) => void }) {
@@ -38,7 +42,7 @@ export function ConfirmDialog({ options, onAnswer }: { options: ConfirmOptions |
         <div className="text-[13px] leading-5 text-[var(--adf-ui-text-muted)]">{options?.body}</div>
         {commands.length > 0 && (
           <ul ref={box} tabIndex={0} className="max-h-[40dvh] overflow-y-auto font-mono text-[12px] text-[var(--adf-ui-text-muted)]">
-            {commands.map((line, i) => <li key={i} className="whitespace-pre-wrap break-all">{line}</li>)}
+            {commands.map((line, i) => <li key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line}</li>)}
           </ul>
         )}
         {options?.acknowledge && (
@@ -48,8 +52,9 @@ export function ConfirmDialog({ options, onAnswer }: { options: ConfirmOptions |
           </label>
         )}
         <div className="flex justify-end gap-2">
-          {unread && <span className="self-center text-[12px] text-[var(--adf-ui-text-muted)]">Read to the end to allow</span>}
-          <Button onClick={() => onAnswer(false)} variant="ghost">Cancel</Button>
+          {unread && <span className={`self-center text-[12px] text-[var(--adf-ui-text-muted)]${options?.extra ? ' min-w-0 flex-1' : ''}`}>Read to the end to allow</span>}
+          {options?.extra && <Button onClick={options.extra.onAnswer} disabled={options.paused}>{options.extra.label}</Button>}
+          <Button onClick={() => onAnswer(false)} variant="ghost">{options?.cancelLabel ?? 'Cancel'}</Button>
           <Button onClick={() => onAnswer(true)} variant={options?.danger ? 'danger' : 'primary'} disabled={blocked} autoFocus={!options?.acknowledge}>
             {options?.confirmLabel}
           </Button>

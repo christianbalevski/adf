@@ -134,7 +134,7 @@ This makes installation useful in the same turn without silently trusting a new 
 
 ### Allowing an agent to use a Settings server
 
-A server registered in Settings that runs on the host, or that holds a value, argument, credential file or sign-in of yours, starts for an agent only after you allow it for that agent. What you allow is exactly what is shown: the agent, its file, the server, and each variable and credential file the agent supplies from its file or its stored credentials. Stored values are always hidden, and so are the content of credential files and values in the file whose name looks like a secret.
+A server registered in Settings that runs on the host, or that holds a value, credential file, sign-in or private argument of yours, starts for an agent only after you allow it for that agent. What you allow is exactly what is shown: the agent, its file, the server, and each variable and credential file the agent supplies from its file or its stored credentials. Stored values are always hidden, and so are the content of credential files and values in the file whose name looks like a secret.
 
 You are not asked when:
 
@@ -142,18 +142,27 @@ You are not asked when:
 - the agent attaches it with `mcp_install` while it is **Available to agents**, unless you revoked it before
 - the variable is a key of a server that you set to **Per-agent** in Settings: always for a remote HTTP server, whose address the agent cannot change, and for a local one while it holds no value of yours
 - the server stores its own sign-in in the agent after you allowed it
-- the server holds nothing of yours, and runs in a container or is a remote HTTP server
+- the server holds nothing of yours, and runs in a container or is a remote HTTP server, unless you rejected or revoked it before
 
-Until you allow it, that server is off for the agent with the status **Waiting for approval** (`needs_approval`), and the rest of the agent runs. When a variable or credential file is added, removed or changed later, the server is off at its next connect until you allow it again. The same happens when the server in Settings is replaced by another one, moves to the host, or holds something new of yours: a value for another key, arguments, a credential file or a sign-in. A new value for the same key does not ask. What you allowed while the server ran on the host still covers it after it was moved to a container and back. A copy of an agent file, or an agent created from a template, asks on its own. When ADF deletes or replaces an agent file, what you allowed it ends. An approval belongs to the agent id and the file path.
+Arguments of a local server count as private when at least one can hold a key, an address or a path. These do not count:
+
+- the ones that only name the program: `-y <package>` of an npm server, and with `npx` or `uvx` everything up to the package or its source (`uvx --from git+https://github.com/x/y tool`), when only `-y`, `--yes`, `-q` or `--quiet` stands before it
+- a flag whose name does not contain key, token, secret, pass, pwd, cred or auth
+- a number, a version or a size, and plain words or lists of them (`true`, `repos,issues`)
+- `--flag=value` when both sides are one of these
+
+Everything else counts, also when it is no secret: an address, a host name, a connection string, a file path, an email, JSON, a long text or one of letters and digits, and a package address with a user name, password or query in it. A secret made only of short words is not recognised: put it in a value or a credential file.
+
+Until you allow it, that server is off for the agent with the status **Waiting for approval** (`needs_approval`), and the rest of the agent runs. When a variable or credential file is added, removed or changed later, the server is off at its next connect until you allow it again. The same happens when the server in Settings is replaced by another one, moves to the host, or holds something new of yours: a value for another key, private arguments where it had none, a credential file or a sign-in. A new value for the same key does not ask. What you allowed while the server ran on the host still covers it after it was moved to a container and back. A copy of an agent file, or an agent created from a template, asks on its own. When ADF deletes or replaces an agent file, what you allowed it ends. An approval belongs to the agent id and the file path.
 
 A remote HTTP server holds something of yours when it has a token, another value, a header, **Browser sign-in (OAuth)**, or an address with a user name or a query (`?key=…`) in Settings. These parts of an address are not shown. A key in the path of an address is not recognised. Until you allow it, nothing is sent to it for this agent, and your sign-in is not copied into the agent. A server the agent added itself, with a sign-in of its own, never asks.
 
-What you revoke stays revoked until you allow it, or attach the server to the agent yourself. A revoke ends the connection and removes the copy of your sign-in from a running agent. In an agent that does not run, the copy stays in its file. ADF uses it only for the server in your settings and while you allow it, so not on another computer whose settings do not have that server. To make it worthless, sign out of the server at its provider.
+You can reject a server that waits and revoke one that is allowed. Both do the same: the server stays off for this agent until you allow it, or attach the server to the agent yourself, also when it needs no approval. A revoke ends the connection and removes the copy of your sign-in from a running agent. In an agent that does not run, the copy stays in its file. ADF uses it only for the server in your settings and while you allow it, so not on another computer whose settings do not have that server. To make it worthless, sign out of the server at its provider.
 
 For a server of your settings, an agent cannot choose the sign-in arguments or port: `mcp_install` uses those of the registration.
 
 - **Studio** asks when the open agent starts. A stopped agent does not ask. The agent's **MCP Servers** has the button, and **Settings → MCP servers** lists all agents. The home page says how many wait.
-- **CLI:** `adf mcp-access` lists them. `adf mcp-access allow AGENT SERVER` shows one and prints the command that allows exactly that; it allows nothing itself and exits with 1. `adf mcp-access revoke AGENT SERVER` ends it.
+- **CLI:** `adf mcp-access` lists them. `adf mcp-access allow AGENT SERVER` shows one and prints the command that allows exactly that; it allows nothing itself and exits with 1. `adf mcp-access reject AGENT SERVER` keeps one that waits off, and `adf mcp-access revoke AGENT SERVER` ends one that is allowed.
 - **Terminal app:** `/mcp-access` with the same arguments.
 
 After an update from a version without this approval, agents you had already accepted keep the servers for which they supply no variables or credential files. The others wait in the list. That includes an agent with a credential file of a **Per-agent** server stored in it, and one with a key of its own for a local **Per-agent** server that also holds a value of yours. This is settled once, for the agent files in tracked folders at the first start: a file found later waits. An agent you accepted whose identity cannot be read then, because your identity is locked, is settled after you unlock it or at a later start. When several files have the same agent id and the review recorded no identity key for it, none of them keeps a server. In a source checkout, `npx tsx --tsconfig tsconfig.node.json scripts/mcp-access-count.ts` counts them without changing anything. It reads no identity key, so it counts the agents that need one separately.

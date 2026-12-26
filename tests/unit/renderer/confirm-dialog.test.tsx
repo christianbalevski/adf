@@ -47,6 +47,16 @@ describe('ConfirmDialog', () => {
     expect(renderToStaticMarkup(<ConfirmDialog options={{ ...HOST_ACCESS_CONFIRM, hostCommands: [] }} onAnswer={() => {}} />)).not.toMatch(/disabled=""[^>]*>Allow host access</)
   })
 
+  it('an extra answer waits for the pause, not for the reading; Cancel can have another name', () => {
+    const extra = { ...HOST_ACCESS_CONFIRM, hostCommands: ['Command: node'], cancelLabel: 'Not now', extra: { label: 'Reject', onAnswer: () => {} } }
+    const html = renderToStaticMarkup(<ConfirmDialog options={extra} onAnswer={() => {}} />)
+    expect(html).toContain('>Not now<')
+    expect(html).not.toContain('>Cancel<')
+    expect(html).toMatch(/>Reject<.*>Not now<.*disabled=""[^>]*>Allow host access</)
+    expect(html).not.toMatch(/disabled=""[^>]*>Reject</)
+    expect(renderToStaticMarkup(<ConfirmDialog options={{ ...extra, paused: true }} onAnswer={() => {}} />)).toMatch(/disabled=""[^>]*>Reject</)
+  })
+
   it('MCP servers on this computer is an explicit acceptance, in Settings → Compute and the compute sheet', () => {
     expect(MCP_ON_HOST_CONFIRM.acknowledge).toMatch(/accept/)
     expect(MCP_ON_HOST_CONFIRM.body).toMatch(/read and change your files/)

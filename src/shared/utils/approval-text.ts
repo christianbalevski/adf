@@ -14,7 +14,7 @@ export const REVOKED_BY_OWNER = 'your principal revoked it'
 
 /** The status `needs_approval` for the owner: a server they revoked waits for nothing. */
 export function needsApprovalLabel(reason: string | undefined): string {
-  return reason?.includes(REVOKED_BY_OWNER) ? 'Not allowed' : 'Waiting for approval'
+  return reason?.includes(REVOKED_BY_OWNER) ? 'Rejected' : 'Waiting for approval'
 }
 
 export interface ApprovalQuestion {

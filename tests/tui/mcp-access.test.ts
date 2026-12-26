@@ -5,7 +5,7 @@ import { readRuntimeState } from '../../src/main/tui/views/runtime/state'
 import type { TuiState } from '../../src/main/tui/state/types'
 import type { McpAccessRow } from '../../src/shared/types/mcp-access.types'
 
-it('lists, shows before it allows, allows by revision and revokes', async () => {
+it('lists, shows before it allows, allows by revision, revokes and rejects', async () => {
   const row: McpAccessRow = {
     agentId: 'id-1', agentName: 'agent', filePath: '/a/agent.adf', serverName: 'tracker', state: 'off', hasVariables: true,
     details: [{ label: 'Server', value: 'tracker' }, { label: 'The agent sets', value: 'TRACKER_API_URL=https://a.example' }], revision: 'abc123',
@@ -30,7 +30,11 @@ it('lists, shows before it allows, allows by revision and revokes', async () => 
   expect(await run('allow', 'abc123', '--yes')).toContain('Allowed: yes')
   expect(request).toHaveBeenLastCalledWith('PUT', '/mcp-access', { body: { agentId: 'id-1', filePath: '/a/agent.adf', serverName: 'tracker', allowed: true, revision: 'abc123' }, query: {} })
   expect(await run('revoke', 'agent', 'tracker')).toContain('Allowed: no')
-  expect(print.mock.calls.map(([text]) => text)).toEqual(['"tracker" is allowed for agent.', '"tracker" is off for agent.'])
+  state = 'off'
+  expect(await run('reject', 'agent', 'tracker')).toContain('you rejected it')
+  expect(request).toHaveBeenLastCalledWith('PUT', '/mcp-access', { body: { agentId: 'id-1', filePath: '/a/agent.adf', serverName: 'tracker', allowed: false }, query: {} })
+  expect(print.mock.calls.map(([text]) => text)).toEqual(['"tracker" is allowed for agent.', '"tracker" is off for agent.', '"tracker" is off for agent.'])
+  expect(command.complete!('re', {} as never)).toEqual(['reject ', 'revoke '])
   expect(await run('help')).not.toContain('adf ')
   await expect(run('allow', 'agent', 'none')).rejects.toThrow(/List them with: \/mcp-access$/)
 })

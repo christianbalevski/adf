@@ -99,9 +99,9 @@ const commands: SlashCommand[] = [
   },
   {
     name: 'mcp-access',
-    args: '[agent | allow|revoke <agent> <server>]',
-    description: 'Agents that use an MCP server of your settings: list them, allow or revoke one (Runtime › Compute)',
-    complete: partial => ['allow ', 'revoke '].filter(v => v.startsWith(partial)),
+    args: '[agent | allow|reject|revoke <agent> <server>]',
+    description: 'Agents that use an MCP server of your settings: list them, allow one, reject one that waits or revoke one that is allowed (Runtime › Compute)',
+    complete: partial => ['allow ', 'reject ', 'revoke '].filter(v => v.startsWith(partial)),
     async run(ctx) {
       const text = await runMcpAccess(ctx.args, (method, path, body) => {
         const [route, search] = path.split('?')

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
 import type { HostBindingList, HostBindingRow } from '../../../shared/types/host-bindings.types'
 import type { StreamBindingDeclaration } from '../../../shared/types/adf-v02.types'
-import { usesHostProcess, WARNING, type HostBindingDetail } from '../../../shared/utils/host-stream-bindings'
+import { usesHostProcess, type HostBindingDetail } from '../../../shared/utils/host-stream-bindings'
 import { hostBindingView } from '../../../shared/utils/approval-text'
 import { cleanText } from '../../../shared/utils/review-text'
 import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
@@ -10,6 +10,7 @@ import { useSettingsApi } from '../settings/settings-runtime'
 import { useWholeOnScreen } from '../agent/ApprovalText'
 import { SettingsGroup } from '../ui'
 import { useConfirm } from './ConfirmDialog'
+import { DetailList } from './DetailList'
 
 /**
  * The owner's switch for stream bindings that run a program on the runtime's
@@ -54,19 +55,6 @@ function useHostBindings(api: HostBindingsApi | undefined, agent: string | undef
   return { rows: listed?.bindings ?? null, unchecked: listed?.unchecked ?? [], error, load }
 }
 
-function Details({ details }: { details: HostBindingDetail[] }) {
-  return (
-    <dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
-      {details.map((detail, i) => (
-        <div key={i} className="contents">
-          <dt className={detail.label === WARNING ? 'font-semibold text-[var(--adf-ui-warning)]' : 'text-[var(--adf-ui-text-muted)]'}>{detail.label}</dt>
-          <dd dir="ltr" className={`m-0 whitespace-pre-wrap break-all font-mono [unicode-bidi:isolate] ${detail.label === WARNING ? 'text-[var(--adf-ui-warning)]' : ''}`}>{detail.value}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-
 /** Hidden environment values: read from the runtime only when the owner asks, and kept only while shown. */
 function EnvironmentValues({ row, api }: { row: HostBindingRow; api: HostBindingsApi }) {
   const [values, setValues] = useState<{ revision: string | null; details: HostBindingDetail[] } | null>(null)
@@ -84,7 +72,7 @@ function EnvironmentValues({ row, api }: { row: HostBindingRow; api: HostBinding
   const shown = values && values.revision === row.revision ? values.details : null
   return (
     <>
-      {shown && <Details details={shown} />}
+      {shown && <DetailList details={shown} />}
       <button type="button" onClick={() => { if (shown) setValues(null); else void show() }} className="text-[var(--adf-ui-text-muted)] underline">
         {shown ? 'Hide environment values' : 'Show environment values'}
       </button>
@@ -147,7 +135,7 @@ export function HostBindingItem({ row, api, onChanged, named, path }: { row: Hos
   return (
     <div className="space-y-1 text-xs text-[var(--adf-ui-text)]">
       {named && <BindingName row={row} path={path} />}
-      <div ref={shown.ref}><Details details={row.details} /></div>
+      <div ref={shown.ref}><DetailList details={row.details} /></div>
       {row.details.some(detail => detail.label.startsWith('Environment')) && <EnvironmentValues row={row} api={api} />}
       <label className="flex items-center gap-2">
         <input
