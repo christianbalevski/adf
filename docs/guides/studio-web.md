@@ -188,8 +188,8 @@ While push is on, each device has its own switches:
 - **Lock screen previews** adds agent names and message or tool previews. They
   stay hidden until you turn it on.
 
-A finished turn sends no alert while that agent is open in any Studio, on this
-device or another. The switches keep their position when you turn push off and
+A finished turn sends no alert while that agent is on screen in Studio or the
+terminal app, on this device or another. The switches keep their position when you turn push off and
 on again; pairing the device again resets them.
 
 **Finished turns in Studio** decides whether completed replies are listed under
@@ -198,7 +198,8 @@ alerts.
 
 Turn off alerts in Notification settings or sign out to remove the subscription.
 An expired or revoked pairing stops delivery. After pairing again, enable alerts
-again. The host stores private signing keys and browser subscriptions in
+again. The host stores private signing keys, browser subscriptions and each device's
+notification choices in
 `browser-push.json` alongside its device registry. Keep this file private.
 
 Studio needs a connection to the daemon to work with agents. If the host is

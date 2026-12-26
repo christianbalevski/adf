@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -228,9 +228,10 @@ describe('browser Studio authentication and transport', () => {
     ] }))
     let emit: (event: NotificationsSnapshot) => void = () => {}
     let gone = false
+    let unpaired = 'revoked'
     const send = vi.fn(async (_target: unknown, _payload: string) => { if (gone) throw Object.assign(new Error('gone'), { statusCode: 410 }) })
     const open = () => new BrowserPush({
-      path, send, enabled: () => true, deviceExpiry: id => id === 'revoked' ? null : Date.now() + 60_000,
+      path, send, enabled: () => true, deviceExpiry: id => id === unpaired ? null : Date.now() + 60_000,
       hub: { fullSnapshot: () => ({ pending: [], history: [] }), historySnapshot: () => [], subscribe: listener => { emit = listener; return () => { emit = () => {} } } },
     })
     let push = open()
@@ -285,7 +286,18 @@ describe('browser Studio authentication and transport', () => {
     await vi.waitFor(async () => expect(await configure('status')).toMatchObject({ enabled: false, ...chosen }))
     push.setFinishedInBell('revoked', false)
     expect(push.preferences('revoked')).toEqual({})
+    expect(Object.keys(JSON.parse(readFileSync(path, 'utf8')).devices)).toEqual(['phone'])
+    unpaired = 'phone'
+    await push.configure('tablet', origin, 'choose', { previews: true }, () => true)
+    expect(Object.keys(JSON.parse(readFileSync(path, 'utf8')).devices)).toEqual(['tablet'])
     push.close()
+
+    // A file it cannot read is left as it is.
+    writeFileSync(path, '{ half a file')
+    push = open()
+    push.setFinishedInBell('tablet', false)
+    await expect(configure('status')).rejects.toThrow('could not read')
+    expect(readFileSync(path, 'utf8')).toBe('{ half a file')
   })
   it('remembers whether a paired browser lists finished turns, without push', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-web-push-')); dirs.push(dir)

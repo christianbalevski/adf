@@ -306,7 +306,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
         appearanceChanged: (changed) => {
           if (created.closed) return
           if (session.deviceId && typeof changed.finishedNotificationsEnabled === 'boolean') {
-            push?.setFinishedInBell(session.deviceId, changed.finishedNotificationsEnabled)
+            try { push?.setFinishedInBell(session.deviceId, changed.finishedNotificationsEnabled) }
+            catch { console.warn('[Studio] Could not persist a notification setting.') }
           }
           for (const sibling of session.tabs.values()) {
             if (sibling !== created) sendTab(sibling, IPC.APPEARANCE_CHANGED, changed)
