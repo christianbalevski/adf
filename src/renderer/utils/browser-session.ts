@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { BrowserPushStatus, PushChoices } from '../../shared/push-alerts'
 import type { ShareContents } from '../../shared/types/ipc.types'
 
 export function isStandaloneBrowser(): boolean {
@@ -11,11 +12,7 @@ export function supportsAgentToasts(): boolean {
   return typeof window === 'undefined' || window.adfApi?.platform !== 'web' || !isStandaloneBrowser()
 }
 
-export interface BrowserPushStatus {
-  publicKey: string
-  enabled: boolean
-  previews: boolean
-}
+export type BrowserPushAction = 'status' | 'enable' | 'disable' | 'choose'
 
 export interface BrowserSessionControls {
   busy: boolean
@@ -23,7 +20,7 @@ export interface BrowserSessionControls {
   /** Load the page again, with unsaved text saved or kept for recovery. */
   reload?: () => Promise<void>
   pushUnavailable?: string
-  push?: (action: 'status' | 'enable' | 'disable' | 'previews', value?: boolean) => Promise<BrowserPushStatus>
+  push?: (action: BrowserPushAction, choices?: Partial<PushChoices>) => Promise<BrowserPushStatus>
   shareFile?: (filePath: string, contents: ShareContents, lineage: boolean, omit: string[]) => Promise<{ file: File; lineage: boolean }>
 }
 

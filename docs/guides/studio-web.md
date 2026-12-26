@@ -175,13 +175,21 @@ The installed app leaves agent banners to the phone. The bell still shows
 pending requests and notification history. The **In-app notices** preference
 continues to apply in regular browser tabs and desktop Studio.
 
-The daemon can send approvals, questions and optional finished-turn alerts
+The daemon can send approvals, questions and finished-turn alerts
 while the app is closed. It needs remote access enabled and outbound HTTPS
 access to Apple's push service. Tap a finished-turn alert to open that agent's
 conversation. Grouped alerts and alerts whose history was cleared open the
 notification list. The Home Screen badge counts pending requests and refreshes
-on delivery and when the app connects. Agent names and message previews stay hidden unless you enable
-**Lock screen previews**.
+on delivery and when the app connects.
+
+While push is on, each device has its own switches:
+
+- **Approvals**, **Questions** and **Finished turns** choose which alerts it gets.
+- **Lock screen previews** adds agent names and message previews. They stay
+  hidden until you turn it on.
+
+**Finished turns in Studio** only decides whether completed replies are listed
+under the bell. It does not change push alerts.
 
 Turn off alerts in Notification settings or sign out to remove the subscription.
 An expired or revoked pairing stops delivery. After pairing again, enable alerts

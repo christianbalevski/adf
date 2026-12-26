@@ -248,7 +248,7 @@ function WebSession() {
         // What could not be saved is kept for recovery.
         await reset()
       },
-      push: (action, value) => configurePush(client, action, value),
+      push: (action, choices) => configurePush(client, action, choices),
       shareFile: typeof navigator.share === 'function' && typeof navigator.canShare === 'function' ? async (filePath, contents, wantLineage, omit) => {
         const { blob, lineage } = await fetchShareCopy(client, filePath, contents, wantLineage, omit)
         const file = new File([blob], filePath.split(/[\\/]/).pop() || 'agent.adf', { type: 'application/octet-stream' })

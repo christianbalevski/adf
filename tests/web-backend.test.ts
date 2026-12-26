@@ -12,6 +12,7 @@ import type { WebTabOptions } from '../src/main/daemon/web/context'
 import type { NotificationsSnapshot } from '../src/shared/types/ipc.types'
 import { IPC } from '../src/shared/constants/ipc-channels'
 import { generateRequestDetails, generateVAPIDKeys } from 'web-push'
+import { BrowserPush } from '../src/main/daemon/web/push'
 
 const TOKEN = 'a'.repeat(43)
 const PROOF = 'p'.repeat(43)
@@ -186,7 +187,7 @@ describe('browser Studio authentication and transport', () => {
     expect((await next.invoke(['status'])).json().result).toMatchObject({ enabled: true, publicKey: status.json().result.publicKey })
     // The test server restarts on a new port. Bind this subscription to its new origin.
     await next.invoke(['enable', subscription])
-    await next.invoke(['previews', true])
+    await next.invoke(['choose', { previews: true }])
     const finish = (id: string) => {
       history = [{ ...ask, id, kind: 'finished', resolvedAt: Date.now(), outcome: 'completed' }]
       emit({ pending: [], history })
@@ -215,6 +216,55 @@ describe('browser Studio authentication and transport', () => {
     await next.logout()
     finish('signed-out')
     expect(send).toHaveBeenCalledTimes(2)
+  })
+  it('sends each device only the kinds it chose, reads a 0.9 file and keeps the bell apart from push', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-web-push-')); dirs.push(dir)
+    const path = join(dir, 'push.json')
+    const subscription = { endpoint: 'https://web.push.apple.com/Qexample', keys: { p256dh: generateVAPIDKeys().publicKey, auth: 'a'.repeat(22) } }
+    const record = { deviceId: 'phone', expires: Date.now() + 60_000, origin: 'https://studio.test', subscription, previews: true, finished: false }
+    writeFileSync(path, JSON.stringify({ keys: generateVAPIDKeys(), registrations: [record] }))
+    let emit: (event: NotificationsSnapshot) => void = () => {}
+    const send = vi.fn(async (_target: unknown, _payload: string) => {})
+    const open = () => new BrowserPush({
+      path, send, enabled: () => true, deviceExpiry: () => Date.now() + 60_000,
+      hub: { fullSnapshot: () => ({ pending: [], history: [] }), historySnapshot: () => [], subscribe: listener => { emit = listener; return () => {} } },
+    })
+    let push = open()
+    const configure = (action: string, value?: unknown, inBell = true) => push.configure('phone', record.origin, action, value, inBell, () => true)
+    let turn = 0
+    const sent = () => {
+      send.mockClear(); turn++
+      const row = { agentName: 'A', preview: 'p', filePath: `${turn}.adf`, requestId: 'r', loop: 'main', requestedAt: Date.now() }
+      emit({ pending: [{ ...row, id: `approval${turn}`, kind: 'approval', toolName: 'fs_write' }], history: [] })
+      emit({ pending: [{ ...row, id: `ask${turn}`, kind: 'ask' }], history: [] })
+      emit({ pending: [], history: [{ ...row, id: `finished${turn}`, kind: 'finished', resolvedAt: Date.now(), outcome: 'completed' }] })
+      return send.mock.calls.length
+    }
+    // 0.9 had one switch for finished turns, in alerts and under the bell.
+    expect(await configure('status')).toMatchObject({ enabled: true, approvals: true, questions: true, finished: false, previews: true })
+    expect(push.preferences('phone')).toEqual({ finishedNotificationsEnabled: false })
+    expect(sent()).toBe(2)
+
+    expect(await configure('choose', { finished: true, approvals: false })).toMatchObject({ approvals: false, questions: true, finished: true, previews: true })
+    expect(push.preferences('phone')).toEqual({ finishedNotificationsEnabled: false })
+    expect(sent()).toBe(2)
+    expect(JSON.stringify(send.mock.calls)).not.toContain('fs_write')
+    push.setFinishedInBell('phone', true)
+    await configure('choose', { questions: false, finished: false })
+    expect(sent()).toBe(0)
+
+    push.close(); push = open()
+    expect(push.preferences('phone')).toEqual({ finishedNotificationsEnabled: true })
+    // Subscribing again, for example with new keys, keeps the device's choices.
+    expect(await configure('enable', subscription)).toMatchObject({ approvals: false, questions: false, finished: false, previews: true })
+    for (const bad of [true, { approvals: 'no' }, { deviceId: 'other' }]) await expect(configure('choose', bad)).rejects.toThrow('Invalid')
+
+    // A device that turns push on gets every kind, whatever its bell shows.
+    await configure('disable')
+    await expect(configure('choose', { previews: true })).rejects.toThrow('Invalid')
+    expect(await configure('enable', subscription, false)).toMatchObject({ approvals: true, questions: true, finished: true, previews: false })
+    expect(push.preferences('phone')).toEqual({ finishedNotificationsEnabled: false })
+    push.close()
   })
   it('authenticates before parsing potentially large RPC attachment bodies', async () => {
     const { server, headers } = await start()

@@ -306,7 +306,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
         appearanceChanged: (changed) => {
           if (created.closed) return
           if (session.deviceId && typeof changed.finishedNotificationsEnabled === 'boolean') {
-            push?.setFinished(session.deviceId, changed.finishedNotificationsEnabled)
+            push?.setFinishedInBell(session.deviceId, changed.finishedNotificationsEnabled)
           }
           for (const sibling of session.tabs.values()) {
             if (sibling !== created) sendTab(sibling, IPC.APPEARANCE_CHANGED, changed)

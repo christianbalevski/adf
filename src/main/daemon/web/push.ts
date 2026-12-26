@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto'
 import { z } from 'zod'
 import type { PushSubscription, VapidKeys } from 'web-push'
 import type { NotificationsSnapshot, PendingNotification } from '../../../shared/types/ipc.types'
+import { PUSH_CHOICE_FOR, type BrowserPushStatus, type PushChoices } from '../../../shared/push-alerts'
 import { newFinished, seedFinished } from '../../../shared/utils/finished-notices'
 import { notificationBody, notificationTitle, summaryTitle } from '../../runtime/native-notifier'
 import { writeSecretFileAtomic } from '../../utils/secret-write'
@@ -25,10 +26,18 @@ const subscriptionSchema = z.object({
   }),
 })
 const recordSchema = z.object({
-  deviceId: z.string(), expires: z.number(), origin: z.string().url(),
-  subscription: subscriptionSchema, previews: z.boolean(), finished: z.boolean(),
-})
+  deviceId: z.string(), expires: z.number(), origin: z.string().url(), subscription: subscriptionSchema,
+  // Files up to 0.9 have no approvals or questions, and one `finished` for both alerts and the bell.
+  approvals: z.boolean().default(true), questions: z.boolean().default(true),
+  finished: z.boolean(), previews: z.boolean(), finishedInBell: z.boolean().optional(),
+}).transform(record => ({ ...record, finishedInBell: record.finishedInBell ?? record.finished }))
 type Registration = z.infer<typeof recordSchema>
+
+const DEFAULT_CHOICES: PushChoices = { approvals: true, questions: true, finished: true, previews: false }
+const choicesSchema = z.object({
+  approvals: z.boolean(), questions: z.boolean(), finished: z.boolean(), previews: z.boolean(),
+}).partial().strict()
+const choicesOf = ({ approvals, questions, finished, previews }: PushChoices): PushChoices => ({ approvals, questions, finished, previews })
 
 // A new turn replaces this agent's previous history row. Bind a stable,
 // opaque destination to the subscription, never a file path in the URL.
@@ -109,12 +118,16 @@ export class BrowserPush {
 
   preferences(deviceId: string | null): Record<string, boolean> {
     const record = this.registrations.find(item => item.deviceId === deviceId)
-    return record ? { finishedNotificationsEnabled: record.finished } : {}
+    return record ? { finishedNotificationsEnabled: record.finishedInBell } : {}
   }
 
-  setFinished(deviceId: string, finished: boolean): void {
+  setFinishedInBell(deviceId: string, finishedInBell: boolean): void {
     const record = this.registrations.find(item => item.deviceId === deviceId)
-    if (record && record.finished !== finished) this.save(this.registrations.map(item => item === record ? { ...item, finished } : item))
+    if (record && record.finishedInBell !== finishedInBell) this.update(record, { finishedInBell })
+  }
+
+  private update(record: Registration, changes: Partial<Registration>): void {
+    this.save(this.registrations.map(item => item === record ? { ...item, ...changes } : item))
   }
 
   remove(deviceId: string): void {
@@ -124,7 +137,7 @@ export class BrowserPush {
     this.save(this.registrations)
   }
 
-  async configure(deviceId: string, origin: string, action: unknown, value: unknown, finished: boolean, authorized: () => boolean) {
+  async configure(deviceId: string, origin: string, action: unknown, value: unknown, finishedInBell: boolean, authorized: () => boolean): Promise<BrowserPushStatus | { filePath: string } | null> {
     if (this.broken) throw new Error('The host could not read notification settings.')
     const expires = this.options.deviceExpiry(deviceId)
     if (!expires || expires <= Date.now() || !this.options.enabled()) throw new Error('Pair this device again to enable notifications.')
@@ -147,12 +160,14 @@ export class BrowserPush {
       const subscription = parsed.data
       const others = this.registrations.filter(item => item.deviceId !== deviceId && item.expires > Date.now()
         && item.subscription.endpoint !== subscription.endpoint)
-      this.save([...others, { deviceId, origin, subscription, expires, finished, previews: current?.previews ?? false }])
-    } else if (action === 'previews' && current && typeof value === 'boolean') {
-      this.save(this.registrations.map(item => item === current ? { ...item, previews: value } : item))
+      this.save([...others, { deviceId, origin, subscription, expires, finishedInBell, ...choicesOf(current ?? DEFAULT_CHOICES) }])
+    } else if (action === 'choose') {
+      const choices = choicesSchema.safeParse(value)
+      if (!current || !choices.success) throw new Error('Invalid notification settings.')
+      this.update(current, choices.data)
     } else if (action !== 'status') throw new Error('Invalid notification settings.')
     const saved = this.registrations.find(item => item.deviceId === deviceId)
-    return { publicKey: this.keys.publicKey, enabled: !!saved, previews: saved?.previews ?? false }
+    return { publicKey: this.keys.publicKey, enabled: !!saved, ...choicesOf(saved ?? DEFAULT_CHOICES) }
   }
 
   private publish(snapshot: NotificationsSnapshot): void {
@@ -168,7 +183,7 @@ export class BrowserPush {
         this.forget(record)
         continue
       }
-      const entries = record.finished ? [...arrivals, ...finished] : arrivals
+      const entries = [...arrivals, ...finished].filter(entry => record[PUSH_CHOICE_FOR[entry.kind]])
       if (entries.length) void this.notify(record, entries, snapshot.pending.length)
     }
   }
