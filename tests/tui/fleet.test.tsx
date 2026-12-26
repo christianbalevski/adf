@@ -57,6 +57,13 @@ async function mount(options: Parameters<typeof createFleetFetch>[1] = {}, size:
 
 const NL = String.fromCharCode(10)
 
+/** The text of the review dialog, as one line. */
+function reviewText(frame: string, columns: number): string {
+  const width = Math.min(columns - 4, 100)
+  const left = (columns - width) / 2
+  return frame.split(NL).filter(line => line[left] === '│' && line[left + width - 1] === '│').map(line => line.slice(left + 1, left + width - 1)).join(' ').replace(/\s+/g, ' ')
+}
+
 function until(tui: RenderedTui, test: string | RegExp | ((frame: string) => boolean), timeoutMs = 3000): Promise<string> {
   return tui.waitFor(test instanceof RegExp ? (f: string) => test.test(f) : test, timeoutMs)
 }
@@ -286,14 +293,65 @@ describe('fleet view', () => {
     for (const key of keys) await tui.press(key)
     await until(tui, limitAccess ? 'Limited access: on' : 'Limited access: off')
     await tui.press('y')
+    if (limitAccess) await until(tui, 'with limited access')
     await until(tui, 'Loaded agent-3')
     expect(fleetMock.sent).toEqual([{ filePath: file, digest: 'v1', ...(needsClaim ? { claim: true } : {}), ...(limitAccess ? { limitAccess } : {}) }])
   }, 10000)
 
+  it.each([[80, 24], [60, 20], [50, 16]])('at %i x %i the first screen has the authorized code, the choice and every key', async (columns, rows) => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const tui = await mount({
+      unreviewed: [file], reviewIdentity: { scenario: 'foreign', needsClaim: true, filePasswordProtected: true, credentialsLocked: true },
+      authorizedFiles: Array.from({ length: 12 }, (_, i) => `lib/job-${i}.ts`), limitChanges: Array.from({ length: 40 }, (_, i) => `Change ${i}`),
+    })
+    await typePrompt(tui, `/load ${file}`)
+    await until(tui, 'Review required')
+    tui.resize(columns, rows)
+    const shown = (frame: string) => reviewText(frame, columns)
+    const frame = await until(tui, f => f.split(NL).length <= rows && ['Review required', 'Limited access: on', 'Authorized code: 12 files', 'accept + load', 'back', 'turn limited access off', 'all files', 'scroll'].every(t => shown(f).includes(t)))
+    expect(frame.split(NL).at(-1)!.length).toBeLessThanOrEqual(columns)
+    expect(frame).toMatch(/╰─+╯/)
+    expect(frame).toMatch(/1-\d+ of \d+/)
+    await tui.press('l')
+    await until(tui, f => shown(f).includes('Limited access: off') && shown(f).includes('turn limited access on'))
+  }, 10000)
+
+  it('shows ten authorized files, and all of them on a key', async () => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const tui = await mount({ unreviewed: [file], authorizedFiles: Array.from({ length: 12 }, (_, i) => `lib/job-${i}.ts`), limitChanges: [] })
+    await typePrompt(tui, `/load ${file}`)
+    await until(tui, f => f.includes('and 2 more') && !f.includes('lib/job-11.ts'))
+    await tui.press('a')
+    await until(tui, f => f.includes('lib/job-11.ts') || f.includes('fewer files'))
+    await tui.press('G')
+    await until(tui, 'lib/job-11.ts')
+  }, 10000)
+
+  it('says when the daemon neither shows authorized code nor offers limited access', async () => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const tui = await mount({ unreviewed: [file] })
+    await typePrompt(tui, `/load ${file}`)
+    const frame = await until(tui, 'This runtime is older')
+    expect(frame).not.toContain('turn limited access')
+    expect(frame).not.toContain('Limited access: ')
+  }, 10000)
+
+  it('says that the choice was reset when the file changed', async () => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const tui = await mount({ unreviewed: [file], changesOnce: true, reviewIdentity: { scenario: 'foreign', needsClaim: true }, limitChanges: ['No access to this computer'] })
+    await typePrompt(tui, `/load ${file}`)
+    await until(tui, 'Limited access: on')
+    await tui.press('l')
+    await until(tui, 'Limited access: off')
+    await tui.press('y')
+    await until(tui, f => f.includes('Version 2') && reviewText(f, 130).includes('Your choice of limited access was for the earlier file and was reset.') && f.includes('Limited access: on'))
+    expect(fleetMock.reviewed.has(file)).toBe(false)
+  }, 10000)
+
   it('limits an accepted agent after it showed the changes, and stops it first', async () => {
-    const tui = await mount({ limitChanges: ['No access to this computer'] })
+    const tui = await mount({ limitChanges: ['No access to this computer'], limitRemaining: ['Still connects at each start: MCP server web'] })
     await typePrompt(tui, '/limit-access agent-1')
-    await until(tui, f => f.includes('- No access to this computer') && f.includes('The agent stops first'))
+    await until(tui, f => f.includes('- No access to this computer') && f.includes('Still connects at each start: MCP server web') && f.includes('The agent stops first'))
     await tui.press('n')
     expect(fleetMock.sent).toEqual([])
     await typePrompt(tui, '/limit-access agent-1')

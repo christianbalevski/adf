@@ -641,7 +641,8 @@ Operation `getAgentReview` · bearer token
 
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
-| `filePath` | query | string | yes | Absolute path of the .adf file |
+| `filePath` | query | string |  | Path to the .adf file on the daemon host. This or `agent` |
+| `agent` | query | string |  | Instead of `filePath`: the id or name of an agent that runs, is open or is in a tracked folder. 409 `ambiguous_agent` when more than one file answers to it; the error lists them |
 
 **Responses**
 
@@ -651,6 +652,7 @@ Operation `getAgentReview` · bearer token
 | 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
 | 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
@@ -719,6 +721,9 @@ Example 200 (`application/json`):
     ],
     "limitedAccess": {
       "changes": [
+        "string"
+      ],
+      "remaining": [
         "string"
       ]
     },
@@ -805,7 +810,7 @@ Example 200 (`application/json`):
     ],
     "metadata": {}
   },
-  "limitedAccess": {
+  "accessLimited": {
     "changes": [
       "string"
     ]
@@ -822,7 +827,7 @@ Example 200 (`application/json`):
 
 **Limit the access of an accepted agent**
 
-A one-time change to the agent's file, with settings it already has: approval for tools that reach outside or change the agent, no access to this computer, no authorized code, unfinished tool calls cancelled, WebSocket connections and channels off. `summary.limitedAccess.changes` of GET /agents/review lists what it changes for this agent. The owner can change each setting afterwards. 409 `agent_running` while the agent runs, `review_required` when it is not accepted yet (accept it with `limitAccess`), `agent_leased` while another runtime runs the file.
+A one-time change to the agent's file, with settings it already has: approval for tools that reach outside or change the agent, no access to this computer, no authorized code, unfinished tool calls cancelled, WebSocket connections and channels off. `summary.limitedAccess.changes` of GET /agents/review lists what it changes for this agent. The owner can change each setting afterwards. It writes nothing when there is nothing to change. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `limitAccess`), `agent_leased` while another runtime runs the file.
 
 Operation `limitAgentAccess` · bearer token
 
@@ -880,7 +885,7 @@ Operation `acceptAgentReview` · bearer token
 | `filePath` | string | yes |  |
 | `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
-| `limitAccess` | boolean |  | Accept it with limited access: `summary.limitedAccess.changes` in the same step, before anything of the agent runs. Absent or false accepts it as it is, its code authorizations included. 409 `agent_running` while it runs. |
+| `limitAccess` | boolean |  | Accept it with limited access: `summary.limitedAccess.changes` in the same step, before anything of the agent runs. Absent or false accepts it as it is, its code authorizations included. 409 `agent_running` while it runs, `agent_starting` when it is still starting after 30 s. |
 | `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
 | `model.model_id` | string | yes |  |
@@ -970,6 +975,9 @@ Example 200 (`application/json`):
     "limitedAccess": {
       "changes": [
         "string"
+      ],
+      "remaining": [
+        "string"
       ]
     },
     "messaging": {
@@ -1055,7 +1063,7 @@ Example 200 (`application/json`):
     ],
     "metadata": {}
   },
-  "limitedAccess": {
+  "accessLimited": {
     "changes": [
       "string"
     ]
@@ -10669,6 +10677,9 @@ Example 200 (`application/json`):
     ],
     "limitedAccess": {
       "changes": [
+        "string"
+      ],
+      "remaining": [
         "string"
       ]
     },
@@ -22253,7 +22264,7 @@ An app-level provider as clients see it: never the key.
 | `filePath` | string | yes |  |
 | `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
-| `limitAccess` | boolean |  | Accept it with limited access: `summary.limitedAccess.changes` in the same step, before anything of the agent runs. Absent or false accepts it as it is, its code authorizations included. 409 `agent_running` while it runs. |
+| `limitAccess` | boolean |  | Accept it with limited access: `summary.limitedAccess.changes` in the same step, before anything of the agent runs. Absent or false accepts it as it is, its code authorizations included. 409 `agent_running` while it runs, `agent_starting` when it is still starting after 30 s. |
 | `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
 | `model.model_id` | string | yes |  |
@@ -22272,8 +22283,8 @@ An app-level provider as clients see it: never the key.
 | `claimed` | boolean |  | Accept only: the file was claimed (a fresh identity under this owner) |
 | `did` | string \| null |  | Accept only: the agent DID afterwards |
 | `config` | [AgentConfig](#schema-agentconfig) |  |  |
-| `limitedAccess` | object |  | Accept with `limitAccess` only: what limited access changed |
-| `limitedAccess.changes` | string[] | yes |  |
+| `accessLimited` | object |  | Accept with `limitAccess` only: what limited access changed. `summary.limitedAccess` is what it would change now |
+| `accessLimited.changes` | string[] | yes |  |
 | `lockedFields` | string[] |  | Accept only: the security-sensitive fields this accept locked against the agent's own edits |
 
 <a id="schema-reviewrequiredresponse"></a>
@@ -22330,8 +22341,9 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 | `triggers[].targetCount` | integer | yes |  |
 | `codeExecution` | boolean | yes |  |
 | `authorizedFiles` | string[] |  | Files whose code the file marks as authorized: that code uses tools without asking. Accepting the agent as it is keeps the marks, limited access removes them |
-| `limitedAccess` | object |  | What limited access would change now, one sentence each; empty when nothing is left to limit |
-| `limitedAccess.changes` | string[] | yes |  |
+| `limitedAccess` | object |  | Limited access for this agent. Not part of `digest` while the agent runs |
+| `limitedAccess.changes` | string[] | yes | What limited access would change now, one sentence each; empty when nothing is left to limit |
+| `limitedAccess.remaining` | string[] | yes | What reaches outside all the same, because no setting covers it, such as a remote MCP server |
 | `messaging` | object | yes |  |
 | `messaging.mode` | string | yes |  |
 | `network` | object | yes |  |

@@ -19,8 +19,10 @@ import { folderAgentLabel, folderAgentNextStep, folderAgentsSummary, loadFolderA
 import { openChat } from './ops'
 import { cjs } from '../../interop'
 import { cannotLoad } from '../../state/tracked'
+import * as limitedAccessNs from '../../../../shared/utils/limited-access'
 import * as reviewTextNs from '../../../../shared/utils/review-text'
 
+const { choiceResetText } = cjs(limitedAccessNs)
 const { shownNames, shownText } = cjs(reviewTextNs)
 
 type Mode =
@@ -88,7 +90,10 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     setNote(null)
     void loadFolderAgent(store, agent, review, limitAccess).then(outcome => {
       setBusy(null)
-      if (!outcome.ok && outcome.reviewChanged) { openReview(agent, outcome.error); return }
+      if (!outcome.ok && outcome.reviewChanged) {
+        openReview(agent, [outcome.error, review && choiceResetText(review.summary, limitAccess)].filter(Boolean).join(' '))
+        return
+      }
       setMode({ kind: 'list' })
       setNote(outcome.ok ? { text: `${name} is loaded.`, error: false } : { text: `${name}: ${outcome.error}`, error: true })
       setErrors(prev => {

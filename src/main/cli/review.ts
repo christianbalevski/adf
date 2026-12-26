@@ -1,8 +1,8 @@
 import { isAbsolute, resolve } from 'node:path'
-import type { AgentSummary, ReviewInfo, TrackedAgentsList } from '../../shared/daemon-client/types'
-import { LIMITED_ACCESS, LIMITED_ACCESS_NOTE, limitedAccessChoice, NOTHING_TO_LIMIT } from '../../shared/utils/limited-access'
+import type { ReviewInfo } from '../../shared/daemon-client/types'
+import { authorizedCodeText, LIMITED_ACCESS, limitedAccessChoice, NOT_REVIEWED_TEXT, OLDER_RUNTIME_TEXT } from '../../shared/utils/limited-access'
+import { limitedAccessLines, reviewLines } from '../../shared/utils/review-lines'
 import { cleanText } from '../../shared/utils/review-text'
-import { exactCommand } from './owner-approval'
 
 /**
  * `adf review`: what an agent file can do here, and accepting it, with limited
@@ -34,48 +34,46 @@ function split(argv: string[], flags: string[], usage: string): { words: string[
   return { words, given: argv.filter(isFlag) }
 }
 
-/** The file of an agent named by path, id or name. `local`: the daemon runs here, so a relative path is one of this folder. */
-async function fileOf(wanted: string, request: Request, local: boolean): Promise<string> {
-  if (isAbsolute(wanted) || /[\\/]|\.adf$/i.test(wanted)) return local ? resolve(wanted) : wanted
-  const loaded = await request('GET', '/agents') as AgentSummary[]
-  const { folders } = await request('GET', '/tracked-dirs/agents/all') as TrackedAgentsList
-  const files = new Set([
-    ...loaded.filter(a => a.filePath && [a.id, a.handle, a.name].includes(wanted)).map(a => a.filePath as string),
-    ...folders.flatMap(f => f.agents).filter(a => [a.agentId, a.name].includes(wanted)).map(a => a.filePath),
-  ])
-  if (files.size === 0) throw new Error(`Unknown agent "${cleanText(wanted)}". Name its file with the full path.`)
-  if (files.size > 1) throw new Error([`More than one agent file answers to "${cleanText(wanted)}". Name the file with its full path:`, ...[...files].map(f => `  ${cleanText(f)}`)].join('\n'))
-  return [...files][0]
+/** The review of an agent named by path, id or name; the daemon knows the last two. `local`: it runs here, so a relative path is one of this folder. */
+async function reviewOf(wanted: string, request: Request, local: boolean): Promise<ReviewInfo> {
+  const isPath = isAbsolute(wanted) || /[\\/]|\.adf$/i.test(wanted)
+  const query = isPath ? `filePath=${encodeURIComponent(local ? resolve(wanted) : wanted)}` : `agent=${encodeURIComponent(wanted)}`
+  try {
+    return await request('GET', `/agents/review?${query}`) as ReviewInfo
+  } catch (err) {
+    // An older daemon looks up no names.
+    if (!isPath && err instanceof Error && /filePath is required/.test(err.message)) throw new Error(`${OLDER_RUNTIME_TEXT} It finds a file by its full path only.`)
+    throw err
+  }
 }
-
-const reviewOf = async (filePath: string, request: Request) => await request('GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`) as ReviewInfo
 
 export async function runReview(argv: string[], request: Request, local = true): Promise<ReviewResult> {
   const { words, given } = split(argv, ['--limited', '--as-is'], REVIEW_USAGE)
   const [wanted, op, revision, extra] = words
   if (extra !== undefined || (op !== undefined && (op !== 'accept' || revision === undefined)) || given.length > (op ? 1 : 0)) throw new Error(`Usage:\n${REVIEW_USAGE}`)
-  const filePath = await fileOf(wanted, request, local)
-  const info = await reviewOf(filePath, request)
+  const info = await reviewOf(wanted, request, local)
   const choice = limitedAccessChoice(info.summary)
 
   if (op === 'accept') {
     if (info.reviewed) return { data: info, text: `${cleanText(info.filePath)} is reviewed already. For limited access: adf limit-access` }
     if (given.length === 0) throw new Error('Say how to accept it: --limited (with limited access) or --as-is.')
     const limitAccess = given[0] === '--limited'
-    if (limitAccess && !choice) throw new Error('This daemon is older and does not know limited access. Update it first.')
+    if (limitAccess && !choice) throw new Error(OLDER_RUNTIME_TEXT)
     if (info.summary.digest !== revision) throw new Error('This is not what was shown with that revision: the file changed. Nothing was accepted. Look at it again: adf review')
     const accepted = await request('POST', '/agents/review/accept', {
       filePath: info.filePath, digest: revision, ...(info.summary.identity?.needsClaim ? { claim: true } : {}), limitAccess,
     }) as ReviewInfo
-    return { data: accepted, text: [`Accepted ${cleanText(info.filePath)}${limitAccess ? ' with limited access' : ' as it is'}.`, ...(accepted.limitedAccess?.changes ?? []).map(change => `- ${change}`)].join('\n') }
+    return { data: accepted, text: [`Accepted ${cleanText(info.filePath)}${limitAccess ? ' with limited access' : ' as it is'}.`, ...(accepted.accessLimited?.changes ?? []).map(change => `- ${change}`)].join('\n') }
   }
 
-  // The terminal app's folder is ESM: loaded on use, as everywhere in the CLI.
-  const { limitedAccessLines, reviewLines } = await import('../tui/views/fleet/review')
-  const lines = [cleanText(info.filePath), ...reviewLines(info).map(line => `  ${line}`), '', ...limitedAccessLines(info)]
+  const file = quoted(info.filePath)
+  const lines = [
+    cleanText(info.filePath), ...reviewLines(info).map(line => `  ${line}`),
+    ...(authorizedCodeText(info.summary.authorizedFiles)?.more ? [`  All files with authorized code: adf --json review ${file}`] : []),
+    '', ...limitedAccessLines(info),
+  ]
   if (info.reviewed) return { data: info, text: [...lines, '', 'Reviewed already.'].join('\n') }
-  const accept = (flag: string) => exactCommand('adf review', 'accept', [], info.summary.digest ?? null, true)
-    .replace('adf review accept', `adf review ${quoted(info.filePath)} accept`).replace(/--yes$/, flag)
+  const accept = (flag: string) => `adf review ${file} accept ${info.summary.digest} ${flag}`
   const limited = `  With limited access:  ${accept('--limited')}`
   const asIs = `  As it is:             ${accept('--as-is')}`
   const ways = !choice ? [asIs] : choice.preselected ? [`${limited}  (suggested: it is not your agent)`, asIs] : [asIs, limited]
@@ -88,16 +86,16 @@ const quoted = (path: string): string => (/^[A-Za-z0-9_./:-]+$/.test(path) && !p
 export async function runLimitAccess(argv: string[], request: Request, local = true): Promise<ReviewResult> {
   const { words, given } = split(argv, ['--yes'], LIMIT_ACCESS_USAGE)
   if (words.length !== 1) throw new Error(`Usage:\n${LIMIT_ACCESS_USAGE}`)
-  const filePath = await fileOf(words[0], request, local)
-  const info = await reviewOf(filePath, request)
-  if (!info.reviewed) throw new Error('This agent is not reviewed yet. Its review offers limited access: adf review')
-  if (!info.summary.limitedAccess) throw new Error('This daemon is older and does not know limited access. Update it first.')
-  const { changes } = info.summary.limitedAccess
+  const info = await reviewOf(words[0], request, local)
+  if (!info.reviewed) throw new Error(`${NOT_REVIEWED_TEXT} See: adf review`)
+  if (!info.summary.limitedAccess) throw new Error(OLDER_RUNTIME_TEXT)
+  const { changes, remaining } = info.summary.limitedAccess
   const title = `${LIMITED_ACCESS} for ${cleanText(info.filePath)}`
-  if (changes.length === 0) return { data: { filePath: info.filePath, changes }, text: `${title}\n${NOTHING_TO_LIMIT}` }
+  const data = { filePath: info.filePath, changes, remaining }
+  if (changes.length === 0) return { data, text: [title, ...limitedAccessLines(info)].join('\n') }
   if (given.length === 0) {
-    return { data: { filePath: info.filePath, changes }, text: [title, ...changes.map(change => `- ${change}`), LIMITED_ACCESS_NOTE, '', 'Nothing was changed. Run it again with --yes to change this.'].join('\n'), unconfirmed: true }
+    return { data, text: [title, ...limitedAccessLines(info), '', 'Nothing was changed. Run it again with --yes to change this.'].join('\n'), unconfirmed: true }
   }
   const done = await request('POST', '/agents/limit-access', { filePath: info.filePath }) as { changes: string[] }
-  return { data: done, text: [`${title}: done.`, ...done.changes.map(change => `- ${change}`)].join('\n') }
+  return { data: done, text: [`${title}: done.`, ...done.changes.map(change => `- ${change}`), ...remaining].join('\n') }
 }

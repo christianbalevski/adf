@@ -5,20 +5,28 @@
 import { useEffect, useState } from 'react'
 import { Text } from 'ink'
 import { useTheme } from '../../app/theme'
-import { useKeys } from '../../app/keys'
+import { keyLabel, useKeys } from '../../app/keys'
+import type { KeyHintSpec } from '../../ui/KeyHint'
 import { Modal } from '../../ui/Modal'
 import type { ReviewInfo } from '../../api/types'
 import type { OverlayProps } from '../types'
 import { cjs } from '../../interop'
 import * as limitedAccessNs from '../../../../shared/utils/limited-access'
+import * as reviewLinesNs from '../../../../shared/utils/review-lines'
 import * as reviewTextNs from '../../../../shared/utils/review-text'
 import { wrap } from '../../templates/model'
 import { LinesView } from '../inspect/LinesView'
 import type { Line } from '../inspect/format'
-import { limitedAccessLines, reviewLines, type LimitAccessOverlayProps, type ReviewOverlayProps } from './review'
+import type { LimitAccessOverlayProps, ReviewOverlayProps } from './review'
 
-const { LIMITED_ACCESS, LIMITED_ACCESS_NOTE, limitedAccessChoice } = cjs(limitedAccessNs)
+const { authorizedCodeCount, authorizedCodeText, LIMITED_ACCESS, LIMITED_ACCESS_NOTE, limitedAccessChoice, OLDER_RUNTIME_TEXT } = cjs(limitedAccessNs)
+const { limitedAccessLines, reviewLines } = cjs(reviewLinesNs)
 const { cleanText } = cjs(reviewTextNs)
+
+/** Rows of a text in a dialog, and of its hints when they wrap. */
+const rowsOf = (text: string, width: number): number => wrap(text, width).length
+const hintRows = (hints: KeyHintSpec[], width: number): number =>
+  rowsOf(hints.map(h => `${h.keys.split(' ').map(keyLabel).join('/')} ${h.label}`).join(' · '), width)
 
 export interface ReviewModalProps {
   title: string
@@ -38,6 +46,8 @@ export function ReviewModal({ title, filePath, intro, info, error, notice, busy,
   const theme = useTheme()
   const choice = info ? limitedAccessChoice(info.summary) : null
   const [limited, setLimited] = useState(choice?.preselected ?? false)
+  const [allFiles, setAllFiles] = useState(false)
+  const moreFiles = info ? (authorizedCodeText(info.summary.authorizedFiles)?.more ?? 0) > 0 : false
   // Another file, or the file as it is now: its own preselection.
   useEffect(() => { setLimited(choice?.preselected ?? false) }, [info])
 
@@ -46,6 +56,7 @@ export function ReviewModal({ title, filePath, intro, info, error, notice, busy,
     if (key.escape || input === 'n' || input === 'N' || (key.ctrl && input === 'c')) { onBack(); return true }
     if ((key.return || input === 'y' || input === 'Y') && info) { onAccept(!!choice && limited); return true }
     if (input === 'l' && choice) { setLimited(!limited); return true }
+    if (input === 'a' && moreFiles) { setAllFiles(!allFiles); return true }
     return false
   }, { layer: 'overlay' })
 
@@ -53,30 +64,35 @@ export function ReviewModal({ title, filePath, intro, info, error, notice, busy,
   const text = (value: string, tone: Line[number]['tone'], indent = '  '): Line[] => wrap(value, inner - indent.length).map(line => [{ text: `${indent}${line}`, tone }])
   const lines: Line[] = info
     ? [
-        ...reviewLines(info).flatMap((line, i) => text(line, i === 0 ? 'text' : line.startsWith('Authorized code: ') ? 'warn' : 'muted', i === 0 ? '' : '  ')),
+        ...reviewLines(info, allFiles).flatMap((line, i) => text(line, i === 0 ? 'text' : line.startsWith('Authorized code:') ? 'warn' : 'muted', i === 0 ? '' : '  ')),
         ...(limited ? limitedAccessLines(info).flatMap((line, i) => text(line, i === 0 ? 'text' : 'muted', i === 0 ? '' : '  ')) : []),
       ]
     : []
+  const hints: KeyHintSpec[] = error ? [{ keys: 'esc', label: 'back' }] : [
+    { keys: 'y enter', label: 'accept + load' },
+    { keys: 'n esc', label: 'back' },
+    ...(choice ? [{ keys: 'l', label: `turn limited access ${limited ? 'off' : 'on'}` }] : []),
+    ...(moreFiles ? [{ keys: 'a', label: allFiles ? 'fewer files' : 'all files' }] : []),
+    { keys: 'up down', label: 'scroll' },
+  ]
+  // Always on screen, whatever the list shows: accepting decides about both.
+  const count = info ? authorizedCodeCount(info.summary.authorizedFiles) : null
+  const status = choice ? [`${LIMITED_ACCESS}: ${limited ? 'on' : 'off'}`, ...(count ? [count] : [])].join(' · ') : info ? OLDER_RUNTIME_TEXT : ''
+  // Border 2, title and its gap 2, path 1, gap and hints; the list gets the rest.
+  const room = height - 6 - hintRows(hints, inner) - (status ? rowsOf(status, inner) : 0) - (notice ? rowsOf(notice, inner) : 0) - (busy ? 1 : 0)
+  const introRows = rowsOf(intro, inner) + 1
+  const roomy = room - introRows >= 6
   return (
-    <Modal
-      title={title}
-      width={width}
-      hints={error ? [{ keys: 'esc', label: 'back' }] : [
-        { keys: 'y enter', label: 'accept + load' },
-        ...(choice ? [{ keys: 'l', label: limited ? 'accept as it is' : 'limit access' }] : []),
-        { keys: 'up down', label: 'scroll' },
-        { keys: 'n esc', label: 'back' },
-      ]}
-    >
+    <Modal title={title} width={width} wrapHints hints={hints}>
       <Text color={theme.color.muted} wrap="truncate-middle">{cleanText(filePath)}</Text>
-      <Text color={theme.color.muted} wrap="wrap">{intro}</Text>
+      {roomy ? <Text color={theme.color.muted} wrap="wrap">{intro}</Text> : null}
       {notice ? <Text color={theme.color.warn} wrap="wrap">{notice}</Text> : null}
-      {choice ? <Text color={limited ? theme.color.success : theme.color.warn}>{LIMITED_ACCESS}: {limited ? 'on' : 'off, accepted as it is'}</Text> : null}
-      <Text> </Text>
+      {status ? <Text color={limited ? theme.color.success : theme.color.warn} wrap="wrap">{status}</Text> : null}
+      {roomy ? <Text> </Text> : null}
       {error
         ? <Text color={theme.color.error} wrap="wrap">Could not read it: {error}</Text>
         : info
-          ? <LinesView lines={lines} width={inner} height={Math.min(Math.max(6, height - 14), lines.length + 1)} keyLayer="overlay" active={!busy} />
+          ? <LinesView lines={lines} width={inner} height={Math.min(Math.max(2, roomy ? room - introRows : room), lines.length + 1)} keyLayer="overlay" active={!busy} />
           : <Text color={theme.color.muted}>Reading it…</Text>}
       {busy ? <Text color={theme.color.muted}>{busy}</Text> : null}
     </Modal>
@@ -85,7 +101,7 @@ export function ReviewModal({ title, filePath, intro, info, error, notice, busy,
 
 /** What limited access changes on an accepted agent, before it does. */
 export function LimitAccessOverlay({ overlay, close, width, height }: OverlayProps) {
-  const { name, changes, stops, onResolve } = overlay.props as unknown as LimitAccessOverlayProps
+  const { name, changes, remaining, stops, onResolve } = overlay.props as unknown as LimitAccessOverlayProps
   const answer = (confirmed: boolean) => { close(); onResolve(confirmed) }
   useKeys((input, key) => {
     if (key.return || input === 'y' || input === 'Y') { answer(true); return true }
@@ -93,7 +109,7 @@ export function LimitAccessOverlay({ overlay, close, width, height }: OverlayPro
     return false
   }, { layer: 'overlay' })
   const modalWidth = Math.max(44, Math.min(width - 4, 100))
-  const lines: Line[] = [...changes.map(change => `- ${change}`), LIMITED_ACCESS_NOTE, ...(stops ? ['The agent stops first; start it again afterwards.'] : [])]
+  const lines: Line[] = [...changes.map(change => `- ${change}`), ...remaining, LIMITED_ACCESS_NOTE, ...(stops ? ['The agent stops first; start it again afterwards.'] : [])]
     .flatMap(text => wrap(text, modalWidth - 4)).map(text => [{ text }])
   return (
     <Modal title={`${LIMITED_ACCESS}: ${cleanText(name)}`} width={modalWidth} hints={[{ keys: 'y enter', label: stops ? 'stop + limit access' : 'limit access' }, { keys: 'up down', label: 'scroll' }, { keys: 'n esc', label: 'cancel' }]}>

@@ -207,18 +207,26 @@ A file can contain [authorized code](authorized-code.md). The review lists the f
 | MCP tools of servers added later | Need your approval |
 | `task_resolve`, `get_identity`, `set_identity`, `attestation_issue` | Only for code you authorized |
 | Middleware | Runs only from code you authorized |
-| Compute | No access to this computer |
-| MCP servers that are only in the file | Run in a container. A server in your Settings runs where Settings says |
+| Compute | No access to this computer. If this computer was the only place its commands could run, they run in the containers every agent has |
+| Local MCP servers of the file | Run in a container. While a server is also in your Settings, it runs where Settings says |
 | `stream_bind` | Starts no programs, opens no TCP connections |
 | WebSocket connections and channels | Off |
-| Requests to your local network, and the network of code | Off |
+| `sys_fetch` to your local network, and the network of code | Off |
 | Tool calls that did not finish | Cancelled |
 
 These are ordinary settings of the agent, changed once. You can change each of them later in the agent's config, and **Always approve** on another tool ends the approvals for that tool. Code that is not authorized cannot call a tool that needs your approval: the call is refused, and the agent has to call the tool itself.
 
+What limited access does not change:
+
+- An MCP server at a URL is still contacted at each start of the agent, with the address and headers in the file, also when the address is in your local network. The review names each one. To stop it, remove the server from the agent, or give the agent a [network limit](compute.md#network-limits-for-agents-and-templates).
+- A local MCP server of the file still starts with the agent. Its command runs in the container.
+- The agent uses the model provider that the file names or that you chose in the review.
+- Tools that are off are marked for approval too. If you turn one on later, it asks. Code that you authorize later can call it without asking, also while it is off.
+- With a network limit, local MCP servers run in the agent's own container. If you lift the limit, **Settings > Compute** decides where they run.
+
 Limited access does not turn off the agent's own web pages and API routes, or its autostart. Tools that work inside the agent, such as its files and database, do not ask.
 
-For an agent you accepted before, stop it and choose **Config → Security → Limited access → Show changes…**, run `/limit-access` in the terminal app, or run `adf limit-access <agent>`. Each shows the changes first.
+For an agent you accepted before, stop it and choose **Config → Security → Limited access → Show changes…**, run `/limit-access` in the terminal app, or run `adf limit-access <agent>`. Each shows the changes first. The terminal app and the CLI cannot loosen every one of these settings again; for the others, use Studio or `PUT /agents/:id/config`.
 
 Claiming is always explicit and user-confirmed. An agent arriving on the wrong machine should never silently become someone else's.
 

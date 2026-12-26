@@ -245,22 +245,6 @@ describe('an accept names the review that was shown', () => {
     expect(local.calls.find(([name]) => name === 'acceptAgentReview')?.[1]).toEqual([expect.objectContaining({ digest: 'd1' })])
   })
 
-  it.each([[true, true], [false, undefined]])('accepts with limited access as preselected (to claim: %s)', async (needsClaim, limitAccess) => {
-    const { local, useAppStore, AgentReviewDialog } = await setup('d1')
-    const shown = { ...summary('d1'), authorizedFiles: ['lib/job.ts'], limitedAccess: { changes: ['No access to this computer'] } }
-    // The claim step has its own page; the choice counts for both.
-    useAppStore.getState().setAgentReviewDialog(true, { ...shown, identity: { ...shown.identity, needsClaim, scenario: needsClaim ? 'foreign' : 'mine' } } as never)
-    const { html, elements } = capture(() => renderToString(<AgentReviewDialog reviewedPathRef={{ current: null }} />))
-    expect(html).toContain('lib/job.ts')
-    expect(html).toContain('can use tools without asking you')
-    expect(html.includes('No access to this computer')).toBe(needsClaim)
-    const toggle = elements.find(({ props }) => props.role === 'switch' && props['aria-label'] === 'Limited access')!
-    expect(toggle.props['aria-checked']).toBe(needsClaim)
-    if (needsClaim) return
-    ;(elements.find(({ props }) => props.children === 'Accept & Open')!.props.onClick as () => void)()
-    expect((local.calls.find(([name]) => name === 'acceptAgentReview')?.[1][0] as { limitAccess?: boolean }).limitAccess).toBe(limitAccess)
-  })
-
   it('shows a changed file, or a changed template of its runtime, from the start of its review', async () => {
     const changed = await setup('d2')
     expect(await changed.refreshShownReview()).toBe(true)

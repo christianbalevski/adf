@@ -126,7 +126,7 @@ their state:
 | State | `s` or `Enter` |
 |---|---|
 | `stopped` | Load it into the daemon and start it |
-| `needs review` | Open its review (what it can do, which code is authorized); `l` turns [limited access](../guides/security-and-identity.md#limited-access) on or off; `y` accepts, loads and starts it |
+| `needs review` | Open its review (what it can do, which code is authorized); `l` turns [limited access](../guides/security-and-identity.md#limited-access) on or off; `a` shows all files with authorized code when there are many; `y` accepts, loads and starts it |
 | `load error` | Try again (the error is shown) |
 | `locked` | Password-protected: open it in ADF Studio and enter its password |
 | `can't open` | ADF cannot use this file (the reason is shown) |

@@ -53,6 +53,8 @@ interface MockAgent {
 
 /** An .adf in a fake tracked folder. `loadError` makes every load of it fail with that message. */
 export interface MockFolderFile {
+  /** Its review was accepted with limited access, or as it is. */
+  limited?: boolean
   filePath: string
   name: string
   autostart: boolean
@@ -439,6 +441,7 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
         reviewed: f.reviewed,
         summary: {
           name: f.name, digest: `digest of ${f.description}`, description: f.description ?? 'A mock folder agent', identity: { scenario: 'foreign', needsClaim: true }, computeTier: 'host', autostart: f.autostart,
+          authorizedFiles: ['lib/job.ts'], limitedAccess: { changes: ['No access to this computer'], remaining: [] },
           tools: [{ name: 'compute_exec', enabled: true, notable: true }, { name: 'fs_read', enabled: true, notable: false }],
           mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' },
           network: { wsConnections: [], serving: null, adapters: ['telegram'] }, security: { tableProtections: [] },
@@ -452,6 +455,7 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
       if (body?.digest !== `digest of ${f.description}`) return send(409, { error: 'The file changed.', code: 'review_changed' })
       if (body?.claim !== true) return send(409, { error: 'Accepting its review must claim it.', code: 'claim_required' })
       f.reviewed = true
+      f.limited = body?.limitAccess === true
       return send(200, { agentId: `mock-${f.name}`, filePath: f.filePath, reviewed: true, summary: {} })
     }
     if (url.pathname === '/agents/load' && method === 'POST') {

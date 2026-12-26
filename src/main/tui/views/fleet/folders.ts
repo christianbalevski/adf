@@ -160,7 +160,7 @@ export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, revie
         started = ` (start failed: ${err instanceof Error ? err.message : String(err)})`
       }
     }
-    store.actions.toast(`${review ? 'Reviewed and loaded' : 'Loaded'} ${name}${started}${accepted?.limitedAccess ? ' with limited access' : ''}${lockedNote(accepted?.lockedFields)}`, started.startsWith(' (') ? 'warn' : 'success', 6000)
+    store.actions.toast(`${review ? 'Reviewed and loaded' : 'Loaded'} ${name}${started}${accepted?.accessLimited ? ' with limited access' : ''}${lockedNote(accepted?.lockedFields)}`, started.startsWith(' (') ? 'warn' : 'success', 6000)
     writeFolders(store, {}, true)
     await store.actions.refreshAgents([ref.id])
     void store.actions.refreshTracked()

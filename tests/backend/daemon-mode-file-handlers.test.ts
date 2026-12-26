@@ -228,8 +228,8 @@ describe('review of the open file', () => {
   it('FILE_LIMIT_ACCESS changes the open agent only, and the check says what an older daemon cannot do', async () => {
     expect(await call(IPC.FILE_LIMIT_ACCESS, { expectedPath: agent1 })).toEqual({ success: false, error: 'No workspace open' })
     await ctx.session.openFile(agent1, async () => null)
-    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { limitedAccess: { changes: ['a'] } } }))
-    expect(await call(IPC.FILE_LIMITED_ACCESS_CHECK)).toEqual({ reviewed: true, changes: ['a'] })
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { limitedAccess: { changes: ['a'], remaining: ['b'] } } }))
+    expect(await call(IPC.FILE_LIMITED_ACCESS_CHECK)).toEqual({ reviewed: true, changes: ['a'], remaining: ['b'] })
     daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: {} }))
     expect(await call(IPC.FILE_LIMITED_ACCESS_CHECK)).toMatchObject({ changes: [], error: expect.stringContaining('older') })
     daemon.routes.set('POST /agents/limit-access', () => ({ agentId: AGENT_1, filePath: agent1, changes: ['a'] }))

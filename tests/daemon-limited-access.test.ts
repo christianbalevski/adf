@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 
 const h = vi.hoisted(() => ({ userDataDir: '' }))
 vi.mock('electron', () => ({
@@ -26,6 +26,7 @@ import { ensureDaemonEncKey } from '../src/main/daemon/daemon-enc-key'
 import { DaemonIdentity } from '../src/main/daemon/daemon-identity'
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
+import { reviewSummaryFor } from '../src/main/daemon/review-ops'
 import { clearPeekCache } from '../src/main/daemon/tracked-dirs'
 import { AdfCallHandler } from '../src/main/runtime/adf-call-handler'
 import type { AgentExecutor } from '../src/main/runtime/agent-executor'
@@ -34,12 +35,14 @@ import { MockLLMProvider } from '../src/main/runtime/headless'
 import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
 import { RuntimeGate } from '../src/main/runtime/runtime-gate'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
+import { AgentLeaseRegistry, processAgentLeases } from '../src/main/runtime/agent-lease'
 import { AgentNetworks } from '../src/main/services/agent-network'
 import { KeychainSecretBackend } from '../src/main/services/owner-secret-store'
 import { CreateAdfTool } from '../src/main/tools/built-in/sys-create-adf.tool'
 import { SysUpdateConfigTool } from '../src/main/tools/built-in/sys-update-config.tool'
-import type { AgentConfig, LoopConfig } from '../src/shared/types/adf-v02.types'
+import type { AgentConfig, LoopConfig, TaskStatus } from '../src/shared/types/adf-v02.types'
 import type { AgentConfigSummary } from '../src/shared/types/ipc.types'
+import { NETWORK_FILE } from '../src/shared/utils/agent-network'
 import { restrictedMethods, toolIsRestricted } from '../src/shared/utils/tool-declarations'
 
 const HOLDER = '00000000-0000-4000-8000-000000000001'
@@ -66,7 +69,7 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true })
 })
 
-interface Body { filePath: string; code?: string; error?: string; reviewed: boolean; changes: string[]; limitedAccess?: { changes: string[] }; summary: AgentConfigSummary & { digest?: string } }
+interface Body { filePath: string; code?: string; error?: string; reviewed: boolean; changes: string[]; accessLimited?: { changes: string[] }; summary: AgentConfigSummary & { digest?: string } }
 
 function fakeKeychain() {
   const store = new Map<string, string>()
@@ -177,7 +180,7 @@ describe('accepting a review', () => {
       const before = state(filePath)
       const { status, body } = await accept(filePath, more)
       expect(status).toBe(200)
-      expect(body.limitedAccess).toBeUndefined()
+      expect(body.accessLimited).toBeUndefined()
       const after = state(filePath)
       expect(after).toMatchObject({ authorized: ['lib/job.ts'], task: 'pending_approval' })
       expect(after.config.tools).toEqual(before.config.tools)
@@ -193,12 +196,13 @@ describe('accepting a review', () => {
     const shown = (await review(filePath)).summary.limitedAccess!.changes
     const { status, body } = await accept(filePath, { limitAccess: true })
     expect(status).toBe(200)
-    expect(body.limitedAccess!.changes).toEqual(shown)
+    expect(body.accessLimited!.changes).toEqual(shown)
     const after = state(filePath)
     expect(after).toMatchObject(LIMITED)
     expectLimited(after.config)
     if (opened) expectLimited(runtime.getAgentWorkspace(opened.agentId)!.workspace.getAgentConfig())
-    expect((await review(filePath))).toMatchObject({ reviewed: true, summary: { authorizedFiles: [], limitedAccess: { changes: [] } } })
+    expect((await review(filePath))).toMatchObject({ reviewed: true, summary: { authorizedFiles: [], limitedAccess: { changes: [], remaining: [] } } })
+    if (opened) expectLimited(runtime.getAgentConfig(opened.agentId).config)
   })
 
   it.each([false, true])('changes nothing when the claim or the change fails (open document: %s)', async (open) => {
@@ -232,15 +236,192 @@ describe('accepting a review', () => {
   })
 })
 
+describe('files of every kind', () => {
+  const changesOf = async (daemon: Awaited<ReturnType<typeof makeDaemon>>, filePath: string) => (await daemon.review(filePath)).summary.limitedAccess!
+
+  it('a file with missing and mistyped values has a review, and is accepted either way', async () => {
+    const { call, review, accept } = await makeDaemon()
+    const odd = {
+      tools: [{ enabled: true }, OPEN('msg_send')], mcp: { servers: [{ transport: 'stdio', command: 'x' }] },
+      ws_connections: [{ id: 'c', enabled: true }], code_execution: { restricted_methods: { a: 1 } },
+    } as unknown as Partial<AgentConfig>
+    for (const limitAccess of [false, true]) {
+      const filePath = file(`agent-${limitAccess}`, odd)
+      expect((await call('GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`)).status).toBe(200)
+      expect((await accept(filePath, { limitAccess })).status).toBe(200)
+      expect((await review(filePath)).reviewed).toBe(true)
+      expect(toolIsRestricted('msg_send', state(filePath).config)).toBe(limitAccess)
+    }
+  })
+
+  it('cancels each unfinished call and no finished one', async () => {
+    const { accept } = await makeDaemon()
+    const filePath = file('agent-1')
+    const states: TaskStatus[] = ['pending', 'pending_approval', 'running', 'completed', 'failed', 'denied']
+    read(filePath, ws => { for (const status of states) { ws.insertTask(status, 'sys_fetch', '{}'); ws.updateTaskStatus(status, status) } })
+    const { body } = await accept(filePath, { limitAccess: true })
+    expect(body.accessLimited!.changes).toContain('4 unfinished tool calls in the file cancelled')
+    expect(read(filePath, ws => states.map(status => ws.getTask(status)?.status))).toEqual(['cancelled', 'cancelled', 'cancelled', 'completed', 'failed', 'denied'])
+  })
+
+  it('knows the servers of the settings, the network limit and the own container of the agent', async () => {
+    const daemon = await makeDaemon()
+    daemon.settings.set('mcpServers', [{ id: 'r-1', name: 'box', type: 'custom', command: 'x', args: [], env: [] }])
+    const servers = ['box', 'other'].map(name => ({ name, transport: 'stdio' as const, command: 'x', run_location: 'host' as const }))
+    const mcp = { servers: [...servers, { name: 'web', transport: 'http' as const, url: 'http://127.0.0.1:9/?key=abc' }] }
+    const shared = file('agent-1', { mcp, compute: { enabled: false } as AgentConfig['compute'] })
+    const shown = await changesOf(daemon, shared)
+    expect(shown.changes).toContain('Always run in a container, not on this computer: MCP server other')
+    expect(shown.changes).toContain('If you remove it from Settings, run in a container: MCP server box')
+    expect(shown.remaining).toEqual(['Still connects at each start: MCP server web ("http://127.0.0.1:9/ (the rest is hidden)")'])
+    const own = file('agent-2', { mcp })
+    const limited = file('agent-3', { mcp, compute: { enabled: false } as AgentConfig['compute'] })
+    read(limited, ws => ws.getDatabase().writeFile(NETWORK_FILE, Buffer.from('{"mode":"offline"}'), 'application/json', 'read_only'))
+    expect((await changesOf(daemon, limited)).remaining).toEqual(['Without the network limit, Settings > Compute decides where MCP server other runs'])
+    const placed = []
+    for (const filePath of [shared, own, limited]) {
+      await daemon.accept(filePath, { limitAccess: true })
+      placed.push(state(filePath).config.mcp!.servers.slice(0, 2).map(s => s.run_location))
+    }
+    expect(placed).toEqual([['shared', 'shared'], [undefined, undefined], [undefined, undefined]])
+  })
+
+  it('leaves the web pages, API routes and autostart of the agent as they are', async () => {
+    const { accept } = await makeDaemon()
+    const serving = { public: { enabled: true, index: 'index.html' }, shared: { enabled: true, patterns: ['a/*'] }, api: [{ method: 'GET' as const, path: '/a', lambda: 'lib/plain.ts:a' }] } as AgentConfig['serving']
+    const filePath = file('agent-1', { serving, autostart: true })
+    const before = state(filePath).config
+    await accept(filePath, { limitAccess: true })
+    expect(state(filePath).config).toMatchObject({ serving: before.serving, autostart: true })
+  })
+
+  it('a template has neither in its review', async () => {
+    const { settings } = await makeDaemon()
+    const filePath = file('agent-1')
+    const ws = AdfWorkspace.open(filePath)
+    try {
+      const summary = await reviewSummaryFor(ws, filePath, { networks: new AgentNetworks(), settings }, { relocatable: false, reviewed: false })
+      expect(summary.name).toBe('agent-1')
+      expect(summary).not.toHaveProperty('limitedAccess')
+      expect(summary).not.toHaveProperty('authorizedFiles')
+    } finally { ws.close() }
+  })
+})
+
+/** Holds the next load of an agent after its review gate, until `go`. */
+function holdLoad(runtime: RuntimeService): { go: () => void } {
+  let go!: () => void
+  const held = new Promise<void>(resolve => { go = resolve })
+  const target = runtime as unknown as { openAndRegister(...args: unknown[]): Promise<unknown> }
+  const load = target.openAndRegister.bind(runtime)
+  vi.spyOn(target, 'openAndRegister').mockImplementationOnce(async (...args) => { const loaded = await load(...args); await held; return loaded })
+  return { go }
+}
+const RUNS = { mcp: { servers: [] }, compute: undefined } satisfies Partial<AgentConfig>
+
+describe('limited access and an agent that runs or starts', () => {
+  const CALLS = [['with the accept', false], ['of an accepted agent', true]] as const
+
+  it.each(CALLS)('waits for a start, then refuses, and changes nothing: %s', async (_what, accepted) => {
+    const { runtime, call, accept, review } = await makeDaemon()
+    const filePath = file('agent-1', RUNS)
+    if (accepted) await accept(filePath)
+    const { digest } = (await review(filePath)).summary
+    const { go } = holdLoad(runtime)
+    const loading = runtime.loadAgent(filePath, { enforceReviewGate: false })
+    let answered = false
+    const limiting = (accepted ? call('POST', '/agents/limit-access', { filePath }) : call('POST', '/agents/review/accept', { filePath, digest, claim: true, limitAccess: true })).finally(() => { answered = true })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(answered).toBe(false)
+    go()
+    await loading
+    expect(await limiting).toMatchObject({ status: 409, body: { code: 'agent_running' } })
+    const after = state(filePath)
+    expect(after.authorized).toEqual(['lib/job.ts'])
+    expect(toolIsRestricted('msg_send', after.config)).toBe(false)
+  })
+
+  it.each(CALLS)('says that it still starts when the wait is over, or another start began: %s', async (_what, accepted) => {
+    const { runtime, call, accept } = await makeDaemon()
+    const filePath = file('agent-1')
+    if (accepted) await accept(filePath)
+    const limit = () => (accepted ? call('POST', '/agents/limit-access', { filePath }) : accept(filePath, { limitAccess: true }))
+    vi.spyOn(runtime, 'waitForLoad').mockResolvedValueOnce(false)
+    expect(await limit()).toMatchObject({ status: 409, body: { code: 'agent_starting' } })
+    vi.spyOn(runtime, 'isLoading').mockReturnValueOnce(true)
+    expect(await limit()).toMatchObject({ status: 409, body: { code: 'agent_starting' } })
+    expect(state(filePath).authorized).toEqual(['lib/job.ts'])
+    expect((await limit()).status).toBe(200)
+  })
+
+  it('an accept without it waits for no start', async () => {
+    const { runtime, accept } = await makeDaemon()
+    const wait = vi.spyOn(runtime, 'waitForLoad')
+    expect((await accept(file('agent-1'))).status).toBe(200)
+    expect(wait).not.toHaveBeenCalled()
+  })
+
+  it('the review of a running agent stays the same while its calls come and go, and names its authorized code', async () => {
+    const { runtime, review } = await makeDaemon()
+    const filePath = file('agent-1', RUNS)
+    const { id } = await runtime.loadAgent(filePath, { enforceReviewGate: false })
+    const { workspace } = runtime.getAgentWorkspace(id)!
+    const shown = (await review(filePath)).summary
+    workspace.insertTask('t-2', 'sys_fetch', '{}')
+    const later = (await review(filePath)).summary
+    expect(later.limitedAccess).not.toEqual(shown.limitedAccess)
+    expect(later.digest).toBe(shown.digest)
+    workspace.setFileAuthorized('lib/plain.ts', true)
+    expect((await review(filePath)).summary.digest).not.toBe(shown.digest)
+  })
+
+  it.each(CALLS)('is refused while another runtime runs the file: %s', async (_what, accepted) => {
+    const { call, accept } = await makeDaemon()
+    const filePath = file('agent-1')
+    if (accepted) await accept(filePath)
+    const other = new AgentLeaseRegistry({ dir: processAgentLeases().dir, kind: 'studio-embedded', settingsPath: join(dir, 'other-settings.json') })
+    closers.push(() => other.close())
+    expect((await other.acquire(filePath, { agentId: state(filePath).config.id })).ok).toBe(true)
+    expect(accepted ? await call('POST', '/agents/limit-access', { filePath }) : await accept(filePath, { limitAccess: true })).toMatchObject({ status: 409, body: { code: 'agent_leased' } })
+    expect(state(filePath).authorized).toEqual(['lib/job.ts'])
+  })
+})
+
 describe('an agent that is accepted already', () => {
+  it.each([false, true])('writes nothing when nothing is left to change (open document: %s)', async (open) => {
+    const { runtime, call, accept } = await makeDaemon()
+    const filePath = file('agent-1')
+    await accept(filePath, { limitAccess: true })
+    if (open) await runtime.openDocument(filePath, { holder: HOLDER })
+    const write = vi.spyOn(AdfWorkspace.prototype, 'setAgentConfig')
+    const change = vi.spyOn(runtime, 'setAgentConfig')
+    expect(await call('POST', '/agents/limit-access', { filePath })).toMatchObject({ status: 200, body: { changes: [] } })
+    expect([write.mock.calls.length, change.mock.calls.length]).toEqual([0, 0])
+    write.mockRestore()
+  })
+
+  it('still locks the fields of an accept that has nothing to limit', async () => {
+    const { settings, accept } = await makeDaemon()
+    const filePath = file('agent-1')
+    await accept(filePath, { limitAccess: true })
+    settings.set('reviewedAgents', {})
+    read(filePath, ws => ws.setAgentConfig({ ...ws.getAgentConfig(), locked_fields: [] }))
+    const { body } = await accept(filePath, { limitAccess: true })
+    expect(body.accessLimited).toEqual({ changes: [] })
+    expect(state(filePath).config.locked_fields).toContain('compute')
+  })
+
   it.each([false, true])('gets limited access when it does not run (open document: %s)', async (open) => {
     const { runtime, call, accept } = await makeDaemon()
     const filePath = file('agent-1')
     expect(await call('POST', '/agents/limit-access', { filePath })).toMatchObject({ status: 409, body: { code: 'review_required' } })
     await accept(filePath)
     const opened = open ? await runtime.openDocument(filePath, { holder: HOLDER }) : null
+    // What shows an open document hears of the change through the runtime.
+    const change = vi.spyOn(runtime, 'setAgentConfig')
     const { status, body } = await call('POST', '/agents/limit-access', { filePath })
     expect(status).toBe(200)
+    expect(change).toHaveBeenCalledTimes(open ? 1 : 0)
     expect(body.changes).toContain('Code no longer authorized: lib/job.ts')
     const after = state(filePath)
     expect(after).toMatchObject(LIMITED)
@@ -408,5 +589,57 @@ describe('adf review and adf limit-access', () => {
     expect(state(filePath)).toMatchObject(LIMITED)
     expect((await cli('limit-access', 'agent-1')).out).toContain('Nothing to change')
     expect((await cli('limit-access', 'nobody')).out).toContain('Unknown agent')
+  })
+
+  it('finds an agent by name or id also before its review', async () => {
+    const { cli } = await makeDaemon()
+    const { id } = state(file('agent-1')).config
+    for (const wanted of ['agent-1', id, relative(process.cwd(), join(dir, 'agent-1.adf'))]) expect((await cli('review', wanted)).out).toContain('Authorized code: lib/job.ts')
+  })
+
+  it('never guesses between two files', async () => {
+    const { cli } = await makeDaemon()
+    const filePath = file('agent-1')
+    copyFileSync(filePath, join(dir, 'copy.adf'))
+    const { code, out } = await cli('review', 'agent-1')
+    expect(code).toBe(1)
+    expect(out).toContain('More than one agent file answers to')
+    expect(out).toContain('copy.adf')
+  })
+
+  it('names some of many authorized files, and how to see all', async () => {
+    const { cli } = await makeDaemon()
+    const filePath = file('agent-1')
+    read(filePath, ws => { for (let i = 0; i < 12; i++) { ws.writeFile(`lib/more-${i}.ts`, 'export {}'); ws.setFileAuthorized(`lib/more-${i}.ts`, true) } })
+    const { out } = await cli('review', filePath)
+    expect(out).toMatch(/Authorized code: .* and 3 more\n/)
+    expect(out).toContain('All files with authorized code: adf --json review')
+    const all = JSON.parse((await cli('--json', 'review', filePath)).out) as { summary: AgentConfigSummary }
+    expect(all.summary.authorizedFiles).toHaveLength(13)
+  })
+
+  it('says what an older daemon neither shows nor offers', async () => {
+    const summary = { name: 'agent-1', description: '', digest: 'd1', identity: { scenario: 'foreign', needsClaim: true }, tools: [], mcpServers: [], triggers: [], messaging: { mode: 'proactive' }, network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] } }
+    const run = async (...args: string[]) => {
+      let out = ''
+      const sent: string[] = []
+      const io = {
+        stdout: (t: string) => { out += t }, stderr: (t: string) => { out += t }, env: {},
+        fetch: async (url: string | URL, init?: RequestInit) => {
+          const { searchParams, pathname } = new URL(String(url))
+          if (init?.method === 'POST') { sent.push(pathname); return Response.json({}) }
+          return searchParams.get('filePath') ? Response.json({ filePath: '/a/agent-1.adf', reviewed: false, summary }) : Response.json({ error: 'filePath is required' }, { status: 400 })
+        },
+      } as unknown as CliIo
+      const code = await runCli(['--url', 'http://127.0.0.1:7999', ...args], io)
+      return { code, out, sent }
+    }
+    const older = 'This runtime is older: it does not show which code is authorized, and it does not offer limited access.'
+    const shown = await run('review', '/a/agent-1.adf')
+    expect(shown.out).toContain(older)
+    expect(shown.out).not.toContain('--limited')
+    expect(await run('review', '/a/agent-1.adf', 'accept', 'd1', '--limited')).toMatchObject({ code: 1, out: expect.stringContaining(older), sent: [] })
+    expect(await run('review', '/a/agent-1.adf', 'accept', 'd1', '--as-is')).toMatchObject({ code: 0, sent: ['/agents/review/accept'] })
+    expect((await run('review', 'agent-1')).out).toContain('It finds a file by its full path only.')
   })
 })

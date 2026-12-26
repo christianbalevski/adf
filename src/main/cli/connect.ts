@@ -75,7 +75,7 @@ export async function withAgent<T>(options: ConnectOptions, work: (agent: OpenAg
   if (info.error || !info.agentId) throw new ConnectError(info.error ?? `${filePath} is not a readable .adf file.`)
   // Its instructions reach a model that may run commands on this computer. A running agent passed the gate at its start.
   if (!info.loaded && info.reviewed !== true) {
-    throw new ConnectError(`${shownText(info.name)} has not been reviewed on this computer. Review it in ADF Studio or the terminal app (adf), then try again. Accepting can move the file into your agents folder: use its new path if so.`)
+    throw new ConnectError(`${shownText(info.name)} has not been reviewed on this computer. Review it in ADF Studio, in the terminal app (adf) or with adf review, then try again. Accepting can move the file into your agents folder: use its new path if so.`)
   }
   const { sessionId } = await client.createClientSession({ client: 'connect', version: options.version })
   try {

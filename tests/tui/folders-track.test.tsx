@@ -92,13 +92,16 @@ describe('tracking a folder shows its agents and the next step', () => {
     // The file changes while its review is on screen: the new one is shown, and accepted only then.
     const file = mock.folderFiles.find(f => f.name === 'agent-4')!
     file.description = 'Another agent'
+    await tui.press('l')
+    await tui.waitFor('Limited access: off')
     await tui.press('y')
-    frame = await tui.waitFor(f => f.includes('Review agent-4') && f.includes('The file changed.') && f.includes('Another agent'))
+    frame = await tui.waitFor(f => f.includes('Review agent-4') && has('The file changed. Your choice of limited access was for the earlier file and was reset.')(f) && f.includes('Another agent'))
+    expect(frame).toContain('Limited access: on')
     expect(file.reviewed).toBe(false)
     await tui.press('y')
     frame = await tui.waitFor('agent-4 is loaded.')
     await tui.waitFor(f => /agent-4\s+loaded/.test(f))
-    expect(mock.folderFiles.find(f => f.name === 'agent-4')?.reviewed).toBe(true)
+    expect(mock.folderFiles.find(f => f.name === 'agent-4')).toMatchObject({ reviewed: true, limited: true })
     expect(names()).toContain('agent-4')
 
     // not autostart: Enter loads it.
@@ -144,6 +147,24 @@ describe('tracking a folder shows its agents and the next step', () => {
     for (const name of ['agent-3', 'agent-4', 'agent-5', 'agent-6']) expect(frame).toContain(name)
     for (const line of frame.split('\n')) expect(line.length).toBeLessThanOrEqual(80)
   })
+
+  it('accepts an agent as it is when the owner turned limited access off', async () => {
+    const tui = await mount()
+    store.actions.setViewState('fleet.track.lastDir', `${dir}${sep}`)
+    await tui.press('f')
+    await tui.waitFor('Track a folder')
+    await tui.press(KEY.enter)
+    await tui.waitFor('Folder tracked')
+    await tui.press(KEY.down)
+    await tui.waitFor(has('Enter reviews it'))
+    await tui.press(KEY.enter)
+    await tui.waitFor('Limited access: on')
+    await tui.press('l')
+    await tui.waitFor('Limited access: off')
+    await tui.press('y')
+    await tui.waitFor('agent-4 is loaded.')
+    expect(mock.folderFiles.find(f => f.name === 'agent-4')).toMatchObject({ reviewed: true, limited: false })
+  }, 20_000)
 
   it('summarizes counts', () => {
     expect(folderAgentsSummary([])).toBe('No agent files (.adf) in this folder.')

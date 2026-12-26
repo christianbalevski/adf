@@ -16,7 +16,7 @@ import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
 import { keyProblem, keyProblemText } from '../providers/provider-ready'
 import { apiFor, openApi, openSliceRuntime } from '../../utils/runtime-api'
-import { limitedAccessChoice } from '../../../shared/utils/limited-access'
+import { choiceResetText, limitedAccessChoice } from '../../../shared/utils/limited-access'
 import { AuthorizedCode, LimitedAccessChoice } from './LimitedAccess'
 import { agentFileMoved } from '../../utils/agent-file-moved'
 import type { RuntimeId } from '../../../shared/runtime-tag'
@@ -705,7 +705,9 @@ export function AgentReviewDialog({ reviewedPathRef }: { reviewedPathRef: RefObj
     setStep('review')
     // Another file than the one the choice was made for.
     setLimited(null)
-  }, [])
+    const reset = agentSummary && limited !== null ? choiceResetText(agentSummary, limited) : null
+    if (reset) setAcceptError((error) => [error, reset].filter(Boolean).join(' '))
+  }, [agentSummary, limited])
 
   /** Same path as every Start control, minus the pre-start review check (we just accepted). */
   const startAgentNow = useCallback(async () => {

@@ -9,6 +9,8 @@ export interface ModalProps {
   width?: number
   /** Hints on the bottom row. */
   hints?: KeyHintSpec[]
+  /** All of them, also in a narrow terminal. */
+  wrapHints?: boolean
   children?: ReactNode
   /** Esc closes. Handled at the overlay layer, so it never reaches the view underneath. */
   onClose?: () => void
@@ -19,7 +21,7 @@ export interface ModalProps {
  * Opaque: a blank layer is painted under the content so nothing from the
  * panes underneath (sidebar rule, transcript text) shows through empty rows.
  */
-export function Modal({ title, width = 60, hints, children, onClose }: ModalProps) {
+export function Modal({ title, width = 60, hints, wrapHints, children, onClose }: ModalProps) {
   const theme = useTheme()
   const ref = useRef<DOMElement>(null)
   const metrics = useBoxMetrics(ref as RefObject<DOMElement>)
@@ -47,7 +49,7 @@ export function Modal({ title, width = 60, hints, children, onClose }: ModalProp
       <Text bold color={theme.color.accent} inverse={theme.mono}>{title}</Text>
       <Box flexDirection="column" marginTop={1}>{children}</Box>
       {hints && hints.length > 0 ? (
-        <Box marginTop={1}><KeyHints hints={hints} /></Box>
+        <Box marginTop={1}><KeyHints hints={hints} wrap={wrapHints} /></Box>
       ) : null}
     </Box>
   )

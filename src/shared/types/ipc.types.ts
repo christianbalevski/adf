@@ -1246,8 +1246,8 @@ export interface AgentConfigSummary {
   codeExecution: boolean
   /** Files whose code the file marks as authorized: it uses tools without asking. Absent for a template and from an older daemon. */
   authorizedFiles?: string[]
-  /** What limited access would change, one sentence each. Absent for a template and from an older daemon. */
-  limitedAccess?: { changes: string[] }
+  /** What limited access would change, one sentence each, and what it would leave. Absent for a template and from an older daemon. */
+  limitedAccess?: { changes: string[]; remaining: string[] }
   messaging: { mode: string }
   network: {
     wsConnections: { url: string; did?: string; id: string }[]

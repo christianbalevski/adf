@@ -4,10 +4,11 @@
 // ReviewContent in template mode) over the daemon's /templates routes.
 
 import type { AgentConfig, AgentTemplate, TemplateDetail } from '../api/types'
-import type { AgentConfigSummary, AgentTemplateContents, ReviewComputeTarget } from '../../../shared/types/ipc.types'
+import type { AgentConfigSummary, AgentTemplateContents } from '../../../shared/types/ipc.types'
 import * as computePolicyNs from '../../../shared/utils/compute-policy'
 import * as computeTargetsNs from '../../../shared/utils/compute-targets'
 import { cjs } from '../interop'
+import * as reviewLinesNs from '../../../shared/utils/review-lines'
 import * as reviewMcpNs from '../../../shared/utils/review-mcp'
 import * as reviewTextNs from '../../../shared/utils/review-text'
 import * as agentNetworkNs from '../../../shared/utils/agent-network'
@@ -15,7 +16,8 @@ import type { Line, Segment } from '../views/inspect/format'
 
 const { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } = cjs(computePolicyNs)
 const { activeTargetIds } = cjs(computeTargetsNs)
-const { HOST_BINDING_OFF, hostCommands, mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
+const { computeTargetText, hostCommandTexts } = cjs(reviewLinesNs)
+const { HOST_BINDING_OFF, mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
 const { summarizeNetwork } = cjs(agentNetworkNs)
 const { claimLines, cleanText, shownList, shownProse, shownSummary, shownText } = cjs(reviewTextNs)
 
@@ -127,20 +129,6 @@ export function computeGrants(config: AgentConfig): string[] {
     ...(config.stream_bind?.host_process_bind ? [`asks for host programs (stream_bind; each ${HOST_BINDING_OFF})`] : []),
     ...(config.stream_bind?.container_shared_bind || config.stream_bind?.container_isolated_bind ? ['container programs (stream_bind)'] : []),
   ]
-}
-
-/** A target of the review as lines. Text from the file is quoted, so it cannot pass for ADF's own wording. */
-export function computeTargetText(target: ReviewComputeTarget): string[] {
-  const note = target.shortenedFrom ? ` (shortened, ${target.shortenedFrom} characters)` : ''
-  return [
-    `${target.nameFromFile ? JSON.stringify(target.name) : target.name}: ${target.detail}${target.folder === undefined ? note : ''}`,
-    ...(target.folder === undefined ? [] : [`  folder in the file: ${JSON.stringify(target.folder)}${note}`]),
-  ]
-}
-
-/** What the file starts, or asks to start, on this computer, one line each and whole: the dialogs scroll. The texts are quoted, as in computeTargetText. */
-export function hostCommandTexts(summary: AgentConfigSummary): string[] {
-  return hostCommands(summary, true).flatMap(c => [c, ...c.facts.map(f => ({ ...f, label: `  ${f.label}` }))]).map(c => `${c.label}: ${JSON.stringify(c.text)}`)
 }
 
 // --- detail -----------------------------------------------------------------

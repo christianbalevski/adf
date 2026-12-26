@@ -762,8 +762,8 @@ export interface RuntimeReviewInfo {
   summary: AgentConfigSummary
   /** POST /agents/review/accept: the fields the accept locked against the agent's own edits. */
   lockedFields?: string[]
-  /** POST /agents/review/accept with limitAccess: what it changed. */
-  limitedAccess?: { changes: string[] }
+  /** POST /agents/review/accept with limitAccess: what it changed. `summary.limitedAccess` is what it would change now. */
+  accessLimited?: { changes: string[] }
 }
 
 export interface RuntimeAutostartOptions {
@@ -852,7 +852,7 @@ export const OWNER_LOCKED_CODE = 'owner_locked'
 export class RuntimeReviewRequiredError extends Error {
   readonly code = 'AGENT_REVIEW_REQUIRED'
   constructor(readonly agentId: string, readonly filePath: string) {
-    super(`${basename(filePath)} has not been reviewed here yet, so it does not run. Review it in ADF Studio (open the file), or in the terminal app: run adf, then /load ${filePath}`)
+    super(`${basename(filePath)} has not been reviewed here yet, so it does not run. Review it in ADF Studio (open the file), in the terminal app (run adf, then /load ${filePath}), or with: adf review`)
     this.name = 'RuntimeReviewRequiredError'
   }
 }
@@ -1017,6 +1017,11 @@ export class RuntimeService extends EventEmitter {
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /** Whether a load of this file is in flight now, for a write that must not begin under one. */
+  isLoading(filePath: string): boolean {
+    return this.inFlightLoads.has(this.canonicalFilePath(filePath))
   }
 
   private async doLoadAgent(canonicalPath: string, opts: RuntimeLoadAgentOptions): Promise<RuntimeAgentRef> {

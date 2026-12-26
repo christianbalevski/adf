@@ -168,7 +168,8 @@ adf review ./agent-1.adf
 It prints the review, what [limited access](../guides/security-and-identity.md#limited-access)
 changes, and the two commands that accept exactly this file: `--limited` with
 limited access, `--as-is` without. The exit code is 1 until the file is
-accepted.
+accepted. An agent in a tracked folder can also be named by its name or id. A
+long list of authorized files is shortened; `adf --json review` has all of it.
 
 For an agent you accepted before, stop it and use `/limit-access` in the
 terminal app, or:

@@ -3,6 +3,7 @@
 // is faked, except in 'redirects' (two loopback servers on ephemeral ports);
 // nothing here starts a daemon or reads the real token file.
 
+import { LOAD_WAIT_MS } from '../../src/main/daemon/path-agent-ops'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -198,6 +199,15 @@ describe('401 re-read', () => {
 })
 
 describe('timeouts', () => {
+  it('waits longer for limited access than the daemon waits for an agent that is loading', async () => {
+    const client = new SharedDaemonClient({ baseUrl: 'http://127.0.0.1:7385', fetch: async () => Response.json({}) })
+    const request = vi.spyOn(client, 'request')
+    await client.limitAccess('/a/agent-1.adf')
+    await client.acceptReview('/a/agent-1.adf', { digest: 'd1', limitAccess: true })
+    expect(request).toHaveBeenCalledTimes(2)
+    for (const [, , options] of request.mock.calls) expect(options?.timeoutMs).toBeGreaterThan(LOAD_WAIT_MS)
+  })
+
   const hanging = (async (_input: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
     init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
   })) as typeof fetch

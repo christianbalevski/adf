@@ -70,6 +70,7 @@ import { convertOwnLegacyPassword } from '../services/envelope-actions'
 import { readFileProviderConfig } from './path-agent-ops'
 import { parseBaseRevision } from '../runtime/resource-revisions'
 import { FILE_BATCH_BODY_LIMIT } from '../runtime/file-batch'
+import { agentFileLister, pickAgentFiles } from './routes/agent-files'
 import { acceptAgentReview, checkAgentReview, limitAgentAccess, ReviewError } from './review-ops'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
@@ -641,6 +642,8 @@ interface TimerMutationBody {
 
 interface ReviewQuery {
   filePath?: string
+  /** Instead of the path: an id or a name. */
+  agent?: string
 }
 
 interface ReviewAcceptBody {
@@ -2592,9 +2595,16 @@ export function createDaemonHttpApi(
   // accept with claim, model override, auto-locked fields and provisioning.
   const reviewDeps = { networks: runtime.networks, settings: opts.settingsStore ?? runtime.getSettingsStore(), identity: opts.identity }
 
+  const reviewFiles = agentFileLister({ runtime, options: { ...opts, settingsStore: reviewDeps.settings } })
   server.get<{ Querystring: ReviewQuery }>('/agents/review', async (request, reply) => {
-    const filePath = request.query.filePath
-    if (!filePath) return badRequest(reply, 'filePath is required')
+    let { filePath } = request.query
+    const { agent } = request.query
+    if (!filePath && typeof agent === 'string' && agent) {
+      const picked = pickAgentFiles(await reviewFiles(), agent)
+      if ('error' in picked) return reply.code(picked.status).send({ error: picked.error, ...(picked.code ? { code: picked.code } : {}) })
+      filePath = (picked.agents[0] ?? picked.unchecked[0]).filePath
+    }
+    if (!filePath) return badRequest(reply, 'filePath or agent is required')
     try {
       return await checkAgentReview(runtime, filePath, reviewDeps)
     } catch (err) {

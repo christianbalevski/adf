@@ -7,7 +7,7 @@ import { canonicalizePath } from '../../utils/tracked-paths'
 import { maxDepthOf, peekBootStatusCachedAsync, storedDirs } from '../tracked-dirs'
 import type { DaemonRouteContext } from './index'
 
-/** The agent files the owner's lists go through (/host-bindings, /mcp-access). */
+/** The agent files the owner's lists go through (/host-bindings, /mcp-access, /agents/review). */
 export interface AgentFile {
   config: AgentConfig
   filePath: string
@@ -20,7 +20,7 @@ export interface AgentFiles {
 
 export const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
-export function agentFileLister({ runtime, options }: DaemonRouteContext): (only?: string) => Promise<AgentFiles> {
+export function agentFileLister({ runtime, options }: Pick<DaemonRouteContext, 'runtime' | 'options'>): (only?: string) => Promise<AgentFiles> {
   const settings = options.settingsStore
   /**
    * Every agent file here: loaded agents and open documents as they are now,

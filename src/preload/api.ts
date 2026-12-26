@@ -749,7 +749,7 @@ export interface AdfApi {
   checkAgentReview: () => Promise<{ needsReview: boolean; configSummary?: AgentConfigSummary }>
   acceptAgentReview: (args: { digest: string | undefined; claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string }; limitAccess?: boolean }) => Promise<{ success: boolean; movedTo?: string; moveError?: string; error?: string }>
   /** What limited access would change on the open agent, accepted already. */
-  checkLimitedAccess: () => Promise<{ reviewed: boolean; changes: string[]; error?: string }>
+  checkLimitedAccess: () => Promise<{ reviewed: boolean; changes: string[]; remaining: string[]; error?: string }>
   /** Limited access for the open agent. It must be stopped. */
   limitAgentAccess: (args: { expectedPath: string }) => Promise<{ success: boolean; error?: string }>
 

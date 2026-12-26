@@ -703,7 +703,22 @@
         "operationId": "getAgentReview",
         "parameters": [
           {
-            "$ref": "#/components/parameters/AdfFilePathQuery"
+            "name": "filePath",
+            "in": "query",
+            "required": false,
+            "description": "Path to the .adf file on the daemon host. This or `agent`",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "description": "Instead of `filePath`: the id or name of an agent that runs, is open or is in a tracked folder. 409 `ambiguous_agent` when more than one file answers to it; the error lists them",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -726,6 +741,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
@@ -745,7 +763,7 @@
           "Agents"
         ],
         "summary": "Limit the access of an accepted agent",
-        "description": "A one-time change to the agent's file, with settings it already has: approval for tools that reach outside or change the agent, no access to this computer, no authorized code, unfinished tool calls cancelled, WebSocket connections and channels off. `summary.limitedAccess.changes` of GET /agents/review lists what it changes for this agent. The owner can change each setting afterwards. 409 `agent_running` while the agent runs, `review_required` when it is not accepted yet (accept it with `limitAccess`), `agent_leased` while another runtime runs the file.",
+        "description": "A one-time change to the agent's file, with settings it already has: approval for tools that reach outside or change the agent, no access to this computer, no authorized code, unfinished tool calls cancelled, WebSocket connections and channels off. `summary.limitedAccess.changes` of GET /agents/review lists what it changes for this agent. The owner can change each setting afterwards. It writes nothing when there is nothing to change. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `limitAccess`), `agent_leased` while another runtime runs the file.",
         "operationId": "limitAgentAccess",
         "requestBody": {
           "required": true,
@@ -19655,16 +19673,6 @@
         },
         "example": "notes/today.md"
       },
-      "AdfFilePathQuery": {
-        "name": "filePath",
-        "in": "query",
-        "required": true,
-        "description": "Absolute path of the .adf file",
-        "schema": {
-          "type": "string"
-        },
-        "example": "/home/me/agents/agent-2.adf"
-      },
       "LocalProofHeader": {
         "name": "X-ADF-Local-Proof",
         "in": "header",
@@ -26711,7 +26719,7 @@
           },
           "limitAccess": {
             "type": "boolean",
-            "description": "Accept it with limited access: `summary.limitedAccess.changes` in the same step, before anything of the agent runs. Absent or false accepts it as it is, its code authorizations included. 409 `agent_running` while it runs."
+            "description": "Accept it with limited access: `summary.limitedAccess.changes` in the same step, before anything of the agent runs. Absent or false accepts it as it is, its code authorizations included. 409 `agent_running` while it runs, `agent_starting` when it is still starting after 30 s."
           },
           "model": {
             "type": "object",
@@ -26775,7 +26783,7 @@
           "config": {
             "$ref": "#/components/schemas/AgentConfig"
           },
-          "limitedAccess": {
+          "accessLimited": {
             "type": "object",
             "required": [
               "changes"
@@ -26788,7 +26796,7 @@
                 }
               }
             },
-            "description": "Accept with `limitAccess` only: what limited access changed"
+            "description": "Accept with `limitAccess` only: what limited access changed. `summary.limitedAccess` is what it would change now"
           },
           "lockedFields": {
             "type": "array",
@@ -27031,17 +27039,26 @@
           "limitedAccess": {
             "type": "object",
             "required": [
-              "changes"
+              "changes",
+              "remaining"
             ],
             "properties": {
               "changes": {
                 "type": "array",
                 "items": {
                   "type": "string"
-                }
+                },
+                "description": "What limited access would change now, one sentence each; empty when nothing is left to limit"
+              },
+              "remaining": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "What reaches outside all the same, because no setting covers it, such as a remote MCP server"
               }
             },
-            "description": "What limited access would change now, one sentence each; empty when nothing is left to limit"
+            "description": "Limited access for this agent. Not part of `digest` while the agent runs"
           },
           "messaging": {
             "type": "object",

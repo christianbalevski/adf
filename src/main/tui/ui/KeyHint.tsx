@@ -20,11 +20,11 @@ export function KeyHint({ keys, label }: KeyHintSpec) {
   )
 }
 
-/** A row of hints separated by the theme separator. */
-export function KeyHints({ hints }: { hints: KeyHintSpec[] }) {
+/** A row of hints separated by the theme separator. `wrap`: on more rows where one is too narrow. */
+export function KeyHints({ hints, wrap = false }: { hints: KeyHintSpec[]; wrap?: boolean }) {
   const theme = useTheme()
   return (
-    <Text wrap="truncate-end">
+    <Text wrap={wrap ? 'wrap' : 'truncate-end'}>
       {hints.map((hint, index) => (
         <Fragment key={`${hint.keys}:${hint.label}`}>
           {index > 0 ? <Text color={theme.color.dim}> {theme.glyph.sep} </Text> : null}

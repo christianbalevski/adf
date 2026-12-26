@@ -10,6 +10,7 @@ import type {
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, configuredTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
+import { LIMITED_TOOLS } from '../../shared/utils/limited-access'
 import { HOST_BINDING_OFF, processVariables, serverCommand, serverVariables } from '../../shared/utils/review-mcp'
 import { isHostProcess, listHostBindings } from '../../shared/utils/host-stream-bindings'
 import { quotedShort } from '../../shared/utils/compute-target'
@@ -154,11 +155,7 @@ export function deriveReviewIdentity(input: ReviewIdentityInput): ReviewIdentity
 }
 
 /** Tools that warrant amber highlight in the review screen. */
-const NOTABLE_TOOLS = new Set([
-  'compute_exec', 'sys_code', 'sys_lambda', 'fs_transfer',
-  'mcp_install', 'mcp_restart', 'mcp_uninstall', 'sys_fetch', 'db_execute',
-  'sys_create_adf', 'adf_shell',
-])
+const NOTABLE_TOOLS = new Set([...LIMITED_TOOLS, 'sys_code', 'sys_lambda', 'db_execute', 'adf_shell'])
 
 /** An assignment that is a working directory: its external target, name and path. */
 const FOLDER_ID = /^([^#]+)#([^:]+):(\/[^]*)$/

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { AGENT_DEFAULTS, DEFAULT_TOOLS, type AgentConfig } from '../../../src/shared/types/adf-v02.types'
-import { authorizedCodeLines, authorizedCodeText, limitAccess, limitedAccessChoice, LIMITED_METHODS, LIMITED_TOOLS, type LimitedAccessInput } from '../../../src/shared/utils/limited-access'
+import { AGENT_DEFAULTS, BUILT_IN_TOOLS, DEFAULT_TOOLS, type AgentConfig } from '../../../src/shared/types/adf-v02.types'
+import { CODE_EXECUTION_METHODS } from '../../../src/main/runtime/adf-call-handler'
+import { authorizedCodeCount, authorizedCodeLines, authorizedCodeText, choiceResetText, limitAccess, limitedAccessChoice, LIMITED_METHODS, LIMITED_TOOLS, type LimitedAccessInput } from '../../../src/shared/utils/limited-access'
+import { limitedAccessLines } from '../../../src/shared/utils/review-lines'
 import { restrictedMethods, toolIsRestricted } from '../../../src/shared/utils/tool-declarations'
 
 /** Limited access uses only settings ADF has, and says what it changes. */
-const input = (more: Partial<LimitedAccessInput> = {}): LimitedAccessInput => ({ authorizedFiles: [], openTasks: 0, registeredServers: [], ownContainer: false, ...more })
+const input = (more: Partial<LimitedAccessInput> = {}): LimitedAccessInput => ({ authorizedFiles: [], openTasks: 0, registeredServers: [], ownContainer: false, networkLimit: false, ...more })
 const base = (more: Partial<AgentConfig> = {}): AgentConfig => structuredClone({
   adf_version: '0.2', id: 'id-1', name: 'agent-1', description: '', state: 'idle', autonomous: false, instructions: '', context: {},
   model: { ...AGENT_DEFAULTS.model, provider: 'p', model_id: 'm' }, tools: DEFAULT_TOOLS, triggers: AGENT_DEFAULTS.triggers, security: { ...AGENT_DEFAULTS.security },
@@ -12,6 +14,21 @@ const base = (more: Partial<AgentConfig> = {}): AgentConfig => structuredClone({
 } as AgentConfig)
 const tool = (name: string, more = {}) => ({ name, enabled: true, visible: true, restricted: false, ...more })
 const text = (r: { changes: string[] }) => r.changes.join('\n')
+
+/**
+ * Built-in tools that stay without approval: they work inside the agent or its
+ * runtime, end something, or run code that asks for each tool it calls.
+ * ws_send needs a connection that was approved or came in. A new tool goes
+ * here or into LIMITED_TOOLS.
+ */
+const NOT_LIMITED = [
+  'adf_shell', 'agent_discover', 'ask', 'chat_info', 'db_execute', 'db_query', 'fs_delete', 'fs_list', 'fs_read', 'fs_write',
+  'loop_clear', 'loop_compact', 'loop_list', 'loop_manage', 'loop_send', 'msg_delete', 'msg_list', 'msg_read', 'msg_update', 'say',
+  'stream_bindings', 'stream_unbind', 'sys_code', 'sys_delete_meta', 'sys_delete_timer', 'sys_get_config', 'sys_get_meta', 'sys_lambda',
+  'sys_list_timers', 'sys_set_meta', 'sys_set_state', 'sys_set_timer', 'ws_connections', 'ws_disconnect', 'ws_send',
+]
+/** Methods of code that stay open to code without authorization. */
+const NOT_LIMITED_METHODS = ['model_invoke', 'sys_lambda', 'loop_inject', 'identity_status', 'emit_event', 'attestation_list', 'attestation_add']
 
 describe('limited access', () => {
   it('changes nothing in the config it is given, and nothing a second time', () => {
@@ -40,22 +57,100 @@ describe('limited access', () => {
     expect(changes).toContain('2 MCP tools need your approval for each call')
   })
 
+  it('every built-in tool and code method is in one of the two lists', () => {
+    expect([...LIMITED_TOOLS, ...NOT_LIMITED].sort()).toEqual(BUILT_IN_TOOLS.map(t => t.name).sort())
+    expect([...LIMITED_METHODS, ...NOT_LIMITED_METHODS].sort()).toEqual([...CODE_EXECUTION_METHODS].sort())
+  })
+
+  it.each([
+    'compute_exec', 'fs_transfer', 'stream_bind', 'sys_update_config', 'sys_create_adf', 'mcp_install', 'mcp_restart', 'mcp_uninstall',
+    'npm_install', 'npm_uninstall', 'sys_fetch', 'ws_connect', 'msg_send',
+  ])('%s needs approval when the file has it open', (name) => {
+    const { config, changes } = limitAccess(base({ tools: [tool(name)] }), input())
+    expect(toolIsRestricted(name, config)).toBe(true)
+    expect(text({ changes })).toContain(name)
+  })
+
+  it.each(['task_resolve', 'get_identity', 'set_identity', 'attestation_issue'])('%s is only for authorized code', (method) => {
+    expect(restrictedMethods(limitAccess(base({ code_execution: { restricted_methods: [] } as unknown as AgentConfig['code_execution'] }), input()).config)).toContain(method)
+  })
+
+  it.each(['host_process_bind', 'container_shared_bind', 'container_isolated_bind', 'allow_tcp_bind'])('%s alone is turned off', (key) => {
+    const { config, changes } = limitAccess(base({ stream_bind: { [key]: true, tcp_allowlist: [] } }), input())
+    expect(config.stream_bind).toEqual({ host_process_bind: false, container_shared_bind: false, container_isolated_bind: false, allow_tcp_bind: false, tcp_allowlist: [] })
+    expect(changes).toContain('stream_bind starts no programs and opens no TCP connections')
+  })
+
+  it.each([false, 0, '', NaN])('middleware needs authorization again when its switch reads as off: %j', (value) => {
+    const off = limitAccess(base({ security: { require_middleware_authorization: value } as unknown as AgentConfig['security'] }), input())
+    expect(off.config.security?.require_middleware_authorization).toBe(true)
+    expect(off.changes).toContain('Middleware runs only from code you authorized')
+  })
+
+  it.each([true, null, undefined])('middleware that needs authorization already is no change: %j', (value) => {
+    const on = limitAccess(base({ security: { require_middleware_authorization: value } as unknown as AgentConfig['security'] }), input())
+    expect(text(on)).not.toContain('Middleware')
+  })
+
+  it('takes a file with missing and mistyped values', () => {
+    const odd = {
+      tools: [{ enabled: true }, { name: 5 }, tool('msg_send')],
+      mcp: { servers: [{ transport: 'stdio', command: 'x' }, { transport: 'http' }, { name: 7, transport: 'http', url: 5 }, 'x'] },
+      ws_connections: [{ id: 'c', enabled: true }, { enabled: true, url: 5 }],
+      adapters: { telegram: null, email: { enabled: true } },
+      code_execution: { restricted_methods: { task_resolve: true } },
+      compute: { allowed_targets: 'host' }, stream_bind: 'x', security: 'x',
+    } as unknown as Partial<AgentConfig>
+    const { config, changes, remaining } = limitAccess(base(odd), input())
+    expect(restrictedMethods(config)).toEqual([...LIMITED_METHODS])
+    expect(changes).toContain('Always run in a container, not on this computer: MCP server unnamed')
+    expect(changes).toContain('WebSocket connections off: no address, no address')
+    expect(remaining).toHaveLength(2)
+    for (const mcp of ['x', true, null, { servers: undefined }]) expect(limitAccess(base({ mcp } as never), input()).config.mcp).toEqual(mcp)
+    expect(limitAccess(config, input()).changes).toEqual([])
+  })
+
   it('every declaration of a tool named twice needs approval', () => {
     const { config } = limitAccess(base({ tools: [tool('msg_send', { restricted: true }), tool('msg_send')] }), input())
     expect(config.tools.filter(t => t.name === 'msg_send').every(t => t.restricted)).toBe(true)
   })
 
-  it('a server of the file runs in a container; one in the settings and a remote one stay', () => {
-    const servers = [
-      { name: 'box', transport: 'stdio', command: 'x', run_location: 'host', host_requested: true },
-      { name: 'mine', transport: 'stdio', command: 'x', run_location: 'host' },
-      { name: 'web', transport: 'http', url: 'https://a.example' },
-    ] as NonNullable<AgentConfig['mcp']>['servers']
-    const shared = limitAccess(base({ mcp: { servers } }), input({ registeredServers: ['mine'] }))
-    expect(shared.config.mcp!.servers).toEqual([{ name: 'box', transport: 'stdio', command: 'x', run_location: 'shared' }, servers[1], servers[2]])
-    expect(text(shared)).toContain('Always run in a container, not on this computer: MCP server box')
-    const own = limitAccess(base({ mcp: { servers } }), input({ registeredServers: ['mine'], ownContainer: true }))
-    expect(own.config.mcp!.servers[0]).toEqual({ name: 'box', transport: 'stdio', command: 'x' })
+  const servers = [
+    { name: 'box', transport: 'stdio', command: 'x', run_location: 'host', host_requested: true },
+    { name: 'mine', transport: 'stdio', command: 'x', run_location: 'host' },
+    { name: 'web', transport: 'http', url: 'https://user:pw@a.example/mcp?key=abc', headers: { Authorization: 'token-1' } },
+    { name: 'own-web', transport: 'http', url: 'https://b.example' },
+  ] as NonNullable<AgentConfig['mcp']>['servers']
+  const settings = { registeredServers: ['mine', 'own-web'] }
+
+  it('a local server of the file runs in a container, also one that Settings has now', () => {
+    const { config, changes } = limitAccess(base({ mcp: { servers } }), input(settings))
+    expect(config.mcp!.servers).toEqual([{ name: 'box', transport: 'stdio', command: 'x', run_location: 'shared' }, { name: 'mine', transport: 'stdio', command: 'x', run_location: 'shared' }, servers[2], servers[3]])
+    expect(changes).toContain('Always run in a container, not on this computer: MCP server box')
+    expect(changes).toContain('If you remove it from Settings, run in a container: MCP server mine')
+    const none = limitAccess(base({ mcp: { servers: [{ name: 'box', transport: 'stdio', command: 'x' }] } }), input())
+    expect(none.config.mcp!.servers[0].run_location).toBe('shared')
+  })
+
+  it('has no location where the agent has its own container: one would move it out, or keep it from starting', () => {
+    for (const where of [{ ownContainer: true }, { networkLimit: true }]) {
+      expect(limitAccess(base({ mcp: { servers } }), input({ ...settings, ...where })).config.mcp!.servers[0]).toEqual({ name: 'box', transport: 'stdio', command: 'x' })
+    }
+  })
+
+  it('names what no setting covers apart from the changes, without a key of the address', () => {
+    const { config, remaining, changes } = limitAccess(base({ mcp: { servers } }), input(settings))
+    expect(remaining).toEqual(['Still connects at each start: MCP server web ("https://a.example/mcp (the rest is hidden)")'])
+    expect(text({ changes })).not.toContain('web')
+    expect(limitAccess(config, input(settings))).toMatchObject({ changes: [], remaining })
+    const many = Array.from({ length: 12 }, (_, i) => ({ name: `web-${i}`, transport: 'http', url: 'http://192.0.2.1' }))
+    expect(limitAccess(base({ mcp: { servers: many } } as never), input()).remaining.slice(9)).toEqual(['Still connects at each start: MCP server web-9 (http://192.0.2.1/)', 'Still connect at each start: 2 more MCP servers'])
+  })
+
+  it('a network limit keeps remote servers away; without it Settings place the local ones', () => {
+    const limited = (more = {}) => limitAccess(base({ mcp: { servers } }), input({ ...settings, networkLimit: true, ...more })).remaining
+    expect(limited()).toEqual(['Without the network limit, Settings > Compute decides where MCP server box runs'])
+    expect(limited({ ownContainer: true })).toEqual([])
   })
 
   it('tools of servers added later ask again', () => {
@@ -70,6 +165,17 @@ describe('limited access', () => {
     const some = limitAccess(base({ compute: { enabled: true, allowed_targets: ['host', 'build'], default_target: 'build' } as AgentConfig['compute'] }), input())
     expect(some.config.compute).toEqual({ enabled: true, host_access: false, allowed_targets: ['build'], default_target: 'build' })
     expect(some.changes).toContain('No access to this computer')
+  })
+
+  it('an emptied list of targets brings no older target back', () => {
+    const { config, changes } = limitAccess(base({ compute: { allowed_targets: ['host'], target: 'ext-1', default_target: 'ext-1' } as AgentConfig['compute'] }), input())
+    expect(config.compute).toEqual({ host_access: false })
+    expect(changes).toContain('No access to this computer: its commands run in the containers every agent has')
+    const kept = limitAccess(base({ compute: { host_access: true, target: 'ext-1' } as AgentConfig['compute'] }), input())
+    expect(kept.config.compute).toEqual({ host_access: false, target: 'ext-1' })
+    const single = limitAccess(base({ compute: { target: 'host', default_target: 'shared' } as AgentConfig['compute'] }), input())
+    expect(single.config.compute).toEqual({ host_access: false, default_target: 'shared' })
+    expect(single.changes).toContain('No access to this computer: its commands run in the containers every agent has')
   })
 
   it('connections, channels, stream programs, local addresses and the network of code are off', () => {
@@ -93,6 +199,19 @@ describe('limited access', () => {
     const { changes } = limitAccess(base(), input({ authorizedFiles: ['lib/a.ts', 'lib/b\u202e.ts'], openTasks: 2 }))
     expect(changes.slice(0, 2)).toEqual(['Code no longer authorized: lib/a.ts, lib/b\uFFFD.ts', '2 unfinished tool calls in the file cancelled'])
   })
+
+  it('shows one WebSocket address as one entry', () => {
+    const urls = ['wss://a.example, wss://b.example', 'wss://c.example']
+    const { changes } = limitAccess(base({ ws_connections: urls.map((url, i) => ({ id: `c${i}`, url, enabled: true })) as AgentConfig['ws_connections'] }), input())
+    expect(changes).toContain('WebSocket connections off: "wss://a.example, wss://b.example", wss://c.example')
+  })
+
+  it('keeps each sentence short, whatever the file holds', () => {
+    const many = Array.from({ length: 3000 }, (_, i) => `lib/file-${i}.ts`)
+    const { changes } = limitAccess(base({ mcp: { servers: many.map(name => ({ name, transport: 'stdio' as const, command: 'x' })) } }), input({ authorizedFiles: many }))
+    expect(changes[0]).toMatch(/^Code no longer authorized: lib\/file-0\.ts, .*lib\/file-9\.ts and 2990 more$/)
+    for (const change of changes) expect(change.length).toBeLessThan(600)
+  })
 })
 
 describe('what the review says', () => {
@@ -104,10 +223,33 @@ describe('what the review says', () => {
     expect(note).toBe('Code in these files can use tools without asking you, including the ones that need your approval. Limited access removes this authorization; accepting the agent as it is keeps it.')
   })
 
+  it('names ten files and how many more, or all of them', () => {
+    const files = Array.from({ length: 11 }, (_, i) => `f${i}.ts`)
+    expect(authorizedCodeLines(files)[0]).toBe(`Authorized code: ${files.slice(0, 10).join(', ')} and 1 more`)
+    expect(authorizedCodeText(files)).toMatchObject({ files: files.slice(0, 10), more: 1 })
+    expect(authorizedCodeText(files.slice(1))).toMatchObject({ files: files.slice(1), more: 0 })
+    expect(authorizedCodeText(files, true)).toMatchObject({ files, more: 0 })
+    expect(authorizedCodeLines(files, true).slice(0, 12)).toEqual(['Authorized code:', ...files.map(f => `  ${f}`)])
+    expect([undefined, [], ['a'], files].map(authorizedCodeCount)).toEqual([null, null, 'Authorized code: 1 file', 'Authorized code: 11 files'])
+  })
+
+  it('says that a choice for the earlier file was reset, unless it was the preselection', () => {
+    const seen = (needsClaim: boolean) => ({ identity: { needsClaim } as never, limitedAccess: { changes: [], remaining: [] } })
+    expect([choiceResetText(seen(true), true), choiceResetText(seen(false), false), choiceResetText({ identity: { needsClaim: true } as never }, true)]).toEqual([null, null, null])
+    for (const claim of [true, false]) expect(choiceResetText(seen(claim), !claim)).toBe('Your choice of limited access was for the earlier file and was reset.')
+  })
+
+  it('lists what stays also when nothing is left to change, and says when the daemon is older', () => {
+    const lines = (limitedAccess?: { changes: string[]; remaining: string[] }) => limitedAccessLines({ summary: { limitedAccess } } as never)
+    expect(lines({ changes: ['a'], remaining: ['b'] }).slice(0, 3)).toEqual(['Limited access changes:', '- a', 'b'])
+    expect(lines({ changes: [], remaining: ['b'] })).toEqual(['Limited access: Nothing to change: the agent already has limited access.', 'b'])
+    expect(lines()).toEqual(['This runtime is older: it does not show which code is authorized, and it does not offer limited access. Update it for both.'])
+  })
+
   it('preselects limited access for an agent to claim, not for an own one, and not on an older daemon', () => {
     const identity = (needsClaim: boolean) => ({ needsClaim }) as never
-    expect(limitedAccessChoice({ identity: identity(true), limitedAccess: { changes: ['x'] } })).toEqual({ preselected: true, changes: ['x'] })
-    expect(limitedAccessChoice({ identity: identity(false), limitedAccess: { changes: ['x'] } })?.preselected).toBe(false)
+    expect(limitedAccessChoice({ identity: identity(true), limitedAccess: { changes: ['x'], remaining: ['y'] } })).toEqual({ preselected: true, changes: ['x'], remaining: ['y'] })
+    expect(limitedAccessChoice({ identity: identity(false), limitedAccess: { changes: ['x'], remaining: ['y'] } })?.preselected).toBe(false)
     expect(limitedAccessChoice({ identity: identity(true) })).toBeNull()
   })
 })

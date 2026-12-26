@@ -10,6 +10,7 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { recentFilesKey } from '../../../../shared/constants/client-settings-keys'
 import { IPC } from '../../../../shared/constants/ipc-channels'
 import type { DaemonClient } from '../../../../shared/daemon-client'
+import { OLDER_RUNTIME_TEXT } from '../../../../shared/utils/limited-access'
 import { shareContents } from '../../../../shared/utils/share-contents'
 import type { AgentConfigSummary, ShareContents } from '../../../../shared/types/ipc.types'
 import { parseShareOmit } from '../../../../shared/utils/share-tables'
@@ -522,14 +523,14 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
 
   [IPC.FILE_LIMITED_ACCESS_CHECK]: async (ctx) => {
     const filePath = ctx.session.filePath
-    if (!filePath) return { reviewed: false, changes: [], error: 'No workspace open' }
+    if (!filePath) return { reviewed: false, changes: [], remaining: [], error: 'No workspace open' }
     try {
       const client = await ctx.ready()
       const { reviewed, summary } = await client.request<{ reviewed: boolean; summary: AgentConfigSummary }>('GET', '/agents/review', { query: { filePath } })
-      if (!summary.limitedAccess) return { reviewed, changes: [], error: 'This runtime is older and does not know limited access. Update it first.' }
-      return { reviewed, changes: summary.limitedAccess.changes }
+      if (!summary.limitedAccess) return { reviewed, changes: [], remaining: [], error: OLDER_RUNTIME_TEXT }
+      return { reviewed, ...summary.limitedAccess }
     } catch (err) {
-      return { reviewed: false, changes: [], error: errorMessage(err) }
+      return { reviewed: false, changes: [], remaining: [], error: errorMessage(err) }
     }
   },
 

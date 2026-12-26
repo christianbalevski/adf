@@ -13,7 +13,7 @@ import { refreshFleetData } from './data'
 import { acceptReview } from './folders'
 import { LIMIT_ACCESS_OVERLAY, REVIEW_OVERLAY, type LimitAccessOverlayProps, type ReviewOverlayProps } from './review'
 
-const { LIMITED_ACCESS, NOTHING_TO_LIMIT } = cjs(limitedAccessNs)
+const { choiceResetText, LIMITED_ACCESS, NOT_REVIEWED_TEXT, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT } = cjs(limitedAccessNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
   const agent = store.getState().agents[agentId]
@@ -174,8 +174,8 @@ function isReviewRequired(body: unknown): boolean {
   return !!body && typeof body === 'object' && (body as { code?: unknown }).code === 'AGENT_REVIEW_REQUIRED'
 }
 
-/** `changed`: the file changed after the owner saw its last review. */
-async function reviewAndAccept(store: TuiStore, filePath: string, changed = false): Promise<boolean> {
+/** `notice`: why its review is shown again. */
+async function reviewAndAccept(store: TuiStore, filePath: string, notice?: string): Promise<boolean> {
   let info: ReviewInfo
   try {
     info = await store.client.review(filePath)
@@ -184,16 +184,18 @@ async function reviewAndAccept(store: TuiStore, filePath: string, changed = fals
     return false
   }
   const choice = await new Promise<{ limitAccess: boolean } | null>(onResolve => {
-    const props: ReviewOverlayProps = { filePath, info, onResolve, ...(changed ? { notice: 'It changed after you saw its review, so it was not accepted. This is its review now.' } : {}) }
+    const props: ReviewOverlayProps = { filePath, info, onResolve, ...(notice ? { notice } : {}) }
     store.actions.pushOverlay({ kind: REVIEW_OVERLAY, props: props as unknown as Record<string, unknown> })
   })
   if (!choice) { store.actions.toast('Not loaded (review declined)', 'warn'); return false }
   try {
     const accepted = await acceptReview(store, filePath, info, choice.limitAccess)
-    store.actions.toast(`Review accepted for ${filePath}${accepted.limitedAccess ? ' with limited access' : ''}${lockedNote(accepted.lockedFields)}`, 'success', 6000)
+    store.actions.toast(`Review accepted for ${filePath}${accepted.accessLimited ? ' with limited access' : ''}${lockedNote(accepted.lockedFields)}`, 'success', 6000)
     return true
   } catch (err) {
-    if (isReviewChanged(err)) return reviewAndAccept(store, filePath, true)
+    if (isReviewChanged(err)) {
+      return reviewAndAccept(store, filePath, ['It changed after you saw its review, so it was not accepted. This is its review now.', choiceResetText(info.summary, choice.limitAccess)].filter(Boolean).join(' '))
+    }
     failure(store, null, 'Accept review', err)
     return false
   }
@@ -207,12 +209,12 @@ export async function limitAgentAccess(store: TuiStore, agentId: string): Promis
   if (!filePath) { store.actions.toast(`${name} has no file`, 'warn'); return false }
   try {
     const { reviewed, summary } = await store.client.review(filePath)
-    if (!reviewed) { store.actions.toast(`${name} is not reviewed yet: its review offers limited access`, 'warn', 5000); return false }
-    if (!summary.limitedAccess) { store.actions.toast('This daemon is older and does not know limited access. Update it first.', 'warn', 5000); return false }
-    const { changes } = summary.limitedAccess
-    if (changes.length === 0) { store.actions.toast(`${name}: ${NOTHING_TO_LIMIT}`, 'info', 4000); return false }
+    if (!reviewed) { store.actions.toast(`${name}: ${NOT_REVIEWED_TEXT}`, 'warn', 5000); return false }
+    if (!summary.limitedAccess) { store.actions.toast(OLDER_RUNTIME_TEXT, 'warn', 5000); return false }
+    const { changes, remaining } = summary.limitedAccess
+    if (changes.length === 0) { store.actions.toast([`${name}: ${NOTHING_TO_LIMIT}`, ...remaining].join(' '), 'info', 4000); return false }
     const ok = await new Promise<boolean>(onResolve => {
-      const props: LimitAccessOverlayProps = { name, changes, stops: !tracked, onResolve }
+      const props: LimitAccessOverlayProps = { name, changes, remaining, stops: !tracked, onResolve }
       store.actions.pushOverlay({ kind: LIMIT_ACCESS_OVERLAY, props: props as unknown as Record<string, unknown> })
     })
     if (!ok) return false

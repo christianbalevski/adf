@@ -15,6 +15,8 @@ export interface FleetMockOptions {
   /** What limited access would change; absent: a daemon that does not know it. */
   limitChanges?: string[]
   authorizedFiles?: string[]
+  /** What it would leave. */
+  limitRemaining?: string[]
   /** The daemon's sentence when it refuses to accept a review. */
   refuseAccept?: string
   /** The file changes once after its first review. */
@@ -82,7 +84,7 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
       const filePath = url.searchParams.get('filePath') ?? ''
       return json(200, { agentId: AGENT_3_ID, filePath, reviewed: reviewed.has(filePath) || !unreviewed.has(filePath), summary: { digest: `v${version}`, name: 'agent-3', description: `Version ${version}`, identity: options.reviewIdentity ?? { scenario: 'mine', needsClaim: false }, computeTier: 'shared', autostart: false,
         tools: [], mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' }, network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
-        ...(options.limitChanges ? { authorizedFiles: options.authorizedFiles ?? [], limitedAccess: { changes: options.limitChanges } } : {}) } })
+        ...(options.limitChanges ? { authorizedFiles: options.authorizedFiles ?? [], limitedAccess: { changes: options.limitChanges, remaining: options.limitRemaining ?? [] } } : {}) } })
     }
     if (method === 'POST' && path === '/agents/review/accept') {
       const filePath = String(body.filePath ?? '')
@@ -91,7 +93,7 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
       if (options.changesOnce && version === 1) version = 2
       if (body.digest !== `v${version}`) return json(409, { error: 'The file changed.', code: 'review_changed' })
       reviewed.add(filePath)
-      return json(200, { agentId: AGENT_3_ID, filePath, reviewed: true, summary: { name: 'agent-3' }, ...(body.limitAccess ? { limitedAccess: { changes: options.limitChanges } } : {}) })
+      return json(200, { agentId: AGENT_3_ID, filePath, reviewed: true, summary: { name: 'agent-3' }, ...(body.limitAccess ? { accessLimited: { changes: options.limitChanges } } : {}) })
     }
     if (method === 'POST' && path === '/agents/limit-access') {
       sent.push(body)
