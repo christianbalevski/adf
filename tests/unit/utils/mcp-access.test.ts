@@ -1,7 +1,9 @@
 /** What an agent supplies to an MCP server of the settings, and when that needs the owner. */
 import { describe, expect, it } from 'vitest'
 import { resolveMcpEnvVars } from '../../../src/main/services/mcp-spawn-utils'
-import { accessContent, accessCovers, agentVariables, describeAccess, needsAccess, readOnce } from '../../../src/main/services/mcp-access'
+import { accessContent, accessCovers, accessProblem, accessState, agentVariables, describeAccess, needsAccess, readOnce, serverUse } from '../../../src/main/services/mcp-access'
+import { McpAccessGrants } from '../../../src/main/services/mcp-access-grants'
+import { REVOKED_BY_OWNER } from '../../../src/shared/utils/approval-text'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
 const reg = (over: Partial<McpServerRegistration> = {}): McpServerRegistration => ({ id: 'r', name: 'tracker', type: 'npm', npmPackage: 'tracker-mcp', ...over })
@@ -40,7 +42,8 @@ describe('a server needs the owner', () => {
   it.each([
     ['on the host', reg(), true, true],
     ['with a value', reg({ env: TOKEN }), false, true],
-    ['with an argument', reg({ args: ['--token=x'] }), false, true],
+    ['with a private argument', reg({ args: ['--token=x'] }), false, true],
+    ['not with harmless arguments', reg({ args: ['-y', 'tracker-mcp', '--headless'] }), false, false],
     ['with a credential file', reg({ credentialFiles: [{ path: '~/.x' }] }), false, true],
     ['with a sign-in', reg({ auth: true }), false, true],
     ['not in a container with nothing of the owner', reg({ env: [{ key: 'X', value: '' }] }), false, false],
@@ -52,6 +55,46 @@ describe('a server needs the owner', () => {
     ['with a user in a remote address', reg({ type: 'http', url: 'https://me:k1@x.example/mcp' }), false, true],
     ['not when it is remote with nothing of the owner', reg({ type: 'http', url: 'https://x.example', bearerTokenEnvVar: 'TRACKER_TOKEN' }), false, false],
   ])('%s', (_name, registration, onHost, needed) => { expect(needsAccess(registration, onHost)).toBe(needed) })
+})
+
+describe('the state of a use', () => {
+  const agent = { agentId: 'a', filePath: '/a.adf' }
+  const use = (args: string[], onHost = false) => {
+    const none = { has: () => false, read: () => null }
+    return serverUse({ name: 'tracker', transport: 'stdio' }, reg({ args }), onHost, {}, {}, none)
+  }
+  const store = () => {
+    const data: Record<string, unknown> = {}
+    return McpAccessGrants.for({ get: key => data[key], set: (key, value) => { data[key] = value } })
+  }
+  const [harmless, secret] = [use(['--headless']), use(['--token=x'])]
+
+  it('is revoked also where no approval is needed, until the owner allows it', () => {
+    const grants = store()
+    expect(accessState(harmless, grants, agent)).toBe('not_needed')
+    grants.revoke(agent, 'tracker')
+    expect(accessState(harmless, grants, agent)).toBe('revoked')
+    expect(accessProblem(harmless, grants, agent)).toContain(REVOKED_BY_OWNER)
+    grants.allow(agent, harmless)
+    expect(accessState(harmless, grants, agent)).toBe('not_needed')
+    expect(accessProblem(harmless, grants, agent)).toBeNull()
+  })
+  it('without grants is not needed or off', () => {
+    expect([accessState(harmless, null, agent), accessState(secret, null, agent)]).toEqual(['not_needed', 'off'])
+  })
+  it('asks again when harmless arguments become private, and keeps an approval that covers arguments', () => {
+    const grants = store()
+    grants.allow(agent, use(['--headless'], true))
+    expect(accessState(use(['--read-only'], true), grants, agent)).toBe('allowed')
+    expect(accessState(use(['--token=x'], true), grants, agent)).toBe('changed')
+    grants.allow(agent, secret)
+    expect(accessState(use(['--token=y']), grants, agent)).toBe('allowed')
+  })
+  it('says what the arguments can contain, not the arguments', () => {
+    const shown = JSON.stringify(secret.details)
+    expect(shown).toContain('your arguments, which can contain a key, an address or a path')
+    expect(shown).not.toContain('--token')
+  })
 })
 
 it('what the owner reads has every variable, warns, hides secrets and writes out invisible characters', () => {

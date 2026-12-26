@@ -8104,7 +8104,7 @@ Example 200 (`application/json`):
 
 **Allow or revoke an agent's use of an MCP server of the settings**
 
-Allow: the agent may use the server with exactly the variables the list showed; it starts at once when the agent runs. `revision` must be the one the list showed, so that variables that changed since are refused with 409 `access_changed` (the answer carries the row as `server`). 409 `not_checkable`: its stored variables cannot be read now. When the variables change later, or the server is another one or holds more of the owner, it is off for the agent at its next connect until it is allowed again. Allowing what is allowed changes nothing. Revoke: the server ends for this agent and stays off until the owner allows it or attaches it. The choice is saved in the runtime's settings under `mcpServerAccess`, which the settings routes neither show nor write. It applies to this agent id at this file path: a copy of the file has none.
+Allow: the agent may use the server with exactly the variables the list showed; it starts at once when the agent runs. `revision` must be the one the list showed, so that variables that changed since are refused with 409 `access_changed` (the answer carries the row as `server`). 409 `not_checkable`: its stored variables cannot be read now. When the variables change later, or the server is another one or holds more of the owner, it is off for the agent at its next connect until it is allowed again. Allowing what is allowed changes nothing. Revoke, also to reject one that waits: the server ends for this agent and stays off until the owner allows it or attaches it, also when it needs no approval. The choice is saved in the runtime's settings under `mcpServerAccess`, which the settings routes neither show nor write. It applies to this agent id at this file path: a copy of the file has none.
 
 Operation `setMcpAccess` · bearer token
 
@@ -24103,7 +24103,7 @@ One agent that uses an MCP server of the settings
 | `agentName` | string | yes |  |
 | `filePath` | string | yes |  |
 | `serverName` | string | yes | The server's name |
-| `state` | `"not_needed"` \| `"allowed"` \| `"off"` \| `"changed"` \| `"revoked"` | yes | `not_needed`: the server holds nothing of the owner and does not run on their computer, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: by the owner |
+| `state` | `"not_needed"` \| `"allowed"` \| `"off"` \| `"changed"` \| `"revoked"` | yes | `not_needed`: the server holds nothing of the owner and does not run on their computer, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: rejected or revoked by the owner; it stays off, also when no approval is needed |
 | `hasVariables` | boolean | yes | The agent supplies variables or credential files of its own for this server |
 | `reason` | string |  | Why it cannot be allowed now |
 | `details` | object[] | yes |  |

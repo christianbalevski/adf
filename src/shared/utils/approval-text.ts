@@ -14,7 +14,7 @@ export const REVOKED_BY_OWNER = 'your principal revoked it'
 
 /** The status `needs_approval` for the owner: a server they revoked waits for nothing. */
 export function needsApprovalLabel(reason: string | undefined): string {
-  return reason?.includes(REVOKED_BY_OWNER) ? 'Not allowed' : 'Waiting for approval'
+  return reason?.includes(REVOKED_BY_OWNER) ? 'Rejected' : 'Waiting for approval'
 }
 
 export interface ApprovalQuestion {
@@ -175,6 +175,9 @@ export function wrapText(text: string, width: number): string[] {
 export function approvalFits(view: ApprovalView, width: number, lines: number): boolean {
   return !view.cut && wrapRows(view.rows, width).length <= lines
 }
+
+/** Why an MCP server that was allowed waits again (state `changed`), after a colon. */
+export const ACCESS_CHANGED = 'what the agent supplies, or what the server holds of yours, is not what you allowed. If it still runs, it stops at its next start'
 
 /** An agent's use of an MCP server of the settings that waits for the owner's answer. A revoked one has it. */
 export function accessWaits({ state }: Pick<McpAccessRow, 'state'>): boolean {

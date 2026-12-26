@@ -16,7 +16,7 @@ import { canonicalizePath } from '../utils/tracked-paths'
  */
 
 /** The agents in the `reviewedAgents` setting: a map, or the older list of ids. */
-export function acceptedIds(reviewed: unknown): string[] {
+function acceptedIds(reviewed: unknown): string[] {
   if (Array.isArray(reviewed)) return reviewed.map(String)
   return reviewed && typeof reviewed === 'object' ? Object.keys(reviewed) : []
 }
@@ -261,7 +261,8 @@ export class McpAccessGrants {
     }
   }
 
-  private tell(agent: McpAccessAgent, server: string, allowed: boolean): void {
+  /** A running agent starts or ends the server now. */
+  tell(agent: McpAccessAgent, server: string, allowed: boolean): void {
     const file = fileKey(agent.filePath)
     for (const [listener, a] of [...this.attached]) if (a.agentId === agent.agentId && fileKey(a.filePath) === file) listener.changed(server, allowed)
   }

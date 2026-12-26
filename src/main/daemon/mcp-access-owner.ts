@@ -1,7 +1,7 @@
 import { AdfDatabase } from '../adf/adf-database'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { RuntimeService } from '../runtime/runtime-service'
-import { agentServerUses, type AgentIdentity, type AgentServerUse } from '../services/mcp-access'
+import { accessState, agentServerUses, type AgentIdentity, type AgentServerUse } from '../services/mcp-access'
 import { McpAccessGrants, type McpAccessAgent, type McpAccessSettings } from '../services/mcp-access-grants'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 
@@ -51,9 +51,9 @@ const report = (err: unknown): void => console.error('[McpAccess]', err instance
 
 /**
  * The owner changes an agent's MCP servers or their stored values. What the
- * owner attaches is allowed, what they remove is not any more, and a server
- * that was allowed stays so with the variables they set. One that waited
- * still waits. Called before the change, which connects the servers; the
+ * owner attaches is allowed, also after a revoke, what they remove is not any
+ * more, and a server that was allowed stays so with the variables they set. One
+ * that waited still waits. Called before the change, which connects the servers; the
  * function returned is called after it, also when it failed, and goes by what
  * is stored then.
  */
@@ -74,7 +74,7 @@ export function beginOwnerChange({ networks, settings }: OwnerDeps, before: Stor
     const now = usesOf(before.config, before.identity)
     had = now.map(use => use.server)
     for (const use of usesOf(next.config ?? before.config, later)) {
-      if (!use.needed || use.unreadable.length) continue
+      if (use.unreadable.length || accessState(use, grants, who) === 'not_needed') continue
       const was = now.find(n => n.server === use.server)
       if (was && (grants.state(who, use) === 'allowed' || !was.needed || grants.state(who, was) !== 'allowed')) continue
       const putBack = grants.remember(who, use.server)

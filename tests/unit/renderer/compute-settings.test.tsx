@@ -188,7 +188,7 @@ describe('Inventory', () => {
   describe('Configure', () => {
     const configure = async () => {
       const { useAppStore } = await import('../../../src/renderer/stores/app.store')
-      useAppStore.setState({ showSettings: true, agentSubTab: 'loop' } as never)
+      useAppStore.setState({ showSettings: true, rightPanel: null, agentSubTab: 'loop' } as never)
       await computeTab()
       const agentsView = mounted!.find(n => n.type === 'button' && /^Agents \(/.test(textOf(n)))[0]
       ;(agentsView.props.onClick as () => void)()
@@ -199,7 +199,7 @@ describe('Inventory', () => {
 
     it('opens the agent’s config', async () => {
       openFile.mockResolvedValue({ success: true, filePath: agent.filePath })
-      expect(await configure()).toMatchObject({ showSettings: false, agentSubTab: 'config' })
+      expect(await configure()).toMatchObject({ showSettings: false, rightPanel: 'agent', agentSubTab: 'config' })
       expect(openFile.mock.calls[0][0]).toBe(agent.filePath)
     })
 

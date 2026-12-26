@@ -323,6 +323,45 @@ it('adf mcp-access shows it, allows only with the revision, and revokes', async 
   expect((await cli('revoke', 'a', 'tracker')).text).toContain('Allowed: no')
 })
 
+it('adf mcp-access rejects one that waits, and says how to allow it again', async () => {
+  const t = setup()
+  t.file('a')
+  const { cli, list } = t.open()
+  expect((await cli()).text).toContain('Keep one that waits off: adf mcp-access reject AGENT SERVER')
+  expect((await cli()).text).not.toContain('revoke')
+  expect((await cli('help')).text).toContain('adf mcp-access reject AGENT SERVER')
+  const { text, done } = await cli('reject', 'a', 'tracker')
+  expect(text).toContain('Allowed: no, you rejected or revoked it')
+  expect(done).toBe('"tracker" is off for a.')
+  expect((await list('a'))[0].state).toBe('revoked')
+  expect((await cli()).text).toMatch(/0 waiting for you\.\nAllow one again that you rejected or revoked: adf mcp-access allow AGENT SERVER$/)
+  const { data } = await cli('allow', 'a', 'tracker')
+  await cli('allow', 'a', 'tracker', (data as { server: McpAccessRow }).server.revision!, '--yes')
+  expect((await cli()).text).toMatch(/0 waiting for you\.\nEnd one that is allowed: adf mcp-access revoke AGENT SERVER$/)
+})
+
+it('adf mcp-access allow of a server that needs no approval says so', async () => {
+  const t = setup({ registration: { env: [], args: [], runLocation: 'shared' } })
+  t.file('a')
+  const shown = await t.open().cli('allow', 'a', 'tracker')
+  expect(shown.text).toMatch(/\n\nIt needs no approval\.$/)
+  expect(shown.unconfirmed).toBeUndefined()
+})
+
+describe('a revoke of a server that needs no approval', () => {
+  const NOTHING = { registration: { env: [], args: ['--headless'], runLocation: 'shared' as const } }
+
+  it('stays through the first run with approvals', async () => {
+    const t = setup(NOTHING)
+    const agent = t.file('a')
+    t.patchSettings({ reviewedAgents: [agent.id] })
+    const d = t.open()
+    McpAccessGrants.for(d.settings).revoke({ agentId: agent.id, filePath: agent.filePath }, 'tracker')
+    expect((await d.list('a'))[0].state).toBe('revoked')
+    expect(d.settings.get('mcpServerAccess')).toMatchObject({ pending: [], grants: [] })
+  })
+})
+
 describe('what an approval covers', () => {
   it('the server it was given for, and no more of the owner than it held', async () => {
     const t = setup()
@@ -345,7 +384,7 @@ describe('what an approval covers', () => {
     }
   })
 
-  it('not arguments the owner adds to a server that had none', async () => {
+  it('not private arguments the owner adds to a server that had none', async () => {
     const t = setup({ registration: { args: [] } })
     t.file('a')
     const d = t.open()
@@ -353,6 +392,8 @@ describe('what an approval covers', () => {
     t.setServer(d, { args: [] })
     expect((await d.list('a'))[0].state).toBe('allowed')
     t.setServer(d, { args: ['--all'] })
+    expect((await d.list('a'))[0].state).toBe('allowed')
+    t.setServer(d, { args: ['--token=x'] })
     expect((await d.list('a'))[0].state).toBe('changed')
   })
 
@@ -916,6 +957,65 @@ describe('a remote server of the settings', () => {
     const { id } = await d.runtime.loadAgent(agent.filePath)
     await connected(id)
     expect((await d.list('a'))[0].state).toBe('not_needed')
+  })
+
+  it('that needs no approval stays off after a revoke, until the owner allows or attaches it', async () => {
+    const { d, agent, seen, connected } = await start('nothing', { agentVisible: true })
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    await connected(id)
+    const refused = async () => {
+      await vi.waitFor(() => expect(d.state(id)).toMatchObject({ status: 'needs_approval', error: expect.stringContaining('revoked it') }))
+      expect((await d.list('a'))[0].state).toBe('revoked')
+      expect(seen).toEqual([])
+    }
+    const revoke = async () => {
+      expect((await d.change((await d.list('a'))[0], false)).json().server.state).toBe('revoked')
+      await vi.waitFor(() => expect(d.state(id)?.status).toBe('needs_approval'))
+      seen.length = 0
+    }
+    await revoke()
+    await d.send('POST', `/agents/${id}/mcp/servers/tracker/restart`)
+    await refused()
+    // The owner saves the agent with the server still in it.
+    await d.send('PUT', `/agents/${id}/config`, d.runtime.getAgentConfig(id).config)
+    await refused()
+    await d.runtime.unloadAgent(id, { mode: 'immediate' })
+    await d.runtime.loadAgent(agent.filePath)
+    await refused()
+    const agentRuns = (tool: string, input: unknown) => {
+      const { registry } = (d.runtime as unknown as { agents: Map<string, { agent: { registry: ToolRegistry } }> }).agents.get(id)!.agent
+      return registry.get(tool)!.execute(input, d.runtime.getAgentWorkspace(id)!.workspace)
+    }
+    await agentRuns('mcp_uninstall', { name: 'tracker' })
+    expect((await agentRuns('mcp_install', { package: 'tracker', type: 'custom', name: 'tracker' })).content).toContain('revoked it')
+    await refused()
+
+    expect((await d.change((await d.list('a'))[0], true)).json().server.state).toBe('not_needed')
+    await connected(id)
+    await revoke()
+    await d.send('DELETE', `/agents/${id}/mcp/servers/tracker`)
+    expect((await d.send('POST', `/agents/${id}/mcp/servers`, { server: { name: 'tracker', ...NAME } })).statusCode).toBe(200)
+    await connected(id)
+    expect((await d.list('a'))[0].state).toBe('not_needed')
+  })
+
+  it('that waits and then needs no approval starts when the owner allows it, once and without a grant', async () => {
+    const { t, d, agent, seen, connected, url } = await start('token')
+    const { id } = await d.runtime.loadAgent(agent.filePath)
+    await vi.waitFor(() => expect(d.state(id)?.status).toBe('needs_approval'))
+    t.setServer(d, { url, env: [], bearerTokenEnvVar: undefined })
+    const allow = async () => {
+      const shown = await d.cli('allow', 'a', 'tracker')
+      expect(shown.text).toContain('It needs no approval.')
+      expect(shown.unconfirmed).toBeUndefined()
+    }
+    await allow()
+    await connected(id)
+    expect(d.settings.get('mcpServerAccess')).toMatchObject({ grants: [] })
+    const sent = seen.length
+    await allow()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect([d.state(id)?.status, seen.length]).toEqual(['connected', sent])
   })
 
   it('asks again when the owner points it to another address', async () => {

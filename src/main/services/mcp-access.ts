@@ -13,14 +13,14 @@ import type { AgentReviews } from './agent-review'
 import { computeRoutingSettings, runsOnHost, shouldIsolate } from './container-routing'
 import type { AccessUse, McpAccessAgent, McpAccessGrants } from './mcp-access-grants'
 import { credentialFilePurpose } from './mcp-credential-files'
+import { hasPrivateArguments } from './mcp-private-arguments'
 import { mcpCredentialOwner } from './mcp-server-home'
 import { agentScopedEnvKeys, resolveMcpEnvVars } from './mcp-spawn-utils'
 
 /**
  * What an agent gets when it uses an MCP server of the runtime's settings, and
  * what it sets there itself. The owner allows both together, per agent
- * (mcp-access-grants.ts). The connect, the owner's list and the count before
- * an update (scripts/mcp-access-count.ts) use this one rule.
+ * (mcp-access-grants.ts). The connect and the owner's list use this one rule.
  */
 
 /** The server does not start: the owner has not allowed this agent to use it so. */
@@ -99,7 +99,7 @@ const isRemote = (registration: McpServerRegistration): boolean => registration.
 const ownHeaders = (registration: McpServerRegistration): string[] =>
   (registration.headers ?? []).filter(({ key, value }) => key && value && !isSensitiveMcpHeader(key)).map(({ key }) => key)
 
-/** What the owner has in this server besides the host, in words. */
+/** What the owner has in this server besides the host, in words. Studio's table shows the start of each (accessUses). */
 function ownerValues(registration: McpServerRegistration): string[] {
   const token = isRemote(registration) && !registration.oauth ? registration.bearerTokenEnvVar : undefined
   const all = Object.keys(registrationAppEnv(registration))
@@ -116,7 +116,7 @@ function ownerValues(registration: McpServerRegistration): string[] {
   }
   return [
     ...(values.length ? [`your values for ${values.join(', ')}`] : []),
-    ...(registration.args?.some(Boolean) ? ['your arguments'] : []),
+    ...(hasPrivateArguments(registration) ? ['your arguments, which can contain a key, an address or a path'] : []),
     ...(registration.credentialFiles?.length ? [mcpCredentialOwner(registration, '').kind === 'app' ? 'your credential files' : 'credential files kept in the agent'] : []),
     ...(registration.auth ? ['your sign-in'] : []),
   ]
@@ -139,7 +139,7 @@ export function accessCovers(registration: McpServerRegistration, onHost: boolea
 
 function localCovers(registration: McpServerRegistration): string[] {
   return [
-    ...(registration.args?.some(Boolean) ? ['arguments'] : []),
+    ...(hasPrivateArguments(registration) ? ['arguments'] : []),
     ...(registration.credentialFiles ?? []).map(file => `file ${file.path}`),
     ...(registration.auth ? ['sign-in'] : []),
   ]
@@ -263,10 +263,13 @@ export function agentServerUses(config: AgentConfig, { registrations, compute, n
   return uses
 }
 
-/** The state of one use. What cannot be read cannot be compared: then the owner's last answer stands. */
+/**
+ * The state of one use. What cannot be read cannot be compared: then the
+ * owner's last answer stands. A revoke holds also where no approval is needed.
+ */
 export function accessState(use: AgentServerUse, grants: McpAccessGrants | null, agent: McpAccessAgent): McpAccessState {
-  if (!use.needed) return 'not_needed'
-  return grants?.state(agent, use, { variables: use.unreadable.length === 0 }) ?? 'off'
+  const answer = grants?.state(agent, use, { variables: use.unreadable.length === 0 }) ?? 'off'
+  return use.needed || answer === 'revoked' ? answer : 'not_needed'
 }
 
 /**
@@ -280,7 +283,7 @@ export function accessState(use: AgentServerUse, grants: McpAccessGrants | null,
  * not (`unchecked`: some could not be read), and no file is that agent. An identity proves the file
  * whenever it is read; an id does not.
  */
-export function existingAgents<T extends { config: AgentConfig; filePath: string }>(agents: readonly T[], ids: readonly string[], reviews: AgentReviews, unchecked = false): { existing: T[]; undecided: string[] } {
+export function existingAgents<T extends { config: AgentConfig; filePath: string }>(agents: readonly T[], ids: readonly string[], reviews: AgentReviews, unchecked: boolean): { existing: T[]; undecided: string[] } {
   const covers = ({ config, filePath }: T): boolean => {
     try { return reviews.covers(config, filePath) } catch { return false }
   }

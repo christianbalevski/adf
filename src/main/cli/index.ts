@@ -1887,8 +1887,10 @@ Commands:
   host-bindings on|off <agent> <binding> [<revision> --yes]
                                   Allow or stop one; on shows it first, with the command that allows it
   mcp-access [agent]             List agents that use an MCP server of your settings
-  mcp-access allow|revoke <agent> <server> [<revision> --yes]
-                                  Allow or revoke it; allow shows it first, with the command that allows it
+  mcp-access allow <agent> <server> [<revision> --yes]
+                                  Show what the agent gets, and the command that allows it
+  mcp-access reject|revoke <agent> <server>
+                                  Reject one that waits, or end one that is allowed: it stays off
   network                        Show mesh and WebSocket diagnostics
   network mesh [enable|disable]  Control daemon mesh registration
   network server [start|stop|restart]

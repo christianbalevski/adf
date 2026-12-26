@@ -116,6 +116,20 @@ describe('the switch in Stream Bindings', () => {
     expect(mounted.text()).toContain('The binding changed since it was shown.')
   })
 
+  it('a failed read is shown, and the switch stays', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      const runtime = api([row()])
+      mounted = mount(<HostBindingToggle binding={declaration} filePath="/a/agent.adf" api={runtime as never} />)
+      await settle()
+      runtime.listHostBindings.mockRejectedValueOnce(new Error('not reachable'))
+      vi.advanceTimersByTime(5_000)
+      await settle()
+      expect(mounted.text()).toContain('could not be read: not reachable')
+      expect(checkbox()).toBeDefined()
+    } finally { vi.useRealTimers() }
+  })
+
   it('is not there for a binding without a host process, and asks the runtime nothing', async () => {
     const runtime = api([])
     mounted = mount(<HostBindingToggle binding={{ ...declaration, a: { kind: 'umbilical' } }} filePath="/a/agent.adf" api={runtime as never} />)

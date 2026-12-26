@@ -181,7 +181,7 @@ export function RightDock({ reserveWindowControls = false, compact = false, prev
  * Put a dock panel's scroll back where it was left. The panel's content can
  * arrive a little after mount (a fetch), so this retries for a short while
  * until the remembered offset fits, and stops as soon as the user scrolls,
- * clicks or types themselves.
+ * clicks or types themselves, or a section is asked for (openConfigSection).
  */
 function useRestoredDockScroll(rootRef: React.RefObject<HTMLDivElement | null>, key: string | null): void {
   useLayoutEffect(() => {
@@ -198,6 +198,7 @@ function useRestoredDockScroll(rootRef: React.RefObject<HTMLDivElement | null>, 
       root.removeEventListener('keydown', stop, true)
     }
     const apply = () => {
+      if (useAppStore.getState().pendingConfigSection) { stop(); return }
       const el = elementAtPath(root, saved.path)
       const last = ++tries >= 60
       // Only once it fits (or on the last try): a clamped write would be

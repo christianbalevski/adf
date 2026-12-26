@@ -317,6 +317,7 @@ From **Settings → MCP servers**:
 - **Compute unavailable** — The server runs in a container and Podman isn't set up. Connect or Reconnect opens a sheet that sets Podman up or runs the server on the host; see [Compute](compute.md#mcp-server-execution-location)
 - **Agent access** — Per-server choice: **On** lets agents attach the server themselves (via `mcp_install`); defaults to **On** for container/remote servers, to **Off** for host
 - **Logs** — View per-server logs including tool call history
+- **Agents that use these servers** — Which agents may use a server that runs on this computer or holds something of yours: allow, reject or revoke each one; see [Allowing an agent to use a Settings server](mcp-integration.md#allowing-an-agent-to-use-a-settings-server)
 - **Remove** — Delete the server and its installation
 - **Credentials** — Manage API keys and secrets per server (app-wide or per-agent) from the configure modal
 

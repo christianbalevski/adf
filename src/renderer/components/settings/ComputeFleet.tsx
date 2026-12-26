@@ -2,11 +2,10 @@ import { AgentNetworkEditor } from './AgentNetworkEditor'
 import { describeNetwork, effectiveNetwork, networkLabel } from '../../../shared/utils/agent-network'
 import { useSettingsSave } from './settings-save'
 import { useState } from 'react'
-import { useAdfFile } from '../../hooks/useAdfFile'
-import { useAppStore } from '../../stores/app.store'
 import { environmentSearch, matchesInventory, type Environment } from '../../../shared/utils/compute-inventory'
 import type { ComputeAgent, UnreadableAgent } from '../../../shared/types/compute.types'
-import { useSettingsApi, useSettingsRuntimeId } from './settings-runtime'
+import { useSettingsApi } from './settings-runtime'
+import { useConfigureAgent } from './useConfigureAgent'
 import { Button, SegmentedControl, Select, TextInput } from '../ui'
 import { containerStopConfirmation, type ContainerDestroyRequest } from './ContainerDestroyDialog'
 import { useConfirm } from '../common/ConfirmDialog'
@@ -29,8 +28,7 @@ export function ComputeFleet({ rows, agents, unreadable = [], active, refresh, i
   const api = useSettingsApi()
   const { commit } = useSettingsSave()
   const [editing, setEditing] = useState('')
-  const runtime = useSettingsRuntimeId()
-  const { openFile } = useAdfFile()
+  const configureAgent = useConfigureAgent()
   const [confirmation, confirm] = useConfirm()
   const [view, setView] = useState<'environments' | 'agents'>('environments')
   const [filter, setFilter] = useState('all')
@@ -93,18 +91,7 @@ export function ComputeFleet({ rows, agents, unreadable = [], active, refresh, i
   }
   const configure = async (filePath: string) => {
     setError('')
-    try {
-      const result = await openFile(filePath, runtime ?? undefined)
-      // Not opened (or sent to its own window): the agent on screen is still the previous one.
-      if (!result?.success) {
-        if (result && !('overtaken' in result)) setError(result.error || 'The agent could not be opened.')
-        return
-      }
-      const app = useAppStore.getState()
-      app.setShowSettings(false)
-      app.setRightPanel('agent')
-      app.setAgentSubTab('config')
-    } catch (e) { setError(String(e)) }
+    setError(await configureAgent(filePath) ?? '')
   }
   const status = (row?: Environment) => {
     const value = state(row)

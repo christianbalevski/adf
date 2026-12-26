@@ -138,8 +138,13 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
       const target = await find()
       if (!target?.found) return notFound(reply, 'This agent does not use a server of the settings by that name.')
       const { agent, found } = target
-      // Nothing to change; allowing it again would restart the server.
-      if (found.row.revision && (found.row.state === 'allowed' || found.row.state === 'not_needed')) return { server: found.row }
+      if (found.row.revision && (found.row.state === 'allowed' || found.row.state === 'not_needed')) {
+        // Nothing to change. A server that still waits, from before a change of the settings, starts; one that runs is not restarted.
+        const waits = !!runtime.getAgentWorkspaceByPath?.(agent.filePath)
+          && runtime.getAgentMcpDiagnostics(agent.config.id).states.some(s => s.name === serverName && s.status === 'needs_approval')
+        if (waits) grants.tell(whoIs(agent), found.use.server, true)
+        return { server: found.row }
+      }
       if (found.row.revision === null) return reply.code(409).send({ error: found.row.reason, code: 'not_checkable' })
       if (!revision) return badRequest(reply, 'revision is required to allow a server')
       if (revision !== found.row.revision) {
@@ -147,7 +152,7 @@ export function registerMcpAccessRoutes(server: FastifyInstance, ctx: DaemonRout
       }
       grants.allow(whoIs(agent), found.use)
       console.log(`[McpAccess] Allowed: ${JSON.stringify(serverName)} for agent ${agentId}`)
-      return { server: { ...found.row, state: 'allowed' } satisfies McpAccessRow }
+      return { server: { ...found.row, state: accessState(found.use, grants, whoIs(agent)) } satisfies McpAccessRow }
     } catch (err) {
       return serverError(reply, err)
     }
