@@ -16,9 +16,11 @@ interface DialogProps {
    * a half-filled form. Escape and the close button still work either way.
    */
   lightDismiss?: boolean
+  /** The part that scrolls. */
+  contentRef?: React.Ref<HTMLDivElement>
 }
 
-export function Dialog({ open, onClose, title, children, wide, extraWide, preventClose, lightDismiss = true }: DialogProps) {
+export function Dialog({ open, onClose, title, children, wide, extraWide, preventClose, lightDismiss = true, contentRef }: DialogProps) {
   const compactWeb = useCompactWebLayout()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const backdropPressRef = useRef(false)
@@ -53,7 +55,7 @@ export function Dialog({ open, onClose, title, children, wide, extraWide, preven
       className={`w-[calc(100%_-_2rem)] overflow-hidden rounded-[var(--adf-ui-container-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-surface)] p-0 text-[var(--adf-ui-text)] [box-shadow:var(--adf-ui-dialog-shadow)] open:[animation:meshFadeIn_150ms_ease-out] backdrop:bg-black/40 backdrop:backdrop-blur-sm backdrop:[animation:dialogBackdropIn_150ms_ease-out] ${extraWide ? 'max-w-5xl' : wide ? 'max-w-2xl' : 'max-w-md'}`}
       style={{ margin: 'auto', position: 'fixed', inset: 0, height: 'fit-content' }}
     >
-      <div data-studio-dialog-content={compactWeb || undefined} className="max-h-[calc(100dvh_-_2rem)] overflow-y-auto p-5">
+      <div ref={contentRef} data-studio-dialog-content={compactWeb || undefined} className="max-h-[calc(100dvh_-_2rem)] overflow-y-auto p-5">
         <div className="mb-4 flex items-start justify-between gap-3">
           <h2 id={titleId} className="text-[15px] font-semibold tracking-tight text-[var(--adf-ui-text)]">
             {title}

@@ -15,13 +15,16 @@
  *   in the same transaction. The move of an untracked file into the
  *   agents folder is POST /files/relocate (W1-E), which the client calls after.
  *
+ * - Limited access is applied in the accept's transaction, or later to an
+ *   accepted agent (POST /agents/limit-access). The review lists its changes.
+ *
  * Files open here (running or an open document, D4) are read and written
  * through their own workspace; a closed file is opened for the call.
  */
 
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { dirname, sep } from 'node:path'
+import { basename, dirname, sep } from 'node:path'
 import { agentFileBusy, PROVISION_BUSY_TIMEOUT_MS } from '../services/owner-identity.service'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { readAdfAttestations, verifyAttestation } from '../services/attestation.service'
@@ -35,8 +38,11 @@ import type { AgentConfigSummary, ProviderConfig, ProviderKeyStatus, ReviewIdent
 import { canonicalizePath, isSameOrSubPath } from '../utils/tracked-paths'
 import type { DaemonIdentity } from './daemon-identity'
 import type { AgentNetworks } from '../services/agent-network'
+import { authorizedFiles, limitedAccessOf, limitWorkspaceAccess, type LimitedAccessContext } from '../services/limited-access'
 import { NETWORK_FILE } from '../../shared/utils/agent-network'
+import { NOT_REVIEWED_TEXT } from '../../shared/utils/limited-access'
 import { leaseHolderElsewhere, resolveAgentsFolderSync } from './file-ops'
+import { LOAD_WAIT_MS } from './path-agent-ops'
 import { AGENT_LEASED_CODE } from '../runtime/agent-lease'
 
 export interface ReviewSettings {
@@ -80,10 +86,11 @@ export function reviewProviderChecks(settings: ReviewSettings | undefined): Prov
  * What the review of this file is about: what it shows, and all the file
  * holds. An agent that runs here changes its own data all the time, so its
  * review is about its config. The owner's own keys and locks are left out:
- * the same file does not become another one when the owner unlocks it.
+ * the same file does not become another one when the owner unlocks it. So is
+ * what limited access would change in an agent that runs: it counts its calls.
  */
 function reviewDigest(workspace: AdfWorkspace, base: SummaryParts['base'], running: boolean): string {
-  const hash = createHash('sha256').update(JSON.stringify({ ...base, identity: undefined }))
+  const hash = createHash('sha256').update(JSON.stringify({ ...base, identity: undefined, ...(running ? { limitedAccess: undefined } : {}) }))
   if (running) return hash.update(JSON.stringify(workspace.getAgentConfig())).digest('base64url')
   if (!workspace.getDatabase().isIntact()) {
     throw new ReviewError('This file is damaged, so it cannot be reviewed. Ask whoever gave it to you for a new copy, or restore a backup.', 409, 'file_damaged')
@@ -157,10 +164,20 @@ function reviewIdentity(workspace: AdfWorkspace, filePath: string, deps: ReviewD
   })
 }
 
+const limitContext = (workspace: AdfWorkspace, config: AgentConfig, deps: ReviewDeps): LimitedAccessContext => ({
+  mcpServers: deps.settings?.get('mcpServers'),
+  network: deps.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active,
+})
+
 function summaryBase(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps): SummaryParts['base'] {
   const config = workspace.getAgentConfig()
-  return buildConfigSummary(config, reviewIdentity(workspace, filePath, deps), deps.settings && { compute: deps.settings.get('compute'), mcpServers: deps.settings.get('mcpServers'),
-    network: deps.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active }, workspace.getDatabase().getUnusableSwitches())
+  const context = limitContext(workspace, config, deps)
+  const { changes, remaining } = limitedAccessOf(workspace, config, context)
+  return {
+    ...buildConfigSummary(config, reviewIdentity(workspace, filePath, deps), deps.settings && { compute: deps.settings.get('compute'), ...context }, workspace.getDatabase().getUnusableSwitches()),
+    authorizedFiles: authorizedFiles(workspace),
+    limitedAccess: { changes, remaining },
+  }
 }
 
 /** `open`: the file is an open document or runs, and the dialog offers its own providers as if settings listed them. */
@@ -213,9 +230,10 @@ async function finishSummary(parts: SummaryParts, deps: ReviewDeps): Promise<Age
   }
 }
 
-/** Studio's buildReviewSummaryFor for a workspace the caller holds open (a template: relocatable false). */
+/** Studio's buildReviewSummaryFor for a template the caller holds open. Agents made from it get no code authorizations, and limited access is for agents. */
 export async function reviewSummaryFor(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps, opts: { relocatable: boolean; reviewed: boolean }): Promise<AgentConfigSummary> {
-  return finishSummary(workspace.transaction(() => summaryParts(workspace, filePath, deps, opts)), deps)
+  const { limitedAccess: _l, authorizedFiles: _a, ...summary } = await finishSummary(workspace.transaction(() => summaryParts(workspace, filePath, deps, opts)), deps)
+  return summary
 }
 
 export interface AgentReviewCheck {
@@ -248,6 +266,8 @@ export interface AgentReviewAcceptInput {
   digest?: string
   claim?: boolean
   model?: { provider: string; model_id: string }
+  /** Give the agent limited access before anything of it runs. False accepts it as it is. */
+  limitAccess?: boolean
 }
 
 export interface AgentReviewAccepted {
@@ -260,6 +280,26 @@ export interface AgentReviewAccepted {
   config: AgentConfig
   /** Security-sensitive fields this accept locked against the agent's own edits (Studio's autoLockFields); the client says which. */
   lockedFields: string[]
+  /** What limited access changed; absent when it was not asked for. */
+  accessLimited?: { changes: string[] }
+}
+
+const RUNNING_LIMIT = 'Stop the agent before you limit its access: what already runs keeps its old settings.'
+
+/**
+ * Limited access is for an agent that does not run. One that is loading has
+ * read its settings: wait for it, then it runs. `check` is done with nothing
+ * awaited after it, so what follows writes before another load begins.
+ */
+async function requireLoaded(runtime: RuntimeService, filePath: string): Promise<{ check: () => void }> {
+  const starting = () => new ReviewError(`${basename(filePath)} is still starting. Try again once it has started, and stop it first.`, 409, 'agent_starting')
+  if (!(await runtime.waitForLoad(filePath, LOAD_WAIT_MS))) throw starting()
+  return {
+    check: () => {
+      if (runtime.isLoading(filePath)) throw starting()
+      if (runtime.getAgentWorkspaceByPath(filePath)?.running) throw new ReviewError(RUNNING_LIMIT, 409, 'agent_running')
+    },
+  }
 }
 
 /**
@@ -290,6 +330,7 @@ export function acceptAtomically<T>(workspace: AdfWorkspace, accept: () => T): T
 export async function acceptAgentReview(runtime: RuntimeService, filePath: string, input: AgentReviewAcceptInput, deps: ReviewDeps): Promise<AgentReviewAccepted> {
   const settings = deps.settings
   if (!settings?.set) throw new ReviewError('The settings store is read-only; the review cannot be recorded.', 409, 'read_only')
+  const stopped = input.limitAccess ? await requireLoaded(runtime, filePath) : null
   // Accept writes the file (identity, model, locked fields; a claim re-keys
   // it): never while another runtime runs it.
   if (!runtime.getAgentWorkspaceByPath(filePath)?.running) {
@@ -297,6 +338,7 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
     if (holder) throw new ReviewError(`${holder} Accept its review there, or stop it there first.`, 409, AGENT_LEASED_CODE)
   }
   // Nothing is awaited from here until the file is written.
+  stopped?.check()
   const open = runtime.getAgentWorkspaceByPath(filePath)
   // An unknown provider fails before the claim changes the file.
   let chosenProvider: ProviderConfig | undefined
@@ -346,8 +388,10 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
     for (const field of newlyLocked) locked.add(field)
     config.locked_fields = [...locked]
     // A closed file is written here; an open one through the runtime below (fan-out).
-    if (!open) workspace.setAgentConfig(config)
-    return { canonicalPath, config, claimed, did: workspace.getDid(), newlyLocked }
+    // Limited access is written here for both, with the claim or not at all.
+    const limited = input.limitAccess ? limitWorkspaceAccess(workspace, config, limitContext(workspace, config, deps)) : undefined
+    if (!open && !limited?.changes.length) workspace.setAgentConfig(config)
+    return { canonicalPath, config: limited?.config ?? config, claimed, did: workspace.getDid(), newlyLocked, limited }
   })))
   if (result.claimed) runtime.forgetFileDerivedKey(result.canonicalPath)
   let config = result.config
@@ -355,5 +399,32 @@ export async function acceptAgentReview(runtime: RuntimeService, filePath: strin
   new AgentReviews(settings).accept(config, result.canonicalPath)
   if (open) runtime.surfaceFileProviders(config)
   console.log(`[ADF Daemon] Review accepted for ${result.canonicalPath}${result.claimed ? ' (claimed)' : ''}${result.newlyLocked.length ? `; locked against agent edits: ${result.newlyLocked.join(', ')}` : ''}`)
-  return { agentId: config.id, filePath: result.canonicalPath, reviewed: true, claimed: result.claimed, did: result.did, config, lockedFields: result.newlyLocked }
+  return { agentId: config.id, filePath: result.canonicalPath, reviewed: true, claimed: result.claimed, did: result.did, config, lockedFields: result.newlyLocked, ...(result.limited ? { accessLimited: { changes: result.limited.changes } } : {}) }
+}
+
+export interface AgentAccessLimited {
+  agentId: string
+  filePath: string
+  changes: string[]
+}
+
+/** POST /agents/limit-access: limited access for an agent the owner accepted before. */
+export async function limitAgentAccess(runtime: RuntimeService, filePath: string, deps: ReviewDeps): Promise<AgentAccessLimited> {
+  const stopped = await requireLoaded(runtime, filePath)
+  const holder = runtime.getAgentWorkspaceByPath(filePath)?.running ? null : await leaseHolderElsewhere(runtime.agentLeaseRegistry, filePath)
+  if (holder) throw new ReviewError(`${holder} Stop it there first.`, 409, AGENT_LEASED_CODE)
+  // Nothing is awaited from here until the file is written.
+  stopped.check()
+  const open = runtime.getAgentWorkspaceByPath(filePath)
+  const { canonicalPath, config, changes } = withBusyAsReviewError(filePath, () => runtime.withAgentFile(filePath, (workspace, canonicalPath) => acceptAtomically(workspace, () => {
+    const config = workspace.getAgentConfig()
+    requireOwnerKey(config, canonicalPath, deps)
+    if (!new AgentReviews(deps.settings).covers(config, canonicalPath)) {
+      throw new ReviewError(NOT_REVIEWED_TEXT, 409, 'review_required')
+    }
+    return { canonicalPath, ...limitWorkspaceAccess(workspace, config, limitContext(workspace, config, deps)) }
+  })))
+  if (open && changes.length > 0) await runtime.setAgentConfig(open.agentId, config)
+  console.log(`[ADF Daemon] Limited the access of ${canonicalPath} (${changes.length} changes)`)
+  return { agentId: config.id, filePath: canonicalPath, changes }
 }

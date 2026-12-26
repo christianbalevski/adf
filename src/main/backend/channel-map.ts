@@ -513,6 +513,8 @@ export const CHANNEL_MAP = {
   // --- Agent review ----------------------------------------------------------
   [IPC.FILE_CHECK_REVIEW]: proxied('invoke', ['GET /agents/review']),
   [IPC.FILE_REVIEW_ACCEPT]: proxied('invoke', ['POST /agents/review/accept', 'POST /files/relocate'], { note: 'An untracked file moves into the agents folder after the accept (POST /files/relocate), as persistAcceptedAgent.' }),
+  [IPC.FILE_LIMITED_ACCESS_CHECK]: proxied('invoke', ['GET /agents/review']),
+  [IPC.FILE_LIMIT_ACCESS]: proxied('invoke', ['POST /agents/limit-access']),
 
   // --- Open file request, dialogs, app ---------------------------------------
   [IPC.OPEN_FILE_REQUEST]: local('push', 'Finder / menu / second-instance open; the renderer then calls FILE_OPEN.'),

@@ -3,7 +3,7 @@
 // per-agent inbox and usage, POST /agents/load (+ review gate),
 // /agents/review, /agents/review/accept and /agents/autostart.
 
-import type { MockDaemon } from './mock-daemon'
+import { AGENT_1_ID, type MockDaemon } from './mock-daemon'
 
 export const AGENT_3_ID = '3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f'
 
@@ -12,6 +12,13 @@ export interface FleetMockOptions {
   unreviewed?: string[]
   /** The identity part of the review summary. */
   reviewIdentity?: Record<string, unknown>
+  /** What limited access would change; absent: a daemon that does not know it. */
+  limitChanges?: string[]
+  authorizedFiles?: string[]
+  /** What it would leave. */
+  limitRemaining?: string[]
+  /** How long limit-access takes to answer. */
+  limitDelayMs?: number
   /** The daemon's sentence when it refuses to accept a review. */
   refuseAccept?: string
   /** The file changes once after its first review. */
@@ -24,6 +31,8 @@ export interface FleetMock {
   fetch: typeof fetch
   calls: string[]
   reviewed: Set<string>
+  /** What each accept and limit-access was sent. */
+  sent: Array<Record<string, unknown>>
 }
 
 function json(status: number, body: unknown): Response {
@@ -33,6 +42,7 @@ function json(status: number, body: unknown): Response {
 export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {}, next: typeof fetch = globalThis.fetch.bind(globalThis)): FleetMock {
   const calls: string[] = []
   const reviewed = new Set<string>()
+  const sent: FleetMock['sent'] = []
   const unreviewed = new Set(options.unreviewed ?? [])
   const base = next
   let version = 1
@@ -74,15 +84,23 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
     }
     if (method === 'GET' && path === '/agents/review') {
       const filePath = url.searchParams.get('filePath') ?? ''
-      return json(200, { agentId: AGENT_3_ID, filePath, reviewed: reviewed.has(filePath) || !unreviewed.has(filePath), summary: { digest: `v${version}`, name: 'agent-3', description: `Version ${version}`, identity: options.reviewIdentity } })
+      return json(200, { agentId: AGENT_3_ID, filePath, reviewed: reviewed.has(filePath) || !unreviewed.has(filePath), summary: { digest: `v${version}`, name: 'agent-3', description: `Version ${version}`, identity: options.reviewIdentity ?? { scenario: 'mine', needsClaim: false }, computeTier: 'shared', autostart: false,
+        tools: [], mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' }, network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
+        ...(options.limitChanges ? { authorizedFiles: options.authorizedFiles ?? [], limitedAccess: { changes: options.limitChanges, remaining: options.limitRemaining ?? [] } } : {}) } })
     }
     if (method === 'POST' && path === '/agents/review/accept') {
       const filePath = String(body.filePath ?? '')
+      sent.push(body)
       if (options.refuseAccept) return json(409, { error: options.refuseAccept, code: 'identity_not_ready' })
       if (options.changesOnce && version === 1) version = 2
       if (body.digest !== `v${version}`) return json(409, { error: 'The file changed.', code: 'review_changed' })
       reviewed.add(filePath)
-      return json(200, { agentId: AGENT_3_ID, filePath, reviewed: true, summary: { name: 'agent-3' } })
+      return json(200, { agentId: AGENT_3_ID, filePath, reviewed: true, summary: { name: 'agent-3' }, ...(body.limitAccess ? { accessLimited: { changes: options.limitChanges } } : {}) })
+    }
+    if (method === 'POST' && path === '/agents/limit-access') {
+      sent.push(body)
+      if (options.limitDelayMs) await new Promise(resolve => setTimeout(resolve, options.limitDelayMs))
+      return json(200, { agentId: AGENT_1_ID, filePath: body.filePath, changes: options.limitChanges ?? [] })
     }
     if (method === 'POST' && path === '/agents/load') {
       const filePath = String(body.filePath ?? '')
@@ -105,5 +123,5 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
     }
     return base(input, init)
   }
-  return { fetch: handler as typeof fetch, calls, reviewed }
+  return { fetch: handler as typeof fetch, calls, reviewed, sent }
 }

@@ -204,6 +204,9 @@ function originOf(url: string): string | null {
   }
 }
 
+/** Limited access first waits for an agent that is loading (the daemon's LOAD_WAIT_MS). */
+const LIMIT_ACCESS_TIMEOUT_MS = 60_000
+
 export class DaemonClient {
   readonly baseUrl: string
   /** The one origin `credentials` are sent to. */
@@ -632,10 +635,15 @@ export class DaemonClient {
    * `digest`: `summary.digest` of the review the owner was shown; 409
    * review_changed when the file is another one now (isReviewChanged).
    * `claim` when the summary says `identity.needsClaim`: refused without it
-   * (409 claim_required).
+   * (409 claim_required). `limitAccess`: accept it with limited access.
    */
-  acceptReview(filePath: string, options: { digest: string | undefined; claim?: boolean }): Promise<ReviewInfo> {
-    return this.post('/agents/review/accept', { filePath, digest: options.digest, ...(options.claim ? { claim: true } : {}) })
+  acceptReview(filePath: string, options: { digest: string | undefined; claim?: boolean; limitAccess?: boolean }): Promise<ReviewInfo> {
+    return this.request('POST', '/agents/review/accept', { body: { filePath, digest: options.digest, ...(options.claim ? { claim: true } : {}), ...(options.limitAccess ? { limitAccess: true } : {}) }, timeoutMs: LIMIT_ACCESS_TIMEOUT_MS })
+  }
+
+  /** Limited access for an agent that is already accepted. It must not run (409 agent_running). */
+  limitAccess(filePath: string): Promise<{ agentId: string; filePath: string; changes: string[] }> {
+    return this.request('POST', '/agents/limit-access', { body: { filePath }, timeoutMs: LIMIT_ACCESS_TIMEOUT_MS })
   }
 
   start(agentId: string): Promise<StartAgentResult> {

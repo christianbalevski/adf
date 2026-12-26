@@ -190,6 +190,10 @@ These paths **cannot** set the `authorized` flag:
 | `sys_code` (inline) | No file — inline code has no authorization context |
 | Unauthorized `sys_lambda` | `authorize_file` requires authorized caller |
 
+## Agents From Someone Else
+
+Authorizations are stored in the `.adf` file, so an agent you receive can bring authorized code. Its review names the files. Accepting the agent as it is keeps them authorized; [limited access](security-and-identity.md#limited-access) removes the authorizations. Agents made from a template start with no authorized code.
+
 ## Write Deauthorization
 
 Any write to an authorized file via `fs_write` automatically sets `authorized = false`, and so does moving or renaming it. This is enforced at the database layer — the `UPDATE` statement unconditionally sets `authorized = 0`:

@@ -14,18 +14,16 @@ import { Modal } from '../../ui/Modal'
 import { truncate } from '../../ui/text'
 import type { FolderAgent, ReviewInfo } from '../../api/types'
 import type { OverlayProps } from '../types'
+import { ReviewModal } from './ReviewModal'
 import { folderAgentLabel, folderAgentNextStep, folderAgentsSummary, loadFolderAgent, type FolderOverlayProps } from './folders'
 import { openChat } from './ops'
-import { computeTargetText, hostCommandTexts } from '../../templates/model'
 import { cjs } from '../../interop'
-import * as reviewMcpNs from '../../../../shared/utils/review-mcp'
 import { cannotLoad } from '../../state/tracked'
+import * as limitedAccessNs from '../../../../shared/utils/limited-access'
 import * as reviewTextNs from '../../../../shared/utils/review-text'
-import * as agentNetworkNs from '../../../../shared/utils/agent-network'
 
-const { mcpServerNote } = cjs(reviewMcpNs)
-const { summarizeNetwork } = cjs(agentNetworkNs)
-const { claimLines, cleanText, shownNames, shownSummary, shownText } = cjs(reviewTextNs)
+const { choiceResetText } = cjs(limitedAccessNs)
+const { shownNames, shownText } = cjs(reviewTextNs)
 
 type Mode =
   | { kind: 'list' }
@@ -39,33 +37,6 @@ function glyphOf(theme: Theme, agent: FolderAgent): { glyph: string; color: stri
     case 'needs_review': return { glyph: theme.glyph.warn, color: theme.color.warn }
     default: return { glyph: theme.glyph.ring, color: theme.color.muted }
   }
-}
-
-/** The review summary as short lines: what the agent can do on this machine. */
-export function reviewLines(info: ReviewInfo): string[] {
-  const s = shownSummary(info.summary)
-  const lines: string[] = []
-  lines.push(s.description ? `${s.name}: ${s.description}` : s.name)
-  const owner = s.identity?.scenario === 'mine' || s.identity?.scenario === 'recognized'
-    ? 'yours'
-    : s.identity?.scenario === 'foreign' ? 'someone else’s' : 'no owner (unclaimed)'
-  lines.push(`Owner: ${owner}${s.identity?.needsClaim ? '; accepting claims it for you' : ''}`, ...claimLines(s.identity))
-  lines.push(`Autostart: ${s.autostart ? 'yes, loads at every daemon start' : 'no'}`)
-  if (s.computeTargets?.length) for (const t of s.computeTargets) lines.push(...computeTargetText(t).map((text, i) => i === 0 ? `Compute: ${text}` : text))
-  else if (s.computeTargets) lines.push('Compute: no target')
-  else lines.push(`Compute: ${s.computeTier === 'host' ? 'host access (runs commands on this machine)' : s.computeTier === 'isolated' ? 'isolated container' : 'shared sandbox'}`)
-  const notable = s.tools.filter(t => t.enabled && t.notable).map(t => t.name)
-  if (notable.length) lines.push(`Powerful tools on: ${notable.join(', ')}`)
-  if (s.codeExecution) lines.push('Runs code (sys_code / lambdas)')
-  if (s.mcpServers.length) lines.push(`MCP servers: ${s.mcpServers.map(m => `${m.npmPackage || m.pypiPackage || m.name} (${mcpServerNote(m)})`).join(', ')}`)
-  lines.push(...hostCommandTexts(s).map(text => `Program for this computer: ${text}`))
-  if (s.network.limit) lines.push(`Network limit: ${summarizeNetwork(s.network.limit)}`)
-  if (s.network.adapters.length) lines.push(`Channels: ${s.network.adapters.join(', ')}`)
-  if (s.network.serving) lines.push(`Serves ${s.network.serving.routeCount} API route${s.network.serving.routeCount === 1 ? '' : 's'}`)
-  if (s.network.wsConnections.length) lines.push(`WebSocket connections: ${s.network.wsConnections.map(w => w.url).join(', ')}`)
-  const triggers = s.triggers.filter(t => t.enabled).map(t => t.type)
-  if (triggers.length) lines.push(`Triggers: ${triggers.join(', ')}`)
-  return lines
 }
 
 export function FolderAgentsDialog({ overlay, close, width, height }: OverlayProps) {
@@ -113,13 +84,16 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     if (rows[index].status === 'needs_review') openReview(rows[index])
   }, [agents, pendingReview])
 
-  const act = (agent: FolderAgent, review: ReviewInfo | null = null) => {
+  const act = (agent: FolderAgent, review: ReviewInfo | null = null, limitAccess = false) => {
     const name = shownText(agent.name)
     setBusy(review ? `Accepting the review and loading ${name}…` : `Loading ${name}…`)
     setNote(null)
-    void loadFolderAgent(store, agent, review).then(outcome => {
+    void loadFolderAgent(store, agent, review, limitAccess).then(outcome => {
       setBusy(null)
-      if (!outcome.ok && outcome.reviewChanged) { openReview(agent, outcome.error); return }
+      if (!outcome.ok && outcome.reviewChanged) {
+        openReview(agent, [outcome.error, review && choiceResetText(review.summary, limitAccess)].filter(Boolean).join(' '))
+        return
+      }
       setMode({ kind: 'list' })
       setNote(outcome.ok ? { text: `${name} is loaded.`, error: false } : { text: `${name}: ${outcome.error}`, error: true })
       setErrors(prev => {
@@ -142,11 +116,6 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
 
   useKeys((input, key) => {
     if (busy) return true
-    if (mode.kind === 'review') {
-      if (key.escape || input === 'n' || input === 'N') { setMode({ kind: 'list' }); return true }
-      if ((key.return || input === 'y' || input === 'Y') && mode.info) { act(mode.agent, mode.info); return true }
-      return true
-    }
     if (key.escape || input === 'q' || (key.ctrl && input === 'c')) { close(); return true }
     if (key.upArrow || input === 'k') { setCursor(Math.max(0, at - 1)); return true }
     if (key.downArrow || input === 'j') { setCursor(Math.min(rows.length - 1, at + 1)); return true }
@@ -163,27 +132,24 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
       }
     }
     return true
-  }, { layer: 'overlay' })
+  }, { layer: 'overlay', active: mode.kind === 'list' })
 
   if (mode.kind === 'review') {
-    const lines = mode.info ? reviewLines(mode.info) : []
+    const { agent, info } = mode
     return (
-      <Modal
-        title={`Review ${shownText(mode.agent.name)}`}
+      <ReviewModal
+        title={`Review ${shownText(agent.name)}`}
+        filePath={agent.filePath}
+        intro="Not reviewed on this daemon yet. Check what it can do before it runs here."
+        info={info}
+        error={mode.error}
+        notice={mode.notice}
+        busy={busy}
         width={dialogWidth}
-        hints={mode.error ? [{ keys: 'esc', label: 'back' }] : [{ keys: 'y enter', label: 'accept + load' }, { keys: 'n esc', label: 'back' }]}
-      >
-        <Text color={theme.color.muted} wrap="truncate-middle">{cleanText(mode.agent.filePath)}</Text>
-        <Text color={theme.color.muted} wrap="wrap">Not reviewed on this daemon yet. Check what it can do before it runs here.</Text>
-        {mode.notice ? <Text color={theme.color.warn} wrap="wrap">{mode.notice}</Text> : null}
-        <Text> </Text>
-        {mode.error
-          ? <Text color={theme.color.error} wrap="wrap">Could not read it: {mode.error}</Text>
-          : mode.info
-            ? lines.map((line, i) => <Text key={i} color={i === 0 ? theme.color.text : theme.color.muted} wrap="wrap">{i === 0 ? '' : '  '}{line}</Text>)
-            : <Text color={theme.color.muted}>Reading it…</Text>}
-        {busy ? <Text color={theme.color.muted}>{busy}</Text> : null}
-      </Modal>
+        height={height}
+        onAccept={limitAccess => act(agent, info, limitAccess)}
+        onBack={() => setMode({ kind: 'list' })}
+      />
     )
   }
 

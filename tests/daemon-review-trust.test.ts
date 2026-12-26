@@ -500,6 +500,7 @@ describe('while the owner key is locked, or after another owner was imported', (
     const shown = { status: 409, body: { code: 'owner_locked', error: OWNER_LOCKED_TEXT } }
     expect(await call('GET', `/agents/review?filePath=${encodeURIComponent(waiting)}`)).toMatchObject(shown)
     expect(await call('POST', '/agents/review/accept', { filePath: waiting, digest: 'x' })).toMatchObject(shown)
+    expect(await call('POST', '/agents/limit-access', { filePath: waiting })).toMatchObject(shown)
 
     const listed = (await call('GET', `/tracked-dirs/agents?path=${encodeURIComponent(dir)}`)).body.agents
     expect(listed).toEqual(expect.arrayContaining([
@@ -694,7 +695,7 @@ describe('an agent file that ADF refuses', () => {
     const filePath = file('agent-1')
     expect(await call('POST', `/agents/${encodeURIComponent(filePath)}/start`)).toMatchObject({
       status: 403,
-      body: { code: 'AGENT_REVIEW_REQUIRED', error: `agent-1.adf has not been reviewed here yet, so it does not run. Review it in ADF Studio (open the file), or in the terminal app: run adf, then /load ${filePath}` },
+      body: { code: 'AGENT_REVIEW_REQUIRED', error: `agent-1.adf has not been reviewed here yet, so it does not run. Review it in ADF Studio (open the file), in the terminal app (run adf, then /load ${filePath}), or with: adf review` },
     })
   })
 })

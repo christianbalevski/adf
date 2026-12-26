@@ -125,26 +125,29 @@ export function shownList(values: string[]): string[] {
   return names.map((name, i) => /[,()[\]"]/.test(values[i]) ? JSON.stringify(name) : name)
 }
 
+/** A value of the file that should be text. A file may leave it out, or have something else there. */
+const textOr = (value: unknown, none = ''): string => (typeof value === 'string' && value ? value : none)
+
 /**
  * The summary with its file text made safe to show. The provider entry keeps
  * its original IDs, because a dialog looks them up: pass them to shownText.
  */
 export function shownSummary(summary: AgentConfigSummary): AgentConfigSummary {
-  const tools = shownList(summary.tools.map((t) => t.name))
-  const servers = shownList(summary.mcpServers.map((s) => s.name))
+  const tools = shownList(summary.tools.map((t) => textOr(t.name, 'unnamed')))
+  const servers = shownList(summary.mcpServers.map((s) => textOr(s.name, 'unnamed')))
   // The folder dialog names a server by its package.
-  const packages = shownList(summary.mcpServers.map((s) => s.npmPackage || s.pypiPackage || ''))
-  const triggers = shownList(summary.triggers.map((t) => t.type))
-  const bindings = summary.hostBindings && shownList(summary.hostBindings.map((b) => b.id))
+  const packages = shownList(summary.mcpServers.map((s) => textOr(s.npmPackage || s.pypiPackage)))
+  const triggers = shownList(summary.triggers.map((t) => textOr(t.type, 'unnamed')))
+  const bindings = summary.hostBindings && shownList(summary.hostBindings.map((b) => textOr(b.id, 'unnamed')))
   const ws = summary.network.wsConnections
-  const wsUrls = shownList(ws.map((c) => c.url))
-  const wsDids = shownList(ws.map((c) => c.did ?? ''))
-  const tables = shownList(summary.security.tableProtections.map((p) => p.table))
+  const wsUrls = shownList(ws.map((c) => textOr(c.url, 'no address')))
+  const wsDids = shownList(ws.map((c) => textOr(c.did)))
+  const tables = shownList(summary.security.tableProtections.map((p) => textOr(p.table, 'unnamed')))
   const { agentDid, fileOwnerDid } = summary.identity
   return {
     ...summary,
-    name: shownText(summary.name),
-    description: shownProse(summary.description),
+    name: shownText(textOr(summary.name, 'unnamed')),
+    description: shownProse(textOr(summary.description)),
     identity: { ...summary.identity, agentDid: agentDid && shownText(agentDid), fileOwnerDid: fileOwnerDid && shownText(fileOwnerDid) },
     tools: summary.tools.map((t, i) => ({ ...t, name: tools[i] })),
     mcpServers: summary.mcpServers.map((s, i) => ({
@@ -154,7 +157,7 @@ export function shownSummary(summary: AgentConfigSummary): AgentConfigSummary {
     })),
     ...(bindings ? { hostBindings: summary.hostBindings!.map((b, i) => ({ ...b, id: bindings[i] })) } : {}),
     triggers: summary.triggers.map((t, i) => ({ ...t, type: triggers[i] })),
-    messaging: { ...summary.messaging, mode: shownText(summary.messaging.mode) },
+    messaging: { ...summary.messaging, mode: shownText(textOr(summary.messaging.mode)) },
     network: {
       ...summary.network,
       wsConnections: ws.map((c, i) => ({ ...c, url: wsUrls[i], ...(c.did === undefined ? {} : { did: wsDids[i] }) })),

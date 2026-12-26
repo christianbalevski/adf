@@ -10,8 +10,9 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { recentFilesKey } from '../../../../shared/constants/client-settings-keys'
 import { IPC } from '../../../../shared/constants/ipc-channels'
 import type { DaemonClient } from '../../../../shared/daemon-client'
+import { OLDER_RUNTIME_TEXT } from '../../../../shared/utils/limited-access'
 import { shareContents } from '../../../../shared/utils/share-contents'
-import type { ShareContents } from '../../../../shared/types/ipc.types'
+import type { AgentConfigSummary, ShareContents } from '../../../../shared/types/ipc.types'
 import { parseShareOmit } from '../../../../shared/utils/share-tables'
 import { scratchRootPath } from '../../../utils/scratch-dir'
 import { containsPath, dedupeTrackedDirectories } from '../../../utils/tracked-paths'
@@ -479,7 +480,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     }
   },
 
-  [IPC.FILE_REVIEW_ACCEPT]: async (ctx, _event, args?: { digest?: string; claim?: boolean; expectedPath?: string; model?: { provider: string; model_id: string } }) => {
+  [IPC.FILE_REVIEW_ACCEPT]: async (ctx, _event, args?: { digest?: string; claim?: boolean; expectedPath?: string; model?: { provider: string; model_id: string }; limitAccess?: boolean }) => {
     const filePath = ctx.session.filePath
     if (!filePath) return { success: false, error: 'No workspace open' }
     // The verdict is bound to the file the dialog reviewed.
@@ -490,13 +491,13 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     let accepted: { filePath: string }
     try {
       accepted = await client.request('POST', '/agents/review/accept', {
-        body: { filePath, digest: args.digest, ...(args.claim ? { claim: true } : {}), ...(args.model ? { model: args.model } : {}) },
+        body: { filePath, digest: args.digest, ...(args.claim ? { claim: true } : {}), ...(args.model ? { model: args.model } : {}), ...(args.limitAccess ? { limitAccess: true } : {}) },
         timeoutMs: 60_000,
       })
     } catch (err) {
       const code = daemonCode(err)
       // These refusals answer the daemon's plain sentence; anything else answers String(err).
-      if (code === 'provider_unknown' || code === 'password_required' || code === 'identity_not_ready' || code === 'review_changed') return { success: false, error: errorMessage(err) }
+      if (code === 'agent_running' || code === 'agent_starting' || code === 'provider_unknown' || code === 'password_required' || code === 'identity_not_ready' || code === 'review_changed') return { success: false, error: errorMessage(err) }
       ctx.log.warn('[IPC] FILE_REVIEW_ACCEPT error:', err)
       return { success: false, error: errorString(err) }
     }
@@ -517,6 +518,32 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
       // The accept stands; the move is best-effort (persistAcceptedAgent).
       ctx.log.warn('[Review] Moving the accepted agent into the agents folder failed:', err)
       return { success: true }
+    }
+  },
+
+  [IPC.FILE_LIMITED_ACCESS_CHECK]: async (ctx) => {
+    const filePath = ctx.session.filePath
+    if (!filePath) return { reviewed: false, changes: [], remaining: [], error: 'No workspace open' }
+    try {
+      const client = await ctx.ready()
+      const { reviewed, summary } = await client.request<{ reviewed: boolean; summary: AgentConfigSummary }>('GET', '/agents/review', { query: { filePath } })
+      if (!summary.limitedAccess) return { reviewed, changes: [], remaining: [], error: OLDER_RUNTIME_TEXT }
+      return { reviewed, ...summary.limitedAccess }
+    } catch (err) {
+      return { reviewed: false, changes: [], remaining: [], error: errorMessage(err) }
+    }
+  },
+
+  [IPC.FILE_LIMIT_ACCESS]: async (ctx, _event, args?: { expectedPath?: string }) => {
+    const filePath = ctx.session.filePath
+    if (!filePath) return { success: false, error: 'No workspace open' }
+    if (!args?.expectedPath || !samePath(args.expectedPath, filePath, ctx.mode === 'remote')) return { success: false, error: 'Another file is open now. Open the agent again.' }
+    try {
+      const client = await ctx.ready()
+      await client.request('POST', '/agents/limit-access', { body: { filePath }, timeoutMs: 60_000 })
+      return { success: true }
+    } catch (err) {
+      return { success: false, error: errorMessage(err) }
     }
   },
 

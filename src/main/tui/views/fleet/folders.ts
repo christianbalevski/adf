@@ -137,8 +137,8 @@ export function folderAgentsSummary(agents: FolderAgent[]): string {
 export type FolderLoadOutcome = { ok: true; agentId: string } | { ok: false; error: string; reviewChanged: boolean }
 
 /** Accept exactly the review the owner saw, claiming the agent when it says so. A claim the daemon refuses is not accepted. */
-export function acceptReview(store: TuiStore, filePath: string, review: ReviewInfo): Promise<ReviewInfo> {
-  return store.client.acceptReview(filePath, { digest: review.summary.digest, claim: review.summary.identity?.needsClaim === true })
+export function acceptReview(store: TuiStore, filePath: string, review: ReviewInfo, limitAccess = false): Promise<ReviewInfo> {
+  return store.client.acceptReview(filePath, { digest: review.summary.digest, claim: review.summary.identity?.needsClaim === true, limitAccess })
 }
 
 /**
@@ -146,9 +146,9 @@ export function acceptReview(store: TuiStore, filePath: string, review: ReviewIn
  * (the summary the owner saw), load with the review gate on, and start it
  * when it is set to autostart (what tracking does for reviewed agents).
  */
-export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, review: ReviewInfo | null = null): Promise<FolderLoadOutcome> {
+export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, review: ReviewInfo | null = null, limitAccess = false): Promise<FolderLoadOutcome> {
   try {
-    const accepted = review ? await acceptReview(store, agent.filePath, review) : null
+    const accepted = review ? await acceptReview(store, agent.filePath, review, limitAccess) : null
     const ref = await store.client.load(agent.filePath, true)
     const name = ref.config?.handle || ref.config?.name || agent.name
     let started = ''
@@ -160,7 +160,7 @@ export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, revie
         started = ` (start failed: ${err instanceof Error ? err.message : String(err)})`
       }
     }
-    store.actions.toast(`${review ? 'Reviewed and loaded' : 'Loaded'} ${name}${started}${lockedNote(accepted?.lockedFields)}`, started.startsWith(' (') ? 'warn' : 'success', 6000)
+    store.actions.toast(`${review ? 'Reviewed and loaded' : 'Loaded'} ${name}${started}${accepted?.accessLimited ? ' with limited access' : ''}${lockedNote(accepted?.lockedFields)}`, started.startsWith(' (') ? 'warn' : 'success', 6000)
     writeFolders(store, {}, true)
     await store.actions.refreshAgents([ref.id])
     void store.actions.refreshTracked()

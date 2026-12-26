@@ -7,7 +7,7 @@ import type { CommandContext, CommandContribution, CommandScope, SlashCommand } 
 import { MAIN_LOOP } from '../../api/types'
 import { agentName, completeAgents, completePath, completeStopped, describeAgent, expandPath, findAgent, findStopped, parseAgentLoopRef } from './model'
 import { readAgentsFilter, setAgentsFilter } from './stopped'
-import { abortAgent, interruptAgent, loadAgent, openChat, refreshFleet, runAutostart, startAgent, stopAgent } from './ops'
+import { abortAgent, interruptAgent, limitAgentAccess, loadAgent, openChat, refreshFleet, runAutostart, startAgent, stopAgent } from './ops'
 import { askUntrack, completeFolder, completeTrackedFolders, loadFolders, TRACK_OVERLAY, trackFolder } from './folders'
 
 export const LOAD_OVERLAY = 'fleet.load'
@@ -114,6 +114,19 @@ export const loadCommand: SlashCommand = {
   },
 }
 
+export const limitAccessCommand: SlashCommand = {
+  name: 'limit-access',
+  args: '[agent]',
+  description: 'Limited access for an accepted agent: shows what changes in its settings, then asks',
+  complete: (partial, scope) => [...new Set([...agentArg(partial, scope), ...completeStopped(scope.state(), partial)])],
+  run: async ctx => {
+    const query = ctx.rest.trim()
+    const id = query ? findAgent(ctx.state(), query) ?? findStopped(ctx.state(), query) : ctx.agentId ?? ctx.stoppedKey ?? null
+    if (!id) { ctx.print(query ? `No agent matches "${query}"` : 'No agent selected — name one', 'warn'); return }
+    await limitAgentAccess(ctx.store, id)
+  },
+}
+
 export const switchCommand: SlashCommand = {
   name: 'switch',
   aliases: ['sw'],
@@ -203,13 +216,14 @@ export const untrackCommand: SlashCommand = {
 const hasAgent = (scope: CommandScope) => !!scope.agentId
 
 export const fleetCommands: CommandContribution = {
-  commands: [agentsCommand, startCommand, stopCommand, loadCommand, switchCommand, autostartCommand, trackCommand, untrackCommand],
+  commands: [agentsCommand, startCommand, stopCommand, loadCommand, limitAccessCommand, switchCommand, autostartCommand, trackCommand, untrackCommand],
   actions: [
     { id: 'fleet.track', title: 'Track a folder…', group: 'Fleet', shortcut: 'f', keywords: ['folder', 'directory', 'tracked', 'add', 'watch'], run: ctx => { ctx.actions.pushOverlay({ kind: TRACK_OVERLAY }) } },
     { id: 'fleet.untrack', title: 'Untrack folder…', group: 'Fleet', keywords: ['folder', 'directory', 'tracked', 'remove', 'stop tracking'], run: ctx => { ctx.actions.prefillPrompt('/untrack ') } },
     { id: 'fleet.load', title: 'Load agent file (.adf)…', group: 'Fleet', shortcut: 'o', keywords: ['open', 'add'], run: ctx => { ctx.actions.pushOverlay({ kind: LOAD_OVERLAY }) } },
     { id: 'fleet.start', title: 'Start selected agent', group: 'Fleet', shortcut: 's', available: scope => !!(scope.agentId ?? scope.stoppedKey), run: async ctx => { const id = ctx.agentId ?? ctx.stoppedKey; if (id) await startAgent(ctx.store, id) } },
     { id: 'fleet.stop', title: 'Stop + unload selected agent…', group: 'Fleet', shortcut: 'x', available: hasAgent, run: async ctx => { if (ctx.agentId) await stopAgent(ctx.store, ctx.agentId) } },
+    { id: 'fleet.limit-access', title: 'Limit access of selected agent…', group: 'Fleet', keywords: ['limited access', 'approval', 'restrict', 'authorized', 'host'], available: scope => !!(scope.agentId ?? scope.stoppedKey), run: async ctx => { const id = ctx.agentId ?? ctx.stoppedKey; if (id) await limitAgentAccess(ctx.store, id) } },
     { id: 'fleet.interrupt', title: 'Interrupt running turns of selected agent…', group: 'Fleet', shortcut: 'a', available: hasAgent, keywords: ['abort', 'cancel', 'stop turn'], run: async ctx => { if (ctx.agentId) await interruptAgent(ctx.store, ctx.agentId) } },
     { id: 'fleet.abort', title: 'Hard abort selected agent’s running loops (stopped until reload)…', group: 'Fleet', available: hasAgent, keywords: ['kill', 'abort'], run: async ctx => { if (ctx.agentId) await abortAgent(ctx.store, ctx.agentId) } },
     { id: 'fleet.autostart', title: 'Autostart agents from tracked directories…', group: 'Fleet', shortcut: 'shift+a', run: async ctx => { await runAutostart(ctx.store) } },

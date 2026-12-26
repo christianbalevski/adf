@@ -66,7 +66,7 @@ export interface AdfCallHandlerOptions {
 }
 
 /** Code-execution-only methods (not regular tools — gated by code_execution config). */
-const CODE_EXECUTION_METHODS = new Set<keyof CodeExecutionConfig>([
+export const CODE_EXECUTION_METHODS: ReadonlySet<keyof CodeExecutionConfig> = new Set<keyof CodeExecutionConfig>([
   'model_invoke', 'sys_lambda', 'task_resolve', 'loop_inject', 'identity_status', 'get_identity', 'set_identity', 'emit_event',
   'attestation_list', 'attestation_add', 'attestation_issue'
 ])
