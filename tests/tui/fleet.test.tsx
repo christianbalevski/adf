@@ -364,6 +364,51 @@ describe('fleet view', () => {
     expect(stopped).toBeLessThan(fleetMock.calls.indexOf('POST /agents/limit-access'))
   }, 10000)
 
+  it.each([[60, 20], [50, 16]])('at %i x %i a review shown again fits, and starts with why', async (columns, rows) => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const tui = await mount({
+      unreviewed: [file], changesOnce: true, reviewIdentity: { scenario: 'foreign', needsClaim: true },
+      authorizedFiles: Array.from({ length: 12 }, (_, i) => `lib/job-${i}.ts`), limitChanges: ['No access to this computer'],
+    })
+    await typePrompt(tui, `/load ${file}`)
+    await until(tui, 'Limited access: on')
+    tui.resize(columns, rows)
+    await tui.press('l')
+    await tui.press('y')
+    const frame = await until(tui, f => f.split(NL).length <= rows && ['It changed after you saw its review', 'Limited access: on', 'back', 'all files', 'scroll'].every(t => reviewText(f, columns).includes(t)))
+    expect(frame).toMatch(/╰─+╯/)
+  }, 10000)
+
+  it.each([[80, 24], [60, 20], [50, 16]])('at %i x %i limiting an agent shows every key', async (columns, rows) => {
+    const tui = await mount({ limitChanges: Array.from({ length: 40 }, (_, i) => `Change ${i}`) })
+    await typePrompt(tui, '/limit-access agent-1')
+    await until(tui, 'stop + limit access')
+    tui.resize(columns, rows)
+    const frame = await until(tui, f => f.split(NL).length <= rows && ['stop + limit access', 'cancel', 'scroll'].every(t => reviewText(f, columns).includes(t)))
+    expect(frame).toMatch(/╰─+╯/)
+  }, 10000)
+
+  it('shows what remains when nothing is left to change, and asks nothing', async () => {
+    const tui = await mount({ limitChanges: [], limitRemaining: ['Still connects at each start: MCP server web'] })
+    await typePrompt(tui, '/limit-access agent-1')
+    const frame = await until(tui, f => f.includes('Nothing to change') && f.includes('Still connects at each start: MCP server web') && f.includes('close'))
+    expect(frame).not.toContain('stop + limit access')
+    expect(frame).not.toContain('The agent stops first')
+    await tui.press(KEY.enter)
+    await until(tui, f => !f.includes('Nothing to change'))
+    expect(fleetMock.sent).toEqual([])
+    expect(fleetMock.calls.some(c => /^POST .*\/(stop|unload)/.test(c))).toBe(false)
+  }, 10000)
+
+  it('says that it waits when the daemon does', async () => {
+    const tui = await mount({ limitChanges: ['No access to this computer'], limitDelayMs: 2500 })
+    await typePrompt(tui, '/limit-access agent-1')
+    await until(tui, 'stop + limit access')
+    await tui.press('y')
+    await until(tui, 'Waiting for agent-1')
+    await until(tui, f => f.includes('has limited access now') && !f.includes('Waiting for agent-1'))
+  }, 10000)
+
   it('says what claiming does before it accepts, and loads nothing when the daemon refuses', async () => {
     const file = join(tmpdir(), 'agent-3.adf')
     const reviewIdentity = { scenario: 'foreign', needsClaim: true, credentialsLocked: true, sharePasswordSet: false }

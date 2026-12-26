@@ -17,6 +17,8 @@ export interface FleetMockOptions {
   authorizedFiles?: string[]
   /** What it would leave. */
   limitRemaining?: string[]
+  /** How long limit-access takes to answer. */
+  limitDelayMs?: number
   /** The daemon's sentence when it refuses to accept a review. */
   refuseAccept?: string
   /** The file changes once after its first review. */
@@ -97,6 +99,7 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
     }
     if (method === 'POST' && path === '/agents/limit-access') {
       sent.push(body)
+      if (options.limitDelayMs) await new Promise(resolve => setTimeout(resolve, options.limitDelayMs))
       return json(200, { agentId: AGENT_1_ID, filePath: body.filePath, changes: options.limitChanges ?? [] })
     }
     if (method === 'POST' && path === '/agents/load') {

@@ -7,7 +7,7 @@ import { DEFAULT_TOOLS, type AgentConfig, type CodeExecutionConfig, type StreamB
 import type { AgentConfigSummary } from '../types/ipc.types'
 import { shownMcpUrl } from './mcp-config'
 import { restrictedMethods } from './tool-declarations'
-import { shownList } from './review-text'
+import { cleanText, shownList } from './review-text'
 
 export const LIMITED_ACCESS = 'Limited access'
 
@@ -102,6 +102,15 @@ function limitTools(config: AgentConfig, changes: string[]): void {
   }
 }
 
+/** The address of a remote server with its whole host: only a long path is shortened. */
+function remoteAddress(url: string | undefined): string {
+  const shown = shownMcpUrl(url)
+  const host = /^[^:/]+:\/\/[^/]*/.exec(shown)?.[0] ?? ''
+  const path = [...shown.slice(host.length)]
+  const text = cleanText(host + (path.length > 60 ? [...path.slice(0, 30), '…', ...path.slice(-29)].join('') : path.join('')))
+  return /[,()[\]"]/.test(text) && host ? JSON.stringify(text) : text
+}
+
 function limitServers(config: AgentConfig, input: LimitedAccessInput, changes: string[], remaining: string[]): void {
   if (!config.mcp || typeof config.mcp !== 'object') return
   if (config.mcp.new_tools_restricted === false) {
@@ -124,18 +133,19 @@ function limitServers(config: AgentConfig, input: LimitedAccessInput, changes: s
     return { ...rest, ...(to ? { run_location: to } : {}) }
   })
   if (moved.length + fromSettings.length > 0) config.mcp.servers = limited
-  if (moved.length > 0) changes.push(`Always run in a container, not on this computer: MCP ${moved.length === 1 ? 'server' : 'servers'} ${listed(moved)}`)
+  // Without a location the network limit is what keeps it in one (see `remaining`).
+  if (moved.length > 0) changes.push(`${input.networkLimit && !input.ownContainer ? 'Run' : 'Always run'} in a container, not on this computer: MCP ${moved.length === 1 ? 'server' : 'servers'} ${listed(moved)}`)
   if (fromSettings.length > 0) changes.push(`If you remove ${fromSettings.length === 1 ? 'it' : 'them'} from Settings, run in a container: MCP ${fromSettings.length === 1 ? 'server' : 'servers'} ${listed(fromSettings)}`)
 
   const own = servers.filter((server) => server && typeof server === 'object' && !input.registeredServers.includes(server.name))
   if (input.networkLimit) {
-    const local = own.filter((server) => server.transport !== 'http')
+    const local = servers.filter((server) => server && typeof server === 'object' && server.transport !== 'http')
     if (local.length > 0 && !input.ownContainer) remaining.push(`Without the network limit, Settings > Compute decides where MCP ${local.length === 1 ? 'server' : 'servers'} ${listed(local.map(nameOf))} ${local.length === 1 ? 'runs' : 'run'}`)
     return
   }
   const remote = own.filter((server) => server.transport === 'http')
   for (const [i, name] of shownList(remote.map(nameOf)).slice(0, NAMED_AT_ONCE).entries()) {
-    remaining.push(`Still connects at each start: MCP server ${name} (${shownList([shownMcpUrl(remote[i].url)])[0]})`)
+    remaining.push(`Still connects at each start: MCP server ${name} (${remoteAddress(remote[i].url)})`)
   }
   if (remote.length > NAMED_AT_ONCE) remaining.push(`Still connect at each start: ${remote.length - NAMED_AT_ONCE} more MCP servers`)
 }
@@ -236,8 +246,11 @@ export function choiceResetText(seen: Pick<AgentConfigSummary, 'identity' | 'lim
 }
 
 export const NOTHING_TO_LIMIT = 'Nothing to change: the agent already has limited access.'
-/** What the owner can expect of it, in every client. */
-export const LIMITED_ACCESS_NOTE = 'A one-time change to the agent\'s settings. You can change each one later. Code you did not authorize cannot use tools that need your approval.'
+const note = (where: string): string => `A one-time change to the agent's settings. You can change each one later${where}. Code you did not authorize cannot use tools that need your approval.`
+/** What the owner can expect of it, in Studio. */
+export const LIMITED_ACCESS_NOTE = note('')
+/** The same in the terminal app and the CLI, which cannot change every one of them. */
+export const TERMINAL_LIMITED_ACCESS_NOTE = note(' in ADF Studio or with PUT /agents/:id/config')
 export const NOT_REVIEWED_TEXT = 'This agent is not reviewed yet. Its review offers limited access.'
 /** For a client that is newer than its daemon. */
 export const OLDER_RUNTIME_TEXT = 'This runtime is older: it does not show which code is authorized, and it does not offer limited access. Update it for both.'

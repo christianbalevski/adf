@@ -65,7 +65,7 @@ export function LimitedAccessChoice({ summary, on, onChange }: { summary: AgentC
 /** Limited access for the open agent, accepted already. */
 export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
   const running = useAgentStore((s) => s.state !== 'off')
-  const [shown, setShown] = useState<{ filePath: string; changes: string[]; remaining: string[]; error?: string } | null>(null)
+  const [shown, setShown] = useState<{ filePath: string; changes: string[]; remaining: string[]; error?: string; done?: true } | null>(null)
   const [busy, setBusy] = useState(false)
 
   const show = async () => {
@@ -88,7 +88,7 @@ export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
     try {
       const result = await openApi().limitAgentAccess({ expectedPath: shown.filePath })
       if (!result.success) { setShown({ ...shown, error: result.error ?? 'It could not be changed.' }); return }
-      setShown(null)
+      setShown({ ...shown, error: undefined, done: true })
       onDone()
     } catch (err) {
       setShown({ ...shown, error: err instanceof Error ? err.message : String(err) })
@@ -104,12 +104,13 @@ export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
       <Dialog open={shown !== null} onClose={() => setShown(null)} title={LIMITED_ACCESS} preventClose={busy}>
         {shown && (
           <div className="space-y-3">
-            {(!shown.error || shown.changes.length > 0) && <Changes changes={shown.changes} remaining={shown.remaining} />}
-            {running && shown.changes.length > 0 && <p className="text-[11px] text-[var(--adf-ui-warning)]">Stop the agent first: what already runs keeps its old settings.</p>}
+            {shown.done && <p role="status" className="text-[12px] text-[var(--adf-ui-text)]">Done. The agent has limited access now.</p>}
+            {!shown.done && (!shown.error || shown.changes.length > 0) && <Changes changes={shown.changes} remaining={shown.remaining} />}
+            {running && !shown.done && shown.changes.length > 0 && <p className="text-[11px] text-[var(--adf-ui-warning)]">Stop the agent first: what already runs keeps its old settings.</p>}
             {shown.error && <p role="alert" className="text-[11px] text-[var(--adf-ui-danger)]">{shown.error}</p>}
             <div className="flex justify-end gap-2">
               <Button variant="ghost" disabled={busy} onClick={() => setShown(null)}>Close</Button>
-              {shown.changes.length > 0 && <Button variant="primary" disabled={busy || running} loading={busy} onClick={() => void apply()}>Limit access</Button>}
+              {!shown.done && shown.changes.length > 0 && <Button variant="primary" disabled={busy || running} loading={busy} onClick={() => void apply()}>Limit access</Button>}
             </div>
           </div>
         )}

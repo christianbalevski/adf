@@ -43,6 +43,7 @@ async function reviewOf(wanted: string, request: Request, local: boolean): Promi
   } catch (err) {
     // An older daemon looks up no names.
     if (!isPath && err instanceof Error && /filePath is required/.test(err.message)) throw new Error(`${OLDER_RUNTIME_TEXT} It finds a file by its full path only.`)
+    if (!isPath && err instanceof Error && /Unknown agent/.test(err.message)) throw new Error(`${err.message.replace(/\.$/, '')}. If its folder is not tracked, name its file with the full path.`)
     throw err
   }
 }

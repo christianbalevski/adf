@@ -497,7 +497,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     } catch (err) {
       const code = daemonCode(err)
       // These refusals answer the daemon's plain sentence; anything else answers String(err).
-      if (code === 'agent_running' || code === 'provider_unknown' || code === 'password_required' || code === 'identity_not_ready' || code === 'review_changed') return { success: false, error: errorMessage(err) }
+      if (code === 'agent_running' || code === 'agent_starting' || code === 'provider_unknown' || code === 'password_required' || code === 'identity_not_ready' || code === 'review_changed') return { success: false, error: errorMessage(err) }
       ctx.log.warn('[IPC] FILE_REVIEW_ACCEPT error:', err)
       return { success: false, error: errorString(err) }
     }

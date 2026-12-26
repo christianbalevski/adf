@@ -212,14 +212,22 @@ export async function limitAgentAccess(store: TuiStore, agentId: string): Promis
     if (!reviewed) { store.actions.toast(`${name}: ${NOT_REVIEWED_TEXT}`, 'warn', 5000); return false }
     if (!summary.limitedAccess) { store.actions.toast(OLDER_RUNTIME_TEXT, 'warn', 5000); return false }
     const { changes, remaining } = summary.limitedAccess
-    if (changes.length === 0) { store.actions.toast([`${name}: ${NOTHING_TO_LIMIT}`, ...remaining].join(' '), 'info', 4000); return false }
+    if (changes.length === 0 && remaining.length === 0) { store.actions.toast(`${name}: ${NOTHING_TO_LIMIT}`, 'info', 4000); return false }
     const ok = await new Promise<boolean>(onResolve => {
       const props: LimitAccessOverlayProps = { name, changes, remaining, stops: !tracked, onResolve }
       store.actions.pushOverlay({ kind: LIMIT_ACCESS_OVERLAY, props: props as unknown as Record<string, unknown> })
     })
     if (!ok) return false
     if (!tracked && !(await stopAgent(store, agentId, { confirm: false }))) return false
-    await store.client.limitAccess(filePath)
+    // The daemon waits for an agent that is starting before it answers.
+    const text = `Waiting for ${name}: it may still be starting`
+    const waiting = setTimeout(() => store.actions.toast(text, 'info', 60_000), 1000)
+    try {
+      await store.client.limitAccess(filePath)
+    } finally {
+      clearTimeout(waiting)
+      for (const toast of store.getState().toasts) if (toast.text === text) store.actions.dismissToast(toast.id)
+    }
     store.actions.toast(`${name} has limited access now`, 'success', 5000)
     void store.actions.refreshTracked()
     return true

@@ -249,6 +249,8 @@ describe('review of the open file', () => {
     expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, model: { provider: 'x', model_id: 'm' } })).toEqual({ success: false, error: 'Provider "x" is not configured in Settings' })
     daemon.routes.set('POST /agents/review/accept', () => ({ status: 409, body: { error: 'The file changed.', code: 'review_changed' } }))
     expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, digest: 'd1' })).toEqual({ success: false, error: 'The file changed.' })
+    daemon.routes.set('POST /agents/review/accept', () => ({ status: 409, body: { error: 'agent-1.adf is still starting.', code: 'agent_starting' } }))
+    expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, digest: 'd1', limitAccess: true })).toEqual({ success: false, error: 'agent-1.adf is still starting.' })
   })
 })
 

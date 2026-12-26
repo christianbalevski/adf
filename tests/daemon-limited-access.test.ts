@@ -240,7 +240,7 @@ describe('files of every kind', () => {
   const changesOf = async (daemon: Awaited<ReturnType<typeof makeDaemon>>, filePath: string) => (await daemon.review(filePath)).summary.limitedAccess!
 
   it('a file with missing and mistyped values has a review, and is accepted either way', async () => {
-    const { call, review, accept } = await makeDaemon()
+    const { call, review, accept, cli } = await makeDaemon()
     const odd = {
       tools: [{ enabled: true }, OPEN('msg_send')], mcp: { servers: [{ transport: 'stdio', command: 'x' }] },
       ws_connections: [{ id: 'c', enabled: true }], code_execution: { restricted_methods: { a: 1 } },
@@ -248,6 +248,7 @@ describe('files of every kind', () => {
     for (const limitAccess of [false, true]) {
       const filePath = file(`agent-${limitAccess}`, odd)
       expect((await call('GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`)).status).toBe(200)
+      expect((await cli('review', filePath)).out).toMatch(/MCP servers: unnamed [^]*WebSocket connections: no address/)
       expect((await accept(filePath, { limitAccess })).status).toBe(200)
       expect((await review(filePath)).reviewed).toBe(true)
       expect(toolIsRestricted('msg_send', state(filePath).config)).toBe(limitAccess)
@@ -277,7 +278,7 @@ describe('files of every kind', () => {
     const own = file('agent-2', { mcp })
     const limited = file('agent-3', { mcp, compute: { enabled: false } as AgentConfig['compute'] })
     read(limited, ws => ws.getDatabase().writeFile(NETWORK_FILE, Buffer.from('{"mode":"offline"}'), 'application/json', 'read_only'))
-    expect((await changesOf(daemon, limited)).remaining).toEqual(['Without the network limit, Settings > Compute decides where MCP server other runs'])
+    expect((await changesOf(daemon, limited)).remaining).toEqual(['Without the network limit, Settings > Compute decides where MCP servers box, other run'])
     const placed = []
     for (const filePath of [shared, own, limited]) {
       await daemon.accept(filePath, { limitAccess: true })
@@ -578,17 +579,19 @@ describe('adf review and adf limit-access', () => {
 
   it('limits an accepted agent by name, after it showed the changes', async () => {
     const { cli, accept } = await makeDaemon()
-    const filePath = file('agent-1')
+    const remaining = 'Still connects at each start: MCP server web (http://127.0.0.1:9/)'
+    const filePath = file('agent-1', { mcp: { servers: [{ name: 'web', transport: 'http', url: 'http://127.0.0.1:9/' }] } })
     expect((await cli('limit-access', filePath)).out).toContain('not reviewed yet')
     await accept(filePath)
     const shown = await cli('limit-access', 'agent-1')
     expect(shown.code).toBe(1)
     expect(shown.out).toContain('Code no longer authorized: lib/job.ts')
+    expect(shown.out).toContain('You can change each one later in ADF Studio or with PUT /agents/:id/config.')
     expect(state(filePath).authorized).toEqual(['lib/job.ts'])
-    expect(await cli('limit-access', 'agent-1', '--yes')).toMatchObject({ code: 0 })
+    expect(await cli('limit-access', 'agent-1', '--yes')).toMatchObject({ code: 0, out: expect.stringContaining(remaining) })
     expect(state(filePath)).toMatchObject(LIMITED)
-    expect((await cli('limit-access', 'agent-1')).out).toContain('Nothing to change')
-    expect((await cli('limit-access', 'nobody')).out).toContain('Unknown agent')
+    expect((await cli('limit-access', 'agent-1')).out).toContain(remaining)
+    expect((await cli('limit-access', 'nobody')).out).toMatch(/Unknown agent.*name its file with the full path/)
   })
 
   it('finds an agent by name or id also before its review', async () => {

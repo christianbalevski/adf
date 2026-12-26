@@ -147,9 +147,20 @@ describe('limited access', () => {
     expect(limitAccess(base({ mcp: { servers: many } } as never), input()).remaining.slice(9)).toEqual(['Still connects at each start: MCP server web-9 (http://192.0.2.1/)', 'Still connect at each start: 2 more MCP servers'])
   })
 
+  it('shows the whole host of a remote server, however long, and shortens its path', () => {
+    const host = `${'a'.repeat(60)}.${'b'.repeat(60)}.example`
+    const [shown] = limitAccess(base({ mcp: { servers: [{ name: 'web', transport: 'http', url: `https://${host}:8443/${'p'.repeat(200)}/end` }] } } as never), input()).remaining
+    expect(shown).toContain(`(https://${host}:8443/pp`)
+    expect(shown).toContain('…')
+    expect(shown).toContain('/end)')
+    expect(shown.length).toBeLessThan(host.length + 140)
+  })
+
   it('a network limit keeps remote servers away; without it Settings place the local ones', () => {
     const limited = (more = {}) => limitAccess(base({ mcp: { servers } }), input({ ...settings, networkLimit: true, ...more })).remaining
-    expect(limited()).toEqual(['Without the network limit, Settings > Compute decides where MCP server box runs'])
+    expect(limited()).toEqual(['Without the network limit, Settings > Compute decides where MCP servers box, mine run'])
+    const { changes } = limitAccess(base({ mcp: { servers } }), input({ ...settings, networkLimit: true }))
+    expect(changes).toContain('Run in a container, not on this computer: MCP server box')
     expect(limited({ ownContainer: true })).toEqual([])
   })
 

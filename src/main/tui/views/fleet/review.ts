@@ -6,6 +6,7 @@ export const LIMIT_ACCESS_OVERLAY = 'fleet.limit-access'
 
 export interface LimitAccessOverlayProps {
   name: string
+  /** Empty: it only says so, and nothing is asked. */
   changes: string[]
   /** What limited access leaves as it is. */
   remaining: string[]

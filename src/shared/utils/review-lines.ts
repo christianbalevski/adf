@@ -2,7 +2,7 @@
 
 import type { AgentConfigSummary, ReviewComputeTarget } from '../types/ipc.types'
 import { summarizeNetwork } from './agent-network'
-import { authorizedCodeLines, LIMITED_ACCESS, LIMITED_ACCESS_NOTE, limitedAccessChoice, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT } from './limited-access'
+import { authorizedCodeLines, LIMITED_ACCESS, limitedAccessChoice, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT, TERMINAL_LIMITED_ACCESS_NOTE } from './limited-access'
 import { hostCommands, mcpServerNote } from './review-mcp'
 import { claimLines, shownSummary } from './review-text'
 
@@ -55,5 +55,5 @@ export function limitedAccessLines(info: Reviewed): string[] {
   const choice = limitedAccessChoice(info.summary)
   if (!choice) return [OLDER_RUNTIME_TEXT]
   if (choice.changes.length === 0) return [`${LIMITED_ACCESS}: ${NOTHING_TO_LIMIT}`, ...choice.remaining]
-  return [`${LIMITED_ACCESS} changes:`, ...choice.changes.map(change => `- ${change}`), ...choice.remaining, LIMITED_ACCESS_NOTE]
+  return [`${LIMITED_ACCESS} changes:`, ...choice.changes.map(change => `- ${change}`), ...choice.remaining, TERMINAL_LIMITED_ACCESS_NOTE]
 }

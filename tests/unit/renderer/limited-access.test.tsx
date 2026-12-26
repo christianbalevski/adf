@@ -6,7 +6,7 @@
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentLimitedAccess, AuthorizedCode } from '../../../src/renderer/components/common/LimitedAccess'
-import { AgentReviewDialog } from '../../../src/renderer/components/common/AgentReviewDialog'
+import { AgentReviewDialog, ReviewContent } from '../../../src/renderer/components/common/AgentReviewDialog'
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import { useAppStore } from '../../../src/renderer/stores/app.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
@@ -104,6 +104,14 @@ describe('the review of an agent', () => {
     expect(accept.mock.calls[0][0].limitAccess).toBeUndefined()
   })
 
+  it('shows a tool or server without a name, and a WebSocket without an address', () => {
+    stubPanelWindow({})
+    ui = mount(<ReviewContent summary={summary(true, { tools: [{ enabled: true, notable: true }], mcpServers: [{ transport: 'stdio' }], network: { wsConnections: [{ enabled: true }], serving: null, adapters: [] } })} />)
+    expect(ui.errors).toEqual([])
+    expect(ui.text()).toContain('1 enabled — unnamed')
+    expect(ui.text()).toContain('no address')
+  })
+
   it('names ten authorized files and shows the rest on request', async () => {
     stubPanelWindow({})
     ui = mount(<AuthorizedCode files={Array.from({ length: 13 }, (_, i) => `lib/job-${i}.ts`)} />)
@@ -134,6 +142,10 @@ describe('Config > Security', () => {
     await click('Limit access')
     expect(limit.mock.calls).toEqual([[{ expectedPath: FILE }]])
     expect(done).toHaveBeenCalledOnce()
+    expect(ui.text()).toContain('Done. The agent has limited access now.')
+    expect(buttons('Limit access')).toHaveLength(0)
+    await click('Close')
+    expect(ui.text()).not.toContain('Done.')
   })
 
   it('asks to stop a running agent first', async () => {

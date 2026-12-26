@@ -19,7 +19,7 @@ import { LinesView } from '../inspect/LinesView'
 import type { Line } from '../inspect/format'
 import type { LimitAccessOverlayProps, ReviewOverlayProps } from './review'
 
-const { authorizedCodeCount, authorizedCodeText, LIMITED_ACCESS, LIMITED_ACCESS_NOTE, limitedAccessChoice, OLDER_RUNTIME_TEXT } = cjs(limitedAccessNs)
+const { authorizedCodeCount, authorizedCodeText, LIMITED_ACCESS, limitedAccessChoice, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT, TERMINAL_LIMITED_ACCESS_NOTE } = cjs(limitedAccessNs)
 const { limitedAccessLines, reviewLines } = cjs(reviewLinesNs)
 const { cleanText } = cjs(reviewTextNs)
 
@@ -62,7 +62,7 @@ export function ReviewModal({ title, filePath, intro, info, error, notice, busy,
 
   const inner = width - 4
   const text = (value: string, tone: Line[number]['tone'], indent = '  '): Line[] => wrap(value, inner - indent.length).map(line => [{ text: `${indent}${line}`, tone }])
-  const lines: Line[] = info
+  const list: Line[] = info
     ? [
         ...reviewLines(info, allFiles).flatMap((line, i) => text(line, i === 0 ? 'text' : line.startsWith('Authorized code:') ? 'warn' : 'muted', i === 0 ? '' : '  ')),
         ...(limited ? limitedAccessLines(info).flatMap((line, i) => text(line, i === 0 ? 'text' : 'muted', i === 0 ? '' : '  ')) : []),
@@ -79,14 +79,19 @@ export function ReviewModal({ title, filePath, intro, info, error, notice, busy,
   const count = info ? authorizedCodeCount(info.summary.authorizedFiles) : null
   const status = choice ? [`${LIMITED_ACCESS}: ${limited ? 'on' : 'off'}`, ...(count ? [count] : [])].join(' · ') : info ? OLDER_RUNTIME_TEXT : ''
   // Border 2, title and its gap 2, path 1, gap and hints; the list gets the rest.
-  const room = height - 6 - hintRows(hints, inner) - (status ? rowsOf(status, inner) : 0) - (notice ? rowsOf(notice, inner) : 0) - (busy ? 1 : 0)
+  const free = height - 6 - hintRows(hints, inner) - (status ? rowsOf(status, inner) : 0) - (busy ? 1 : 0)
+  // In a short terminal the notice is the start of the list.
+  const noticeRows = notice ? rowsOf(notice, inner) : 0
+  const inList = !!info && noticeRows > 0 && free - noticeRows < 3
+  const lines: Line[] = inList ? [...text(notice!, 'warn', ''), ...list] : list
+  const room = inList ? free : free - noticeRows
   const introRows = rowsOf(intro, inner) + 1
   const roomy = room - introRows >= 6
   return (
     <Modal title={title} width={width} wrapHints hints={hints}>
       <Text color={theme.color.muted} wrap="truncate-middle">{cleanText(filePath)}</Text>
       {roomy ? <Text color={theme.color.muted} wrap="wrap">{intro}</Text> : null}
-      {notice ? <Text color={theme.color.warn} wrap="wrap">{notice}</Text> : null}
+      {notice && !inList ? <Text color={theme.color.warn} wrap="wrap">{notice}</Text> : null}
       {status ? <Text color={limited ? theme.color.success : theme.color.warn} wrap="wrap">{status}</Text> : null}
       {roomy ? <Text> </Text> : null}
       {error
@@ -99,21 +104,29 @@ export function ReviewModal({ title, filePath, intro, info, error, notice, busy,
   )
 }
 
-/** What limited access changes on an accepted agent, before it does. */
+/** What limited access changes on an accepted agent, before it does; or that nothing is left, and what remains. */
 export function LimitAccessOverlay({ overlay, close, width, height }: OverlayProps) {
   const { name, changes, remaining, stops, onResolve } = overlay.props as unknown as LimitAccessOverlayProps
   const answer = (confirmed: boolean) => { close(); onResolve(confirmed) }
+  const some = changes.length > 0
   useKeys((input, key) => {
-    if (key.return || input === 'y' || input === 'Y') { answer(true); return true }
+    if (key.return || input === 'y' || input === 'Y') { answer(some); return true }
     if (key.escape || input === 'n' || input === 'N' || (key.ctrl && input === 'c')) { answer(false); return true }
     return false
   }, { layer: 'overlay' })
   const modalWidth = Math.max(44, Math.min(width - 4, 100))
-  const lines: Line[] = [...changes.map(change => `- ${change}`), ...remaining, LIMITED_ACCESS_NOTE, ...(stops ? ['The agent stops first; start it again afterwards.'] : [])]
+  const lines: Line[] = [...(some ? changes.map(change => `- ${change}`) : [NOTHING_TO_LIMIT]), ...remaining, ...(some ? [TERMINAL_LIMITED_ACCESS_NOTE] : []), ...(some && stops ? ['The agent stops first; start it again afterwards.'] : [])]
     .flatMap(text => wrap(text, modalWidth - 4)).map(text => [{ text }])
+  const hints: KeyHintSpec[] = [
+    ...(some ? [{ keys: 'y enter', label: stops ? 'stop + limit access' : 'limit access' }] : []),
+    { keys: 'n esc', label: some ? 'cancel' : 'close' },
+    { keys: 'up down', label: 'scroll' },
+  ]
+  // Border 2, title and its gap 2, gap and hints.
+  const room = height - 5 - hintRows(hints, modalWidth - 4)
   return (
-    <Modal title={`${LIMITED_ACCESS}: ${cleanText(name)}`} width={modalWidth} hints={[{ keys: 'y enter', label: stops ? 'stop + limit access' : 'limit access' }, { keys: 'up down', label: 'scroll' }, { keys: 'n esc', label: 'cancel' }]}>
-      <LinesView lines={lines} width={modalWidth - 4} height={Math.min(Math.max(6, height - 8), lines.length + 1)} keyLayer="overlay" />
+    <Modal title={`${LIMITED_ACCESS}: ${cleanText(name)}`} width={modalWidth} wrapHints hints={hints}>
+      <LinesView lines={lines} width={modalWidth - 4} height={Math.min(Math.max(2, room), lines.length + 1)} keyLayer="overlay" />
     </Modal>
   )
 }
