@@ -1699,7 +1699,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
 
           {activeTab === 'notifications' && <>
           {web && <SettingsGroup><BrowserNotifications /></SettingsGroup>}
-          <SettingsGroup title={web ? 'In Studio' : compactLayout ? undefined : 'Notifications'}>
+          <SettingsGroup title={web ? 'In Studio' : 'Notifications'}>
             {!web && <SettingsRow
               label="System notifications"
               description="Show an operating-system notification for each new bell notification: an approval, a question, or an agent finished. Clicking one opens that agent."

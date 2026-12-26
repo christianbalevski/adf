@@ -185,11 +185,16 @@ on delivery and when the app connects.
 While push is on, each device has its own switches:
 
 - **Approvals**, **Questions** and **Finished turns** choose which alerts it gets.
-- **Lock screen previews** adds agent names and message previews. They stay
-  hidden until you turn it on.
+- **Lock screen previews** adds agent names and message or tool previews. They
+  stay hidden until you turn it on.
 
-**Finished turns in Studio** only decides whether completed replies are listed
-under the bell. It does not change push alerts.
+A finished turn sends no alert while that agent is open in any Studio, on this
+device or another. The switches keep their position when you turn push off and
+on again; pairing the device again resets them.
+
+**Finished turns in Studio** decides whether completed replies are listed under
+the bell and, in a browser tab, shown as in-app notices. It does not change push
+alerts.
 
 Turn off alerts in Notification settings or sign out to remove the subscription.
 An expired or revoked pairing stops delivery. After pairing again, enable alerts

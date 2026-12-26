@@ -38,3 +38,30 @@ it('shows one switch per alert kind while push is on, and changes only that one'
   expect(push).toHaveBeenLastCalledWith('choose', { questions: false })
   expect(switches().map(n => n.props['aria-checked'])).toEqual([true, false, true, false])
 })
+
+it('answers a tap at once, keeps a quick second tap and takes back a change that was not saved', async () => {
+  const waiting: { choices: object; done: (value: BrowserPushStatus) => void; fail: (cause: Error) => void }[] = []
+  const push = vi.fn((action: string, choices?: object) => action === 'choose'
+    ? new Promise<BrowserPushStatus>((done, fail) => waiting.push({ choices: choices!, done, fail }))
+    : Promise.resolve({ ...off, enabled: true }))
+  uninstall = installBrowserSessionControls({ busy: false, signOut: async () => {}, push })
+  mounted = mount(<BrowserNotifications />)
+  await settle()
+  const states = () => switches().map(n => n.props['aria-checked'])
+  const tap = (index: number) => (switches()[index].props.onClick as () => void)()
+  tap(0); tap(1)
+  await settle()
+  expect(states()).toEqual([false, false, true, false])
+  expect(switches().some(n => n.props.disabled)).toBe(false)
+  expect(waiting.map(w => w.choices)).toEqual([{ approvals: false }, { questions: false }])
+  waiting[0].fail(new Error('Offline'))
+  waiting[1].done({ ...off, enabled: true, questions: false })
+  await settle()
+  expect(states()).toEqual([true, false, true, false])
+  expect(mounted.text()).toContain('Offline')
+  // Push was turned off in another tab.
+  tap(2)
+  waiting[2].done(off)
+  await settle()
+  expect(states()).toEqual([])
+})

@@ -557,8 +557,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
         return reject(reply, 403, 'Push requires a paired device connected over HTTPS.', 'web_push_unavailable')
       }
       try {
-        const result = await push.configure(session.deviceId, new URL(request.headers.origin).origin, body.args[0], body.args[1],
-          session.settings.finishedNotificationsEnabled !== false, () => !entry.closed)
+        const result = await push.configure(session.deviceId, new URL(request.headers.origin).origin, body.args[0], body.args[1], () => !entry.closed)
         return { result }
       } catch (error) {
         return reject(reply, 400, error instanceof Error && error.name === 'Error' ? error.message : 'Could not save notification settings.', 'web_push_failed')
