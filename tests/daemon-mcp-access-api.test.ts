@@ -1004,8 +1004,12 @@ describe('a remote server of the settings', () => {
     const { id } = await d.runtime.loadAgent(agent.filePath)
     await vi.waitFor(() => expect(d.state(id)?.status).toBe('needs_approval'))
     t.setServer(d, { url, env: [], bearerTokenEnvVar: undefined })
-    const allow = async () => (await d.change((await d.list('a'))[0], true)).json().server.state as string
-    expect(await allow()).toBe('not_needed')
+    const allow = async () => {
+      const shown = await d.cli('allow', 'a', 'tracker')
+      expect(shown.text).toContain('It needs no approval.')
+      expect(shown.unconfirmed).toBeUndefined()
+    }
+    await allow()
     await connected(id)
     expect(d.settings.get('mcpServerAccess')).toMatchObject({ grants: [] })
     const sent = seen.length

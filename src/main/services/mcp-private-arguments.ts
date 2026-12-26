@@ -24,11 +24,13 @@ const FLAG = /^(?:-[a-z]{1,15}(?:[._-][a-z]{1,15})*\d?|--(?:(?:[a-z]{1,15}\d{0,3
 const WORDS = /^[a-z]{1,15}(?:[,_-][a-z]{1,15})*$/i
 /** A number, a version or a size; four parts are an IP address. */
 const NUMBER = /^v?\d{1,8}(?:\.\d{1,8}){0,2}(?:ms|[smhd]|[kmgt]i?b?)?$|^\d{1,5}[x,]\d{1,5}$/i
-const TIME_ZONE = /^(?:Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)(?:\/[A-Za-z_-]{1,20}){1,2}$/
+const TIME_ZONE = /^(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific|Etc)(?:\/[A-Za-z_-]{1,20}){1,2}$/
+/** Of a cloud: us-east-1, europe-west4. */
+const REGION = /^[a-z]{2,15}(?:-[a-z]{1,15}){1,2}-?\d$/
 const MAX_LENGTH = 80
 
 const isHarmlessFlag = (arg: string): boolean => FLAG.test(arg) && !SECRET_FLAG.test(arg)
-const isHarmlessValue = (arg: string): boolean => WORDS.test(arg) || NUMBER.test(arg) || TIME_ZONE.test(arg)
+const isHarmlessValue = (arg: string): boolean => [WORDS, NUMBER, TIME_ZONE, REGION].some(known => known.test(arg))
 
 /** What is not known to be harmless is private: a key cannot be told from other text. */
 function isHarmless(arg: string): boolean {

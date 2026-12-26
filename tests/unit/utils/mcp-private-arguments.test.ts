@@ -27,6 +27,7 @@ describe('arguments that ask nothing', () => {
     ['the end of the flags', npm('--', 'serve')],
     ['a time zone', run('uvx', 'mcp-server-time', '--local-timezone=America/New_York')],
     ['a time zone of three parts', npm('--tz', 'America/Argentina/Buenos_Aires')],
+    ['cloud regions', npm('--region', 'us-east-1', '--aws-region=us-gov-west-1', 'europe-west4')],
     ['a number that is not text', npm('--port', 3000 as unknown as string)],
     ['a Python module', run('python', '-m', 'my_server')],
   ])('%s', (_, registration) => { expect(hasPrivateArguments(registration)).toBe(false) })
@@ -55,6 +56,7 @@ describe('arguments that can hold a key, an address or a path', () => {
     ['a number of 9 digits', npm('123456789')],
     ['a long word in a list', npm('repos,abcdefghijklmnop')],
     ['a path that starts like a time zone', npm('Europe/a/b/c')],
+    ['words and a number that are no region', npm('us-east-12')],
     ['a relative path', npm('data/files')],
     ['something that is not text', npm({ token: 'abc' } as unknown as string)],
     ['a private value of a harmless flag', npm('--db=postgres://u:p@host/db')],

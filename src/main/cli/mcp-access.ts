@@ -100,7 +100,11 @@ export async function runMcpAccess(argv: string[], request: Request, program = P
   }
   if (op !== 'allow') return change(false)
   const shown = formatMcpAccess(row, columns)
-  if (!yes && row.state === 'not_needed') return { data: { server: row }, text: `${shown}\n\nIt needs no approval.` }
+  if (!yes && row.state === 'not_needed') {
+    // Nothing to approve. A running agent that still waits for it, from before a change of the settings, starts it.
+    const { data } = row.revision ? await change(true) : { data: { server: row } }
+    return { data, text: `${shown}\n\nIt needs no approval.` }
+  }
   if (row.revision === null) throw new Error(`${shown}\n\nThis cannot be allowed now: ${cleanText(row.reason ?? 'it cannot be checked')}`)
   if (!yes) {
     const command = exactCommand(program, 'allow', [row.filePath, row.serverName], row.revision, program === PROGRAM)
