@@ -32,12 +32,16 @@ points and the browser cookie routes have their own authentication rules.
 The install token is minted on first start into
 `<settings dir>/daemon-token`; local `adf` clients read it by themselves,
 `adf daemon token` prints it, and `ADF_DAEMON_TOKEN` overrides it (required
-for a non-loopback bind, with `ADF_DAEMON_ALLOWED_HOSTS` for host names).
+for a non-loopback bind). `ADF_DAEMON_ALLOWED_HOSTS` adds host names to the
+`Host` allow-list.
 Owner identity changes and `POST /daemon/shutdown` answer local callers only
 (`403 loopback_only`): loopback, no proxy headers, and behind a proxy
-(`ADF_DAEMON_BEHIND_PROXY`) the local proof file only `adf` on the host sends.
-`POST /identity/import` and the two identity reveal routes require that proof
-in every mode. `POST /web/launch` additionally requires the master token,
+(`ADF_DAEMON_BEHIND_PROXY`) the local proof file that only `adf` on the host
+sends. `POST /identity/import`, `/identity/trust-daemon` and
+`/identity/untrust-daemon`, the reveal routes, full exports of an agent file
+and the management of remote access require that proof in every mode
+([full list](api-guide.md#loopback-only-routes)).
+`POST /web/launch` additionally requires the master token,
 local proof, a direct loopback connection, and no Origin or proxy headers.
 Details, remote access (SSH tunnel, TLS proxy) and
 examples: [Base URL and authentication](api-guide.md#base-url-and-authentication).
@@ -73,13 +77,13 @@ Paths write a parameter as `:id` (the reference writes `{id}`); `{a,b}` lists al
 | Health and contract | `GET /health` (no token), `GET /version`, `GET /openapi.json`, `POST /daemon/shutdown` | [Authentication](api-guide.md#base-url-and-authentication), [Versioning](api-guide.md#versioning-and-compatibility) |
 | Browser Studio | `/studio/`, `/web/{launch,session,pair,invoke,events,desktop,file,snapshot}` | [Browser authentication](#browser-studio), [Studio in a browser](../guides/studio-web.md) |
 | Events | `GET /events` (SSE), `GET /agents/:id/umbilical/events` | [The event stream](api-guide.md#the-event-stream) |
-| Agents and files | `/agents`, `/agents/load`, `/agents/:id/{start,stop,unload,interrupt,abort,state,status,vitals,activity}`, `/agents/autostart`, `/agents/review`, `/tracked-dirs` | [Agents and files](api-guide.md#agents-and-files) |
+| Agents and files | `/agents`, `/agents/load`, `/agents/:id/{start,stop,unload,interrupt,abort,state,status,vitals,activity}`, `/agents/autostart`, `/agents/review[/accept]`, `/agents/limit-access`, `/tracked-dirs` | [Agents and files](api-guide.md#agents-and-files) |
 | Loops | `/agents/:id/loops[/:name]`, `loop` on chat, history, abort, interrupt, compact and timers | [Loops](api-guide.md#loops) |
 | Chat and history | `POST /agents/:id/chat`, `GET\|DELETE /agents/:id/chat`, `GET /agents/:id/loop`, `POST /agents/:id/trigger` | [Chat turns](api-guide.md#chat-turns-and-reading-results) |
 | Approvals, asks, suspends | `/agents/:id/tasks[...]`, `/agents/:id/asks[...]`, `/agents/:id/suspend/respond` | [HIL](api-guide.md#approvals-questions-and-suspends-hil) |
-| Owner identity | `/identity`, `/identity/{create,restore,import,unlock,lock,confirm-backup}` | [Owner identity](api-guide.md#owner-identity) |
+| Owner identity | `/identity`, `/identity/{create,restore,import,unlock,lock,confirm-backup,trust-daemon,untrust-daemon}` | [Owner identity](api-guide.md#owner-identity) |
 | Credentials | `/agents/:id/identity[...]`, `/agents/:id/{adapters,mcp}/credentials`, `/agents/:id/providers/:providerId/credential[s]` | [Credentials](api-guide.md#credentials) |
-| Channels and MCP servers | `/agents/:id/adapters[...]`, `/agents/:id/mcp/servers[...]`, `/admin/{mcp,adapters,sandbox}/packages` | [Channels, MCP servers and providers](api-guide.md#channels-mcp-servers-and-providers) |
+| Channels and MCP servers | `/agents/:id/adapters[...]`, `/agents/:id/mcp/servers[...]`, `/mcp-access`, `/host-bindings`, `/admin/{mcp,adapters,sandbox}/packages` | [Channels, MCP servers and providers](api-guide.md#channels-mcp-servers-and-providers) |
 | Providers and sign-in | `/runtime/providers`, `/runtime/models`, `/agents/:id/providers`, `/auth/claude/*`, `/auth/chatgpt/*`, `/auth/grok/*` | [Channels, MCP servers and providers](api-guide.md#channels-mcp-servers-and-providers) |
 | Templates and new agents | `/templates[...]`, `POST /agents/create` | [Templates](api-guide.md#templates-and-creating-agents) |
 | Agent resources | `/agents/:id/{config,tools,document,mind,files,inbox,outbox,timers,meta,logs,tables,usage}` (skills are files) | [Skills](api-guide.md#skills), [Concurrency](api-guide.md#concurrency) |
@@ -88,7 +92,8 @@ Paths write a parameter as `:id` (the reference writes `{id}`); `{a,b}` lists al
 | Settings | `GET\|PATCH /settings`, `GET\|PUT /settings/:key` | [Daemon settings](api-guide.md#daemon-settings) |
 | Network and mesh | `/network[/*]` (mesh registration, mesh server start/stop) | [Operations](operations.md#ports) |
 | Compute | `/compute/*` | [Operations](operations.md#compute) |
-| Client sessions (internal) | `/client/*`, `/agents/:id/identity/reveal`, `/files/agent/identity/reveal` | [Client routes](#client-routes-internal) |
+| Remote access | `/remote-access[/*]` | [Remote daemon](../cli/remote-daemon.md) |
+| Client sessions (internal) | `/client/*`, `/agents/:id/identity/reveal`, `/files/agent/identity/reveal`, `/settings/providers/keys/reveal` | [Client routes](#client-routes-internal) |
 
 Errors are `{ "error": "…", "code"?: "…" }`; see [Errors](api-guide.md#errors).
 
@@ -104,7 +109,7 @@ A Server-Sent Events stream. Each frame's `data` is `{ cursor, event }`:
 opens with a `stream.hello` control frame (`epoch`, buffered cursor window);
 `stream.gap` says a resume lost frames or crossed a daemon restart. Replay
 comes from an in-memory buffer of 1000 frames; dedupe on `agent_id` + `seq`.
-`turn_id` is the `turnId` `POST …/chat` answered with. Read it with `fetch` (the token goes in a header). Framing,
+`turn_id` is the `turnId` that `POST …/chat` answered with. Read the stream with `fetch` (the token goes in a header). Framing,
 resume, dedupe and gap handling:
 [The event stream](api-guide.md#the-event-stream). Event types:
 [Umbilical events](../guides/umbilical-events.md).

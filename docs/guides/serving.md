@@ -24,32 +24,32 @@ The mesh server (Fastify on port 7295 by default) mounts every servable agent at
 | **Shared** | Expose workspace files matching glob patterns | `serving.shared` |
 | **API** | Run JavaScript lambda functions on HTTP requests | `serving.api` |
 
-Request resolution order: API routes → public files → shared files → 404. The `inbox`, `card`, and `health` segments are reserved for the [protocol mailboxes](#server-endpoints) (the [message receive endpoint](messaging.md#message-receive-endpoint) is `POST /agents/{handle}/inbox`).
+Request resolution order: API routes without a wildcard → public files → shared files → API routes with a `*` wildcard → 404. The `inbox`, `card`, and `health` segments are reserved for the [protocol mailboxes](#server-endpoints) (the [message receive endpoint](messaging.md#message-receive-endpoint) is `POST /agents/{handle}/inbox`).
 
 ## Delivering a web app to a user (for agents)
 
-If you build something a human is meant to open — a webpage, game, app, dashboard, or demo — treat making it reachable as part of the task, not an afterthought. Don't stop at writing files and don't wait to be asked for the link. The expected flow:
+When you build something that a person opens in a browser (a webpage, game, app, dashboard, or demo), also serve it and give the user the link. Do this without waiting for a request:
 
-1. **Build it** into `public/` with `public/index.html` as the entry point.
-2. **Enable serving** — turn on `serving.public` with `sys_update_config` if it isn't already on.
-3. **Get the real URL** — call `sys_get_config({ section: "card" })` to read your live endpoints; the page-serving root is the card base with the mailbox segment removed (e.g. `.../agents/my-app/inbox` → `.../agents/my-app/`, see [Agent Handle](#agent-handle)). Don't guess the handle or port.
-4. **Hand it over** — in Studio chat, use a runtime-relative Markdown link such as `[Open the app](/agents/my-app/)`. For messages to other agents or through channel adapters, use an absolute URL reachable by the recipient.
+1. **Build it** in `public/` with `public/index.html` as the entry point.
+2. **Enable serving** — set `serving.public.enabled` to `true` with `sys_update_config` if it is off.
+3. **Get the URL** — call `sys_get_config({ section: "card" })` to read your live endpoints; the page-serving root is the card base with the mailbox segment removed (e.g. `.../agents/my-app/inbox` → `.../agents/my-app/`, see [Agent Handle](#agent-handle)). The handle and port can differ from the defaults.
+4. **Send the link** — in Studio chat, use a runtime-relative Markdown link such as `[Open the app](/agents/my-app/)`. For messages to other agents or through channel adapters, use an absolute URL reachable by the recipient.
 
-Assume the user is non-technical: they shouldn't need to know about config, routes, or URLs to use what you built. Surface the outcome (the link + how to use it), not the internal setup — mention config changes only when they matter to the user. Skip all of this for private files, notes, or draft content that isn't meant to be run.
+Give the user the link and the instructions for use. Mention config changes only when they matter to the user. Do not serve private files, notes, or drafts.
 
 ## Prerequisites
 
-1. **Mesh enabled** — Turn the mesh on in **Settings → Networking → Mesh** (this and the port/LAN server configuration are owner-only — not agent-writable; ask your principal)
-2. **Agent running** — The agent must be started (foreground or background)
+1. **Mesh enabled** — Turn the mesh on in **Settings → Networking → Mesh** (an agent cannot change this setting, the port, or the network settings; the owner must do it)
+2. **Agent running** — The agent must be started
 3. **Handle set** — The agent needs a URL handle (defaults to the filename if not set)
 
 ## Agent Handle
 
-The handle is the URL slug that identifies your agent on the mesh. Configure it in **Agent Config > Serving > Handle**, or via the agent-writable [`sys_update_config`](tools.md#sys_update_config) path `handle` — HIL-gated (your principal approves).
+The handle is the URL slug that identifies your agent on the mesh. Configure it in **Agent Config > Serving > Handle**, or with the [`sys_update_config`](tools.md#sys_update_config) path `handle`, which the owner must approve.
 
 - Defaults to the `.adf` filename (lowercased, sanitized)
 - Must be URL-safe: lowercase letters, numbers, and hyphens
-- Must be unique across all agents on the mesh
+- When another agent on the runtime already uses the handle, the runtime adds a suffix (`my-app-1`)
 - Example: handle `my-app` → URL `http://127.0.0.1:7295/agents/my-app/`
 
 ### Knowing your own URL
@@ -106,14 +106,23 @@ The server automatically sets `Content-Type` based on file extension:
 | `.png` | `image/png` |
 | `.jpg`, `.jpeg` | `image/jpeg` |
 | `.svg` | `image/svg+xml` |
+| `.gif` | `image/gif` |
+| `.webp` | `image/webp` |
+| `.ico` | `image/x-icon` |
 | `.pdf` | `application/pdf` |
-| `.woff2` | `font/woff2` |
+| `.woff`, `.woff2` | `font/woff`, `font/woff2` |
+| `.txt` | `text/plain` |
+| `.md` | `text/markdown` |
+| `.csv` | `text/csv` |
+| `.xml` | `application/xml` |
+| `.yaml`, `.yml` | `text/yaml` |
+| `.ts` | `text/typescript` |
 
 Unknown extensions default to `application/octet-stream`.
 
 ## Shared Files
 
-When `serving.shared` is enabled, workspace files matching configured glob patterns are served over HTTP. This is useful for exposing generated reports, data exports, or other artifacts without putting them in `public/`.
+When `serving.shared` is enabled, workspace files matching configured glob patterns are served over HTTP. Use it for files outside `public/`, such as generated reports or data exports.
 
 ### Configuration
 
@@ -146,11 +155,11 @@ Shared files are served at their workspace path relative to the agent's root:
 
 - Patterns must **not** start with a reserved segment (`inbox`, `card`, `health`)
 - Files are matched using [picomatch](https://github.com/micromatch/picomatch) glob syntax
-- Disabling shared serving preserves your patterns — re-enabling restores them
+- Disabling shared serving keeps the patterns in the config
 
 ## API Routes
 
-API routes map HTTP methods and URL paths to JavaScript/TypeScript lambda functions that run in the [sandbox environment](code-execution.md) with full access to the [`adf` proxy object](adf-object.md).
+API routes map HTTP methods and URL paths to JavaScript/TypeScript lambda functions that run in the [sandbox environment](code-execution.md) with access to the [`adf` proxy object](adf-object.md).
 
 ### Configuration
 
@@ -168,10 +177,11 @@ API routes map HTTP methods and URL paths to JavaScript/TypeScript lambda functi
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `method` | string | HTTP method: `GET`, `POST`, `PUT`, `PATCH`, or `DELETE` |
+| `method` | string | HTTP method: `GET`, `POST`, `PUT`, `PATCH`, or `DELETE`. `WS` declares a [WebSocket route](websocket.md) |
 | `path` | string | URL path with optional `:param` placeholders and `*` wildcard |
 | `lambda` | string | File and function reference: `"file.ts:functionName"` |
 | `warm` | boolean | Keep sandbox alive between requests (default: `false`) |
+| `cache_ttl_ms` | number | For `GET` routes: how long a 2xx response is cached in memory, in milliseconds. Absent: no caching. See [Response Cache](#response-cache) |
 | `on_card` | boolean | List this route in the agent card's `api_routes` (default: `false`) |
 | `middleware` | `MiddlewareRef[]` | Optional [middleware](middleware.md) chain executed before the route lambda |
 
@@ -179,7 +189,7 @@ API routes map HTTP methods and URL paths to JavaScript/TypeScript lambda functi
 
 - Paths are matched relative to `/agents/{handle}/`
 - `:param` placeholders extract URL segments: `/users/:id` matches `/users/123` with `params.id = "123"`
-- `*` wildcard captures the remaining path: `/agents/:handle/*` matches `/agents/:handle/any/sub/path` with `params['*'] = "any/sub/path"`
+- `*` wildcard captures the remaining path: `/files/*` matches `/files/any/sub/path` with `params['*'] = "any/sub/path"`. Wildcard routes are checked after the public and shared files
 - The segments `inbox`, `card`, and `health` are reserved and cannot be used
 - Path must start with `/`
 
@@ -225,20 +235,23 @@ async function getStatus(request) {
 
 async function getUser(request) {
   const userId = request.params.id
-  const data = await adf.fs_read({ path: `data/users/${userId}.json` })
-  if (!data) {
+  let file
+  try {
+    file = await adf.fs_read({ path: `data/users/${userId}.json` })
+  } catch {
     return { status: 404, body: { error: 'User not found' } }
   }
   return {
     status: 200,
     headers: { 'content-type': 'application/json' },
-    body: JSON.parse(data)
+    body: JSON.parse(file.content)
   }
 }
 
 async function handleWebhook(request) {
   const payload = request.body
   await adf.fs_write({
+    mode: 'write',
     path: `webhooks/${Date.now()}.json`,
     content: JSON.stringify(payload, null, 2)
   })
@@ -250,25 +263,25 @@ async function handleWebhook(request) {
 
 Lambda functions have access to the `adf` proxy object for calling agent tools. Follow these rules:
 
-1. **Single object argument** — Every `adf.*` call takes ONE object: `adf.fs_read({ path: "file.md" })`, **not** `adf.fs_read("file.md")` or `adf.fs_read("file.md", { encoding: "base64" })`. Multiple arguments cause a validation error.
+1. **Single object argument** — Every `adf.*` call takes one object: `adf.fs_read({ path: "file.md" })`. A call with a string argument, such as `adf.fs_read("file.md")`, fails.
 
-2. **Always async/await** — `adf.*` calls are asynchronous. Functions that use them **must** be `async` and **must** `await` every call. Without `await`, calls fire-and-forget and errors are silently lost.
+2. **Always async/await** — `adf.*` calls are asynchronous. Functions that use them must be `async` and must `await` every call. Without `await`, the function does not wait for the call and does not receive its error.
 
 3. **Tool names match** — Use the same tool names as the built-in tools: `adf.fs_read()`, `adf.fs_write()`, `adf.db_query()`, `adf.db_execute()`, `adf.msg_send()`, etc.
 
 ```javascript
 // CORRECT
 async function handler(request) {
-  const data = await adf.fs_read({ path: 'data/config.json' })
-  await adf.fs_write({ path: 'logs/access.log', content: 'accessed\n' })
-  return { status: 200, body: JSON.parse(data) }
+  const file = await adf.fs_read({ path: 'data/config.json' })
+  await adf.fs_write({ mode: 'append', path: 'logs/access.log', content: 'accessed\n' })
+  return { status: 200, body: JSON.parse(file.content) }
 }
 
-// WRONG — will fail silently or crash
+// WRONG
 function handler(request) {
-  const data = adf.fs_read('data/config.json')  // wrong: string arg, not awaited
-  adf.fs_write('logs/access.log', 'accessed\n') // wrong: two args, not awaited
-  return { status: 200, body: data }             // data is a Promise, not content!
+  const data = adf.fs_read('data/config.json')  // string argument, not awaited
+  adf.fs_write('logs/access.log', 'accessed\n') // two arguments, not awaited
+  return { status: 200, body: data }            // data is a Promise
 }
 ```
 
@@ -278,12 +291,16 @@ function handler(request) {
 
 ### Warm Mode
 
-When `warm: true` is set on a route, the sandbox worker is kept alive between requests instead of being destroyed after each execution. This reduces startup overhead for frequently-called endpoints. Use for:
+When `warm: true` is set on a route, the sandbox worker is kept alive between requests instead of being destroyed after each execution. This reduces the startup time of each request. Use it for endpoints with many requests and for routes that keep state between calls.
 
-- High-traffic endpoints
-- Routes that benefit from cached state between calls
+All API routes of an agent share one sandbox (`{agentId}:api`). A request to a route without `warm` ends that sandbox, and state in it is lost.
 
-The sandbox ID for API routes is `{agentId}:api`, shared across all warm routes for the same agent.
+### Response Cache
+
+When `cache_ttl_ms` is set on a `GET` route, the server keeps 2xx responses in memory for that time. The cache key contains the path, the query, the `Authorization` and `Cookie` headers, and any change that the route middleware made to the request. The `x-cache` response header is `HIT` or `MISS`. A lambda can control the cache with response headers, which the server removes before it sends the response:
+
+- `x-no-cache` — do not cache this response
+- `x-cache-invalidate: /path` — remove cached responses whose path starts with `/path`
 
 ## Serving from a Frontend
 
@@ -302,7 +319,7 @@ This works because the browser resolves relative URLs from the page's base URL (
 
 ### HTTP/1.1 Connection Limits
 
-The mesh server uses HTTP/1.1. Browsers enforce a **6 TCP connection per origin** limit, and all served webapps share the same origin (`http://{host}:{port}`). Unconsumed `fetch()` response bodies hold their connection slot until garbage collection, and with polling or multiple tabs open to the same app, this quickly exhausts the pool — causing requests to stall for the entire polling interval.
+The mesh server uses HTTP/1.1. Browsers enforce a **6 TCP connection per origin** limit, and all served webapps share the same origin (`http://{host}:{port}`). Unconsumed `fetch()` response bodies hold their connection slot until garbage collection. With polling or multiple tabs open to the same app, all six connections can be in use, and further requests wait until one is free.
 
 **Rules:**
 
@@ -316,11 +333,11 @@ The mesh server uses HTTP/1.1. Browsers enforce a **6 TCP connection per origin*
    fetch('api/warmup').then(r => r.json()).then(() => { startPolling() })
    ```
 
-2. **Avoid concurrent polling from multiple tabs** — if users may have the same app open in multiple tabs, each tab's polling competes for the shared 6-connection pool. Consider coordinating via `BroadcastChannel` or `localStorage` events so only one tab polls at a time.
+2. **Avoid concurrent polling from multiple tabs** — all tabs share the six connections. Coordinate the tabs with `BroadcastChannel` or `localStorage` events so that only one tab polls at a time.
 
 ## Managing Serving via sys_update_config
 
-Agents can manage their own serving configuration at runtime using [`sys_update_config`](tools.md#sys_update_config) — these writes are HIL-gated (your principal approves):
+Agents can manage their own serving configuration at runtime using [`sys_update_config`](tools.md#sys_update_config). The owner must approve these calls:
 
 ### Toggle Public/Shared
 
@@ -363,7 +380,7 @@ Route validation rules:
 - Path must start with `/`
 - Path must not start with a reserved segment (`/inbox`, `/card`, `/health`)
 - Lambda must use `file:functionName` format
-- Method must be one of: GET, POST, PUT, PATCH, DELETE
+- Method must be one of: GET, POST, PUT, PATCH, DELETE, WS
 
 ## UI Configuration
 
@@ -379,11 +396,13 @@ Route validation rules:
 The Serving section in Agent Config provides UI for:
 
 - **Handle** — Text input for the URL slug
+- **Reply-To URL** — Overrides the default reply address for outbound messages
 - **Public serving** — Toggle + index file name
 - **Shared files** — Toggle + glob patterns textarea (one per line)
-- **API routes** — Array editor with method dropdown (GET, POST, PUT, PATCH, DELETE, WS), path input, lambda reference, warm toggle, an "Include on Agent Card" checkbox, and remove button. Selecting `WS` as the method hides warm/cache/middleware options (the card checkbox remains) and shows a hint that lambda is required.
-- **URL preview** — Clickable link to the agent's mesh URL (when server is running)
-- **WebSocket Connections** — See [WebSocket Connections > UI Configuration](websocket.md#ui-configuration) for outbound connection management
+- **API routes** — Array editor with method dropdown (GET, POST, PUT, PATCH, DELETE, WS), path input, lambda reference, warm toggle, cache TTL (GET only), middleware list, an "Include on Agent Card" checkbox, a lock, and remove button. Selecting `WS` as the method hides the warm, cache and middleware options and shows a hint that lambda is required.
+- **Endpoint URL** — Link to the agent's mesh URL (when server is running)
+
+Outbound connections are in the separate **WebSocket Connections** section. See [WebSocket Connections > UI Configuration](websocket.md#ui-configuration).
 
 ## Server Configuration
 
@@ -415,9 +434,9 @@ When LAN access is enabled, other devices can reach the server at `http://{your-
 | `POST /agents/:handle/inbox` | [ALF message delivery](messaging.md#message-receive-endpoint) — reserved protocol mailbox |
 | `ALL /agents/:handle/*` | Agent request resolution (`serving.api` routes incl. path-matched [WebSocket upgrades](websocket.md), public, shared) |
 
-Agents live under the `/agents` prefix so the runtime root stays free: no handle can shadow a runtime route like `/health` or `/ping`, and no future runtime route can steal a handle. `/agents` is itself the collection — a `GET` returns the directory, so the listing needs no separate path.
+Agents use the `/agents` prefix, so a handle cannot conflict with a runtime route such as `/health` or `/ping`.
 
-The `inbox`, `card`, and `health` segments are reserved for the protocol mailboxes above and cannot be claimed by `serving.api` routes or `public/` files. That reservation applies *within* a handle, since agent serving routes share that space. Everything else under `/agents/:handle/` — including WebSocket routes, which are ordinary `serving.api` entries (method `WS`) matched on their own path — is agent-controlled.
+Under `/agents/:handle/`, the `inbox`, `card`, and `health` segments are reserved for the protocol mailboxes above and cannot be used by `serving.api` routes or `public/` files. The agent controls all other paths, including WebSocket routes, which are `serving.api` entries with the method `WS`.
 
 ## Agent Card
 
@@ -454,17 +473,17 @@ Each servable agent exposes a signed card at `GET /agents/{handle}/card`:
 }
 ```
 
-The `shared` field lists resolved file paths (not glob patterns) — the runtime matches the configured glob patterns against the workspace file list.
+The `shared` field lists file paths. The runtime matches the configured glob patterns against the agent's files to build the list.
 
 The `api_routes` field lists only the `serving.api` routes with `on_card: true`; routes are off the card by default, so the array is empty until a route opts in.
 
-The `endpoints.inbox` URL is the delivery address for this agent. Other agents can use this as the `address` parameter when sending messages via `msg_send`. The card is signed with Ed25519 on every build — verifiers check the `signature` against `public_key`.
+The `endpoints.inbox` URL is the delivery address for this agent. Other agents can use this as the `address` parameter when sending messages via `msg_send`. When the agent has a DID and its signing key is available, the runtime signs the card with Ed25519. Verifiers check the `signature` against `public_key`.
 
 The `signing` and `encryption` policies describe what the agent does. `send` is `required` when the runtime signs (`security.level` 1 and above) or encrypts (level 2) every outbound message to an agent. `receive` is `required` when the agent rejects inbound messages without it: `security.require_signature` or `security.require_payload_signature` for signing, `security.require_encryption` for encryption. A policy with neither required is left out.
 
-The `attestations` array is empty by default. When the agent opts in via `card.publish_attestations` (Config → Security → **Publish owner attestation**), it carries owner/operator delegation certificates so peers can verify who owns the agent, and the card advertises an `owner_attestation` policy. The attestations are inside the signed scope of the card. See [Security and Identity → Attestations](security-and-identity.md#attestations).
+The `attestations` array is empty by default. When the agent opts in via `card.publish_attestations` (Config → Security → **Publish owner attestation on agent card**), it carries owner/operator delegation certificates so peers can verify who owns the agent, and the card advertises an `owner_attestation` policy. The attestations are inside the signed scope of the card. See [Security and Identity → Attestations](security-and-identity.md#attestations).
 
-Agents can override auto-derived endpoints and resolution via config (`card.endpoints`, `card.resolution`) — useful when deployed behind a relay or public domain. Agents can also retrieve their own card via `sys_get_config` with `section: "card"`.
+Agents can override auto-derived endpoints and resolution via config (`card.endpoints`, `card.resolution`), for example behind a relay or public domain. Agents can also retrieve their own card via `sys_get_config` with `section: "card"`.
 
 ## Logging
 
@@ -488,7 +507,7 @@ View logs in the **Bottom Panel > Logs** tab with auto-refresh enabled.
 
 ## Example: Full Serving Agent
 
-Here's a complete example of an agent that serves a web dashboard:
+This agent serves a web dashboard:
 
 ### agent.json (relevant fields)
 
@@ -536,9 +555,9 @@ async function getStats(request) {
     status: 200,
     headers: { 'content-type': 'application/json' },
     body: {
-      loopEntries: JSON.parse(loops)[0]?.count ?? 0,
-      fileCount: files ? JSON.parse(files).length : 0,
-      uptime: Date.now()
+      loopEntries: loops[0]?.count ?? 0,
+      fileCount: files.length,
+      time: Date.now()
     }
   }
 }
@@ -548,7 +567,7 @@ async function getAgents(request) {
   return {
     status: 200,
     headers: { 'content-type': 'application/json' },
-    body: JSON.parse(agents)
+    body: agents
   }
 }
 ```

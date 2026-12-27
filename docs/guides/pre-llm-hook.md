@@ -8,9 +8,9 @@ see_also: [code-execution.md, authorized-code.md, inner-loops.md]
 
 `pre_llm_hook` optionally runs a workspace lambda immediately before each **normal conversational** provider request. It can rewrite the request-local system prompt, messages, provider-facing tool definitions, and model request options.
 
-**Triggers and hooks are different.** Triggers react to events and start work. Hooks run inside work already underway; the pre-LLM hook transforms the request before the model call continues.
+[Triggers](triggers.md) react to events and start turns. Hooks run during a turn. The pre-LLM hook transforms the request before it is sent to the provider.
 
-It is for bounded transformations such as adding a policy reminder, selecting a smaller presented tool set, adapting a provider option, or running a fast RAG lambda with the existing `adf.*` capabilities. It is deliberately a small interception point, not a separate built-in RAG or tool-selection subsystem, and it is never a way to grant capabilities.
+Use it for transformations such as adding a policy reminder, presenting fewer tools, changing a provider option, or running a fast RAG lambda with the existing `adf.*` capabilities. A hook cannot grant capabilities.
 
 ## Configuration
 
@@ -25,10 +25,10 @@ It is for bounded transformations such as adding a policy reminder, selecting a 
 ```
 
 - `source` is a workspace `.js` or `.ts` lambda path, optionally followed by `:functionName`; omitted function name means `main`.
-- `scope` is `all` (main and every current/future inner loop), `main`, or `loops`. Existing configurations keep this shape.
-- `loops` is required only for `scope: "loops"`; it is a non-empty unique list of named **inner** loops. It cannot contain `main`.
-- `include_main` is optional and valid only with `scope: "loops"`; when true, the hook also runs for Main. This additive field lets Studio represent Main plus specific inner loops without putting `main` into the inner-loop list.
-- `timeout_ms` is optional. It is always capped by `limits.execution_timeout_ms`.
+- `scope` is `all` (default: main and every current/future inner loop), `main`, or `loops`.
+- `loops` is required only for `scope: "loops"`; it is a unique list of 1 to 64 named **inner** loops. It cannot contain `main`.
+- `include_main` is optional and valid only with `scope: "loops"`; when true, the hook also runs for Main.
+- `timeout_ms` is optional: an integer from 1000 to 300000. It is also capped by `limits.execution_timeout_ms`, which applies when `timeout_ms` is omitted.
 
 Target named inner loops without requiring that they already exist:
 
@@ -42,9 +42,9 @@ Target named inner loops without requiring that they already exist:
 }
 ```
 
-Studio presents targets as rows: a new hook starts with **Main**, and **Add target** adds a declared or future inner-loop name. The **All loops (including future loops)** option is exclusive with specific target rows and remains an explicit `scope: "all"` configuration; opening an existing `all` hook never narrows it to a finite list. Main plus named loops is stored as `scope: "loops"`, `include_main: true`, and a `loops` array.
+In Studio, the hook is configured in the **Hooks** section of the agent config. Targets are shown as rows: a new hook starts with **Main**, and **+ Add target** adds a declared or future inner-loop name. The **All loops (including future loops)** option cannot be combined with specific target rows and is stored as `scope: "all"`. Main plus named loops is stored as `scope: "loops"`, `include_main: true`, and a `loops` array.
 
-The hook is an explicit runtime lambda entry point. It does **not** require—or expose—`sys_lambda` as a conversational tool. Its private execution bridge may call nested `adf.sys_lambda` only when the independent `code_execution.sys_lambda` gate and normal source-authorization rules allow it. That private backend does not register `sys_lambda` for ordinary LLM calls or for unrelated `sys_code` executions; those remain declaration- and enabled-state dependent.
+The hook does not require the `sys_lambda` tool and does not make it available to the model. Hook code may call `adf.sys_lambda` only when the `code_execution.sys_lambda` gate and the normal source-authorization rules allow it.
 
 ## Contract
 
@@ -69,9 +69,9 @@ async function transform({ request, loop }) {
 - `dynamicInstructions`
 - `providerParams`
 
-The lambda must return a complete replacement `request` object—not the outer `{ request, loop }` object. Returned values must be JSON, use valid conversational message/tool shapes, and preserve valid tool-use/tool-result pairing.
+The lambda must return a complete replacement `request` object, without the outer `{ request, loop }` object. Returned values must be JSON, use valid conversational message/tool shapes, and preserve valid tool-use/tool-result pairing.
 
-Example: present just two existing tool schemas on ordinary conversational calls.
+Example: present two existing tool schemas on conversational calls.
 
 ```ts
 export function transform({ request }) {
@@ -110,8 +110,8 @@ export async function transform({ request, loop }) {
 ```
 
 The retrieval lambda must return valid conversational messages. The hook still
-returns the full replacement request, and a retrieval failure fails that call
-closed rather than sending the un-enriched original request. Hook workers are
+returns the full replacement request. If retrieval fails, the model call fails
+and the original request is not sent. Hook workers are
 fresh request-scoped sandbox workers, so do not rely on module/global state
 persisting between tool rounds.
 
@@ -120,8 +120,8 @@ persisting between tool rounds.
 - The hook runs after context repair and immediately before each normal conversational call, including later calls after tool results.
 - It does **not** run for `adf.model_invoke()` or automatic history compaction. Calling `adf.model_invoke()` inside a hook uses that direct path and does not recurse.
 - Abort signal and streaming callbacks stay runtime-owned; a hook cannot replace them.
-- Each hook invocation runs in a fresh, isolated worker and is destroyed on completion, failure, or abort. Worker termination is the supported prompt cancellation mechanism; because the VM has no per-execution interrupt, termination would cancel other executions sharing that worker, which is why hooks do not share workers with ordinary callers.
-- A malformed result, missing source, execution error, timeout, or cancellation fails the current call closed. The original request is never silently dispatched. Hook failures are recorded as a local structural `[Turn error]` in the loop and do not enter provider-auth, transient-provider, image, or tool-mismatch recovery. When the established bounded structural recovery is enabled, a later retry reruns the hook; retry notices are labeled `Turn error`, not as provider failures. An already-dispatched host-side `adf.*` RPC cannot be retracted by abort; worker termination prevents the sandbox continuation and late writes, but the host handler may finish independently.
+- Each hook invocation runs in a fresh, isolated worker and is destroyed on completion, failure, or abort. Cancellation terminates the worker. Hooks do not share workers with other callers, because termination cancels every execution in a worker.
+- A malformed result, missing source, execution error, timeout, or cancellation fails the current call. The original request is not sent. Hook failures are recorded as a local structural `[Turn error]` in the loop and do not enter provider-auth, transient-provider, image, or tool-mismatch recovery. When the established bounded structural recovery is enabled, a later retry reruns the hook; retry notices are labeled `Turn error`, not as provider failures. An already-dispatched host-side `adf.*` RPC cannot be retracted by abort; worker termination prevents the sandbox continuation and late writes, but the host handler may finish independently.
 - Hook code gets a private `adf.*` RPC bridge with the same live loop-specific restrictions, HIL rules, and source-file authorization semantics as other lambdas. Its nested `sys_lambda` backend is hook-local and independently gated by `code_execution.sys_lambda`; ordinary shared tool registration is unchanged. Inner-loop hooks use their loop's attenuated handler.
 - Changing `request.tools` changes only what the provider is shown. Actual tool execution still uses the loop's original enabled-tool snapshot, validation, HIL, and file/protection checks. A hook cannot grant a tool or bypass authorization.
 

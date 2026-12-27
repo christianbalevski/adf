@@ -8,7 +8,7 @@ The daemon is the headless ADF runtime that serves an API. Internally, it is bui
 
 The daemon process in `src/main/daemon/index.ts` wires these together with settings, providers, Podman compute, mesh serving, MCP package resolution, channel adapter resolution, and the HTTP host.
 
-This is the same canonical assembler used by Studio and lightweight headless callers. The exhaustive profile data declares which observable subsystems differ; daemon construction is no longer an independent lifecycle recipe.
+Lightweight headless callers use the same canonical assembler. The exhaustive profile data declares which observable subsystems differ. Studio assembles no agents; it is a client of the daemon.
 
 ## Process Startup
 
@@ -25,15 +25,15 @@ Studio runs under Electron and the daemon under Node; both load the same
 
 Startup flow (`src/main/daemon/index.ts`; the module boots on import):
 
-1. Install signal and fatal-error handlers (errors are logged, never fatal; signals run a bounded shutdown).
+1. Install signal and fatal-error handlers (errors are logged and do not stop the daemon; signals run a bounded shutdown).
 2. Read host, port, pid file and settings path from the environment (`adf daemon --host/--port/--settings` set them).
 3. Load settings with `FileSettingsStore` and create the `DaemonEventBus` (1000-frame replay buffer).
 4. Load or mint the daemon's envelope key (`runtime-enc-key`) and the API access token (`daemon-token`, unless `ADF_DAEMON_TOKEN` is set). Failing to write the token is fatal.
 5. Open the owner identity (`DaemonIdentity`: OS keychain, or the passphrase file unlocked from `ADF_OWNER_PASSPHRASE[_FILE]`) and wire the provider-key vault and workspace identity hooks.
 6. Create shared runtime services: code sandbox, Podman compute, mesh manager (enabled unless `meshEnabled` is `false`), WebSocket manager, mesh server, MCP and adapter package resolvers.
 7. Create `AgentRuntimeBuilder` (selects the `daemon` profile when it builds an agent), `RuntimeService`, `DaemonAgentFactory` and `DaemonHost`.
-8. `DaemonHost.start()` writes the pid file, binds the HTTP API (refusing a non-loopback host without `ADF_DAEMON_TOKEN`), and emits `daemon.started`.
-9. In the background: install the sandbox standard library, start the shared compute container after five seconds, and start the mesh server once a reachable agent registers (unless `meshServerEnabled` is `false`).
+8. `DaemonHost.start()` refuses a non-loopback host without `ADF_DAEMON_TOKEN` and a pid file that names a live daemon, binds the HTTP API, and writes the pid file. The daemon then emits `daemon.started`.
+9. In the background: install the sandbox standard library, start the shared compute container after five seconds if it was provisioned before, and start the mesh server once a reachable agent registers (unless `meshServerEnabled` is `false`).
 10. Autostart eligible agents from `trackedDirectories`, emit `daemon.autostart.report`, then sweep stale WAL sidecars.
 
 While any loaded agent is `degraded` on locked credentials, the daemon re-checks
@@ -47,9 +47,9 @@ Current responsibilities:
 
 - `loadAgent(filePath)` opens an `.adf`, resolves the provider, obtains an assembled `daemon` handle from the builder, attaches the daemon host, and registers it.
 - `unloadAgent(agentId)` detaches the host, awaits `disposeAsync()`, and removes file indexes.
-- `createAgent(...)` is the compatibility fallback for tests and harnesses. It delegates to the same `headlessLive` assembler as direct lightweight construction; it is not another lifecycle profile or recipe.
+- `createAgent(...)` is the compatibility fallback for tests and harnesses. It delegates to the same `headlessLive` assembler as direct lightweight construction.
 - `startAgent(agentId)` invokes the assembled handle's once-only startup dispatch when `start_in_state` is `active`; `startOrLoadAgent(identifier)` first loads an unloaded agent found by id, handle or name in the tracked directories (or by `.adf` path).
-- `stopAgent(agentId)` unloads the agent through canonical asynchronous teardown.
+- `stopAgent(agentId)` unloads the agent through canonical asynchronous teardown in `immediate` mode.
 - `interruptAgent(agentId, loop?)` ends one loop's running turn and leaves it `idle`; `abortAgent(agentId, loop?)` hard-aborts it (the executor stays stopped).
 - `sendChat(agentId, text, loop?)` creates a chat dispatch object (source `user`, the owner's voice) and submits it through the assembled handle, to `main` or an inner loop.
 - `trigger(agentId, dispatch)` submits an `AdfEventDispatch` or `AdfBatchDispatch` through the same boundary.
@@ -67,7 +67,7 @@ Runtime events:
 | Event | Purpose |
 |-------|---------|
 | `agent-loaded` | Emitted after an agent is registered |
-| `agent-unloaded` | Emitted before an agent is disposed |
+| `agent-unloaded` | Emitted after the agent's teardown has finished |
 | `agent-event` | Forwards `AgentExecutor` execution events with agent ID and file path |
 | `agent-lifecycle` | `agent_starting`, `agent_started`, `agent_start_failed`, `agent_stopping`, `agent_stopped`, `agent_loops_changed`, `agent_state_changed` |
 | `document-opened`, `document-closed` | An open document was held or released ([Open documents](#open-documents)) |
@@ -87,10 +87,10 @@ Code: `src/main/runtime/document-host.ts`, `RuntimeService`, `src/main/daemon/ro
 Clients that need the full live view (Studio, the terminal app) open a client session instead of reading `GET /events`. The routes are internal (`/client/*`, tag `Client (internal)`, `x-adf-stability: internal`) and may change between versions; clients check `clientApiVersion` from `GET /version`.
 
 - A session has its own SSE stream of frames: `executor` (raw executor events), `host` (lifecycle), `push` (inbox, approvals, config changes, mesh, install progress, …) and, on request, `umbilical`. Token deltas go only to the session focused on that agent, whatever `umbilical.stream_deltas` says.
-- Each session has its own ring of 4096 frames and cursor. A resume past the ring, or across a daemon restart, gets `stream.gap`, and the client resyncs.
+- Each session has its own cursor and its own ring of at most 4096 frames and 32 × 1024² serialized characters. A resume past the ring, or across a daemon restart, gets `stream.gap`, and the client resyncs.
 - A request with `X-ADF-Client-Session` is not echoed back to its own session; every other session sees the change.
-- A session expires 60 seconds after its stream disconnects and releases its documents. Without a stream, the time counts from its creation or from the last document it opened, whichever is later. A session opened with `exitDaemonWhenClosed` (Studio with "Keep running after Studio quits" off) stops a Studio-started daemon when it expires and no other session is open; with other sessions open, the stop waits for the last one and they get `daemon_orphan_hold`.
-- `POST /client/sessions/:id/quit` is Studio's quit: it ends the session and stops the daemon only when Studio started it and no other session is open. `POST /client/reload-credentials` re-reads the daemon's credential stores: Studio calls it after it moved credentials there at the upgrade and after an owner import.
+- A session expires 60 seconds after its stream disconnects and releases its documents. Without a stream, the time counts from its creation or from the last document it opened, whichever is later; while a document is opening, the limit is five minutes. A session opened with `exitDaemonWhenClosed` (Studio with "Keep running after Studio quits" off) stops a Studio-started daemon when it expires and no other session of this computer is open; with others open, the stop waits for the last one and they get `daemon_orphan_hold`. Sessions of paired devices do not delay the stop.
+- `POST /client/sessions/:id/quit` is Studio's quit: it ends the session and stops the daemon only when Studio started it and no other session of this computer is open. `POST /client/reload-credentials` re-reads the daemon's credential stores: Studio calls it after it moved credentials there at the upgrade and after an owner import.
 - Config, document and file writes carry revisions; a stale base answers `409 stale_revision` ([design D5.2](../design/daemon-backend.md#d52-revisions-and-write-conflicts-w3-f)).
 
 Contract: [design D5.1](../design/daemon-backend.md#d51-client-stream-contract-w2-b). Code: `src/main/daemon/client-sessions.ts`, `src/main/daemon/routes/client-routes.ts`, `client-lifecycle-routes.ts`.
@@ -110,13 +110,13 @@ dispatch(
 ): Promise<void>
 ```
 
-The daemon never calls `executeTurn()` directly. Dispatch is accepted only while the handle is `running`; it rejects while `created` or `starting`, and once stopping begins. Startup uses the separate once-only startup sequence. Keeping the host boundary as a dispatch object also leaves a stable interposition point for future loop routing.
+The daemon never calls `executeTurn()` directly. Dispatch is accepted only while the handle is `running`; it rejects while `created` or `starting`, and once stopping begins. Startup uses the separate once-only startup sequence. `dispatchTo(loop, dispatch, options?)` routes a dispatch to `main` or to an inner loop.
 
-`RuntimeService` binds its event forwarding and other host callbacks with the framework-neutral `attachHost()` API. Exactly one owning host attachment is active and its detach token is idempotent. The executor, session, evaluator, managers, in-flight turns, and human-in-the-loop state stay on the stable handle, so a future daemon client reconnect can replace a host attachment without reconstructing or stopping the agent.
+`RuntimeService` binds its event forwarding and other host callbacks with the framework-neutral `attachHost()` API. Exactly one owning host attachment is active and its detach token is idempotent. The executor, session, evaluator, managers, in-flight turns, and human-in-the-loop state stay on the stable handle. Clients connect and disconnect without changing the host attachment.
 
 ## Event Bus
 
-The daemon owns a `DaemonEventBus` that assigns a monotonically increasing transport `cursor`, keeps a bounded in-memory event buffer, and notifies live subscribers. Each buffered frame is `{ cursor, event }`, where `event` is the canonical umbilical envelope also delivered to in-process agent taps — the daemon does not reshape it.
+The daemon owns a `DaemonEventBus` that assigns a monotonically increasing transport `cursor`, keeps a bounded in-memory event buffer, and notifies live subscribers. Each buffered frame is `{ cursor, event }`, where `event` is the canonical umbilical envelope also delivered to in-process agent taps, unchanged.
 
 The HTTP API exposes the bus through:
 
@@ -126,7 +126,7 @@ GET /events?agentId=agent-id
 GET /events?since=42
 ```
 
-[docs/guides/umbilical-events.md](../guides/umbilical-events.md) is the canonical catalog of published event types and payload shapes. The buffer holds the last 1000 frames of all agents, for clients that reconnect with a `since` cursor; see [the event stream](api-guide.md#the-event-stream) for resume, dedupe and gap handling. Durable history still lives in the `.adf` file and is exposed through APIs such as `/agents/:id/chat` and `/agents/:id/loop`.
+[docs/guides/umbilical-events.md](../guides/umbilical-events.md) is the canonical catalog of published event types and payload shapes. The buffer holds the last 1000 frames of all agents, for clients that reconnect with a `since` cursor; see [the event stream](api-guide.md#the-event-stream) for resume, dedupe and gap handling. Durable history is stored in the `.adf` file and is exposed through APIs such as `/agents/:id/chat` and `/agents/:id/loop`.
 
 ## HTTP Host and Request Guard
 
@@ -139,11 +139,13 @@ GET /events?since=42
 points. Browser routes are registered by `web/routes.ts`, which applies the
 request guards and its own cookie or launch-ticket authentication. Public
 `/studio/` assets do not require a session; agent-control transport does.
-Identity routes that move
-secrets, `POST /daemon/shutdown`, Studio's quit with `stopDaemon` and
-`POST /client/reload-credentials` additionally require a loopback peer;
-owner import and the stored-value reveal routes also require the local proof
-file (`daemon-local-proof`) in every mode. The browser launch endpoint also
+The `POST /identity/*` routes,
+`POST /daemon/shutdown`, Studio's quit with `stopDaemon` and
+`POST /client/reload-credentials` additionally require a local caller. Owner
+import, daemon-key trust, the stored-value reveal routes, full exports of an
+agent file and remote-access management also require the local proof
+file (`daemon-local-proof`) in every mode
+([full list](api-guide.md#loopback-only-routes)). The browser launch endpoint also
 requires the master token, local proof, direct loopback and no Origin/proxy
 headers. Browser per-tab contexts use the shared daemon-mode handlers with a
 web platform adapter, preserving the renderer’s `adfApi` contract and the
@@ -152,7 +154,7 @@ original master/device authority. See [Studio in a browser](../guides/studio-web
 
 ## Review Gate
 
-The review gate prevents untrusted `.adf` files from being autostarted invisibly.
+The review gate prevents `.adf` files that nobody reviewed on this machine from being autostarted.
 
 Autostart checks:
 
@@ -180,7 +182,7 @@ Build flow:
 7. Call the canonical assembler with the explicit `daemon` profile, workspace, resolved provider, registry, managers, and cleanup resources.
 8. Await handle startup and return `AssembledAgent<'daemon'>`.
 
-The assembler creates the session, restores the loop when requested, creates the sole production executor and evaluator, wires core callbacks, runs startup once-semantics, and tracks dispatches. If core startup fails it rolls acquired resources back. Optional MCP, adapter, and compute setup keeps degrade-and-log behavior.
+The assembler creates the session, restores the loop when requested, creates the main loop's executor, the trigger evaluator and the loop pool (which creates one executor per inner loop), wires core callbacks, runs startup once-semantics, and tracks dispatches. If core startup fails it rolls acquired resources back. Optional MCP, adapter, and compute setup keeps degrade-and-log behavior.
 
 ## Tool Registration
 
@@ -190,7 +192,7 @@ All daemon agents get the normal built-in tool registry. The builder also normal
 - Migrates legacy `container_exec` declarations to `compute_exec`.
 - Registers `fs_transfer` and `compute_exec` even when isolated compute is unavailable; tool capabilities report what targets exist.
 - Registers MCP tools as `mcp_{server}_{tool}` after successful discovery.
-- Disables enabled MCP tool declarations when their server is unavailable and was not attempted.
+- At load, sets enabled MCP tool declarations to `restricted` (approval needed) when their server is not registered in settings and has no `source`.
 
 ## Code and System Scope
 
@@ -208,13 +210,14 @@ The daemon path supports:
 
 ## Trigger Evaluation
 
-The canonical assembler owns a `TriggerEvaluator` for each daemon-profile agent. This is what makes headless agents react to runtime events instead of merely storing them.
+The canonical assembler owns a `TriggerEvaluator` for each daemon-profile agent. It turns runtime events into dispatches.
 
 Core assembly wires:
 
 - Timer polling from the workspace
 - Agent state changes back into trigger display state
 - Workspace logs into log triggers
+- Workspace file changes into `on_file_change`, for every write path (tools, shell, code, lambdas, the HTTP API)
 - Tool-call interception into tool-call triggers
 - Task creation and completion into task triggers
 - Config changes from `sys_update_config` into executor and trigger evaluator config
@@ -228,7 +231,7 @@ This wakes the agent loop when the agent has an enabled `on_inbox` trigger with 
 
 Daemon agents use the full asynchronous lifecycle: `created`, `starting`, `running`, `stopping`, `stopped`, and `disposed`. Lifecycle calls are idempotent and concurrent callers share the active promise. Full profiles expose `disposeAsync()` rather than synchronous `dispose()` because MCP, adapters, compute, stream bindings, and mesh/WebSocket resources may require asynchronous cleanup.
 
-Normal stop (`POST /agents/:id/stop`) disables timer and trigger intake, waits for tracked dispatches, and aborts at `DEFAULT_STOP_GRACE_MS` (`5_000`) if work remains. The `immediate` and `owner-off` modes abort at once; the emergency stop (`POST /runtime/emergency-stop`) uses `immediate`. Cleanup runs in reverse startup order and continues after individual failures. Daemon shutdown (`SIGINT`, `SIGTERM`, `adf daemon stop` / `POST /daemon/shutdown`) flushes token usage, closes the HTTP server, unloads every agent in immediate mode under a per-agent deadline, stops compute, runs the remaining shutdown hooks (WebSockets, mesh, sandboxes, child processes, WAL sweep), and removes its pid file, all within a 20-second budget.
+Every stop first disables timer and trigger intake. The `graceful` mode then waits for tracked dispatches and aborts at `DEFAULT_STOP_GRACE_MS` (`5_000`) if work remains. The `immediate` and `owner-off` modes abort at once. The owner's stop (`POST /agents/:id/stop`) and the emergency stop (`POST /runtime/emergency-stop`) use `immediate`; an agent whose state is set to `off` stops with `owner-off`. Cleanup runs in reverse startup order and continues after individual failures. Daemon shutdown (`SIGINT`, `SIGTERM`, `adf daemon stop` / `POST /daemon/shutdown`) flushes token usage, closes the HTTP server, unloads every agent in immediate mode under a per-agent deadline, stops compute, runs the remaining shutdown hooks (WebSockets, mesh, sandboxes, child processes, WAL sweep), and removes its pid file, all within a 20-second budget.
 
 See [Lifecycle Assembly Contract](lifecycle-assembly.md) for the shared contract and profile matrix.
 
@@ -238,7 +241,7 @@ Daemon MCP setup reads global registrations from the `mcpServers` settings key a
 
 The builder supports:
 
-- Registered Studio-style MCP servers
+- MCP servers registered in settings
 - Agent-level MCP server declarations with `source`
 - Environment variables from settings registrations
 - Per-agent secrets resolved from `adf_identity`
@@ -246,11 +249,13 @@ The builder supports:
 - `uvx` package resolution when `uv` is needed
 - Optional Podman stdio transport when compute routing containerizes the server
 
-If a server is declared by the agent but is not registered in settings and has no source, the daemon skips it instead of failing the agent build.
+If a server is declared by the agent but is not registered in settings and has no source, the daemon skips it and the agent build continues.
+
+A save of the config of a running agent connects the servers it added, reconnects the ones it changed and disconnects the ones it removed. A server of the settings that needs the owner's approval for this agent has the status `needs_approval` until the owner allows it (`PUT /mcp-access`). See [MCP integration](../guides/mcp-integration.md).
 
 ## Channel Adapters
 
-Daemon channel adapter setup reads adapter registrations from the `adapters` settings key and agent-level adapter config from `config.adapters`. Built-in registrations for Telegram and email are injected automatically, so agents can use those adapter types without an explicit settings registration. Registrations describe *how to load* an adapter; credentials come only from the agent's `adf_identity` rows (`adapter:{type}:{KEY}`) — the registration's `env` and `credentialStorage` fields are deprecated and ignored.
+Daemon channel adapter setup reads adapter registrations from the `adapters` settings key and agent-level adapter config from `config.adapters`. Built-in registrations for Telegram and email are injected automatically, so agents can use those adapter types without an explicit settings registration. Registrations describe *how to load* an adapter; credentials come only from the agent's `adf_identity` rows (`adapter:{type}:{KEY}`). The registration's `env` and `credentialStorage` fields are deprecated and ignored.
 
 Built-in adapter factories:
 
@@ -273,13 +278,13 @@ Compute capabilities:
 | Isolated compute | `config.compute.enabled` and Podman service available |
 | Host access | `config.compute.host_access` plus compute routing settings |
 
-When isolated compute is enabled, the builder starts the isolated container and ensures the workspace path is available. MCP servers may also be routed through shared or isolated containers depending on compute routing settings.
+The isolated container of an agent starts at the first command, transfer or MCP connection that needs it; loading the agent does not start it. MCP servers may also be routed through shared or isolated containers depending on compute routing settings.
 
 Default compute settings include a Debian-based Node image, common shell utilities, Python, Git, Chromium, and browser dependencies.
 
 ## Mesh Serving
 
-The daemon starts the same `MeshServer` used by Studio. When an agent is loaded, the daemon registers it as servable with `MeshManager.registerServableAgent(...)`.
+The daemon starts the `MeshServer`. When an agent is loaded, the daemon registers it as servable with `MeshManager.registerServableAgent(...)`.
 
 Registered daemon agents can serve:
 
@@ -304,11 +309,10 @@ When a daemon-loaded agent calls `sys_create_adf`, `RuntimeService` marks the ch
 
 The daemon runtime does not yet provide:
 
-- Full file-change trigger semantics without Studio's editor/document source.
 - A read-only open: opening a document whose file another runtime runs skips the daemon's own open steps, but `AdfWorkspace.open` still runs its maintenance writes (schema migration of an old file, the clean-close marker, the skills registry).
 - Turn ids on `executor` frames: Studio reads `turn.completed`, `agent.error` and `chat.discarded` from the `umbilical` frames of its session instead.
 - A base revision on `PUT /agents/:id/files/raw`; that upload is also echoed to the uploader's own session.
 - Leases across machines: two machines that open one `.adf` on a network share are not protected.
 - On machines without an OS keychain, adoption of Studio's runtime identity: the daemon runs as its own runtime, and files it stamps show as `recognized` in Studio's review.
 
-These are runtime architecture gaps, not ADF file format gaps. The list of open items is the tracker's [review follow-ups](../design/daemon-backend-tracker.md#6-review-follow-ups).
+These gaps concern the runtime; the ADF file format is not affected. The list of open items is the tracker's [review follow-ups](../design/daemon-backend-tracker.md#6-review-follow-ups).

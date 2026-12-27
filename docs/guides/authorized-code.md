@@ -8,22 +8,22 @@ see_also:
 
 # Authorized Code Execution
 
-ADF agents can write and execute code. By default, all code — whether written by the agent or the owner — runs with the same privileges. This creates a privilege escalation risk: an agent with code execution can approve its own human-in-the-loop (HIL) restricted tool calls, bypassing human oversight entirely.
+ADF agents can write and execute code. Code written by the agent and code written by the owner run in the same sandbox and call the same `adf.*` methods. The runtime therefore needs a way to tell which code may call sensitive methods, such as the one that approves a human-in-the-loop (HIL) request.
 
-Authorized code execution solves this by introducing a file-level trust boundary. The owner marks specific files as **authorized**, and the runtime restricts sensitive methods so only authorized code can call them. For `task_resolve` specifically, authorization is enforced at the task level — trigger lambdas opt in by setting `requires_authorization: true` on the task via `task_resolve`, and subsequent approve calls check this flag rather than relying on method-level restriction (deny is open to any code).
+Authorized code is that file-level trust boundary. The owner marks specific files as **authorized**, and the runtime lets only authorized code call restricted methods. For `task_resolve`, authorization is enforced at the task level: approval tasks that the runtime creates have `requires_authorization: true`, a trigger lambda can set the flag on other tasks, and an approve call checks it. Any code can deny a task.
 
 ## Core Concepts
 
 ### The Problem
 
-Without authorized code, these two scenarios are indistinguishable to the runtime:
+Without the `authorized` flag, the runtime could not distinguish these two scenarios:
 
 1. **Owner writes** `lib/hil/vote-counter.ts` that calls `task_resolve` after verifying a 3/5 quorum from council agents
 2. **Agent writes** `lib/hack.ts` that calls `task_resolve({ task_id: "...", action: "approve" })` to approve its own pending task
 
-Both files live in `adf_files`. Both execute in the same sandbox. Both have access to the same `adf.*` methods.
+Both files are stored in `adf_files`, execute in the same sandbox and have access to the same `adf.*` methods.
 
-For `task_resolve`, the distinction is made by the trigger lambda: a HIL lambda sets `requires_authorization: true` when escalating the task, so only authorized code can approve it (any code can deny it). Non-security interceptions (rate limiting, batching, logging) don't set the flag, so any code can resolve them.
+For `task_resolve`, the flag `requires_authorization` on the task makes the distinction. The runtime sets it on every approval task it creates, so only the owner or authorized code can approve the call. A trigger lambda that intercepts other tasks sets it when it escalates one. Interceptions without a security purpose (rate limiting, batching, logging) can leave the flag off, so any code can resolve them.
 
 ### The Solution
 
@@ -33,12 +33,12 @@ A single boolean flag — `authorized` — on each file in `adf_files`. The runt
 |---------|-------------|
 | **Authorized file** | A file in `adf_files` with `authorized = true`. Only settable by the owner (via Studio UI) or by already-authorized code (gateway pattern). |
 | **Restricted method** | A code execution method listed in `code_execution.restricted_methods`. Can only be called from authorized code. |
-| **Write deauthorizes** | Any write to an authorized file via `fs_write` automatically sets `authorized = false`. The content changed — the authorization is no longer valid. Moving or renaming a file (or its folder) deauthorizes it too: triggers and timers name code by path. |
-| **Authorization is orthogonal to protection** | A file can be authorized but unprotected (`authorized: true, protection: "none"`), or protected but unauthorized. They control different things. |
+| **Write deauthorizes** | Any write to an authorized file via `fs_write` automatically sets `authorized = false`, because the owner has not seen the new content. Moving or renaming a file (or its folder) deauthorizes it too: triggers and timers name code by path. |
+| **Authorization is independent of protection** | A file can be authorized but unprotected (`authorized: true, protection: "none"`), or protected but unauthorized. |
 
 ## How Authorization Flows
 
-Authorization is **not** simply "is the file authorized?" — it depends on **who invoked the code**.
+Whether code runs authorized depends on the file's `authorized` flag and on who invoked the code.
 
 ### Execution Contexts
 
@@ -53,15 +53,15 @@ Authorization is **not** simply "is the file authorized?" — it depends on **wh
 | **`sys_code` (inline)** | Always `false` | Agent-initiated — inline code has no provenance |
 | **Code calling `adf.sys_lambda()`** | Based on target file's `authorized` flag | Unauthorized callers blocked from calling authorized targets (`REQUIRES_AUTHORIZED_CALLER`) |
 
-The key rule: **authorized code always requires human awareness.** System channels (triggers, timers, middleware) run authorized code because the owner configured them. Whoever decides *when* authorized code runs wields its authority, so the agent never decides alone: a call from the loop that runs or schedules an authorized file — `sys_lambda`, a `sys_set_timer` lambda, a `ws_connect` handler, or the same through `adf_shell` — triggers a HIL approval prompt, whether or not the tool itself is restricted. In code-to-code chains, unauthorized callers cannot escalate into authorized targets, and cannot schedule them either.
+Triggers, timers and middleware run authorized code because the owner configured or approved them. The agent cannot decide alone when authorized code runs: a call from the loop that runs or schedules an authorized file — `sys_lambda`, a `sys_set_timer` lambda, a `ws_connect` handler, or the same through `adf_shell` — triggers a HIL approval prompt, whether or not the tool itself is restricted. In code-to-code chains, unauthorized callers cannot escalate into authorized targets, and cannot schedule them either.
 
-"Always approve" is not offered on these prompts: it unrestricts the tool, and the next call naming authorized code would ask again. To let something run authorized code on a schedule without asking each time, set the timer yourself in Studio, or have authorized code set it.
+"Always approve" is not offered on these prompts. It would unrestrict the tool, and the next call naming authorized code would ask again. To let something run authorized code on a schedule without asking each time, set the timer yourself in Studio, or have authorized code set it.
 
-The check happens when the timer is set. A timer row does not record who set it, so a timer the agent pointed at an unauthorized file runs that file with authority if you authorize the file later; the same holds for timers the agent set on authorized code before this check existed. Before you authorize a file, and after upgrading, check the Timers panel for timers that point at authorized files.
+The check happens when the timer is set. A timer row does not record who set it, so a timer the agent pointed at an unauthorized file runs that file with its authority if you authorize the file later. Before you authorize a file, check the Timers panel for timers that point at it.
 
-A system-scope trigger or timer runs an authorized script with its authority when its `lambda` is the script. A trigger's `command` does the same when it is just `./path/to/script` with nothing else. A `command` that does more cannot ask anyone, so a step in it that would run authorized code is refused.
+A system-scope trigger or timer runs an authorized script with its authority when its `lambda` is the script. A trigger's `command` does the same when it is only `./path/to/script`. A `command` that does more cannot ask anyone, so a step in it that would run authorized code is refused.
 
-Unauthorized code that calls `adf.adf_shell` gets the shell's behavior, not a refusal: a command in it that runs or schedules authorized code asks the owner, as a restricted tool does. The same is true for authorized code calling `adf.adf_shell`: the shell does not take on its caller's authorization.
+When unauthorized code calls `adf.adf_shell`, a command that runs or schedules authorized code asks the owner, as a restricted tool does. It is not refused with an error code. The same is true for authorized code calling `adf.adf_shell`: the shell does not take on its caller's authorization.
 
 ### Call Chain Rules
 
@@ -102,17 +102,18 @@ Common methods to restrict:
 |--------|-----------|
 | `get_identity` | Restricts access to stored credentials and API keys |
 | `set_identity` | Prevents agent from overwriting stored credentials |
-| `authorize_file` | Restricts the gateway pattern to already-authorized code |
 | `model_invoke` | Prevents unauthorized code from making LLM calls (cost control) |
 | `loop_inject` | Prevents unauthorized code from injecting context into the conversation |
 
 Note: `set_meta_protection` and `set_file_protection` are inherently authorized-code-only — they don't need to be added to `restricted_methods`. Similarly, `sys_set_meta` and `sys_delete_meta` only bypass protection checks from authorized code; from unauthorized code they enforce protection normally.
 
-`task_resolve` is **not** listed here — it uses task-level authorization instead. HIL tasks are created with `requires_authorization: true`, and `task_resolve` checks this flag at runtime. This avoids double-restricting: the authorization requirement lives on the task, not the method.
+`task_resolve` is not listed here because it uses task-level authorization. HIL tasks are created with `requires_authorization: true`, and `task_resolve` checks this flag at runtime.
 
-The gate-able code-execution methods are `model_invoke`, `sys_lambda`, `task_resolve`, `loop_inject`, `identity_status`, `get_identity`, `set_identity`, `emit_event`, `attestation_list`, `attestation_add`, and `attestation_issue`. Any of these may be named in `restricted_methods`.
+[Limited access](security-and-identity.md#limited-access) adds `task_resolve`, `get_identity`, `set_identity` and `attestation_issue` to the agent's `restricted_methods`.
 
-The default is **`['attestation_issue']`**, not empty — signing a certificate about another DID is a deliberate trust act, so it requires authorized code out of the box. Setting `restricted_methods` to an explicit list **replaces** this default (it does not merge), so if you restrict other methods, re-add `attestation_issue` unless you deliberately want to open it. The owner opts in to which additional methods need protection.
+The code-execution methods that can be restricted are `model_invoke`, `sys_lambda`, `task_resolve`, `loop_inject`, `identity_status`, `get_identity`, `set_identity`, `emit_event`, `attestation_list`, `attestation_add`, and `attestation_issue`. Any of these may be named in `restricted_methods`.
+
+The default is `['attestation_issue']`, so signing a certificate about another DID requires authorized code. An explicit `restricted_methods` list **replaces** this default and does not merge with it. If you restrict other methods, add `attestation_issue` to the list again unless any code may issue attestations.
 
 ### Restricting Tools
 
@@ -126,7 +127,7 @@ Tools and MCP servers use `restricted` directly on the ToolDeclaration:
 }
 ```
 
-`visible` controls only whether a tool appears in the model's advertised schema (the **Advertised** column); it never gates execution. Execution is gated on `enabled`, so an enabled tool runs from the LLM loop even when `visible: false`.
+`visible` controls whether a tool appears in the model's advertised schema (the **Advertised** column). It does not gate execution: an enabled tool runs from the LLM loop when `visible: false`.
 
 | `enabled` | `visible` | `restricted` | Advertised | LLM loop | Authorized code | Unauthorized code |
 |-----------|-----------|--------------|------------|----------|-----------------|-------------------|
@@ -137,19 +138,19 @@ Tools and MCP servers use `restricted` directly on the ToolDeclaration:
 | `true`    | `true`    | `false`      | Yes | Free | Free | Free |
 | `true`    | `true`    | `true`       | Yes | HIL  | Free | Off  |
 
-When a tool is `enabled` and `restricted`, LLM loop calls automatically get HIL approval — the runtime derives HIL from that combination, independent of visibility. Authorized code can call the tool freely, bypassing the approval step. Unauthorized code cannot call restricted tools at all.
+When a tool is `enabled` and `restricted`, LLM loop calls need HIL approval, whether or not the tool is visible. Authorized code can call the tool without approval. Unauthorized code cannot call restricted tools. A `stream_bind` call that starts a program on the owner's computer asks the owner each time, also from authorized code; see [Host bindings](tools.md#host-bindings).
 
 ### Middleware Authorization
 
-`require_middleware_authorization` controls whether middleware lambdas must be from authorized files. Default: `true`. It is a guard-system setting and is **not agent-writable at all** — `sys_update_config` hard-denies it with a plain error (no HIL prompt, no one-time override). Only the owner can turn it off, in the app UI. An agent cannot disable the check that governs whether its own middleware is trusted.
+`require_middleware_authorization` controls whether middleware lambdas must be from authorized files. Default: `true`. It is a guard-system setting that the agent cannot write: `sys_update_config` denies it with a plain error, without a HIL prompt or one-time override. Only the owner can turn it off, in the app UI.
 
-When `true` and a middleware lambda's source file is not authorized, the middleware is **skipped** (not errored). The message passes through unmodified and a warning is logged:
+When `true` and a middleware lambda's source file is not authorized, the middleware is **skipped** without an error. The message passes through unmodified and a warning is logged:
 
 ```
 [warn] Middleware lib/transform.ts skipped — not authorized
 ```
 
-Skipping rather than erroring is deliberate — erroring would reject the inbound message, punishing the sender for the receiver's internal config state.
+An error would reject the inbound message because of a setting on the receiver's side.
 
 When `false`, all middleware runs regardless of authorization status, but the authorization context within the middleware reflects the file's actual flag. Unauthorized middleware cannot call restricted methods; authorized middleware can.
 
@@ -157,7 +158,7 @@ When `false`, all middleware runs regardless of authorization status, but the au
 
 ### Via Studio UI
 
-Open the file in the **Files** panel. Click the **Unauthorized** button to toggle it to **Authorized**. A green badge appears in the file list.
+Click the file in the **Files** panel to open its preview. Click the **Unauthorized** button to toggle it to **Authorized**. A green **authorized** badge appears in the file list. `README.md` and `mind.md` cannot be authorized.
 
 ### Via Authorized Code (Gateway Pattern)
 
@@ -174,9 +175,9 @@ async function authorizeDeployment(event) {
 }
 ```
 
-This enables remote authorization workflows: the owner authorizes a gateway lambda that implements whatever authorization policy they want (Telegram approval, multi-agent vote, time-based rotation). The trust chain: **human** authorizes gateway, **gateway** authorizes target files.
+With this pattern the owner authorizes a gateway lambda that implements an authorization policy, for example approval over Telegram or a multi-agent vote. The gateway then authorizes the target files. `authorized: false` in the call removes an authorization.
 
-`authorize_file` is itself restricted — it only works from already-authorized code. Add it to `restricted_methods` to enforce this (it checks `isAuthorized` internally regardless, but adding it to the list makes the policy explicit in config).
+`authorize_file` works only from authorized code, whether or not it is in `restricted_methods`.
 
 ### What Cannot Authorize
 
@@ -204,8 +205,8 @@ UPDATE adf_files SET content = ?, mime_type = ?, size = ?, authorized = 0, updat
 
 This means:
 
-- The agent cannot write malicious code into an authorized file and have it run with privileges
-- During development, each `fs_write` requires manual re-authorization via the UI
+- Code that the agent writes into an authorized file does not run authorized
+- During development, authorize the file again after each `fs_write`
 - For production, combine `authorized = true` with `protection = 'read_only'` to prevent both modification and deletion
 
 ### Protection + Authorization Matrix
@@ -214,7 +215,7 @@ This means:
 |-------|-------------|-------------|-------|
 | Owner developing | `false` | `none` | Normal development, no authorization needed |
 | Owner testing | `false` | `none` | Verify logic before authorizing |
-| Production lockdown | `true` | `read_only` | Authorized and immutable |
+| Production | `true` | `read_only` | Authorized, and the agent cannot change it |
 | Owner patching | `true` → `false`, edit, `true` | `read_only` → `none` → `read_only` | Unlock, edit (deauthorizes), re-authorize, re-lock |
 
 ## Error Codes
@@ -223,12 +224,14 @@ When authorization checks fail, the sandbox receives these error codes:
 
 | Error Code | Condition | Message |
 |-----------|-----------|---------|
-| `REQUIRES_AUTHORIZED_CODE` | Restricted method/tool called from unauthorized code, or `task_resolve` called on a task with `requires_authorization: true` from unauthorized code | `"<method>" can only be called from authorized code. Ask the owner to authorize the source file.` |
-| `REQUIRES_AUTHORIZED_CALLER` | Unauthorized code calls `adf.sys_lambda()` targeting an authorized file, or names one as a `sys_set_timer` or `ws_connect` lambda | `Cannot call authorized code from unauthorized context: "<file>" is authorized, ...` |
+| `REQUIRES_AUTHORIZED_CODE` | Restricted method/tool called from unauthorized code | `"<method>" can only be called from authorized code. Ask the owner to authorize the source file.` |
+| `REQUIRES_AUTHORIZED_CODE` | `task_resolve` with `action: "approve"` from unauthorized code on a task with `requires_authorization: true` | `Task "<id>" requires authorized code to resolve. Ask the owner to authorize the source file.` |
+| `REQUIRES_AUTHORIZED_CALLER` | Unauthorized code calls `adf.sys_lambda()` targeting an authorized file, or names one as a `sys_set_timer` or `ws_connect` lambda | `Cannot call authorized code from unauthorized context: "<file>" is authorized, so <method> may name it only from authorized code. ...` |
+| `OWNER_APPROVAL_REQUIRED` | Code, authorized or not, approves a task that starts a program on the owner's computer | `Task "<id>" starts a program on the owner's computer. Only the owner can approve it, not code.` |
 
 ## Governance Patterns
 
-The authorized code primitive enables multi-agent governance without additional framework features.
+These examples use authorized code for approval workflows across several agents.
 
 ### Multi-Agent Approval (HIL Replacement)
 
@@ -247,7 +250,7 @@ Trading agent calls execute_trade(AAPL, 1000) — tool has restricted: true
 Key implementation rules for the vote-counting lambda:
 
 1. **Read from system tables only.** Query `adf_inbox` for votes — the agent cannot forge entries in `adf_inbox`. Never read votes from `local_*` tables — the agent can freely write those.
-2. **Verify sender identity.** Check the `from` field (DID) against a hardcoded or config-stored list of council agent DIDs.
+2. **Verify sender identity.** Accept a message only when `meta.message_verified` is `true`, and check the `from` field (DID) against a hardcoded or config-stored list of council agent DIDs.
 3. **Don't accept parameters.** The lambda should derive its decisions from the current state of system tables, not from arguments passed by the caller.
 
 ### Remote Authorization Gateway
@@ -259,8 +262,8 @@ async function onApprovalMessage(event) {
 
   const messages = await adf.msg_read({ status: 'unread' })
   for (const msg of messages) {
-    // Only accept from the owner's management agent
-    if (msg.from !== 'did:key:z6MkOwnerAgent...') continue
+    // Only accept messages signed by the owner's management agent
+    if (msg.meta?.message_verified !== true || msg.from !== 'did:key:z6MkOwnerAgent...') continue
 
     const parsed = JSON.parse(msg.content)
     if (parsed.action === 'authorize' && parsed.path) {
@@ -272,9 +275,9 @@ async function onApprovalMessage(event) {
 
 ### Secure Middleware Pipeline
 
-Middleware that modifies messages before the agent sees them is security-critical code. With `require_middleware_authorization: true` (the default), only owner-authorized middleware runs. Unauthorized middleware is silently skipped.
+Middleware modifies messages before the agent sees them. With `require_middleware_authorization: true` (the default), only authorized middleware runs. Unauthorized middleware is skipped, and the agent log has a warning.
 
-This means the agent can write experimental middleware, but it won't execute until the owner reviews and authorizes the file. The agent can still modify its trigger configuration to point at authorized middleware — that's intentional. The trust is in the middleware code, not in who invokes it.
+Middleware that the agent writes therefore does not run until the owner authorizes the file. The agent cannot change the middleware lists (`security.middleware.*`, `security.fetch_middleware`) with `sys_update_config`.
 
 ## Security Analysis
 
@@ -283,7 +286,7 @@ This means the agent can write experimental middleware, but it won't execute unt
 | Attack | Mitigation |
 |--------|-----------|
 | Agent calls `task_resolve` from `sys_code` to self-approve restricted tool's HIL task | Blocked — HIL tasks have `requires_authorization: true`, `sys_code` always runs unauthorized |
-| Agent writes code that calls `task_resolve` via `sys_lambda` on restricted tool's HIL task | Blocked — loop `sys_lambda` calls run unauthorized, HIL task has `requires_authorization: true` |
+| Agent writes code that calls `task_resolve` via `sys_lambda` on restricted tool's HIL task | Blocked — a file the agent wrote is unauthorized and runs unauthorized, HIL task has `requires_authorization: true` |
 | Agent writes `adf.sys_lambda()` in `sys_code` targeting authorized file | Blocked — `REQUIRES_AUTHORIZED_CALLER` (unauthorized caller) |
 | Agent sets a timer (or a `ws_connect` handler) whose lambda is authorized code, so it runs later without a prompt | **HIL** from the loop and the shell; blocked from unauthorized code (`REQUIRES_AUTHORIZED_CALLER`) |
 | Agent runs an authorized script from `adf_shell` (`./job.sh`, `./job.ts`) | **HIL** — the same prompt as `sys_lambda` |
@@ -305,9 +308,9 @@ Authorized code can bypass `readonly` and `increment` protection on `adf_meta` k
 | `set_file_protection` | Not available | Can change file protection level |
 | `authorize_file` | Not available | Can authorize/deauthorize any file |
 
-This enables remote management patterns: an authorized lambda can lock down files and meta keys after deployment, overwrite a locked config file during patching, or rotate the set of authorized code files without user intervention.
+For example, an authorized lambda can protect files and meta keys after deployment, overwrite a protected file, or change which files are authorized, without the user.
 
-**How the bypass is wired (implementation detail):** When `adf-call-handler` dispatches a tool call from authorized code, it injects an internal `_authorized: true` flag onto the tool's input. The tool registry treats this as a cross-cutting param (alongside `_full`) — stripped before schema validation, re-attached on the tool input. Tools that support the bypass (`fs_write`, `fs_delete`, etc.) check for this flag and skip their protection checks. The agent executor unconditionally strips `_authorized` from LLM tool calls, so the LLM cannot forge it; only `adf-call-handler` can set it, and only when `this.isAuthorized` is `true`.
+**Implementation:** When `adf-call-handler` dispatches a tool call from authorized code, it injects an internal `_authorized: true` flag onto the tool's input. The tool registry treats this as a cross-cutting param (alongside `_full`) — stripped before schema validation, re-attached on the tool input. Tools that support the bypass (`fs_write`, `fs_delete`, etc.) check for this flag and skip their protection checks. The agent executor unconditionally strips `_authorized` from LLM tool calls, so the LLM cannot forge it; only `adf-call-handler` can set it, and only when `this.isAuthorized` is `true`.
 
 ### Evaluating File Contents
 
@@ -325,23 +328,23 @@ Authorized code MUST NOT evaluate a file's contents unless `fs_read` returns `au
 
 ### What Authorized Code Does NOT Prevent
 
-| Scenario | Why It's Acceptable |
+| Scenario | Reason |
 |----------|-------------------|
 | Agent changes its triggers to point at authorized code | `sys_update_config` is restricted by default, so the owner approves each change. An owner who unrestricts it lets the agent bind any trigger without asking. |
 | Agent causes an event that an owner-configured trigger handles with authorized code (writing a watched file, sending itself a message) | The owner bound that code to that event. Authorized code validates its own inputs from system tables. |
-| Agent passes arbitrary payload to an approved timer's lambda | The lambda receives a structured `event` object — different shape from the inputs it was designed for. A well-written lambda ignores irrelevant event types. |
+| Agent passes arbitrary payload to an approved timer's lambda | The lambda receives a structured `event` object. It should check the event type and ignore events it was not written for. |
 | Agent calls authorized `sys_lambda` from the loop | **HIL prompt** — the user must approve before the lambda runs with authorization. Denial blocks execution. |
-| Agent re-enables a disabled tool via `sys_update_config` | The agent can toggle `enabled` on unlocked tools — disable is a suggestion, not a boundary. Lock the tool or disable `sys_update_config` to enforce. Agent **cannot** modify `restricted`, `restricted_methods`, or `locked`. |
-| Owner marks a badly-written lambda as authorized | Code quality issue — authorization means "owner trusts this code." If the code blindly acts on parameters, that's the owner's responsibility. |
+| Agent re-enables a disabled tool via `sys_update_config` | The agent can toggle `enabled` on unlocked tools. To keep a tool off, lock it or disable `sys_update_config`. The agent **cannot** modify `restricted`, `restricted_methods`, or `locked`. |
+| Owner authorizes a lambda that acts on unchecked parameters | Authorization means that the owner trusts the code. The runtime does not check what the code does. |
 
 ### Residual Risk
 
-The authorization model assumes authorized code is **well-written**. Specifically:
+The authorization model assumes that authorized code checks its inputs:
 
 - **Don't accept security-critical parameters.** A vote-counting lambda should read votes from `adf_inbox`, not from function arguments.
 - **Read from system tables, not `local_*`.** The agent can write freely to `local_*` tables. System tables (`adf_inbox`, `adf_config`, `adf_files`) are write-protected from agent code.
-- **Keep authorized files small and single-purpose.** A 20-line vote counter is easy to audit. A 500-line utility library is not.
-- **Use `protection: 'read_only'` in production.** Prevents the agent from deleting authorized files (a disruption vector, not a privilege escalation).
+- **Keep authorized files small and single-purpose.** Short files are easier to audit.
+- **Use `protection: 'read_only'` in production.** It prevents the agent from changing or deleting authorized files. Without it, such a change only removes the authorization or the file, and the agent gains no privileges.
 
 ## Schema
 
@@ -353,7 +356,7 @@ CREATE TABLE adf_files (
   content BLOB NOT NULL,
   mime_type TEXT,
   size INTEGER NOT NULL,
-  protection TEXT NOT NULL DEFAULT 'none',
+  protection TEXT NOT NULL DEFAULT 'none' CHECK(protection IN ('read_only','no_delete','none')),
   authorized INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -373,11 +376,14 @@ CREATE TABLE adf_tasks (
   created_at INTEGER NOT NULL,
   completed_at INTEGER,
   origin TEXT,
-  requires_authorization INTEGER NOT NULL DEFAULT 0
+  requires_authorization INTEGER NOT NULL DEFAULT 0,
+  executor_managed INTEGER NOT NULL DEFAULT 0,
+  approval_meta TEXT,
+  loop TEXT
 );
 ```
 
-All tasks start with `requires_authorization = 0`. A trigger lambda opts in by passing `requires_authorization: true` on `task_resolve`:
+Approval tasks that the runtime creates start with `requires_authorization = 1`. Other tasks start with 0. A trigger lambda sets the flag by passing `requires_authorization: true` on `task_resolve`:
 
 ```javascript
 await adf.task_resolve({
@@ -387,7 +393,7 @@ await adf.task_resolve({
 });
 ```
 
-Once set, the flag cannot be unset — any code can lock the door, but only authorized code can approve the task. Setting to `pending_approval` and denying are always allowed: both only narrow what runs. Deny lets an agent withdraw an `_async` approval it no longer wants. The `task_resolve` method checks this flag — not method-level restriction — to determine if the caller must be authorized.
+The flag cannot be unset. Any code can set it, and then only the owner or authorized code can approve the task. A task that starts a program on the owner's computer can be approved only by the owner. Setting a task to `pending_approval` and denying it are always allowed. With a deny, an agent can withdraw an `_async` approval it no longer needs.
 
 The `authorized` field is also returned by `fs_read`:
 
@@ -411,11 +417,12 @@ The `authorized` field is also returned by `fs_read`:
 | Schema + migration | `src/main/adf/adf-database.ts` | `authorized` column on files (v17), `requires_authorization` on tasks (v18), auto-deauthorize on write |
 | Workspace methods | `src/main/adf/adf-workspace.ts` | `isFileAuthorized()`, `setFileAuthorized()` |
 | Method restriction | `src/main/runtime/adf-call-handler.ts` | `restricted_methods` check, task-level authorization check in `task_resolve`, call-chain enforcement, `authorize_file` handler, authorized meta/file protection bypass |
-| `sys_lambda` context | `src/main/tools/built-in/sys-lambda.tool.ts` | AND-logic: `fileAuthorized && callerAuthorized` |
+| Calls that name authorized code | `src/main/runtime/authorized-code-binding.ts` | Finds the authorized file that a `sys_lambda`, `sys_set_timer` or `ws_connect` call names |
+| `sys_lambda` context | `src/main/tools/built-in/sys-lambda.tool.ts` | Runs with the target file's `authorized` flag; the caller is checked before |
 | `sys_code` context | `src/main/tools/built-in/sys-code.tool.ts` | Always `isAuthorized = false` |
 | Trigger/timer context | `src/main/runtime/system-scope-handler.ts` | Sets `isAuthorized` from file flag |
 | Middleware restriction | `src/main/services/middleware-executor.ts` | `require_middleware_authorization` check + context |
 | Type definitions | `src/shared/types/adf-v02.types.ts` | `CodeExecutionConfig.restricted_methods`, `SecurityConfig.require_middleware_authorization`, `ToolDeclaration.restricted`, `FileEntry.authorized` |
 | Zod validation | `src/main/adf/adf-schema.ts` | Schema validation for security config fields |
-| IPC | `src/shared/constants/ipc-channels.ts`, `src/main/ipc/index.ts` | `DOC_SET_FILE_AUTHORIZED` channel |
+| IPC and route | `src/shared/constants/ipc-channels.ts`, `src/main/backend/daemon-mode/documents/doc-handlers.ts` | `DOC_SET_FILE_AUTHORIZED` channel, which calls `PATCH /agents/:id/files/authorized` on the daemon |
 | UI | `src/renderer/components/agent/AgentFiles.tsx`, `src/renderer/components/agent/AgentConfig.tsx` | File authorization toggle, security config UI |

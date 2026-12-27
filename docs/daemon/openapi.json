@@ -5777,8 +5777,8 @@
         "tags": [
           "MCP"
         ],
-        "summary": "Attach or update an MCP server config",
-        "description": "Saved to the agent config; the server connects at the next start, or now with POST …/mcp/servers/{serverName}/restart.",
+        "summary": "Attach an MCP server config",
+        "description": "Saved to the agent config. A running agent connects the server then; otherwise it connects when the agent starts. If the agent already has a server of this name, nothing changes and the answer has `alreadyAttached: true`.",
         "operationId": "attachAgentMcpServer",
         "parameters": [
           {
@@ -5879,7 +5879,7 @@
           "MCP"
         ],
         "summary": "Connect one configured MCP server now",
-        "description": "The same connect the agent's own mcp_restart tool does (host or container routing, the agent's sealed credentials, tool discovery). Use it after POST …/mcp/servers (attached servers connect at the next start otherwise) or to retry a failed server. 404 for an unknown server; 409 when the agent is not running here. No body.",
+        "description": "The same connect the agent's own mcp_restart tool does (host or container routing, the agent's sealed credentials, tool discovery). Use it to retry a failed server. 404 for an unknown server; 409 when the agent is not running here. No body.",
         "operationId": "restartAgentMcpServer",
         "parameters": [
           {

@@ -14,32 +14,30 @@ Every ADF agent has a virtual filesystem stored inside its `.adf` database. This
 
 `README.md` is the agent's primary document, a markdown file that states what the agent does and how to interact with it. Its place among the file's other contents is defined in [spec §1.3](../../ADF_SPEC_v0.2.md#13-one-file-one-agent).
 
-The document is the human-agent interface — a shared surface where the agent presents its work and the human provides input. What it contains depends on the agent's purpose: notes, a dashboard, an essay draft, a report, or anything else that benefits from a persistent, editable artifact.
+Both the agent and the owner can edit the document. Its content depends on the agent's purpose, for example notes, a dashboard, a draft or a report.
 
 ### Protection
 
-The primary document has `no_delete` protection by default. This means agents cannot delete it but can always write to it — `no_delete` files stay agent-writable; only `read_only` blocks writes. See [File Protection Levels](#file-protection-levels) below for the full three-level system.
+The primary document has `no_delete` protection by default. Agents can write to it but cannot delete it. See [File Protection Levels](#file-protection-levels).
 
 ### Reaching the Document
 
-`README.md` content is **not** auto-injected into the system prompt. The agent reads it on demand with `fs_read("README.md")` — token-efficient for large documents. If you want the document in the prompt, place a `{{README.md}}` placeholder in the agent's `instructions` (see [Instruction templating](#instruction-templating) below).
+`README.md` content is not injected into the system prompt. The agent reads it on demand with `fs_read`. If you want the document in the prompt, place a `{{README.md}}` placeholder in the agent's `instructions` (see [Instruction templating](#instruction-templating) below).
 
 ## The Mind File (mind.md)
 
-`mind.md` is the agent's working memory. It's always markdown, always protected, and always at the path `mind.md` — seeded at creation with the structured index skeleton (`## Always` / `## Pages` / `## Rules`).
+`mind.md` is the agent's working memory, a markdown file with `no_delete` protection. A new agent gets it with two empty sections, `## Always` and `## Pages`, and a change log at `mind/log.md`. See [Agent Memory](agent-memory.md).
 
 ### Purpose
 
-The mind file is where agents store evolving knowledge — learnings, observations, summaries, and notes. While the `instructions` (system prompt) are immutable, the mind file can be freely updated by the agent.
+Agents store knowledge that changes over time in the mind file: observations, summaries, and notes. The agent can write to it without approval. A change to the `instructions` goes through `sys_update_config`, which needs approval by default.
 
-Think of it this way:
-
-- **Instructions** = who the agent is (identity, rules, constraints)
-- **Mind** = what the agent knows (knowledge, context, memory)
+- **Instructions**: the agent's identity, rules, and constraints
+- **Mind**: the agent's knowledge, context, and memory
 
 ### Injection Behavior
 
-`mind.md` is injected into the system prompt via a `{{mind.md}}` placeholder in the base prompt (see [Instruction templating](#instruction-templating) below) as a session-start snapshot. Injection is conditional: it happens only when `include_base_prompt` is enabled (or the `{{mind.md}}` token appears in the agent's `instructions`). Mid-session writes via `fs_write` update the file on disk but do not refresh the injected version — the prompt prefix stays stable, so the agent must `fs_read("mind.md")` to see its own mid-session writes. After compaction or loop clear, the runtime re-reads the latest `mind.md` and injects the fresh version.
+`mind.md` is injected into the system prompt via a `{{mind.md}}` placeholder in the base prompt (see [Instruction templating](#instruction-templating) below) as a session-start snapshot. Injection is conditional: it happens only when `include_base_prompt` is enabled (or the `{{mind.md}}` token appears in the agent's `instructions`). Mid-session writes via `fs_write` update the file but do not refresh the injected version. The agent reads the file with `fs_read` to see its own mid-session writes. After compaction or loop clear, the runtime re-reads the latest `mind.md` and injects the fresh version.
 
 ### Instruction templating
 
@@ -49,22 +47,22 @@ Your `instructions` (and the base system prompt) can pull any workspace file int
 - **Snapshot** — files are read once per session and refreshed on compaction / loop clear, never mid-session (keeps the prompt cache warm).
 - **Single pass** — content pulled in by a placeholder is not itself scanned for more placeholders (no recursion).
 - **Provenance tags** — resolved content is wrapped in `<injected_file path="...">…</injected_file>` tags so the agent can tell injected file data from surrounding harness instructions (any literal `</injected_file>` inside the content is escaped). This tagging applies **only** to system-prompt `{{}}` placeholders — not to inbox messages, tool results, or `fs_read` output.
-- **Missing files** render a self-closing `<injected_file path="..." missing="true"/>` marker instead of vanishing, so typos stay auditable.
+- **Missing files** render a self-closing `<injected_file path="..." missing="true"/>` marker, so a wrong path is visible in the prompt.
 - Templating is independent of the `fs_read` tool — it works even if the agent can't read files itself.
 
-This is how `mind.md` and `soul.md` are injected; it's an ordinary use of the same mechanism, not a special case.
+`mind.md` and `soul.md` are injected with the same mechanism.
 
 ### Compaction
 
-When the agent's conversation history (loop) gets too long, it can summarize important information and write it to `mind.md` via the `loop_compact` tool. This preserves knowledge across conversation resets. See [Memory Management](memory-management.md) for details.
+Compaction replaces older conversation history (loop) with a summary in the loop. Knowledge that must remain after further compactions belongs in `mind.md` or a page under `mind/`. See [Memory Management](memory-management.md) for details.
 
 ## The Soul File (soul.md)
 
-`soul.md` is the agent's voice and identity file — how it speaks and the worldview behind it. Like `mind.md`, it is a core file created with `no_delete` protection and owned by the agent to rewrite over time.
+`soul.md` describes the agent's voice and identity. Like `mind.md`, it is created with `no_delete` protection, and the agent can rewrite it.
 
 It is injected into the system prompt via a `{{soul.md}}` placeholder in the base prompt, under the same rules as `mind.md`: a session-start snapshot, conditional on `include_base_prompt` (or the token appearing in `instructions`), refreshed on compaction / loop clear.
 
-Unlike `README.md` and `mind.md`, `soul.md` is **not** exempt from the `limits.max_file_write_bytes` write cap — see [File Write Size Limits](#file-write-size-limits).
+In contrast to `README.md` and `mind.md`, `soul.md` is not exempt from the `limits.max_file_write_bytes` write cap — see [File Write Size Limits](#file-write-size-limits).
 
 ## Virtual Filesystem (adf_files)
 
@@ -80,12 +78,12 @@ Every file in the virtual filesystem has a protection level that controls what o
 | `no_delete` | Yes | Yes | No | Can be read and written, but not deleted |
 | `none` | Yes | Yes | Yes | No restrictions (default) |
 
-Core files (`README.md`, `mind.md`, and `soul.md`) are locked to `no_delete` protection and cannot be changed to a different level. All other files default to `none`.
+`README.md`, `mind.md`, `mind/log.md` and `soul.md` are created with `no_delete`. Studio does not offer to change the protection of `README.md` and `mind.md`. Other files default to `none`.
 
-In the UI, you can cycle a file's protection level by clicking the protection badge: `none` → `no_delete` → `read_only` → `none`. The badge is color-coded: red for `read_only`, amber for `no_delete`, and gray for `none`.
+In the UI, open the file's preview and click **Protection** to cycle the level: `none` → `no_delete` → `read_only` → `none`. The file list shows a badge for protected files: red for `read_only`, amber for `no_delete`.
 
 Tool enforcement:
-- `fs_read` — blocked if protection is `read_only`
+- `fs_read` — not affected by protection
 - `fs_write` — blocked if protection is `read_only`
 - `fs_delete` — blocked if protection is `read_only` or `no_delete`
 
@@ -101,7 +99,7 @@ Tool enforcement:
 
 ### Recommended Conventions
 
-These paths aren't enforced but are strongly recommended:
+These paths are recommended and not enforced:
 
 | Path | Purpose |
 |------|---------|
@@ -112,25 +110,24 @@ These paths aren't enforced but are strongly recommended:
 
 ### Working with Files in the UI
 
-The **Files** tab shows all files in the agent's virtual filesystem, organized in a **collapsible folder tree**. Files are grouped by directory with expand/collapse toggles, folder icons, and file count badges. Each file row shows the filename, size, and protection badge.
+The **Files** tab shows all files in the agent's virtual filesystem, organized in a **collapsible folder tree**. Files are grouped by directory with expand/collapse toggles, folder icons, and file count badges. Each file row shows the filename, the size, and a badge when the file is protected or authorized.
 
 ![The Files tab of an agent: a search field with upload and new-file buttons, a mind folder holding log.md, and file rows with size plus color-coded protection badges, amber no-delete on mind.md, README.md and soul.md and red read-only on skills-registry.json, with no badge on decisions.md. A TABLES section below lists the adf_audit table with its row count. mind.md is open in the center editor.](../assets/screenshots/studio-files-mind-v0.7.8.png)
 
 From here you can:
 
-- **Browse the folder tree** — Expand and collapse directories to navigate the file structure
-- **Open files in the editor** — Click a file to open it in the tabbed code editor (see below)
-- **Upload files** — Drag and drop files or folders into the panel. Drops keep existing files: different content with the same path gets a numbered name, such as `README-2.md`. The upload checks names in order and stops at an identical file or the first available name. Dropped folders retain their directory structure. Files with unrecognized extensions (e.g., `.adf`, `.db`, `.dat`) are stored as binary with `application/octet-stream` MIME type
-- **Rename/delete/protect** — Use the file preview modal (click a file) to rename, delete, or cycle protection levels
-- **View metadata** — The file preview modal shows size, MIME type, protection level, and created/modified timestamps
+- **Browse the folder tree** — Expand and collapse directories, search, and sort by name or by most recent
+- **Open files in the editor** — Double-click a file to open it in the tabbed code editor (see below)
+- **Create files** — Click **New file** and enter a path
+- **Upload files** — Click **Upload files or folders**, or drag and drop files or folders into the panel. Uploads keep existing files: different content with the same path gets a numbered name, such as `README-2.md`. The upload checks names in order and stops at an identical file or the first available name. Dropped folders retain their directory structure. Files with unrecognized extensions (e.g., `.adf`, `.db`, `.dat`) are stored as binary with `application/octet-stream` MIME type
+- **Rename, delete, protect, authorize** — Click a file to open its preview, which has buttons for these actions and for download. **Delete** is available only at protection `none`. `README.md` and `mind.md` have only **Download**
+- **View metadata** — The preview shows size, MIME type, protection level, authorization, and created/modified timestamps
 
 ![The file preview modal for reports/ridge-survey.md: a Rename link, metadata row (size, MIME type, protection, authorized, created/modified timestamps), a content preview, and footer buttons for the Unauthorized toggle, the Protection cycle, Download, Delete, and Close.](../assets/screenshots/file-preview-modal.png)
 
 ### Tabbed Code Editor
 
-ADF Studio includes a multi-tab code editor powered by **CodeMirror** for viewing and editing internal ADF files with syntax highlighting. The editor sits alongside the markdown document editor in the main panel.
-
-Key features:
+ADF Studio has a multi-tab code editor (CodeMirror) in the main panel for viewing and editing the agent's files.
 
 - **Multiple tabs** — Open several files at once; tabs show the filename and a dirty indicator
 - **Syntax highlighting** — Automatic language detection based on file extension (TypeScript, JavaScript, Python, JSON, Markdown, etc.)
@@ -138,9 +135,9 @@ Key features:
 - **Live updates** — When an agent modifies a file (e.g., via `fs_write`), the editor tab updates automatically
 - **Comment on a selection** — Select text in a file and click **Comment**, or press `Cmd + Option + M` (`Ctrl + Alt + M` elsewhere). The comment waits as a chip in the chat composer; on send, each chip goes ahead of your message as the file path and lines, the selected file text in triple quotes, and `comment:` with what you wrote. Nothing is saved in the file. In the rich markdown view the quote is the markdown source; a selection Studio cannot place in the source is sent as the rendered text and marked so
 - **Image viewing** — PNG, JPEG, GIF, WebP, SVG, BMP, ICO, and AVIF files open in a read-only image tab, fitted to the view; click the image or use **Actual size** to see it at 100%. The footer shows dimensions, file size, and type. Images over 25 MB are not displayed. An image tab does not update while it is showing — use **Reload** after the agent rewrites the file
-- **Binary file handling** — Other binary files show a placeholder instead of attempting to render content
+- **Binary file handling** — Other binary files show a placeholder
 
-The first time you open an ADF file, `README.md`, `mind.md` and `soul.md` open in editor tabs, with `README.md` in front; after that Studio reopens the tabs you left open. Clicking files in the Files panel opens them in new tabs.
+The first time you open an ADF file, `README.md`, `mind.md` and `soul.md` open in editor tabs, with `README.md` in front; after that Studio reopens the tabs you left open. Double-clicking a file in the Files panel opens it in a new tab.
 
 ![The editor with Loops, README.md, mind.md and soul.md tabs, mind.md in front, the markdown formatting toolbar (bold, italic, strikethrough, headings, lists, quote, code, table) above the rendered document, a Raw toggle on the right, and a token count in the corner.](../assets/screenshots/studio-files-mind-v0.7.8.png)
 
@@ -171,10 +168,6 @@ const lines = result.content.split('\n')
 // process lines...
 ```
 
-### File Chunks
-
-Very large files are stored across the `adf_file_chunks` table, split into chunks. This is handled transparently by the runtime — agents and users interact with files through the same API regardless of whether they're chunked.
-
 ## Meta Keys (adf_meta)
 
 The `adf_meta` table stores key-value pairs with protection levels. Agents use this for operational state (status, counters, notes) and the runtime uses it for system identity (DIDs, version, timestamps).
@@ -197,8 +190,8 @@ Increment validation: both the stored value and the new value must be valid numb
 
 | Tool | Description |
 |------|-------------|
-| `sys_get_meta` | Read one key's value, or list all entries as `key\tvalue` lines. Query `adf_meta` directly for protection levels |
-| `sys_set_meta` | Create or update a key. Optional `protection` parameter on creation |
+| `sys_get_meta` | Read one key's value, or list all entries as `key\tvalue` lines. `db_query` cannot read `adf_meta` |
+| `sys_set_meta` | Create or update a key. `inc: true` adds the value to the current number. Optional `protection` parameter on creation |
 | `sys_delete_meta` | Delete a key (blocked if `readonly` or `increment`) |
 
 ### Working with Meta Keys in the UI
@@ -221,15 +214,15 @@ The `status` key is created by default with `none` protection for agents to trac
 
 ## Local Database Tables
 
-Beyond the filesystem, agents can create custom SQLite tables for structured data. Tables must not use the `adf_` prefix (which is reserved for system tables).
+Agents can create their own SQLite tables for structured data.
 
 ### Convention
 
-The recommended prefix is `local_` (e.g., `local_chat_history`, `local_embeddings`), but any non-`adf_` name works.
+Table names must start with `local_` (e.g., `local_chat_history`, `local_embeddings`). `db_execute` refuses any other name. The `adf_` prefix is reserved for system tables.
 
 ### Creating Tables
 
-Agents create tables via the `db_execute` tool:
+Agents create tables with the `db_execute` tool, which is disabled by default:
 
 ```sql
 CREATE TABLE local_subscribers (agent_id TEXT, topic TEXT, subscribed_at INTEGER);
@@ -237,7 +230,7 @@ CREATE TABLE local_subscribers (agent_id TEXT, topic TEXT, subscribed_at INTEGER
 
 ### Querying Tables
 
-Use `db_query` for SELECT statements and `db_execute` for INSERT/UPDATE/DELETE. The runtime guarantees persistence of these tables.
+Use `db_query` for SELECT statements and `db_execute` for INSERT/UPDATE/DELETE. The tables are stored in the `.adf` file.
 
 ### Vector Search
 
@@ -282,16 +275,16 @@ The `MATCH` clause performs brute-force nearest-neighbor search using Euclidean 
 
 The **Files** tab includes a section for database tables where you can:
 
-- See all custom tables and their row counts
-- Query table data with pagination
-- Drop tables (custom tables only)
-- View the `adf_archive` table (read-only) to see archived data snapshots
+- See all `local_*` tables and their row counts
+- View table data in pages
+- Drop `local_*` tables
+- View the `adf_audit` table (read-only), which holds archived history
 
 ## File Write Size Limits
 
-The `limits.max_file_write_bytes` setting (default: 5 MB) controls the maximum size of files an agent can write via `fs_write`. If the content exceeds this limit, the write is rejected with a human-readable error message. An agent hitting the cap can request a raise of `limits.max_file_write_bytes` via [`sys_update_config`](tools.md#sys_update_config) — HIL-gated (your principal approves) — rather than shrinking the work.
+The `limits.max_file_write_bytes` setting (default: 5 MB) controls the maximum size of files an agent can write via `fs_write`. If the content exceeds this limit, the write is rejected with an error message. The agent can request a higher limit with [`sys_update_config`](tools.md#sys_update_config), which needs the owner's approval.
 
-This limit does **not** apply to `README.md` or `mind.md`, which have no write size cap. It **does** apply to `soul.md`: despite being a core file, `soul.md` is subject to the cap like any ordinary file.
+This limit does not apply to `README.md` or `mind.md`. It applies to `soul.md`.
 
 ## The adf-file:// Protocol
 

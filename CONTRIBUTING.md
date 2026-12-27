@@ -39,14 +39,17 @@ import Electron or receive the daemon's master token.
 
 ## Building for distribution
 
-To build a packaged macOS app:
+To build a packaged desktop app for the platform you are on:
 
 ```bash
 npm run package
 ```
 
-The output is a universal `.dmg` in `dist/`. Code signing requires an Apple
-Developer account; see `electron-builder.yml` for configuration.
+The output is in `dist/`: a `.dmg` and `.zip` for your Mac's architecture on
+macOS, an x64 `.exe` installer on Windows, an x64 `.deb` and `.AppImage` on
+Linux. Release builds add a universal macOS build in CI. Code signing on macOS
+requires an Apple Developer account; see `electron-builder.yml` for
+configuration.
 
 `npm run build` builds both the desktop app and browser assets. To build the
 standalone CLI and daemon package, including Browser Studio, run
@@ -62,17 +65,16 @@ assets at `/studio/`, so no separate production web server is required.
 
 ## Documentation and design-doc status
 
-Documents under `docs/design/` describe proposals, and their status line is
-load-bearing: both readers and coding agents use it to decide what exists.
-Keep it accurate in the same change that makes it wrong.
+Documents under `docs/design/` describe proposals. Readers and coding agents
+use the status line of each document to decide what exists. A change that makes
+a status line wrong must also correct it.
 
 - Shipped: `**Status: SHIPPED.**` followed by the file that implements it.
 - Not shipped: `**Status:** Proposal · Not yet implemented`.
 - Unsure: say unverified. Do not guess.
 
-Never treat a design document as evidence that a feature exists. Three status
-lines under `docs/design/` were wrong at the same time, two of them calling a
-shipped feature a proposal, and that produced false claims in user-facing
+Do not use a design document as evidence that a feature exists. Wrong status
+lines under `docs/design/` have caused false claims in user-facing
 documentation. Verify against `src/`.
 
 The same rule applies to [docs/CAPABILITIES.md](docs/CAPABILITIES.md): every
@@ -95,11 +97,12 @@ This appends a `Signed-off-by:` line to your commit.
 
 ## Tests
 
-Unit tests live in `tests/unit/` and run with `npm test`. Tests that depend
-on external infrastructure (network relays, signing keys, third-party APIs)
-should be placed under `tests/integration/` and excluded from the default
-test run; document the credentials needed at the top of each integration
-test file.
+Unit tests are in `tests/unit/`. `npm test` runs them and the tests under
+`tests/integration/`. A test that depends on external infrastructure (network
+relays, signing keys, third-party APIs) goes under `tests/integration/` and
+must skip itself unless an environment variable enables it
+(`describe.skipIf`); document the variable and the credentials needed at the
+top of the test file.
 
 ## Checks
 
@@ -110,12 +113,14 @@ npm run lint           # ESLint, no warnings allowed
 npm run typecheck
 npm run check:ratchet  # counts that may only go down
 npm test
+npm run docs:cli -- --check  # docs/cli/reference.md matches the code
+npm run docs:api:lint        # OpenAPI file; CI also checks that `npm run docs:api` changes nothing
 ```
 
-- **Lint rules carry review decisions.** Several rules in `eslint.config.mjs`
-  encode something a reviewer would otherwise catch (an agent's name comes from
+- **Lint rules.** Several rules in `eslint.config.mjs`
+  check something a reviewer would otherwise check (an agent's name comes from
   its file name; tools never import secret stores; UI copy wording). The error
-  message says what to do instead. Give a suppression its reason after `--`.
+  message says what to do instead. Write the reason for a suppression after `--`.
 - **Ratchet.** `scripts/check-ratchet.mjs` counts patterns the code is moving
   away from: `any`, lint and TypeScript suppressions, workaround and
   back-compat comments, TODOs, timers and `useEffect` in the renderer. A count
@@ -127,8 +132,8 @@ npm test
 - **Property tests** (`*.property.test.ts`, [fast-check](https://fast-check.dev))
   check a rule against generated inputs or orderings: Kill, template locks.
   When the inputs are a short fixed list, test every one with `it.each`
-  instead. When you add one, break the code it guards and confirm it
-  fails; a property test that cannot fail checks nothing.
+  instead. When you add one, break the code it checks and confirm that it
+  fails.
 
 ## Reporting bugs
 

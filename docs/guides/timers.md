@@ -11,11 +11,11 @@ Timers let agents schedule future events. An agent can set one-time reminders, r
 
 ## Overview
 
-Timers are stored in the `adf_timers` table and managed through the `sys_set_timer`, `sys_list_timers`, and `sys_delete_timer` tools. All three timer tools are disabled by default — request them via [`sys_update_config`](tools.md#sys_update_config) (`tools.sys_set_timer.enabled` etc., HIL-gated: your principal approves). When a timer fires, it delivers its payload to the configured scope handlers — but only if the corresponding `on_timer` trigger is enabled.
+Timers are stored in the `adf_timers` table and managed through the `sys_set_timer`, `sys_list_timers`, and `sys_delete_timer` tools. All three timer tools are enabled by default. When a timer fires, it delivers its payload to the configured scope handlers if the `on_timer` trigger is enabled.
 
 ## Scheduling Modes
 
-Each timer uses a `schedule` object with a `type` field that selects the scheduling mode. Fields irrelevant to the selected type are silently ignored.
+Each timer uses a `schedule` object with a `type` field that selects the scheduling mode. Fields irrelevant to the selected type are ignored.
 
 ### One-Time (Absolute)
 
@@ -49,6 +49,7 @@ Fire repeatedly at a fixed interval.
 sys_set_timer({
   schedule: { type: "interval", every_ms: 3600000 },
   scope: ["system"],
+  lambda: "lib/monitor.ts:checkHealth",
   payload: "health_check"
 })
 ```
@@ -65,6 +66,7 @@ Optional fields for interval timers:
 sys_set_timer({
   schedule: { type: "interval", every_ms: 30000, max_runs: 100 },
   scope: ["system"],
+  lambda: "lib/poller.ts:check",
   payload: "poll_status"
 })
 ```
@@ -123,20 +125,20 @@ All scheduling modes support these fields:
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `scope` | Yes | Array of scope(s) to fire in: `["system"]`, `["agent"]`, or `["system", "agent"]` |
+| `scope` | No | Array of scope(s) to fire in: `["system"]`, `["agent"]`, or `["system", "agent"]` (default: `["system"]`) |
 | `payload` | No | String passed to the handler when the timer fires |
-| `lambda` | No | System scope only: script entry point (e.g., `"lib/poller.ts:check"`) or shell script path (e.g., `"jobs/task.sh"`) |
+| `lambda` | No | System scope only: script entry point (e.g., `"lib/poller.ts:check"`; without a function name, `main` is called) or shell script path (e.g., `"jobs/task.sh"`) |
 | `warm` | No | System scope only: keep sandbox worker alive between invocations (default: `false`) |
 | `locked` | No | Lock the timer so agents cannot delete or modify it — only a human can unlock (default: `false`) |
 | `loop` | No | Agent scope only: which [inner loop](inner-loops.md) the wake reaches (default: `main`). Dropped on system-scope timers — see [Target loop](#target-loop) |
 
-Timers **own their execution config** — the `lambda` and `warm` fields are stored on the timer itself, not inherited from trigger targets. The `on_timer` trigger config serves purely as a kill-switch gate.
+The `lambda` and `warm` fields are stored on the timer. They are not inherited from trigger targets. The `on_timer` trigger config only determines whether the timer may run in each scope.
 
 ## Timer Lambda Execution
 
 When a timer fires in system scope with a `lambda` field, the runtime executes that lambda function in the [sandbox environment](code-execution.md).
 
-If the lambda is an [authorized file](authorized-code.md), it runs with authorization. Setting such a timer is therefore the owner's call: `sys_set_timer` from the loop (or `at` / `adf sys_set_timer` in the shell) asks the owner for approval first, and `adf.sys_set_timer` from the agent's unauthorized code is refused with `REQUIRES_AUTHORIZED_CALLER`. Timers on the agent's own, unauthorized code need no approval.
+If the lambda is an [authorized file](authorized-code.md), it runs with authorization. Setting such a timer therefore requires the owner's approval: `sys_set_timer` from the loop (or `at` / `adf sys_set_timer` in the shell) asks the owner for approval first, and `adf.sys_set_timer` from the agent's unauthorized code is refused with `REQUIRES_AUTHORIZED_CALLER`. Timers on the agent's own, unauthorized code need no approval.
 
 ```
 sys_set_timer({
@@ -150,14 +152,14 @@ sys_set_timer({
 
 ### Timer Event Object
 
-The lambda function receives an `AdfEvent<'timer'>`. The event data contains the full `Timer` row — same shape as `sys_list_timers` returns.
+The lambda function receives an `AdfEvent<'timer'>`. The event data contains the full `Timer` row.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `event.type` | string | Always `"timer"` |
 | `event.source` | string | `"agent:<name>"` |
 | `event.time` | string | ISO 8601 timestamp |
-| `event.data.timer` | Timer | Full timer object: `id`, `schedule`, `payload`, `scope`, `run_count`, `created_at` |
+| `event.data.timer` | Timer | Full timer object: `id`, `schedule`, `payload`, `scope`, `run_count` (including this fire), `last_fired_at`, `created_at` |
 
 ### Example: Health Check Timer
 
@@ -167,11 +169,10 @@ export async function checkHealth(event) {
   const start = Date.now()
 
   // Check inbox backlog
-  const counts = await adf.msg_list({})
-  const unread = JSON.parse(counts).unread ?? 0
-
-  // Check loop size
-  const config = await adf.sys_get_config({})
+  const rows = await adf.db_query({
+    sql: "SELECT COUNT(*) AS unread FROM adf_inbox WHERE status = 'unread'"
+  })
+  const unread = rows[0].unread
 
   // Log the health check
   await adf.db_execute({
@@ -181,7 +182,7 @@ export async function checkHealth(event) {
 
   // Alert if inbox is backing up
   if (unread > 50) {
-    await adf.msg_send({ recipient: 'did:adf:ops...', address: 'http://127.0.0.1:7295/agents/ops/inbox', payload: `Health alert: ${unread} unread messages` })
+    await adf.msg_send({ recipient: 'did:key:z6Mk...', address: 'http://127.0.0.1:7295/agents/ops/inbox', content: `Health alert: ${unread} unread messages` })
   }
 
   return { ok: true, duration_ms: Date.now() - start }
@@ -200,13 +201,13 @@ sys_set_timer({
 })
 ```
 
-The script runs headlessly through the shell runner — no JS shim. Unlike `.ts:function` lambdas, which receive the event object as an argument, shell scripts receive event context as **environment variables**: `$EVENT_TYPE`, `$TIMER_ID`, `$TIMER_PAYLOAD`, etc.
+The script runs headlessly through the shell runner. Unlike `.ts:function` lambdas, which receive the event object as an argument, shell scripts receive event context as **environment variables**: `$EVENT_TYPE`, `$TIMER_ID`, `$TIMER_PAYLOAD`, etc.
 
 ### Cold vs. Warm Execution
 
-By default, timer lambdas use **cold execution** — a fresh sandbox worker is created, the lambda runs, and the worker is destroyed. This is safe and isolated but has startup overhead.
+By default, timer lambdas use **cold execution** — a fresh sandbox worker is created, the lambda runs, and the worker is destroyed. No state is shared between runs. Each run has startup overhead.
 
-Set `warm: true` on the timer to use **warm execution** — the worker stays alive between invocations. This is faster for frequently-firing timers (e.g., polling every few seconds) but uses more memory. All warm timer/trigger lambdas for an agent share the sandbox ID `{agentId}:lambda`.
+Set `warm: true` on the timer to use **warm execution** — the worker stays alive between invocations. This is faster for frequently-firing timers (e.g., polling every few seconds) but uses more memory. Warm timer and trigger lambdas from the same file share one sandbox, with the ID `{agentId}:lambda:{file}`.
 
 See [Code Execution > State Persistence](code-execution.md#state-persistence) and [Triggers > Cold vs. Warm Execution](triggers.md#cold-vs-warm-execution) for more details.
 
@@ -216,7 +217,7 @@ Timer lambdas have full access to the [`adf` proxy object](adf-object.md) — al
 
 ### When a Timer Lambda Fails
 
-A failing timer lambda does not wake the agent: each failure is written to `adf_logs` at level `error` with origin `lambda`, and a recurring timer keeps firing on schedule. To be told, enable [`triggers.on_logs`](logging.md#on_logs-trigger) and add an agent target for those entries with an `interval_ms` window: the first failure wakes the agent with its message and lambda, and further failures within the window are dropped (they stay in [`adf_logs`](logging.md#querying-logs)), so a timer that fails every minute wakes it once per window instead of on every failure (a `debounce_ms` longer than the timer's interval would never fire). The agent hears it only in states where agent-scope `on_logs` can fire ([State Gating](triggers.md#state-gating)): not in `hibernate`, where system-scope timers keep running, and not for failures logged while a turn is running:
+A failing timer lambda does not wake the agent: each failure is written to `adf_logs` at level `error` with origin `lambda`, and a recurring timer keeps firing on schedule. To be told, enable [`triggers.on_logs`](logging.md#on_logs-trigger) and add an agent target for those entries with an `interval_ms` window: the first failure wakes the agent with its message and lambda, and further failures within the window are dropped (they stay in [`adf_logs`](logging.md#querying-logs)), so a timer that fails every minute wakes it once per window instead of on every failure (a `debounce_ms` longer than the timer's interval would never fire). The agent is notified only in states where agent-scope `on_logs` can fire ([State Gating](triggers.md#state-gating)): not in `hibernate`, where system-scope timers keep running, and not for failures logged while a turn is running:
 
 ```json
 { "scope": "agent", "filter": { "level": ["error"], "origin": ["lambda"] }, "interval_ms": 3600000 }
@@ -224,42 +225,42 @@ A failing timer lambda does not wake the agent: each failure is written to `adf_
 
 ## Timer Scope and Trigger Interaction
 
-For a timer to actually execute, two conditions must be met:
+For a timer to execute, two conditions must be met:
 
 1. The timer's `scope` includes a matching scope (e.g., `"agent"`)
 2. The `on_timer` trigger is enabled (`triggers.on_timer.enabled`) and has a target with the matching scope
 
-This dual-check means you can disable all timers of a scope by toggling the trigger — without deleting the timers themselves.
+You can stop all timers of a scope by disabling the trigger or removing its target for that scope. The timers are not deleted. A timer that comes due in that time is settled without running.
 
 ### Target loop
 
-An agent can run several named loops — see [Inner Loops](inner-loops.md). A timer may name which one it wakes, with a `loop` field; an absent `loop` means `main`, so every pre-loops timer routes exactly as it did.
+An agent can run several named loops — see [Inner Loops](inner-loops.md). A timer may name which one it wakes, with a `loop` field; an absent `loop` means `main`.
 
-**The loop stamp is agent-scope only.** Naming a loop only means something for the part of a timer that wakes a loop:
+**The `loop` field is agent-scope only.** It applies only to the part of a timer that wakes a loop:
 
-- **`scope: ["agent"]`** — the loop is honoured; the wake reaches that stream.
-- **`scope: ["system"]`** — the lambda runs through the single agent-wide system handler, under `main`'s authority, and wakes no loop. Such a timer carries **no loop stamp**; a `loop` passed with it is dropped.
-- **`scope: ["system", "agent"]`** — the timer keeps its loop for the agent half; the system half still runs under `main`'s authority.
+- **`scope: ["agent"]`** — the timer wakes the named loop.
+- **`scope: ["system"]`** — the lambda runs through the single agent-wide system handler, under `main`'s authority, and wakes no loop. A `loop` passed with such a timer is not stored.
+- **`scope: ["system", "agent"]`** — the timer keeps its loop for the agent part; the system part runs under `main`'s authority.
 
-The strip is enforced once, at the workspace chokepoint (`addTimer`), so it holds for every caller — Studio, [`sys_set_timer`](tools.md#sys_set_timer), or any other path. Studio hides the Loop selector when you pick system scope.
+This applies to timers created in Studio, with [`sys_set_timer`](tools.md#sys_set_timer), or in any other way. Studio shows the **Loop** selector only for agent scope and only when the agent has inner loops.
 
-Inner loops themselves are more constrained: a timer set from inside one always wakes **that** loop (the row is stamped with it, and passing `loop` from a loop is refused), and an inner loop can create neither a system-scope lambda timer nor a `locked` timer. It asks `main` for those, with `loop_send`.
+Inner loops have further limits: a timer set from inside one always wakes **that** loop (the row is stamped with it, and passing `loop` from a loop is refused), and an inner loop can create neither a system-scope lambda timer nor a `locked` timer. It asks `main` for those, with `loop_send`.
 
 ## Timer Lifecycle
 
-Timers are polled on a **5-second tick** — the runtime wakes every 5s, collects every row whose `next_wake_at` has passed, and fires each one that can fire, earliest first. Two consequences: schedules shorter than 5s are meaningless (the tick is the real floor), and any fire can land up to 5s late.
+Timers are polled on a **5-second tick**. Every 5 s the runtime collects every row whose `next_wake_at` has passed and fires each one that can fire, earliest first. An interval shorter than 5 s therefore fires at most once per tick, and any timer can fire up to 5 s after its scheduled time.
 
 When a timer fires:
 
-1. A timer with an agent part is **received**: in one database transaction the runtime settles it and writes its payload into the target loop's conversation ([spec §7.7](../../ADF_SPEC_v0.2.md#77-timer-firing)). An idle loop then runs a turn on it. A loop that is mid-turn reads it at its next model step, and runs one more turn only if the turn ends first, so a timer that fires during a turn no longer gets a turn of its own. A timer with no agent part is **settled first, before firing**, so a crash mid-fire cannot refire it. One-shot/exhausted timers are flagged `expired = 1`; recurring ones have `next_wake_at` advanced in place. A timer that cannot fire yet is not settled; see [Missed Timers](#missed-timers).
+1. A timer with an agent part is **received**: in one database transaction the runtime settles it and writes its payload into the target loop's conversation ([spec §7.7](../../ADF_SPEC_v0.2.md#77-timer-firing)). An idle loop then runs a turn on it. A loop that is mid-turn reads it at its next model step. It runs one more turn only if the current turn ends before the payload is read. A timer with no agent part is **settled first, before firing**, so a crash mid-fire cannot refire it. One-shot/exhausted timers are flagged `expired = 1`; recurring ones have `next_wake_at` advanced in place. A timer that cannot fire yet is not settled; see [Missed Timers](#missed-timers).
 2. `run_count` is incremented and `last_fired_at` is updated
-3. Payload is delivered to scope handler(s) that pass the dual-check
+3. Payload is delivered to the scope handler(s) that meet both conditions above
 4. **One-time / exhausted timers are NOT deleted** — they are flagged `expired = 1` and kept as history. `getDueTimers` selects only `expired = 0` rows, so an expired timer never fires again.
 5. **Interval/cron timers:** `next_wake_at` is recomputed and the row updated in place. The timer is flagged `expired` (not deleted) once `max_runs` is reached or `end_at` has passed.
 
 ### System Timer With No Lambda
 
-A `scope: ["system"]` timer with **no `lambda`** is a silent no-op trap: at each fire it does nothing but log an info entry `System timer #<id> fired but no lambda — skipped`. It still counts as a fire (advances `run_count`/`next_wake_at`), so a recurring system timer with no lambda just burns ticks. Give system timers a `lambda`, or use `scope: ["agent"]` to wake the loop.
+A `scope: ["system"]` timer with **no `lambda`** runs nothing. At each fire it writes the info log entry `System timer #<id> fired but no lambda — skipped`. It still counts as a fire and advances `run_count` and `next_wake_at`. Give system timers a `lambda`, or use `scope: ["agent"]` to wake the loop.
 
 ## Missed Timers
 
@@ -271,9 +272,9 @@ If the runtime loads an ADF with past-due timers (e.g., the app was closed), cat
 | **Interval** | Fire **once** (coalesced — missed occurrences are not backfilled); `next_wake_at` recomputes to `now + every_ms` |
 | **Cron** | Fire once, recompute the next future occurrence from now |
 
-This prevents a flood of catch-up fires. However many intervals were missed, the timer fires once and gets back on schedule from the current time.
+Regardless of how many occurrences were missed, the timer fires once and is then scheduled from the current time.
 
-The same rule covers a timer that cannot fire yet. A timer with an agent part waits while its loop cannot receive it: the agent is `suspended` or `off`, the agent is in `error` and is not taking a recovery attempt now ([Agent States](agent-states.md#error)), or the timer's loop is disabled or itself in `error` outside its recovery budget. A timer whose loop no longer exists (it was deleted, and the timer was kept because it is locked) is not held: its agent part is dropped and logged as `loop_dispatch_dropped`, and its lambda, if any, runs on schedule. The whole row waits, so a timer with both scopes does not run its lambda either until the agent part can be received; while the agent is merely busy, both parts fire on schedule. No timer is settled while the agent is `off`. A waiting timer is not settled: it stays due and fires once on the first tick it can, so a recurring timer that missed several occurrences catches up once. Two runtimes that open the same file fire each occurrence once.
+The same rule covers a timer that cannot fire yet. A timer with an agent part waits while its loop cannot receive it: the agent is `suspended` or `off`, the agent is in `error` and is not taking a recovery attempt now ([Agent States](agent-states.md#error)), or the timer's loop is disabled or itself in `error` outside its recovery budget. A timer whose loop no longer exists (it was deleted, and the timer was kept because it is locked) is not held: its agent part is dropped and logged as `loop_dispatch_dropped`, and its lambda, if any, runs on schedule. The whole row waits, so a timer with both scopes does not run its lambda either until the agent part can be received; while the agent is running a turn, both parts fire on schedule. No timer is settled while the agent is `off`. A waiting timer is not settled: it stays due and fires once on the first tick it can, so a recurring timer that missed several occurrences catches up once. Two runtimes that open the same file fire each occurrence once.
 
 ## Timer Storage
 
@@ -291,6 +292,7 @@ The `adf_timers` table stores each timer's schedule, scope, and execution config
 | `last_fired_at` | Timestamp (ms) of the most recent fire, or NULL |
 | `locked` | `1` if the timer is human-locked — agents cannot delete or modify it (`0` otherwise) |
 | `expired` | `1` once the timer has completed — the row is **retained as history**, not deleted (`0` while active) |
+| `loop` | Inner loop that the agent part wakes, or NULL for `main` |
 
 The `schedule_json` column stores the resolved schedule. **The stored shape differs from the tool input:** the persisted discriminator key is **`mode`** (the `sys_set_timer` input uses `type`), and cron's expression is stored under **`cron`** (not `expr`). There is no stored `delay` mode — a `delay` input is resolved to a one-time schedule at creation, persisting as `{ "mode": "once", "at": <now + delay_ms> }`. `delay` never appears in a stored row.
 
@@ -309,11 +311,12 @@ The `schedule_json` column stores the resolved schedule. **The stored shape diff
 
 ### Creating Timers in the UI
 
-The **Agent > Timers** tab includes an **Add Timer** button that opens a modal for creating timers without using tool calls. The modal lets you:
+The **Agent > Timers** tab includes a **+ Add Timer** button that opens a dialog for creating timers without tool calls. The dialog lets you:
 
 - Select a schedule mode (delay, absolute time, interval, or cron)
-- Toggle scope between system and agent (or both)
+- Select system or agent scope. A timer with both scopes can be created only with `sys_set_timer`.
 - Specify a lambda entry point and warm flag for system scope
+- Select the target loop for agent scope, if the agent has inner loops
 - Set an optional payload string
 
 ![The Add Timer modal on the Agent → Timers tab: schedule mode buttons for Delay, At time, Interval, and Cron, a fire-after value with units, a System/Agent scope toggle, a lambda entry-point field, a keep-sandbox-warm checkbox, an optional payload field, and Cancel and Create Timer buttons.](../assets/screenshots/agent-timers-add-modal.png)
@@ -324,7 +327,7 @@ Use `sys_list_timers` to see all active timers with their schedules, next fire t
 
 ### Deleting Timers
 
-Use `sys_delete_timer(id)` to cancel and remove a timer. In the UI, timers can be deleted from the Timers tab.
+Use `sys_delete_timer({ id: 12 })` to cancel and remove a timer. Agents cannot delete a locked timer. In the UI, timers can be deleted from the Timers tab.
 
 ## Common Patterns
 
@@ -334,11 +337,12 @@ Use `sys_delete_timer(id)` to cancel and remove a timer. In the UI, timers can b
 sys_set_timer({
   schedule: { type: "interval", every_ms: 3600000 },
   scope: ["system"],
+  lambda: "lib/monitor.ts:checkHealth",
   payload: "health_check"
 })
 ```
 
-System scope script handles the check cheaply without waking the LLM.
+The lambda runs the check without an LLM call.
 
 ### Daily Report (Weekdays)
 
@@ -370,6 +374,7 @@ Agent gets a reminder in 30 minutes.
 sys_set_timer({
   schedule: { type: "interval", every_ms: 60000, max_runs: 10 },
   scope: ["system"],
+  lambda: "lib/poller.ts:check",
   payload: "poll_api"
 })
 ```

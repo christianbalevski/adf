@@ -8,9 +8,9 @@ see_also:
 
 # WebSocket Connections
 
-WebSocket connections provide persistent, bidirectional communication between agents. They solve the NAT traversal problem: an agent behind NAT can connect outbound to a reachable peer, establishing a pipe for message delivery in both directions.
+WebSocket connections provide persistent, bidirectional communication between agents. An agent behind NAT can connect outbound to a reachable peer. Messages are then delivered in both directions over that connection.
 
-WebSockets are a transport layer carrying two kinds of frames. Text frames default to ALF messages (one ALF message per frame), and inbox rows are identical regardless of transport. Binary frames carry arbitrary bytes (`Uint8Array`), so a connection is not limited to ALF — agents can stream raw data, proxy protocols, or move large payloads. Combined with backpressure-aware sends and the hot-path lambda, this lets agents operate as web-scale infrastructure rather than just message endpoints.
+A connection carries two kinds of frames. Without a lambda, a text frame holds one ALF message, which is stored in the inbox like a message received over HTTP. With a lambda, text frames can hold any text. Binary frames carry arbitrary bytes (`Uint8Array`) and need a lambda.
 
 ## Configuration
 
@@ -32,7 +32,7 @@ To accept inbound WebSocket connections, add a WS route to `serving.api`:
 }
 ```
 
-WS routes **require** a `lambda` handler. A WS route lives in the agent's own URL namespace and is reached at its declared `path` — there is no fixed WebSocket path. When an agent has a WS route, its agent card includes a `ws` endpoint derived from that path (here the route `path` is `/ws`):
+WS routes require a `lambda` handler. A WS route is reached at `/agents/<handle>` followed by its declared `path`; there is no fixed WebSocket path. When an agent has a WS route, its agent card includes a `ws` endpoint derived from that path (here the route `path` is `/ws`):
 
 ```json
 {
@@ -79,18 +79,20 @@ To connect outbound to another agent's WebSocket endpoint, add entries to `ws_co
 | `auto_reconnect` | No | `true` | Reconnect on unexpected close |
 | `reconnect_delay_ms` | No | `5000` | Base delay between reconnection attempts |
 | `keepalive_interval_ms` | No | `30000` | Interval for ping/pong keepalive |
+| `connect_timeout_ms` | No | `15000` | Time after which a connection attempt is aborted |
+| `high_water_mark_bytes` | No | `1048576` | Unsent bytes at which `ws_send` waits. See [Backpressure](#backpressure) |
 
-Agents can add entries themselves — HIL-gated (your principal approves); see [`sys_update_config`](tools.md#sys_update_config):
+Agents can add entries themselves with [`sys_update_config`](tools.md#sys_update_config). The owner must approve the call:
 
 ```
 sys_update_config({ path: "ws_connections", action: "append", value: { id: "relay", url: "wss://relay.example.com/my-agent/ws", enabled: true, auth: "auto" } })
 ```
 
-Existing `ws_connections` elements are addressed by numeric index, not name — `ws_connections.0.enabled`, never `ws_connections.relay.enabled` (entries are keyed by `id`, and name-based path segments do not resolve for them).
+Address existing `ws_connections` elements by numeric index, for example `ws_connections.0.enabled`. A path with the `id`, such as `ws_connections.relay.enabled`, does not resolve.
 
-A saved change applies to the running agent at once, from the Agent Config panel or `sys_update_config`, with no restart. Entries are compared by `id` with the list last saved: a removed or disabled entry closes its connection and cancels a pending reconnect; an added or enabled one connects; an edited one closes and connects with the new entry. Unchanged entries keep their connection (same connection id). A `ws_connect { persist: false }` connection is left alone unless you save an entry with its `id`, which replaces it.
+A saved change applies to the running agent at once, from the Agent Config panel or `sys_update_config`, with no restart. Entries are compared by `id` with the list last saved: a removed or disabled entry closes its connection and cancels a pending reconnect; an added or enabled one connects; an edited one closes and connects with the new entry. Unchanged entries keep their connection (same connection id). A `ws_connect { persist: false }` connection stays open unless you save an entry with its `id`, which replaces it.
 
-Inbound connections are left alone unless the saved config would no longer accept them: the agent's visibility no longer covers the peer, the WS route was removed from `serving.api`, or `security.require_signature` was turned on and the peer never authenticated with a signature. Those are closed with code `1008`. Nothing more is read from them, and a peer that does not answer the close is cut off after 2 seconds.
+Inbound connections stay open unless the saved config would no longer accept them: the agent's visibility no longer covers the peer, the WS route was removed from `serving.api`, or `security.require_signature` was turned on and the peer never authenticated with a signature. Those are closed with code `1008`. Nothing more is read from them, and the socket of a peer that does not answer the close is terminated after 2 seconds.
 
 ## Hot Path vs Cold Path
 
@@ -105,6 +107,8 @@ interface WsLambdaEvent {
   remote_did?: string
   data?: string | object // on 'message'; a binary frame arrives as an object, see Binary frames
   binary?: boolean       // on 'message'; true for a binary frame
+  url_params?: Record<string, string>  // on 'open', inbound only
+  headers?: Record<string, string>     // on 'open', inbound only
   code?: number          // on 'close'
   reason?: string        // on 'close' / 'error'
   error?: string         // on 'error'
@@ -127,11 +131,11 @@ export async function onEvent(event: WsLambdaEvent) {
 }
 ```
 
-The sandbox worker stays warm between WS events, but the lambda file runs again for each event, so top-level variables start fresh every time. Values stored on `globalThis` can carry over. They are shared by all of the agent's WS connections, so key them by `connection_id` and delete a connection's entry on its `close` event. They are lost when the worker is removed, which can happen after 5 idle minutes, when the runtime needs the slot, or on restart. Keep anything that must last in a `local_*` table. Events can run in parallel, so do not rely on one finishing before the next starts.
+The sandbox worker stays warm between WS events, but the lambda file runs again for each event, so top-level variables are initialized again each time. Values stored on `globalThis` can carry over. They are shared by all of the agent's WS connections, so key them by `connection_id` and delete a connection's entry on its `close` event. They are lost when the worker is removed, which can happen after 5 idle minutes, when the runtime needs the slot, or on restart. Keep anything that must last in a `local_*` table. Events can run in parallel, so do not rely on one finishing before the next starts.
 
 ### Cold Path (Inbox)
 
-When no `lambda` is configured on an outbound connection, incoming text frames are validated as ALF messages and processed through the standard ingress pipeline (signature verification, inbox middleware, inbox storage, triggers). The message appears in the inbox identically to one received via HTTP POST.
+When no `lambda` is configured on an outbound connection, incoming text frames are validated as ALF messages and processed through the standard ingress pipeline (signature verification, inbox middleware, inbox storage, triggers). The message is stored in the inbox like one received over HTTP POST, with the additional `meta.identity_verified` stamp (see [Identity Verification](#identity-verification)).
 
 Inbound WS connections always use the hot path (lambda is required by schema).
 
@@ -141,13 +145,13 @@ Connections use mutual DID authentication via Ed25519 signatures. See the [ALF p
 
 ### Inbound Auth
 
-The agent's `security.require_signature` setting controls whether inbound clients must authenticate. When it is off (the default), clients may still authenticate, and one that completes the handshake has a verified DID. A client that only claims a DID, as older ADF versions do, is accepted without cryptographic verification: the lambda gets the claim as `remote_did`, so `remote_did` is a claim unless `require_signature` is on. An agent refuses a client that names the agent's own DID. Messages without a verified identity show an amber "unverified" badge in the inbox UI.
+The agent's `security.require_signature` setting controls whether inbound clients must authenticate. When it is off (the default), clients may still authenticate, and one that completes the handshake has a verified DID. A client that only claims a DID, as older ADF versions do, is accepted without cryptographic verification: the lambda gets the claim as `remote_did`, so `remote_did` is a claim unless `require_signature` is on. An agent refuses a client that names the agent's own DID. Messages received over WebSocket without a verified identity show an "unverified" badge in the inbox UI.
 
 ### Outbound Auth
 
-Outbound auth is controlled per-connection via the `auth` field (not by the agent's `require_signature` setting):
+Outbound auth is set per connection with the `auth` field. The agent's own `require_signature` setting does not affect it:
 
-- **`auto`** (default) — Authenticate if a private key is available. This ensures connections to auth-requiring servers work even if the local agent does not require signatures itself.
+- **`auto`** (default) — Authenticate if a private key is available.
 - **`required`** — Always authenticate. Fails if no private key is available, or if the server does not prove its DID.
 - **`none`** — Skip authentication entirely. `did` is then not checked.
 
@@ -172,21 +176,21 @@ Cold-path messages (ALF over WS without a lambda) are stamped with `meta.identit
 - `true` when the message signature verified, and `from` is the DID that the connection was authenticated with
 - `false` in every other case, also for an unsigned message on an authenticated connection. The sender signs its messages when its `security.level` is 1 or higher
 
-The stamp is applied by the **ingress pipeline, after crypto verification** — the WS transport passes the verified identity out-of-band into ingress; it is never read from the message body. Any wire-supplied `identity_verified` or `ws_remote_did` on an incoming frame is **always discarded** before the runtime re-stamps its own value. Because the stamp is transport-derived, **HTTP-delivered messages carry no `identity_verified`** at all — the field is WS-only.
+The runtime sets the stamp after it verified the message signature. It discards any `identity_verified` or `ws_remote_did` value in the incoming frame. Messages delivered over HTTP have no `identity_verified` field.
 
 When the server's agent has `require_signature` on, messages with a `from` field that doesn't match the authenticated DID are rejected (close code `4003`). A server that accepts unsigned connections may pass on messages of other agents; those are stamped `false`.
 
 ## Transport Resolution
 
-When sending messages via `msg_send`, the runtime automatically selects the best transport:
+For `msg_send`, the runtime uses the first of these transports that is available:
 
 1. **Local** — Recipient is on the same runtime (direct inbox write)
 2. **WebSocket** — An active WS connection exists whose remote proved the recipient's DID. An outbound connection counts only when the remote agent has `require_signature` on; for other agents the message goes to their inbox over HTTP
-3. **HTTP POST** — Default fallback
+3. **HTTP POST** — Used in all other cases
 
 A connection whose remote only claimed the DID is not used, because mail for that DID could reach someone else. To answer on such a connection, use `ws_send` with the `connection_id` from the lambda event. When only the recipient may read a message, set `security.level` to 2, on this transport as over HTTP.
 
-If WebSocket delivery fails (connection died between resolution and send), the runtime falls through to HTTP. Custom outbox middleware can override transport selection.
+If WebSocket delivery fails, for example because the connection closed before the send, the runtime sends over HTTP. Custom outbox middleware can override transport selection.
 
 ## Reconnection
 
@@ -194,12 +198,12 @@ Outbound connections auto-reconnect on unexpected close (any code other than 100
 
 - Increasing delay: `reconnect_delay_ms * attempt` (1x, 2x, 3x, 4x, 5x)
 - After 5 consecutive failures, reconnection stops. The agent can re-initiate via `ws_connect` or a timer-triggered lambda.
-- Counter resets after successful authentication (or after entering the no-auth path). A server that accepts TCP but immediately closes or rejects auth will correctly exhaust attempts.
+- The counter resets after successful authentication, or after the connection opens when authentication is not used. Attempts against a server that rejects authentication count toward the limit.
 - Set `auto_reconnect: false` to disable.
 
 ## Keepalive
 
-The runtime sends WebSocket pings at `keepalive_interval_ms` intervals (default 30s). If no pong is received within 10s, the connection is considered dead and closed, triggering reconnection for outbound connections.
+The runtime sends WebSocket pings at `keepalive_interval_ms` intervals (default 30s). If no pong is received within 10s, the runtime closes the connection. An outbound connection to a peer that no longer responds then reconnects.
 
 ## Binary frames
 
@@ -237,23 +241,23 @@ export async function onEvent(event) {
 }
 ```
 
-Cold-path connections (no lambda configured) drop binary frames with a warn log — text frames continue to validate as ALF messages.
+Connections without a lambda (cold path) drop binary frames and write a `warn` log entry.
 
 ## Backpressure
 
-`ws_send` awaits a drain when the socket's `bufferedAmount` exceeds the per-connection high-water mark:
+When the unsent bytes of the socket reach the connection's high-water mark, `ws_send` waits until they are below it. After 30 seconds it returns an error:
 
 ```typescript
-// Awaits if the socket is buffered over the threshold.
+// Waits while the unsent bytes are at or over the high-water mark.
 await adf.ws_send({ connection_id, data: chunk })
 ```
 
 Configurable per connection:
 
 - **Outbound:** `ws_connections[].high_water_mark_bytes` (default 1 MiB)
-- **Inbound:** on the matching WS route in `serving.api[].high_water_mark_bytes`
+- **Inbound:** on the matching WS route in `serving.api[].high_water_mark_bytes` (default 1 MiB)
 
-Callers that don't await retain current fire-and-forget behavior — the drain wait is only observed if you `await` the returned promise.
+Code that does not `await` the returned promise does not wait.
 
 ## Limits
 
@@ -274,7 +278,7 @@ export async function onEvent(event) {
 }
 ```
 
-This lets a single WS endpoint disambiguate multiple concurrent sessions without requiring path-based routing.
+With these values one WS route can distinguish several concurrent sessions.
 
 ## Tools
 
@@ -287,7 +291,7 @@ Four tools are available for runtime WebSocket management (all disabled by defau
 | `ws_connections` | List active connections |
 | `ws_send` | Send data over a connection |
 
-Ad-hoc `ws_connect` URLs pass through the same [egress (SSRF) guard](security-architecture.md#sys_fetch--ws_connect-egress-guard-ssrf) as `sys_fetch` — loopback is allowed by default (except the daemon control API), while link-local (including cloud metadata) and RFC1918/CGNAT targets are blocked on the DNS-resolved address. The escape hatch for private/LAN targets, `security.allow_local_fetch`, is locked by default in the runtime — a write is denied but surfaces as a protection request your principal can approve as a one-time override.
+All outbound connections (ad-hoc `ws_connect` URLs, configured `ws_connections` and reconnects) use the same [egress (SSRF) guard](security-architecture.md#sys_fetch--ws_connect-egress-guard-ssrf) as `sys_fetch`. Loopback is allowed by default, except the daemon control API. Link-local targets (including cloud metadata) and RFC1918/CGNAT targets are blocked on the DNS-resolved address. `security.allow_local_fetch` permits private/LAN targets. It is locked by default: when the agent writes it, the owner is asked to approve a one-time override.
 
 Enable them in agent config:
 
@@ -302,7 +306,7 @@ Enable them in agent config:
 }
 ```
 
-Or by name via `sys_update_config` — e.g. `tools.ws_send.enabled` — HIL-gated (your principal approves).
+The agent can also enable them by name with `sys_update_config`, for example `tools.ws_send.enabled`. The owner must approve the call.
 
 ## UI Configuration
 
@@ -311,29 +315,28 @@ Or by name via `sys_update_config` — e.g. `tools.ws_send.enabled` — HIL-gate
 To add an inbound WebSocket route via the UI:
 
 1. Go to **Agent Config > Serving > API Routes**
-2. Click **Add Route**
+2. Click **+ Add route**
 3. Select **WS** from the method dropdown
 4. Enter the path (e.g., `/ws`)
 5. Enter the lambda reference (e.g., `lib/ws-handler.ts:onEvent`) — required for WS routes
 
-When `WS` is selected as the method, the warm, cache TTL, and middleware options are hidden since they don't apply to WebSocket routes.
+When `WS` is selected as the method, the warm, cache TTL, and middleware options are hidden because they do not apply to WebSocket routes.
 
 ### Outbound Connections (Agent Config > WebSocket Connections)
 
-The **WebSocket Connections** section appears in Agent Config between Serving and Metadata. It manages outbound `ws_connections` entries.
+The **WebSocket Connections** section follows Serving in Agent Config. It manages outbound `ws_connections` entries.
 
-For each connection, the UI provides:
+Each connection has these controls, in this order. The text inputs have a placeholder and no label:
 
 | Field | Control | Description |
 |-------|---------|-------------|
-| **Enabled** | Checkbox | Whether to auto-connect on agent start |
-| **ID** | Text input | Unique identifier for this connection |
-| **URL** | Text input | WebSocket URL to connect to (e.g., `wss://relay.example.com/agent/ws`) |
-| **DID** | Text input | Expected remote DID (optional — verified during auth) |
-| **Lambda** | Text input | Lambda handler for hot-path events (e.g., `lib/ws-handler.ts:onEvent`) |
-| **Auth** | Select | Auth mode: `auto` (default), `required`, or `none` |
-| **Auto Reconnect** | Checkbox | Reconnect on unexpected close (default: on) |
-| **Reconnect Delay** | Number input | Base delay in ms between reconnection attempts (default: 5000) |
-| **Keepalive Interval** | Number input | Ping/pong interval in ms (default: 30000) |
+| Enabled | Checkbox | Whether to auto-connect on agent start |
+| ID | Text input | Unique identifier for this connection |
+| URL | Text input | WebSocket URL to connect to (e.g., `wss://relay.example.com/agent/ws`) |
+| DID | Text input | Expected remote DID (optional, verified during auth) |
+| Lambda | Text input | Lambda handler for hot-path events (e.g., `lib/ws-handler.ts:onEvent`) |
+| **auto-reconnect** | Checkbox | Reconnect on unexpected close (default: on) |
+| **reconnect** | Number input | Base delay in ms between reconnection attempts (default: 5000) |
+| **keepalive** | Number input | Ping/pong interval in ms (default: 30000) |
 
-Use **Add Connection** to add a new outbound connection entry, and the **Remove** button to delete one.
+**+ Add connection** adds an entry, and **×** deletes one. The panel has no control for `auth`, `connect_timeout_ms` and `high_water_mark_bytes`; set them with `sys_update_config`.

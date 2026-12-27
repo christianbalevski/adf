@@ -1,7 +1,7 @@
 # Terminal app
 
-`adf` with no command opens the terminal app: every loaded agent, each
-agent's loops, their live state, approvals, files and events, in one screen.
+`adf` with no command opens the terminal app. It shows your agents, their
+loops, live state, approvals, files and events.
 It is a client of the daemon; quitting leaves every agent running.
 
 ```bash
@@ -48,14 +48,13 @@ commands.
   loops and their next timer (`in 1h`).
 - **Main pane:** the active view.
 - **Prompt:** a message to the selected agent › loop, or a `/command`. The
-  agent's status line (what it set with `sys_set_meta` `status`) sits on the
-  prompt's top border, on the right; click it for Inspect › Status. An inner
+  agent's status line (what it set with `sys_set_meta` `status`) is shown on
+  the right of the prompt's top border; click it for Inspect › Status. An inner
   loop shows its agent's status.
-- **Toasts** report the outcome of every action; **status bar**: the
+- **Toasts** report the outcome of an action; **status bar**: the
   selection, its state and model, and the view's main keys.
 
-Nothing happens silently: every reply, thinking block, tool call, approval,
-wake and notice is shown, and every action the app takes is reported.
+Chat shows each reply, thinking block, tool call, approval, wake and notice.
 
 ## Views
 
@@ -80,6 +79,15 @@ The app's views:
 
 The app opens on Fleet.
 
+Runtime › Compute shows the output of these commands, which take the same
+arguments as in a shell:
+
+| Command | For |
+|---|---|
+| `/compute` | [Compute environments](../guides/compute.md), agent access and network limits (`adf compute`) |
+| `/host-bindings` | [Stream bindings](../guides/tools.md#host-bindings) that run a program on the daemon's computer: list them, switch one on or off (`adf host-bindings`) |
+| `/mcp-access` | [Agents that use an MCP server of your settings](mcp.md#allow-an-agent-to-use-a-settings-server): list, allow, reject, revoke (`adf mcp-access`) |
+
 ![The terminal app's Fleet view: the fleet list on the left, the daemon status line, a table of four idle agents with their state, loops, approvals, inbox, model, tokens, timers, last activity and mesh columns, and the selected agent's file path and main loop below.](../assets/screenshots/tui-fleet-v0.7.8.png)
 
 ### Tabs, lists and details
@@ -93,7 +101,7 @@ Files, Loops, Inspect and Runtime work the same way:
 | `Enter` | Open the item: a file, a message, a history entry, a task, a table row, an event. On a folder: open or close it |
 | `Backspace` | Back one level: the viewer or detail to its list (the item stays selected); in the Files tree, close the folder, then go to the parent folder. It never deletes (`d` / `Delete` do, and ask) |
 | `Esc` | Back one level like `Backspace` (it does not close folders); from a list it goes on to the tab bar |
-| `/` | Filter the list. While typing, `Backspace` edits the filter and `←` `→` stay put |
+| `/` | Filter the list. While typing, `Backspace` edits the filter and `←` `→` do not change the tab |
 
 ## Moving around
 
@@ -135,18 +143,21 @@ their state:
 A stopped agent can be selected like any other; sending it a chat message
 starts it first. `H` on the Fleet (or `/agents running|all`) hides or shows
 stopped agents. Track a folder with `f` on the Fleet or `/track [dir]`;
-`/untrack <dir>` stops tracking (files are never touched).
+`/untrack <dir>` stops tracking (the files are not changed). `/limit-access`
+gives an agent you already accepted
+[limited access](identity-and-security.md#review-and-trust).
 
 ## Chat
 
 ![The terminal app's Chat view: the fleet list on the left, and the team-decisions agent's main loop with the user's request, assistant replies, fs_write and sys_update_config tool calls with their results, an approved approval, the status line and the prompt.](../assets/screenshots/tui-chat-v0.7.8.png)
 
 - **Send:** `Enter`. While the loop is running your message shows
-  `[queued]`. Send several and none is lost: they go to the agent together,
+  `[queued]`. Queued messages go to the agent together,
   in order, at its next step (after the current tool results, or as the next
-  turn), and each loses `[queued]` when it is delivered. The running work is
-  not cut off; `Esc` interrupts it. If the agent is stopped first, the ones it never
-  got show `[not delivered]` with a notice. `Esc` (interrupt) keeps them.
+  turn), and `[queued]` is removed when a message is delivered. Sending does
+  not interrupt the running work; `Esc` does, and keeps the queued messages.
+  If the agent is stopped first, messages it did not receive show
+  `[not delivered]` with a notice.
 - **Loops:** the tabs above the transcript. `Shift+←/→` switches; each loop
   keeps its own transcript, scroll position, draft and prompt history
   (`Ctrl+↑/↓`).
@@ -154,8 +165,8 @@ stopped agents. Track a folder with `f` on the Fleet or `/track [dir]`;
   next transcript item (your message, a reply, thinking, a tool call, a
   notice, an approval). The selected item gets a bar on its left edge.
   `Enter` or `Space` expands or collapses it (tool input and result,
-  thinking), `c` copies it, `Esc` lets go. `↓` past the newest item follows
-  live again.
+  thinking), `c` copies it, `Esc` clears the selection. `↓` past the newest
+  item follows live output again.
 - **Scroll:** `PgUp`/`PgDn` (also while typing), the mouse wheel, `Home`
   (top, loading older history) and `End` (follow live).
 - **Thinking:** `t` expands or collapses all of it.
@@ -180,9 +191,13 @@ full, asks once, and approves only the calls it showed. It says how many it
 leaves out: calls that do not fit, protection overrides, and calls that an
 older daemon does not describe.
 When the agent asks you a question, the card shows it and what you type next
-is sent as the answer. Inspect › Tasks (`/tasks`) lists every pending and
+is sent as the answer. A form with several questions is shown one question at
+a time and sent after the last one. On the card, `a` moves to the prompt and
+`x` skips the questions you have not answered and sends the form.
+
+Inspect › Tasks (`/tasks`) lists every pending and
 past approval; `y` there opens the whole call. One-shot: `adf tasks`, `adf approve`, `adf deny`, `adf asks`,
-`adf answer`. `adf approve` prints the whole call. In a terminal it then asks;
+`adf answer` (`--answers '<json>'` for a form). `adf approve` prints the whole call. In a terminal it then asks;
 `--yes` skips the question. A call that the daemon does not send in full is
 approved only with `--yes`.
 
@@ -194,8 +209,8 @@ approved only with `--yes`.
 | **Stop** | The agent is unloaded from the daemon (its `.adf` file is kept) | `x` on the Fleet, `/stop [agent]`; `adf stop <agent>` |
 | **Hard abort** | The turn is aborted and that loop runs nothing more until the agent is reloaded | `/agents abort <agent> [loop]`, the palette; `adf abort <agent> [--loop <name>]` |
 
-Use interrupt; keep the hard abort for a loop that must not run again this
-session. In the terminal app `/abort` is an alias of `/interrupt`.
+Use interrupt in most cases. Use the hard abort for a loop that must not run
+again until the agent is reloaded. In the terminal app `/abort` is an alias of `/interrupt`.
 
 ## The prompt
 
@@ -232,8 +247,8 @@ shows whether Shift+Enter works in the terminal you are in, and the fix.
 
 ## Mouse, selection, copy and paste
 
-Mouse mode is on by default. The app does its own selection, so copy and
-paste work without a modifier:
+Mouse mode is on by default. The app handles selection, so copy and
+paste work without a modifier key:
 
 - **Drag** selects text inside one pane and copies it on release
   (`Copied N chars`). **Double-click** takes a word, **triple-click** a line.
@@ -244,7 +259,7 @@ paste work without a modifier:
 - **Right-click** pastes into the prompt or the open dialog. `Ctrl+V`,
   `Ctrl+Shift+V` and `Cmd+V` paste as usual.
 - **The wheel** scrolls whatever is under the pointer.
-- The terminal's own selection is still there: **Shift+drag** (Windows
+- The terminal's own selection is available with **Shift+drag** (Windows
   Terminal, VS Code, most terminals), **Option+drag** in iTerm2,
   **Fn+drag** in Terminal.app.
 
@@ -252,9 +267,9 @@ Copying uses the system clipboard (`pbcopy`, `clip.exe`, `wl-copy`, `xclip`,
 `xsel`) and falls back to the terminal (OSC 52, which also reaches your local
 clipboard over SSH). `ADF_TUI_CLIPBOARD=osc52` always uses OSC 52.
 
-**`/mouse off`** (or `--no-mouse`, `ADF_TUI_MOUSE=0`; remembered) hands the
-mouse back to the terminal: its own drag-select, copy and right-click paste.
-The wheel then scrolls the focused pane. `/mouse on` turns mouse mode back on.
+**`/mouse off`** (or `--no-mouse`, `ADF_TUI_MOUSE=0`; remembered) turns mouse
+mode off. The terminal then handles drag-select, copy and right-click paste,
+and the wheel scrolls the focused pane. `/mouse on` turns mouse mode back on.
 
 ## Agent websites
 
@@ -270,10 +285,10 @@ agent site offline.
 - Themes: `adf` (dark, default) and `adf-light` use the ADF brand colors;
   `adf-contrast` is `adf` with brighter text and borders; `parchment` is
   the earlier warm palette; `adf-mono` has no color.
-  `/theme` picks one for the session; `--theme` or `ADF_TUI_THEME` makes it
-  stick. `NO_COLOR` always wins.
-- `--ascii` for consoles without box-drawing or braille glyphs.
-- **Windows:** Windows Terminal is the primary target. The bottom row stays
+  `/theme` selects one for the session; `--theme` or `ADF_TUI_THEME` selects
+  it at start. `NO_COLOR` overrides all of them.
+- `--ascii` is for consoles without box-drawing or braille glyphs.
+- **Windows:** Windows Terminal is the primary target. The bottom row is
   unused (a full frame would force a full redraw there; `ADF_TUI_FULL_HEIGHT=1`
   uses it anyway). The external editor defaults to `notepad`.
 - **External editor** (`e` in Files, Config, instructions): `ADF_EDITOR`,
@@ -286,6 +301,6 @@ agent site offline.
 - The WhatsApp pairing QR is not drawn; open
   `imported/whatsapp/pairing-qr.png` from the agent's files, or use Studio.
 - The seed phrase is shown once, at creation. Desktop Studio on the same machine can
-  reveal it again (Settings → Back up seed phrase); the daemon cannot.
-- Saved credentials are write-only: forms can replace a value, never show it.
+  reveal it again (Settings → Identity → Back up seed phrase); the daemon cannot.
+- Saved credentials are write-only: forms can replace a value but do not show it.
 - `/theme` lasts for the session; use `--theme` or `ADF_TUI_THEME` to keep it.

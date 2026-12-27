@@ -2,8 +2,8 @@
 
 `adf connect` makes an agent available in Claude Code, Codex, Cursor and other
 apps that support MCP. The app's own model works with the agent's
-instructions, memory and files. What it saves goes into the `.adf` file, so
-the next app knows it too.
+instructions, memory and files. What it saves is stored in the `.adf` file and
+is available to other apps that use the agent.
 
 No ADF provider or API key is needed: the app uses its own model and plan.
 
@@ -26,8 +26,9 @@ the app only while it runs in ADF. To use it at any time, add it by the path of
 its file.
 
 An agent that you have not reviewed on this computer is refused: its
-instructions would reach a model that may run commands here. Review it in ADF
-Studio or the terminal app first.
+instructions would reach a model that may run commands here. Review it first in
+ADF Studio, in the terminal app or with
+[`adf review`](identity-and-security.md#review-and-trust).
 
 ## What the app can do
 
@@ -47,8 +48,8 @@ the app cannot use it either.
 
 - The agent remembers only what the app saves to its files. A chat in another
   app is not added to the agent's history.
-- The app keeps its own rules. The agent's instructions come after them, so it
-  can behave differently than in ADF.
+- The app's own system instructions apply before the agent's instructions, so
+  the agent can behave differently than in ADF.
 - Timers and triggers run only when the agent runs in ADF.
 - The app's model provider receives what the app reads from the agent.
 - The connection uses the ADF daemon, which it starts when needed. Several

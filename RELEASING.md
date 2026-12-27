@@ -1,11 +1,11 @@
 # Releasing ADF Studio
 
-The version lives in `package.json`. **Never hand-edit it** — `npm version`
-bumps it, makes the commit, and creates the matching `vX.Y.Z` git tag in one
-atomic step. A `postversion` hook then pushes the commit + tag for you, and
+The version is in `package.json`. **Do not edit it by hand.** `npm version`
+increases it, makes the commit, and creates the matching `vX.Y.Z` git tag. A
+`postversion` hook then pushes the commit and the tag, and
 pushing the tag triggers CI to build and publish all platforms.
 
-## The whole release — one command
+## Release command
 
 From a clean `main` (all feature/fix work already merged):
 
@@ -18,7 +18,7 @@ npm version patch        # 0.1.1 -> 0.1.2  (commit "0.1.2" + tag v0.1.2)
 - `minor` = backward-compatible features (0.1.1 → 0.2.0)
 - `major` = breaking changes (0.1.1 → 1.0.0)
 
-That's it. Pushing the tag triggers `.github/workflows/release.yml`:
+Pushing the tag triggers `.github/workflows/release.yml`:
 
 1. **build** (matrix, **blocking**) — the three critical platforms each run
    `npm run release`, uploading to a single **draft** GitHub Release:
@@ -33,31 +33,34 @@ That's it. Pushing the tag triggers `.github/workflows/release.yml`:
 2. **publish** — as soon as all three builds and their attestations succeed,
    generates release notes from every commit since the previous version tag
    (`scripts/release-notes.mjs`, grouped by conventional-commit prefix), sets
-   them as the release body, and flips the draft to published. Live at
+   them as the release body, and publishes the draft at
    `https://github.com/christianbalevski/adf/releases/latest`.
+3. **site-rebuild** — after `publish` or `npm-publish` succeeds, calls the
+   website's Vercel deploy hook (secret `VERCEL_DEPLOY_HOOK`; skipped when it is
+   not set).
 
-**Why a universal dmg instead of an Intel one:** the old separate Intel job
-needed `macos-13` (GitHub's last Intel image), which routinely sat queued 30+
-minutes or never got a runner, so it never actually shipped. Instead the
-`macos-15` (arm64) runner builds with `--arm64 --universal`: the arm64-only
-dmg stays as-is, and for the universal dmg electron-builder packs the app once
-per arch — rebuilding `better-sqlite3` for each, which the Xcode toolchain
-cross-compiles fine — and lipo-merges the two. Deps that ship prebuilt
-single-arch binaries (`sqlite-vec`, `@napi-rs/keyring`) pick their
-binary at runtime via `process.arch`, so CI force-installs their Intel
-variants first (`scripts/install-mac-x64-deps.mjs`) and `x64ArchFiles` in
-`electron-builder.yml` exempts them from the universal-merge arch check.
+**Why there is no Intel-only dmg:** the former Intel job needed `macos-13`
+(GitHub's last Intel image) and often waited more than 30 minutes for a runner
+or got none. The
+`macos-15` (arm64) runner builds with `--arm64 --universal`: it makes the
+arm64 dmg, and for the universal dmg electron-builder packs the app once
+per arch and lipo-merges the two. Native dependencies ship prebuilt
+single-arch binaries (`better-sqlite3`, `node-pty`, `sqlite-vec`,
+`@napi-rs/keyring`, `tree-sitter-bash`) and pick their
+binary at runtime. CI force-installs the Intel
+variants that npm does not install on arm64 (`scripts/install-mac-x64-deps.mjs`),
+and `x64ArchFiles` in
+`electron-builder.yml` exempts all of these from the universal-merge arch check.
 
 If any platform's build fails, the `publish` job is skipped and the release
-stays an unpublished draft — users never see a release missing a platform. Fix
+stays an unpublished draft. Fix
 the cause and re-push the tag (`git push --delete origin vX.Y.Z` then re-tag),
-or just cut the next patch.
+or release the next patch.
 
-`npm version` refuses to run on a dirty working tree — that's intentional. A
-release is a clean, deliberate point.
+`npm version` refuses to run when the working tree has uncommitted changes.
 
-> Version bumps are **not** per-commit. Normal work commits stay unversioned;
-> you only run `npm version` when you actually cut a build.
+> Do not change the version in normal commits. Run `npm version` only for a
+> release.
 
 ## Release communication review (future releases)
 
@@ -109,7 +112,7 @@ changelog and installation section.
 
 The same file is bundled into Studio: the version number in the status bar
 shows it as "What's new in vX" (a dot marks notes not opened yet), and the
-update badge shows the GitHub release text before downloading. When a release
+**Update** badge shows the GitHub release text before downloading. When a release
 needs the user to do something (sign in again, re-enter a key), put the steps
 under an `## Action needed` heading: Studio then opens the notes by itself
 once, on the first launch of that version.
@@ -149,16 +152,15 @@ The draft (or published release) is visible the whole time on the repo's
 
 ## Building locally (testing only)
 
-You normally never do this — CI owns real releases. To smoke-test a packaged
-build on your machine:
+CI makes all published builds. To smoke-test a packaged build on your machine:
 
 ```bash
 npm run package                           # builds into dist/, does NOT publish
 ```
 
 To test the publish path itself, `GH_TOKEN=$(gh auth token) npm run release`
-uploads to a draft from your machine — but it only attaches *your* OS's
-installer, so let CI produce real multi-platform releases.
+uploads to a draft from your machine. It attaches only your OS's
+installer.
 
 ## Independently verifying installer provenance
 
@@ -240,8 +242,8 @@ The same tag also releases the terminal-only package (daemon + CLI + TUI,
 `npm i -g @agentdocumentformat/cli` → `adf`). The `npm-build` → `npm-smoke` →
 `npm-publish` jobs in `release.yml` bundle it (`npm run build:npm`, output in
 `dist/npm`, version = root `package.json`), install the tarball on Linux,
-macOS and Windows (Node ^22.23.4 and ^24.22.1, the floors
-`adf` enforces), boot a daemon, and publish with
+macOS and Windows (Node ^22.23.4, ^24.22.1 and ^26.12.1, the ranges
+`adf` accepts), boot a daemon, and publish with
 `npm publish --access public` through npm **trusted publishing**: the job
 authenticates with GitHub's OIDC token, so there is no npm token secret, and
 npm attaches provenance automatically. They run independently of the Studio
@@ -266,7 +268,7 @@ prefix on `PATH`.
 ## Code signing
 
 **macOS** builds are signed with a Developer ID Application certificate and
-notarized by Apple, so users get no Gatekeeper prompt. Config lives in
+notarized by Apple, so users get no Gatekeeper prompt. The configuration is in
 `electron-builder.yml` (`mac.hardenedRuntime`, `mac.notarize`, the
 `resources/entitlements.mac*.plist` files) and the credentials are GitHub
 Actions secrets read by `.github/workflows/release.yml`:
@@ -297,9 +299,8 @@ the slow one.
 
 **Windows** builds are signed with [Azure Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/)
 (formerly Trusted Signing): a Microsoft-managed, short-lived certificate
-issued against a validated identity, so SmartScreen trusts it without a
-reputation ramp and Defender false positives attach to the publisher rather
-than one file hash. Config is the CI-only overlay
+issued against a validated identity, so Windows can attribute a build to the
+publisher and not only to one file hash. Config is the CI-only overlay
 `electron-builder.win-sign.yml` (`extends` the base config and adds
 `win.azureSignOptions` + `forceCodeSigning`); the Windows job passes it via
 `--config`. It is deliberately not in `electron-builder.yml` because
@@ -384,18 +385,18 @@ days.
 
 Installed copies check GitHub Releases (`latest*.yml`, published by the same
 `npm run release`) shortly after launch and every hour. **Check for updates**
-in Settings → About runs the same check on demand and says what it found,
-including a failed check, which the background check keeps to the log.
-Nothing downloads by itself: when a newer *published* release exists, an
-**Update** badge appears next to the version number in the status bar (and
-the About button becomes **Download and restart**); clicking either downloads
+in Settings → Updates runs the same check on demand and says what it found,
+including a failed check, which the background check writes only to the log.
+Nothing downloads without a click: when a newer *published* release exists, an
+**Update** badge appears next to the version number in the status bar and
+opens the release notes with a **Download and restart** button. Settings →
+Updates shows the same button. The button downloads
 the update (percent shown in the badge), runs the normal shutdown teardown,
-and restarts into the new version. Drafts are ignored, so the review-then-
-publish flow above is unchanged.
+and restarts into the new version. Drafts are ignored.
 
 Per platform: macOS installs from the `zip` target (Squirrel.Mac needs the
-app to be signed, which it is); Windows runs the NSIS installer silently;
-AppImage swaps itself in place; the `.deb` path runs `dpkg -i` behind a
+app to be signed, which it is); Windows runs the NSIS installer without its
+window (silent mode); AppImage replaces its own file; the `.deb` path runs `dpkg -i` behind a
 `pkexec` prompt. Code: `src/main/services/app-updater.service.ts`.
 
 To test the whole path without publishing anything, build two throwaway
@@ -413,6 +414,6 @@ python3 -m http.server 8765 --directory /tmp/feed &
 ADF_INSTANCE=9 ADF_UPDATE_FEED_URL=http://127.0.0.1:8765/ "/tmp/app-old/mac-arm64/ADF Studio.app/Contents/MacOS/ADF Studio"
 ```
 
-The badge appears within ~15 s; click it and the app should restart as
-0.0.2. `ADF_UPDATE_FEED_URL` is only honoured together with `ADF_INSTANCE`,
+The badge appears within ~15 s. Click it, then **Download and restart**; the
+app should restart as 0.0.2. `ADF_UPDATE_FEED_URL` is only honoured together with `ADF_INSTANCE`,
 so the real single-instance app always talks to GitHub.

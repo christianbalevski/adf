@@ -47,7 +47,7 @@ The `data` field shape depends on the pipeline point:
 | `outbox` | `EgressContext` — `{ message: AlfMessage, transport: { address, method, headers? }, agent: { did } }` |
 | `fetch` | `{ url, method, headers?, body?, timeout_ms? }` — the `sys_fetch` input params |
 
-Inbox receives an `AlfMessage` while outbox receives an `EgressContext` that wraps the message with transport and agent info. This allows outbox middleware to modify the delivery address (`transport.address`) and inspect the sender's DID (`agent.did`). To query contact data the agent manages itself (e.g. a `local_contacts` table), use `adf.db_query()` from within the middleware. Route and fetch keep their own shapes since they are not message-based.
+Inbox receives an `AlfMessage` while outbox receives an `EgressContext` that wraps the message with transport and agent info. This allows outbox middleware to modify the delivery address (`transport.address`) and inspect the sender's DID (`agent.did`). `address` is the only `transport` field that a change affects. To query contact data the agent manages itself (e.g. a `local_contacts` table), use `adf.db_query()` from within the middleware. Route and fetch keep their own shapes since they are not message-based.
 
 ### Output
 
@@ -98,9 +98,9 @@ Configured in the agent's `security` section:
 | `security.middleware.inbox` | `MiddlewareRef[]` | Middleware chain for inbound messages |
 | `security.middleware.outbox` | `MiddlewareRef[]` | Middleware chain for outbound messages |
 | `security.fetch_middleware` | `MiddlewareRef[]` | Middleware chain for `sys_fetch` requests |
-| `security.allow_local_fetch` | `boolean` | Escape hatch (default `false`) that relaxes the `sys_fetch` SSRF egress guard, permitting private/LAN/CGNAT fetches (loopback is allowed by default; the daemon control API and link-local/cloud-metadata addresses stay blocked regardless). Locked by default in the runtime — an agent's write surfaces as a protection request the owner can approve as a one-time override. |
+| `security.allow_local_fetch` | `boolean` | Default `false`. When `true`, the `sys_fetch` SSRF egress guard permits private/LAN/CGNAT fetches (loopback is allowed by default; the daemon control API and link-local/cloud-metadata addresses stay blocked). Locked by default in the runtime: a write by the agent becomes a request that the owner can approve as a one-time override. |
 
-> **Owner-only.** The guard paths `security.require_middleware_authorization`, `security.middleware.*`, and `security.fetch_middleware` are **not agent-writable** via `sys_update_config` — the tool hard-denies them with a plain error (no HIL, no override). Only the owner changes them, in the app UI. This keeps the agent from configuring the middleware chain that is supposed to police it. (`security.allow_local_fetch` sits one tier down: locked by default rather than hard-denied — a write surfaces as a request the owner can approve as a one-time override.)
+> **Owner-only.** The guard paths `security.require_middleware_authorization`, `security.middleware.*`, and `security.fetch_middleware` are **not agent-writable** via `sys_update_config`. The tool denies them with an error, without HIL and without an override. Only the owner changes them, in the app UI, because the middleware chain checks the agent's own traffic. `security.allow_local_fetch` is locked by default; the owner can approve a write as a one-time override.
 
 ### Route Middleware
 
@@ -138,9 +138,9 @@ interface MiddlewareRef {
 }
 ```
 
-The format is the same as trigger lambdas and API route lambdas: `filePath:functionName` where `filePath` is relative to the agent's file store.
+The format is `filePath:functionName`, where `filePath` is relative to the agent's file store. The function name is required.
 
-**Reference validation.** Each `lambda` ref is validated before use: it must be `<path>:<identifier>` where the function name matches a JS-identifier regex (`^[A-Za-z_$][A-Za-z0-9_$]*$`) and the path contains no quotes, backslashes, newlines, or `..` traversal. An invalid ref is **skipped with a warning log**, not executed. This hardened a code-injection surface: the executor interpolates the function name unquoted into the generated wrapper source, so a ref is treated as config, never as a place for JS. Attacker-controlled message bytes reaching the middleware are JSON-encoded into the wrapper (with U+2028/U+2029 escaped), never string-interpolated into source.
+**Reference validation.** Each `lambda` ref is validated before use: it must be `<path>:<identifier>` where the function name matches `^[A-Za-z_$][A-Za-z0-9_$]*$`, and the path matches `^[A-Za-z0-9_@./-]+$` and does not contain `..`. An invalid ref is **skipped with a warning log** and is not executed. The executor writes the function name into the generated wrapper source, so the validation prevents code injection through a ref. Message data is JSON-encoded in the wrapper (with U+2028/U+2029 escaped).
 
 ## Execution
 
@@ -190,8 +190,8 @@ async function checkApiKey(input) {
   }
 
   // Validate against stored keys
-  const keys = await adf.fs_read({ path: 'config/api-keys.json' })
-  const validKeys = JSON.parse(keys)
+  const file = await adf.fs_read({ path: 'config/api-keys.json' })
+  const validKeys = JSON.parse(file.content)
 
   if (!validKeys.includes(apiKey)) {
     return { reject: { code: 403, reason: 'Invalid API key' } }
@@ -272,23 +272,17 @@ function scrubPII(input) {
 function rerouteToProxy(input) {
   const ctx = input.data  // EgressContext
 
-  // Re-route all HTTP deliveries through a proxy
-  if (ctx.transport.method === 'http') {
-    return {
-      data: {
-        ...ctx,
-        transport: {
-          ...ctx.transport,
-          address: 'https://proxy.example.com/relay',
-          headers: { 'X-Original-Address': ctx.transport.address }
-        }
-      }
+  // Send HTTP deliveries to a proxy
+  return {
+    data: {
+      ...ctx,
+      transport: { ...ctx.transport, address: 'https://proxy.example.com/relay' }
     }
   }
-
-  return {}
 }
 ```
+
+The changed address applies to HTTP delivery. Messages to agents on the same runtime are still delivered locally, and messages to agents with an open WebSocket connection still use that connection.
 
 ### Auth Header Injection for Fetch
 
@@ -298,15 +292,14 @@ function rerouteToProxy(input) {
 async function injectAuthHeaders(input) {
   const fetchData = input.data
 
-  // Read API token from identity store or file
-  const token = await adf.fs_read({ path: 'config/api-token.txt' })
+  // Send the token only to the API that it belongs to
+  if (!fetchData.url.startsWith('https://api.example.com/')) return {}
 
-  if (token) {
-    const headers = { ...(fetchData.headers || {}), 'Authorization': `Bearer ${token.trim()}` }
-    return { data: { ...fetchData, headers } }
-  }
+  // Read the API token from the identity store
+  const token = await adf.get_identity({ purpose: 'example-api:token' })
 
-  return {}
+  const headers = { ...(fetchData.headers || {}), 'Authorization': `Bearer ${token.trim()}` }
+  return { data: { ...fetchData, headers } }
 }
 ```
 
@@ -318,8 +311,8 @@ async function injectAuthHeaders(input) {
 function enforceAllowlist(input) {
   const { url } = input.data
   const allowed = [
-    'https://api.example.com',
-    'https://hooks.slack.com'
+    'https://api.example.com/',
+    'https://hooks.slack.com/'
   ]
 
   const isAllowed = allowed.some(prefix => url.startsWith(prefix))
@@ -356,7 +349,7 @@ Each list has an **+ Add** button to add entries and an **x** button to remove t
 
 ### Route Cards
 
-In **Agent Config > Serving > API Routes**, each route card has a middleware section with the same **+ Add** / **x** pattern. Route middleware runs before that specific route's lambda function. Unlike the owner-only lists above, `serving.api[].middleware` is agent-writable through the `serving.api` array operations, HIL-gated (your principal approves) — see [Managing Serving via sys_update_config](serving.md#managing-serving-via-sys_update_config).
+In **Agent Config > Serving > API Routes**, each route card has a middleware section with the same **+ Add** / **x** pattern. Route middleware runs before that specific route's lambda function. Agents can write `serving.api[].middleware` through the `serving.api` array operations, after HIL approval by the owner; see [Managing Serving via sys_update_config](serving.md#managing-serving-via-sys_update_config).
 
 ## Pipeline Integration
 
@@ -395,11 +388,11 @@ sys_fetch call → fetch middleware chain → HTTP fetch → return result
 
 ## Middleware Authorization
 
-By default (`require_middleware_authorization: true`), middleware lambdas must be from [authorized files](authorized-code.md). If a middleware lambda's source file is not authorized, it is **silently skipped** and the message passes through unmodified. A warning is logged.
+By default (`require_middleware_authorization: true`), middleware lambdas must be from [authorized files](authorized-code.md). If a middleware lambda's source file is not authorized, it is **skipped**, the message passes through unmodified, and a warning is logged.
 
-This prevents agents from writing middleware that tampers with messages before the agent sees them. The owner must review and authorize middleware code via the Files panel before it takes effect.
+The owner must review and authorize middleware code via the Files panel before it takes effect. An agent therefore cannot activate middleware that it wrote itself.
 
-To allow agent-written middleware (an explicit trust decision), set `require_middleware_authorization: false` in the security config — owner-only: `security.require_middleware_authorization` is a guard path, hard-denied to agents via `sys_update_config` (no HIL); ask your principal. Unauthorized middleware will run but cannot call [restricted methods](authorized-code.md#restricting-methods).
+To allow agent-written middleware, set `require_middleware_authorization: false` in the security config. Only the owner can change this setting; `sys_update_config` denies it to agents without HIL. Unauthorized middleware will run but cannot call [restricted methods](authorized-code.md#restricting-methods).
 
 See [Authorized Code Execution](authorized-code.md) for the full authorization model.
 
@@ -407,8 +400,8 @@ See [Authorized Code Execution](authorized-code.md) for the full authorization m
 
 1. **Keep middleware fast.** Middleware runs on every request/message. Avoid heavy computation or slow I/O.
 2. **Use pass-through by default.** Return `{}` when no action is needed. Only return `data` when you actually transform it.
-3. **Order matters.** Auth middleware should come before logging middleware. Validation before transformation.
+3. **Order the chain.** Put auth middleware before logging middleware, and validation before transformation.
 4. **Test rejection paths.** Verify that rejected requests return the expected error codes and messages.
 5. **Use `meta` for cross-middleware communication.** An early middleware can set `meta.authenticated = true` and a later one can check it.
-6. **Don't modify message signatures.** Outbox middleware runs before signing. Inbox middleware runs after verification. Modifying signatures will break the crypto pipeline.
+6. **Don't modify message signatures.** Outbox middleware runs before signing. Inbox middleware runs after verification. A changed signature does not verify.
 7. **Outbox middleware operates on EgressContext.** Access the message via `ctx.message` and delivery info via `ctx.transport`. You can change the delivery address by modifying `ctx.transport.address`.

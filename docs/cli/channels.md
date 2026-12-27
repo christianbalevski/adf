@@ -1,11 +1,11 @@
 # Channels
 
-Channels bring outside messages into an agent and let it answer there:
-**Telegram, Discord, Slack, email and WhatsApp (linked number or official agent)** ("channel adapters" in the
-daemon API). As in ADF Studio (Settings → Channels), the channel types are
-built in and everything else is per agent: the credentials live in that
-agent's identity store, sealed under your owner identity, and switching a
-channel on writes the agent's config.
+Channels deliver outside messages to an agent and let it answer there:
+Telegram, Discord, Slack, email and WhatsApp (linked number or official agent).
+The daemon API calls them "channel adapters". As in ADF Studio (Settings →
+Channels), the channel types are built in and everything else is per agent: the
+credentials are stored in that agent's identity store, sealed under your owner
+identity, and switching a channel on writes the agent's config.
 
 ## Add a channel
 
@@ -20,11 +20,11 @@ channel" and the like.)
 
 1. The dialog shows where the credentials come from (Telegram: create a bot
    with @BotFather and paste its token).
-2. Paste each credential. It shows as dots with its length, never as text.
-   Obvious mistakes (a token of the wrong shape, a Slack token in the wrong
-   field) are caught before anything is sent.
+2. Paste each credential. It shows as dots with its length.
+   A token of the wrong shape, or a Slack token in the wrong
+   field, is reported before anything is sent.
 3. `Enter` seals the credentials into the agent and switches the channel on.
-   The dialog then follows it coming up: `connecting` → `connected`, or the
+   The dialog then shows its state: `connecting` → `connected`, or the
    channel's error.
 
 Without a ready owner identity the identity dialog opens first; the channel
@@ -52,7 +52,7 @@ agent's chat → Chat info → API key. Only you can message that agent.
 | `a` | Add |
 | `d` | Remove (asks; its stored credentials are deleted) |
 
-`/channels remove <channel>` removes one from the prompt. Editing never shows
+`/channels remove <channel>` removes one from the prompt. Editing does not show
 stored values: each field says `set • (hidden)`, `set • locked` or
 `not set`; an empty field keeps what is stored. When the agent's saved
 credentials are locked, saving offers Unlock / Replace / Cancel: see

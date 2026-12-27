@@ -2,7 +2,7 @@
 
 Day-to-day operation of the daemon, the headless ADF runtime that serves an
 API: running and stopping it, where it keeps its data, ports, the access token,
-Studio compatibility, and troubleshooting. Building a client instead? See the
+Studio compatibility, and troubleshooting. To build a client, see the
 [API guide](api-guide.md).
 
 ## Operating model
@@ -40,18 +40,17 @@ only graceful way to stop a detached daemon.
 
 `adf daemon start` refuses next to an older ADF Studio that runs agents itself on
 the same settings (see below); `--force` skips that. A current Studio is a
-client, not a conflict. A daemon that is starting under an existing pid file is
-waited for rather than started twice, and the daemon itself refuses to start
-when its pid file names a live process.
+client of the daemon and does not cause a refusal. When an existing pid file
+shows that a daemon is starting, the command waits for it and starts no second
+one. The daemon itself refuses to start when its pid file names a live process.
 
 Startup output includes the listen address, settings path, owner identity
 status, token file, envelope key, and the autostart report. Uncaught errors in
-one agent are logged, never fatal: the daemon keeps the rest of the fleet
-running.
+one agent are logged and do not stop the daemon or the other agents.
 
 ## Data directory
 
-Everything lives next to the settings file (`ADF_DAEMON_SETTINGS`'s directory,
+The daemon stores its files next to the settings file (`ADF_DAEMON_SETTINGS`'s directory,
 else `ADF_USER_DATA_DIR`, else the platform default: `ADF Studio` or
 `adf-studio` under `~/Library/Application Support`, `%APPDATA%`, or
 `$XDG_CONFIG_HOME` / `~/.config`):
@@ -67,7 +66,7 @@ else `ADF_USER_DATA_DIR`, else the platform default: `ADF Studio` or
 | `logs/adf-daemon[-<port>].log` | Log of a background daemon |
 
 `adf daemon status` prints the directory. Agent templates (`templates/`,
-`templates-trash/`) live in the user data directory, which is the same place
+`templates-trash/`) are in the user data directory, which is the same place
 unless `ADF_DAEMON_SETTINGS` points elsewhere.
 
 ## Ports
@@ -78,21 +77,24 @@ unless `ADF_DAEMON_SETTINGS` points elsewhere.
 | Mesh server (agent websites, mesh delivery) | `127.0.0.1:7295` | `meshPort` setting, `MESH_HOST`, `MESH_PORT` |
 
 Keep the daemon API on localhost. Binding another host requires
-`ADF_DAEMON_TOKEN`, and host names clients use go in `ADF_DAEMON_ALLOWED_HOSTS`
-(IP literals on the bound port are accepted as is). The daemon speaks plain
-HTTP; for remote use prefer an SSH tunnel or a TLS reverse proxy
+`ADF_DAEMON_TOKEN`; IP literals on the bound port are then accepted as is.
+Other host names that clients use go in `ADF_DAEMON_ALLOWED_HOSTS`, for any
+bind address. The daemon uses plain HTTP; for remote use prefer an SSH tunnel or a TLS reverse proxy
 ([remote access](api-guide.md#remote-access)). Behind a reverse proxy on the
 same host, set `ADF_DAEMON_BEHIND_PROXY=1`: identity secrets and shutdown then
 need the per-start proof in `<settings dir>/daemon-local-proof`, which only
 `adf` on this host sends ([loopback-only routes](api-guide.md#loopback-only-routes)).
 
 The mesh server is on by default. It binds once a loaded agent is reachable
-over the mesh, on loopback, and rebinds to all interfaces when an agent with
-`lan` or `public` visibility loads (or when `meshLan` is set). `adf network
-server stop|start` (or `POST /network/server/stop|start`) turns it off or on
-and persists the choice as `meshServerEnabled`. Studio binds no mesh port; the
-daemon serves it. An older Studio that runs agents itself uses the same port:
-running both on one machine makes one fail to bind.
+over the mesh, on loopback. When an agent with `lan` or `public` visibility
+loads (or when `meshLan` is set), it also listens on this computer's private
+and Tailscale addresses, only on networks the owner allowed. `MESH_HOST` is
+used as given. When the port is in use, the server takes the next free port
+and logs it. `adf network server stop|start` (or `POST
+/network/server/stop|start`) turns the server off or on and persists the
+choice as `meshServerEnabled`; with `?persist=0` the route changes only the
+running server. Studio binds no mesh port. An older Studio that runs agents
+itself uses the same default port.
 
 ## Access token
 
@@ -134,9 +136,9 @@ can reconnect after a daemon restart using its remembered device credential.
 Sign-out clears browser access; `adf daemon devices revoke <id-or-label>` on
 the host revokes a paired device.
 
-Public `/studio/` assets, health and pairing entry points are exceptions to
-ordinary bearer authentication, not unauthenticated agent-control routes.
-The daemon speaks HTTP; HTTPS needs an explicitly configured TLS proxy or
+Public `/studio/` assets, health and pairing entry points need no bearer
+token. They give no control over agents.
+The daemon uses HTTP; HTTPS needs an explicitly configured TLS proxy or
 Tailscale Serve. See [Studio in a browser](../guides/studio-web.md).
 
 ## Owner identity and credentials
@@ -179,14 +181,15 @@ list is in [ADF CLI](cli.md).
 
 ## Stop, interrupt, abort
 
-- `adf stop agent-1` unloads the agent (its file stays): new work is refused,
-  timer and trigger intake stops, in-flight work gets five seconds, then the
-  rest is aborted and the agent's channels, MCP clients, sandbox workers and
-  mesh registration are disposed.
+- `adf stop agent-1` unloads the agent (its file stays). The stop is immediate:
+  new work is refused, timer and trigger intake stops, a running turn is
+  aborted and starts no further tool, and host shells the agent started are
+  killed. The agent's channels, MCP clients, sandbox workers and mesh
+  registration are disposed.
 - `adf interrupt agent-1 [--loop <name>]` ends the running turn; the loop goes
   `idle` and keeps taking chats, timers and triggers. Use this for a stuck or
   unwanted turn.
-- `adf abort agent-1 [--loop <name>]` is the hard stop: that loop's executor
+- `adf abort agent-1 [--loop <name>]` aborts the turn, and that loop's executor
   stays `stopped` until the agent is reloaded.
 
 ## Approvals and questions
@@ -211,15 +214,17 @@ already loaded; `adf` shows them in the fleet with what each needs.
 
 Accept a review in the terminal app, or over HTTP (`GET /agents/review?filePath=`,
 then `POST /agents/review/accept`), then start the agent (`adf start <agent>`)
-or rescan (`POST /agents/autostart`). Agents an agent creates (`sys_create_adf`)
+or rescan (`POST /agents/autostart {"trackedDirs": ["/abs/folder"]}`). Agents an agent creates (`sys_create_adf`)
 and agents made with `adf new` are reviewed automatically.
 
 ## Compute
 
-The daemon starts the shared compute container (Podman) in the background a
-few seconds after boot. Without Podman, containerized MCP servers do not
-start (status `needs_compute`) and never fall back to the host. Agents
-with isolated compute get their own container when they load.
+When the shared compute container (Podman) exists already, the daemon starts it
+in the background five seconds after boot. Otherwise it is created at first
+use. Without Podman, containerized MCP servers do not start (status
+`needs_compute`) and never fall back to the host. The container of an agent
+with isolated compute starts at the first command, transfer or MCP connection
+that needs it. See [Compute environments](../guides/compute.md).
 
 With `ADF` and `H` set as in the [API guide](api-guide.md#quick-start):
 
@@ -236,11 +241,15 @@ curl -s -H "$H" -X POST $ADF/compute/start      # also /compute/stop, /compute/c
   agent through its `on_inbox` trigger. In the terminal app: `/channels`.
 - **MCP servers** are declared per agent (`mcp.servers`); daemon-wide
   registrations in `mcpServers` and managed packages supply how to run them. A
-  newly attached server connects at the next agent start, or at once with
-  `POST /agents/:id/mcp/servers/:name/restart`. After that, a server on the
-  host whose tools are known starts with the first call to one of them; its
-  status is `stopped` until then
+  running agent connects a newly attached server when the change is saved; an
+  agent that is not running connects it at its next start.
+  `POST /agents/:id/mcp/servers/:name/restart` starts a server anew. At later
+  starts, a server on the host whose tools are known starts with the first call
+  to one of them; its status is `stopped` until then
   ([When a server starts](../guides/mcp-integration.md#when-a-server-starts)).
+  A server of the settings can need the owner's approval for an agent
+  (status `needs_approval`): `adf mcp-access`, or `/mcp-access`
+  ([Allowing an agent to use a settings server](../guides/mcp-integration.md#allowing-an-agent-to-use-a-settings-server)).
   A declared server that is not
   registered and has no source is skipped, and the agent loads without it. In
   the terminal app: `/mcp`.
@@ -255,10 +264,11 @@ http://127.0.0.1:7295/agents/{handle}/card
 http://127.0.0.1:7295/agents/{handle}/health
 ```
 
-If a website does not appear: the agent is loaded, has a unique handle and a
-reachable visibility, mesh is enabled (`meshEnabled` is not `false`), the mesh
-server is not turned off (`meshServerEnabled`), and nothing else (an older Studio) holds
-port 7295. `adf network` shows the state.
+If a website does not appear, check that the agent is loaded and has a unique
+handle and a reachable visibility, that the mesh is enabled (`meshEnabled` is
+not `false`), and that the mesh server is not turned off
+(`meshServerEnabled`). `adf network` shows the state and the port in use, which
+differs from 7295 when another program holds that port.
 
 ## Studio compatibility
 
@@ -280,13 +290,13 @@ time: each runtime takes a lease on the agent file when it starts the agent.
   `daemon.autostart.report`.
 - An agent file that another runtime runs can be opened and read; writes
   through the daemon answer `409 agent_leased`.
-- Leases live in a per-user folder that does not depend on the settings file
+- Leases are stored in a per-user folder that does not depend on the settings file
   (`%LOCALAPPDATA%\adf\leases`, `~/Library/Application Support/adf/leases`,
   `$XDG_CONFIG_HOME/adf/leases`; `ADF_LEASE_DIR` overrides it). A dead
   holder's lease is replaced at the next start.
 - `adf daemon start` refuses while such a Studio runs on the same
   settings file ("ADF Studio (pid N) is running agents from the same settings
-  file (…)."), because both would bind mesh port 7295 and the same channel
+  file (…)."), because both would use the same agents, mesh port and channel
   accounts. Give the daemon its own settings (`ADF_DAEMON_SETTINGS`) to run
   both on purpose.
 - On graceful shutdown each runtime stops only the compute containers it
@@ -321,7 +331,7 @@ local proof. Run the command on the daemon host against `127.0.0.1`.
 then start it or rescan. Password-protected agents need a human unlock and are
 never autostarted.
 
-**Chat accepted but nothing happens.** `202` means queued, not done. Check
+**Chat accepted but nothing happens.** `202` means that the message is queued. Check
 `adf events <agent>` (errors, `hil.requested`), `adf tasks <agent>` and
 `adf asks <agent>` (the turn may be waiting for you), `adf status <agent>`
 (`runtimeState`, `degraded`), `adf runtime <agent>`, and the provider's
@@ -336,15 +346,13 @@ error; `adf mcp <agent> restart <server>` connects one anew. Check the
 registration or source, credentials, package install, `uvx`,
 and container routing in the log.
 
-**`Unable to read ADF boot status` (source checkout).** Start through
-`npm run daemon` or `adf`, so `better-sqlite3` is rebuilt for Node.
+**`Unable to read ADF boot status: …`.** The daemon could not read the agent
+file. The text after the colon gives the reason.
 
 ## Current caveats
 
-- `/events` replays from an in-memory buffer of 1000 frames; it is not an
-  event log. Durable history is in each agent's file.
-- File-change triggers are incomplete in headless operation (there is no
-  document editor).
-- The daemon speaks plain HTTP; remote use needs an SSH tunnel or TLS in front.
+- `/events` replays from an in-memory buffer of 1000 frames, which is lost at a
+  restart. Durable history is in each agent's file.
+- The daemon uses plain HTTP; remote use needs an SSH tunnel or TLS in front.
 - Agent leases cover one OS user on one machine; two machines that open the
   same `.adf` on a network share are not protected.

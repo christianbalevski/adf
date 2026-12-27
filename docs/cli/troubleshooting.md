@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with these two; they answer most questions:
+Run these two commands first:
 
 ```bash
 adf daemon status      # running?, pid, uptime, version, data dir, log file
@@ -32,17 +32,17 @@ npm i -g @agentdocumentformat/cli
 | `ADF Studio (pid N) is running agents from the same settings file (…).` / `ADF Studio is running.` / `Another ADF runtime on the same settings is already running` | See [Studio at the same time](#studio-at-the-same-time) |
 | `The daemon exited during startup (code N).` | Read the log lines shown (or `adf daemon logs`). Run `adf daemon` in the foreground to watch it start |
 | `The daemon did not answer …/health within 90s.` | Same; a first start that installs or migrates can be slow. `adf daemon status` shows whether it came up |
-| `Waiting for the ADF daemon starting as pid N…` | A daemon is already starting under that pid file; wait, or stop it (`adf daemon stop`) |
+| `Waiting for the ADF daemon pid N…` | A daemon is already starting under that pid file; wait, or stop it (`adf daemon stop`) |
 | `http://host:7385 is not on this machine; start the daemon there.` | `adf` only starts local daemons. See [Remote daemon](remote-daemon.md) |
 | `Cannot reach the ADF daemon at http://127.0.0.1:7386 … not this machine's daemon port` | A loopback port other than your daemon's (7385 / `ADF_DAEMON_PORT`) is treated as a tunnel and never auto-started: check the tunnel, or `adf daemon start --port 7386` |
 
 The terminal app shows **Daemon offline** with a retry countdown while
 nothing answers; start it with `adf daemon start` in another terminal. With `--no-daemon` or
-`ADF_NO_AUTOSTART=1`, `adf` never starts one by itself.
+`ADF_NO_AUTOSTART=1`, `adf` does not start one by itself.
 
 ## An old daemon is still running
 
-The daemon outlives `adf` and upgrades. After `npm i -g
+The daemon keeps running after `adf` exits and after an upgrade. After `npm i -g
 @agentdocumentformat/cli@latest`, restart it so it runs the new code:
 
 ```bash
@@ -62,7 +62,7 @@ own cookie session; see [Browser Studio sign-in](#browser-studio-sign-in).
   means the client is older than the daemon: update the CLI
   (`npm i -g @agentdocumentformat/cli@latest`). Also check that the client
   and daemon use the same settings (`ADF_DAEMON_SETTINGS`,
-  `ADF_USER_DATA_DIR`), since the token file lives next to them.
+  `ADF_USER_DATA_DIR`), since the token file is stored next to them.
 - **Another machine using remote access:** pair with `adf pair`, or have the
   host issue a device token with `adf daemon devices add <label>` and pass it
   with `--token` or `ADF_DAEMON_TOKEN`. The host's own token is refused on
@@ -109,7 +109,7 @@ messages. Recovered queued messages require review before sending.
 ADF Studio uses the same daemon as `adf`: both are clients and run side by side
 ([Studio backend](../guides/studio-backend.md)). An older Studio (0.7.x, or 0.8.x
 set to Inside Studio) runs agents itself, from the same settings and files, so
-`adf` does not start a daemon while it runs on the same settings:
+`adf` does not start a daemon while that Studio runs on the same settings:
 
 ```text
 ADF Studio (pid 4242) is running agents from the same settings file (C:\Users\me\AppData\Roaming\ADF Studio\adf-settings.json).
@@ -140,13 +140,13 @@ with code `agent_leased` and one of these sentences:
 
 | Sentence | What to do |
 |---|---|
-| `agent-1 is already running in the ADF daemon (pid N[, url]). Stop it there with "adf stop agent-1", or stop that daemon with "adf daemon stop", then start it here.` | As it says |
-| `agent-1 is already running in another ADF Studio (pid N). Stop the agent there or quit that Studio, then start it here.` | As it says |
+| `agent-1 is already running in the ADF daemon (pid N[, url]). Stop it there with "adf stop agent-1", or stop that daemon with "adf daemon stop", then start it here.` | Follow the sentence |
+| `agent-1 is already running in another ADF Studio (pid N). Stop the agent there or quit that Studio, then start it here.` | Follow the sentence |
 | `agent-1 is already running on another machine (host, pid N) that shares this lease folder. Stop it there, then start it here.` | The lease folder is on a shared home directory; stop it on that machine |
 | `… That process uses the settings file …` | The holder runs on other settings (a second daemon with `ADF_DAEMON_SETTINGS`) |
 | `… ADF cannot confirm that pid N is still that process: it recorded no endpoint to check. If no ADF Studio or daemon runs agent-1, delete the lease file <path> and start it again.` | Check `adf daemon status` and Task Manager / `ps`. If neither runs the agent, delete that file |
 | `… ADF could not confirm it: <url> did not answer the check, which a busy daemon also does. Wait a moment and try again; "adf daemon status" shows whether that daemon runs.` | Wait and retry. Do not delete the lease |
-| `agent-1 could not be started: its lease file <path> could not be read or replaced (…). If no other ADF Studio or daemon runs this agent, delete that file and start it again.` | As it says |
+| `agent-1 could not be started: its lease file <path> could not be read or replaced (…). If no other ADF Studio or daemon runs this agent, delete that file and start it again.` | Follow the sentence |
 
 Autostart skips such an agent and reports it as `leased_elsewhere`; the
 terminal app's fleet shows the sentence.
@@ -185,8 +185,9 @@ port). Only `adf` and Studio on the daemon's machine send it. If the daemon
 cannot restrict that file to your user (Windows `icacls` failure), it runs
 without a proof and those routes answer `403 loopback_only`.
 `adf daemon status` then prints `proof     unavailable: …`, and Studio's
-Settings → Connections says "Reveal and identity import are refused." and names
-the problem under **Details** ("Local proof: unavailable (…)"). Fix the
+Settings → Connections says "Studio cannot show stored values or import an
+identity." and names
+the problem under **Details** ("Local proof: not available (…)"). Fix the
 data folder's permissions (or move it into your user profile) and run
 `adf daemon restart`.
 
@@ -196,7 +197,7 @@ When a daemon or Studio stops, it stops only the compute containers it
 started or still uses. A container another runtime uses (most often the
 shared `adf-mcp`) is left running, and the log says so:
 `[Compute] Leaving adf-mcp running (used by …)`. Settings → Compute shows the
-same as "adf-mcp was left running: used by …", and each container row names
+same as "adf-mcp was left running because used by …", and each container row names
 the other runtimes that use it ("Also used by …"). Removing or rebuilding such
 a container from Settings → Compute deletes it anyway; the other runtime
 creates it again when it needs it.
@@ -204,7 +205,7 @@ creates it again when it needs it.
 A container whose owner crashed (no live runtime claims it) is stopped by the
 next graceful stop of any runtime. The reason "owner unknown: unreadable
 container claims of …" means another live runtime's record in the lease
-folder could not be read, so the container was kept to be safe.
+folder could not be read, so the container was not stopped.
 
 ## macOS keeps asking for Keychain access
 
@@ -212,8 +213,8 @@ The daemon (a `node` process, or Studio's own binary when Studio starts it)
 reads the owner identity and Studio's runtime key from the Keychain. macOS asks
 the first time; choose **Always Allow**. That grants access to the binary that
 runs the daemon, and to any script it runs. If it asks at every start, open Keychain Access, find the `ADF` item, and allow `node`
-under Access Control. To keep the keychain out of it, set
-`ADF_KEYCHAIN=0` (the identity then lives in a passphrase file; see
+under Access Control. To run without the keychain, set
+`ADF_KEYCHAIN=0` (the identity is then stored in a passphrase file; see
 [Identity and security](identity-and-security.md#where-the-phrase-is-kept)).
 
 ## The daemon exits with "Owner secret store"
@@ -233,15 +234,15 @@ or run `/terminal-setup` for the fix for your terminal.
 
 **macOS Terminal.app** cannot send Shift+Enter at all: use `Ctrl+J`, or turn
 on Settings → Profiles → Keyboard → "Use Option as Meta key" and use
-`Option+Enter`. iTerm2 3.5+, kitty, WezTerm and Ghostty work out of the box.
+`Option+Enter`. iTerm2 3.5+, kitty, WezTerm and Ghostty need no setup.
 See [Terminal app › Shift+Enter](terminal-app.md#shiftenter).
 
 ## Copy and paste do not work
 
 In mouse mode (the default) drag selects and copies, right-click pastes.
 Hold `Shift` (`Option` in iTerm2, `Fn` in Terminal.app) for the terminal's
-own selection, or `/mouse off` to hand the mouse back to the terminal. Over
-SSH, in WSL or containers, copying goes through the terminal (OSC 52); force
+own selection, or use `/mouse off` to turn mouse mode off. Over
+SSH, in WSL or containers, copying uses the terminal (OSC 52); force
 it with `ADF_TUI_CLIPBOARD=osc52`. iTerm2 needs "Applications in terminal may
 access clipboard".
 
@@ -272,8 +273,8 @@ that agent's credentials:
 1. Check the owner identity: `adf identity`. `locked` → `adf identity
    unlock`; `restore-needed` → `adf identity restore`.
 2. Then choose **Unlock** (`u`) in the dialog, which resumes the setup.
-3. Only if the old value is lost for good: **Replace** (`r`) discards it
-   unread and stores the new one.
+3. If the old value cannot be recovered, choose **Replace** (`r`). It discards
+   the old value unread and stores the new one.
 
 See [Locked credentials](identity-and-security.md#locked-credentials).
 

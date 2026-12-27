@@ -1,6 +1,6 @@
 # Getting Started
 
-This guide takes you from ADF Studio to an agent's first answer, in the desktop app or a browser. To do the same in a terminal, see the [CLI getting started](cli/getting-started.md).
+This guide covers creating an agent in ADF Studio and getting its first answer, in the desktop app or a browser. To do the same in a terminal, see the [CLI getting started](cli/getting-started.md).
 
 ## Prerequisites
 
@@ -10,7 +10,7 @@ This guide takes you from ADF Studio to an agent's first answer, in the desktop 
    - an API key for Anthropic, OpenAI, OpenRouter or any OpenAI-compatible API;
    - a model server reachable from the daemon's computer, such as Ollama or LM Studio.
 
-Studio asks for it the first time you send a task. You do not set it up beforehand.
+Studio asks for it the first time you send a task.
 
 ## 1. Type a task
 
@@ -50,7 +50,7 @@ After **Done**, Studio creates the agent:
 
 Keep talking to the agent in the loop. Every message sent from Home creates a new agent; open an existing one from the sidebar.
 
-If the agent does not start (you cancel a provider sheet, the agent needs review, or the provider refuses the start), the message is not lost. It is shown in the loop's queue as **Not sent**, with the reason, and goes first with your next message.
+If the agent does not start (you cancel a provider sheet, the agent needs review, or the provider refuses the start), the message is kept. It is shown in the loop's queue as **Not sent**, with the reason, and goes first with your next message.
 
 ## Managing providers
 

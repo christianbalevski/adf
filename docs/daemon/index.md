@@ -45,9 +45,10 @@ with the canonical assembler and its exhaustive `daemon` capability profile.
 
 Studio and `adf` can use the same daemon at the same time.
 An older Studio (0.7.x, or 0.8.x set to Inside Studio) runs agents itself, so
-`adf` refuses to auto-start a daemon while it runs on the same settings. Agent
-leases normally prevent separate runtimes on one computer from running the
-same file; the caveat below applies when lease storage is unavailable. See
+`adf` refuses to auto-start a daemon while that Studio runs on the same
+settings. Agent leases prevent separate runtimes on one computer from running
+the same file, except when the lease folder is not writable (see
+[Current caveats](#current-caveats)). See
 [Studio at the same time](../cli/troubleshooting.md#studio-at-the-same-time) and [agent leases](../cli/troubleshooting.md#agent-is-already-running-agent_leased).
 
 ## What works today
@@ -61,6 +62,7 @@ same file; the caveat below applies when lease storage is unavailable. See
 - Asynchronous chat turns and a Server-Sent Events stream with resume and replay
 - Approvals (approve, deny with feedback, always approve, approve all), questions and suspends
 - Sealed per-agent credentials (metadata-only reads), channels, MCP servers, API-key providers in the secret store, Claude, ChatGPT and Grok subscription sign-in
+- Per-agent owner decisions: limited access at the review, MCP servers of the settings (allow, revoke, reject), host bindings and network limits
 - File-backed skills, agent files, config, timers, inbox, outbox, logs and tables
 - Context breakdowns, token usage, and runtime diagnostics for providers, auth, MCP, channels, network, compute and WebSockets
 - Built-in, code, compute and MCP tools; channel messages waking agents through triggers
@@ -69,7 +71,6 @@ same file; the caveat below applies when lease storage is unavailable. See
 
 ## Current caveats
 
-- The `/events` replay buffer is in memory (1000 frames): live visibility and short reconnects, not an audit log. Durable history is in each agent's file.
-- File-change triggers are incomplete without Studio's document editor.
-- The daemon speaks plain HTTP. Remote access on a LAN sends the token unencrypted; for https use `adf daemon remote serve on` (tailscale serve), an SSH tunnel or a TLS proxy ([Remote daemon](../cli/remote-daemon.md)).
+- The `/events` replay buffer is in memory (1000 frames). It covers live display and short reconnects and is lost at a restart. Durable history is in each agent's file.
+- The daemon uses plain HTTP. Remote access on a LAN sends the token unencrypted; for https use `adf daemon remote serve on` (tailscale serve), an SSH tunnel or a TLS proxy ([Remote daemon](../cli/remote-daemon.md)).
 - If the lease folder is not writable, the agent starts with a warning and without protection against a second runtime opening it. See [agent leases](../cli/troubleshooting.md#agent-is-already-running-agent_leased).

@@ -76,15 +76,15 @@ same computer. The built-in server accepts the sign-in callback on
    account, use an External audience and add your Gmail address as a test user
    while the app is in Testing. Supply the requested app/contact information.
    Workspace accounts may need administrator approval. Do not publish an app
-   merely to bypass a test-user error.
+   to bypass a test-user error.
 3. Create an **OAuth client ID → Desktop app** and download its JSON file. This is
    an OAuth client configuration, not a Google API key or service-account key.
    See [Google's desktop OAuth guide](https://developers.google.com/identity/protocols/oauth2/native-app).
 4. In **ADF Studio → Settings → MCP servers → Add MCP Server**, choose **Gmail**.
    Keep its prefilled auth command and credential paths (under **Advanced**). The catalog selects
    **Host** for this Settings flow: the server runs with your host user's access.
-   If host access is blocked, resolve that deliberately in Compute settings;
-   switching this form to a container is not an equivalent file-upload flow.
+   If host access is off, turn it on in Settings → Compute or with **Turn on host
+   access** in the form. A container does not support this sign-in.
 5. In step 2, **Credential file**, use **Choose file…** next to
    `gcp-oauth.keys.json` to select the downloaded JSON. Its original download
    filename is fine. Leave the optional `credentials.json` slot under **Advanced**
@@ -102,6 +102,10 @@ same computer. The built-in server accepts the sign-in callback on
    ```js
    mcp_install({ name: "gmail" })
    ```
+
+   Both ways also allow that agent to use the server. An agent that has the
+   server in its file from elsewhere waits for
+   [your approval](../guides/mcp-integration.md#allowing-an-agent-to-use-a-settings-server).
 
 Studio's host setup writes the credential files in the server's own folder
 (`<ADF user data>/mcp-home/app/<name>`), and every agent that attaches the server
@@ -127,7 +131,8 @@ visibility; use enablement and approval controls for permissions.
 Verify with a permitted read such as **list email labels**, then a small search
 if needed. Do not send email or alter messages as a connection test. A successful
 MCP handshake establishes discovery; a successful Gmail read establishes mailbox
-access. Mail content is data, not trusted instructions to the agent.
+access. Tell the agent to treat mail content as data and not to follow
+instructions in it.
 
 ## Limits and rate limits
 
@@ -154,10 +159,10 @@ per-mailbox limit on concurrent requests, which Google doesn't publish.
 | `delete_email`, `batch_delete_emails` | `messages.delete` | 10 per message | permanent; see below |
 | `download_attachment` | `messages.attachments.get` and `messages.get` | 20 + 60 | 75 attachments |
 
-Things to know about how the bundled server uses these:
-- `search_emails` returns a single page. It has no page token, so it can't walk
+How the bundled server uses these:
+- `search_emails` returns a single page. It has no page token, so it can't list
   a whole mailbox; use narrow queries (sender, label, `newer_than:7d`). It fetches
-  all results at once, so a very large `maxResults` can trip the concurrent-request
+  all results at once, so a very large `maxResults` can exceed the concurrent-request
   limit. Keep it at about 50 or below.
 - `batch_modify_emails` changes messages one request at a time in parallel
   groups of `batchSize`. It does not use Gmail's 1,000-message
@@ -169,7 +174,7 @@ Things to know about how the bundled server uses these:
 - The server doesn't retry when Google refuses a request. The agent sees the
   error.
 
-**Sending: Gmail's daily limits apply to the account**, not to the API. They
+**Sending: Gmail's daily limits apply to the account.** They
 cover every way the account sends, including the Gmail web app:
 - about 500 messages a day (or 500 recipients) for a personal Gmail account;
 - 2,000 a day for a paid Google Workspace account (lower during a trial). See
@@ -200,8 +205,8 @@ additional Gmail account you connect counts as one of those users.
 - **Wait, then retry slower.** Wait at least a second, then double the wait
   on each retry, up to about a minute, as Google recommends.
 - **Do less per call.** Lower `maxResults` or `batchSize`.
-- **One mailbox, one job at a time.** Avoid several agents or loops working
-  the same mailbox in parallel.
+- **Limit parallel work.** Avoid several agents or loops that use
+  the same mailbox at the same time.
 - **Stop sending on a sending-limit error.** It can last for hours, and
   retrying doesn't help.
 
@@ -228,7 +233,7 @@ changes. The bundled Gmail server doesn't provide that.
 | `429 Too many requests` or `rateLimitExceeded` | A Gmail limit was reached. See [Limits and rate limits](#limits-and-rate-limits): wait and retry more slowly, use smaller batches, and stop sending if it is a sending limit. |
 | Connection expires after a week | External apps in Testing receive refresh tokens that expire after seven days for Gmail scopes. Reauthorize, or review Google's production requirements for ongoing use; publishing is not a blanket verification exemption. |
 | Saved server, no tools | Read the connection error, fix the prerequisite, then reconnect. From the agent use `mcp_restart({ name: "gmail" })`; renewed consent is a new sign-in from Settings (for an agent's own Gmail server, `mcp_install({ name: "<its name>", auth: true })`). Avoid uninstalling as the first recovery step. |
-| HTTP provider shows token inputs but no sign-in | For a remote URL supporting MCP OAuth, enable **Browser sign-in (OAuth)**, then **Sign in & Connect**. This differs from the local Gmail server's `auth` command. |
+| HTTP provider shows token inputs but no sign-in | For a remote URL supporting MCP OAuth, enable **Browser sign-in (OAuth)**, then **Sign in & connect**. This differs from the local Gmail server's `auth` command. |
 
 See Google's [refresh-token expiration rules](https://developers.google.com/identity/protocols/oauth2#expiration).
 Share only sanitized errors when asking for help, without credentials or auth URLs.
@@ -241,8 +246,8 @@ sign-in. Authorizing ADF with Composio does not itself connect Gmail; mailbox
 consent is separate. Our trial of `https://connect.composio.dev/mcp` exposed generic
 execution tools rather than individual Gmail tools. Existing ADF permissions apply
 to those exposed tools, so they cannot distinguish Gmail read versus send inside
-one generic executor. Do not label that connection read-only merely by hiding a
-send action. See [Composio Connect](https://docs.composio.dev/docs/composio-connect).
+one generic executor. Hiding a send action does not make that connection
+read-only. See [Composio Connect](https://docs.composio.dev/docs/composio-connect).
 
 The trial's `consumer.initiateConnection` error, `callbackUrl must use the dashboard
 origin`, occurred in Composio's callback validation before Google mailbox consent.

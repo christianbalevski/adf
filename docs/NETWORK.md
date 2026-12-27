@@ -5,9 +5,9 @@ to turn it off. ADF ships **no analytics or telemetry SDK**. Electron's crash
 reporter writes minidumps to `userData/crashes` locally; uploading is disabled.
 Nothing below carries agent content or usage data to the ADF project.
 
-Verify it yourself: run Studio behind a logging proxy (mitmproxy, Little Snitch,
-Wireshark) with no agents running. With the three **Privacy** switches below
-off and the default skill catalog removed, an idle desktop Studio makes no
+To verify this, run Studio behind a logging proxy (mitmproxy, Little Snitch,
+Wireshark) with no agents running. With the switches **Automatic checks**,
+**Models** and **Live catalogs** (section 1) off and the default skill catalog removed, an idle desktop Studio makes no
 external catalog, provider-check or update requests. A daemon-connected client
 still exchanges API requests and events with its daemon.
 
@@ -19,10 +19,10 @@ the Settings pages **Updates**, **Providers**, **MCP servers** and **Privacy**
 
 | What | Endpoint | When | Carries | Off switch |
 |---|---|---|---|---|
-| Update check | `github.com/christianbalevski/adf/releases` (`releases.atom`, `releases/latest`, then `latest*.yml`); the yml download redirects to GitHub's release-asset CDN (`*.githubusercontent.com`) | Packaged builds only: 15 s after launch, then every hour. Nothing downloads until you click the update badge. | Platform (from the `latest*.yml` file name). The `x-user-staging-id` header carries the same fixed value from every install — not a per-install ID. User-Agent `electron-builder`. No app version, account, or usage data. | **Check for updates** (`updateChecksEnabled: false`) |
-| Provider connection checks | Each configured provider's API (`GET <base URL>/models` with that provider's key) | Once per session when Home loads, when the provider list first shows a provider, and when an agent review opens | The provider's own key, to the provider you configured | **Check provider connections** (`providerChecksEnabled: false`). The **Test** button in Settings → Providers always probes. |
-| Subscription usage checks | `GET https://chatgpt.com/backend-api/wham/usage` (ChatGPT); `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits` (Grok, the endpoint Grok Build's `/usage` reads) | Only for a subscription that is signed in: when you open **Settings → Usage** or the status-bar usage ring, and when you click **Refresh** there; at most once per 10 s per subscription, and paused for 15 min after three failures in a row | That sign-in's access token and account ID: ChatGPT's to OpenAI, Grok's to xAI | **Check provider connections** (`providerChecksEnabled: false`) stops the checks on opening. **Refresh** still checks, within the same limits. |
-| MCP server registry | `raw.githubusercontent.com/christianbalevski/adf/main/mcp-registry.json` | First time you open **Settings → MCP servers**, then every 24 h while the app runs | Nothing (plain GET, `If-None-Match`) | **Live catalogs** (`remoteCatalogsEnabled: false`) — serves the bundled copy and the last fetched copy |
+| Update check | `github.com/christianbalevski/adf/releases` (`releases.atom`, `releases/latest`, then `latest*.yml`); the yml download redirects to GitHub's release-asset CDN (`*.githubusercontent.com`) | Packaged builds only: 15 s after launch, then every hour. Nothing downloads until you click **Download and restart**. | Platform (from the `latest*.yml` file name). The `x-user-staging-id` header carries the same fixed value from every install. User-Agent `electron-builder`. No app version, account, or usage data. | **Settings → Updates → Automatic checks** (`updateChecksEnabled: false`) |
+| Provider connection checks | Each configured provider's API (`GET <base URL>/models` with that provider's key) | Once per session when Home loads, when the provider list first shows a provider, and when an agent review opens | The provider's own key, to the provider you configured | **Settings → Providers → Models** (`providerChecksEnabled: false`). The **Test** button in Settings → Providers always probes. |
+| Subscription usage checks | `GET https://chatgpt.com/backend-api/wham/usage` (ChatGPT); `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits` (Grok, the endpoint Grok Build's `/usage` reads) | Only for a subscription that is signed in: when you open **Settings → Usage** or the status-bar usage ring, and when you click **Refresh** there; at most once per 10 s per subscription, and paused for 15 min after three failures in a row | That sign-in's access token and account ID: ChatGPT's to OpenAI, Grok's to xAI | **Settings → Providers → Models** (`providerChecksEnabled: false`) stops the checks on opening. **Refresh** still checks, within the same limits. |
+| MCP server registry | `raw.githubusercontent.com/christianbalevski/adf/main/mcp-registry.json` | First time you open **Settings → MCP servers**, then every 24 h while the app runs | Nothing (plain GET, `If-None-Match`) | **Settings → MCP servers → Live catalogs** (`remoteCatalogsEnabled: false`). Off serves the bundled copy and the last fetched copy |
 | Agent registry index | `raw.githubusercontent.com/christianbalevski/adf/main/registry/…` | Not reachable from the current UI (the service and IPC remain for templates) | Nothing | **Live catalogs** — bundled + cached entries only; remote-only entries refuse to download |
 | First-party skill catalog | `raw.githubusercontent.com/christianbalevski/adf/main/skills/registry.json` | When you open the skill browser. It is the default entry in the skill-catalog list. | Nothing | Remove it from **Settings → Skills** (not covered by Live catalogs) |
 | Spell-check dictionaries (Linux only) | Google's dictionary CDN (`redirector.gvt1.com`), via Electron's built-in spell checker | Only after you click **Download** under **Spell-check dictionaries**; then also when you add a spell-check language that is not installed | The dictionary language | Off until you click it (`spellcheckDownloadsEnabled`). Until then the downloader points at loopback and nothing leaves the machine. Windows and macOS use the OS spell checker and download nothing. |
@@ -33,9 +33,9 @@ checks and catalog requests initiated by the shared UI are handled on the
 daemon host; their destinations and controls are listed above.
 
 The shared compute container is pre-started at launch **only if it already
-exists** (starting it is local). First-time provisioning — which can download a
-Podman machine image, a base container image, and apt packages — happens on
-first use of compute (see section 2).
+exists** (starting it is local). First-time provisioning can download a Podman machine image, a base container
+image, apt packages and `uv`. It happens on first use of compute (see
+section 2).
 
 ## Browser Studio transport
 
@@ -63,7 +63,11 @@ Requests that exist only because you set something up.
 | Sandbox and adapter packages | npm registry | Settings → Packages, Settings → Channels |
 | Channel adapters | Telegram, Discord, Slack, WhatsApp, email servers | Settings → Channels, agent config |
 | Mesh | LAN peers (mDNS) when LAN access is on. Tailscale peers: once LAN access is on, tailnet discovery is on by default and sends `GET /ping` to each tailnet peer every 45 s (`tailnetDiscovery: false` disables). Manual peer hosts. | Settings → Networking |
-| Containers | Podman machine image, container image registry (default `docker.io`), Debian apt mirrors — on first use of compute | Settings → Compute |
+| Containers | Podman machine image, container image registry (default `docker.io`), Debian apt mirrors, `astral.sh` for `uv`, on first use of compute and when the image is rebuilt | Settings → Compute |
+| External compute targets | The Docker or Podman engine, or the SSH server, that you add | Settings → Compute → Advanced → External targets |
+| Podman installation | Homebrew on macOS, `winget` on Windows. Only after you click install | Settings → Compute |
+| Claude Code installation | `claude.ai` (`install.sh` or `install.ps1`). Only after you click install | Settings → Providers (Claude subscription) |
+| Push alerts (Browser Studio) | From the daemon host to the push service of the device's browser: `web.push.apple.com`, `fcm.googleapis.com` or `updates.push.services.mozilla.com`. Only while a paired device has push alerts on. The payload is encrypted for that device; it has agent names and previews only with **Lock screen previews** on | Settings → Notifications on that device ([Browser Studio](guides/studio-web.md#install-on-iphone)) |
 
 ## 3. Traffic agents start
 
@@ -74,8 +78,14 @@ default** and can be disabled per agent. The base prompt points a new agent at
 the ADF docs and first-party skill catalog on `raw.githubusercontent.com`
 (public GETs; no agent content is sent).
 
-Owner controls, enforced by the runtime below the model:
+Owner controls, enforced by the runtime:
 
+- **Network limit** — **No limit**, **Allowed sites** or **Offline**, per agent
+  or template. It covers commands, local MCP servers, `sys_fetch`, WebSocket
+  connections and messages to other runtimes. It does not cover the channels you
+  connected, requests to the model provider, visitors of served pages, or
+  messages to agents of the same runtime
+  ([compute](guides/compute.md#network-limits-for-agents-and-templates)).
 - **Per-tool enable/disable and approval gates** — `restricted` tools wait for
   your approval ([tools](guides/tools.md)).
 - **Outbound middleware** — runs before every `msg_send` message and every

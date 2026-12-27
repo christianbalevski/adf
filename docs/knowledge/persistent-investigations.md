@@ -41,4 +41,4 @@ agent-authored refresh code when needed, through their normal permissions.
 
 Completing an experiment should lead to reviewing remaining questions against
 the current mandate and budget. The skill describes that decision process;
-it cannot enforce truthful evidence or guarantee useful novelty.
+it cannot check that evidence is true or that a new question is useful.

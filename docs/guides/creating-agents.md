@@ -7,7 +7,7 @@ see_also:
 
 # Creating and Configuring Agents
 
-This guide covers everything you need to know about creating a new agent and configuring its settings.
+This guide describes how to create an agent and configure its settings.
 
 ## Creating a New Agent
 
@@ -17,7 +17,7 @@ To create a new `.adf` file:
 2. Choose a file name and folder in the save dialog. The file name becomes the agent's default name
 3. The file is created from the default [agent template](agent-templates.md) and opens
 
-A task sent from Home also creates an agent, from the template on its **Start from** chip; see [Getting Started](../getting-started.md).
+A task sent from Home also creates an agent, from the template that its template chip shows; see [Getting Started](../getting-started.md).
 
 A new agent gets everything in its template except the template's identity and history: config (including its start state), files and tools. It gets a new 12-character config `id` and its own signing keys. Fields the template does not set take the [new-file defaults](../../ADF_SPEC_v0.2.md#141-new-file-defaults).
 
@@ -29,7 +29,7 @@ The agent's human-friendly name. Used in the UI, tool calls, and when other agen
 
 ### Description
 
-A short description of what this agent does. Shown in `agent_discover` output and helps both humans and other agents understand the agent's purpose.
+A short description of what this agent does. Shown in `agent_discover` output.
 
 ### Icon
 
@@ -37,7 +37,7 @@ A single emoji published on the agent's card, for clients that show one. Studio 
 
 ### Agent ID
 
-A machine-unique identifier. By default, a 12-character nanoid generated at creation. When cryptographic identity is provisioned (for mesh networking), this upgrades to DID format (e.g., `did:adf:9gvayMZx5m...`). The ID is immutable once set and is used for message addressing.
+A 12-character nanoid generated at creation. It does not change and is used by the runtime, the CLI and the daemon API to refer to the agent. The agent's identity is a separate DID (`did:key:z...`), also made at creation. See [Agent DID](security-and-identity.md#agent-did--one-per-file).
 
 ## Model Configuration
 
@@ -45,14 +45,15 @@ A machine-unique identifier. By default, a 12-character nanoid generated at crea
 
 ### Provider
 
-Select which LLM provider to use. You must have at least one provider configured in [Settings](settings.md) before this works.
+Select which LLM provider to use. Configure at least one provider in [Settings](settings.md) first.
 
-Supported providers:
+Supported provider types:
 
-- **Anthropic** — Claude models
-- **OpenAI** — GPT models
-- **OpenAI-compatible** — Any API that follows the OpenAI format (local models, etc.)
-- **ChatGPT Subscription** — ChatGPT Plus/Pro models via OAuth (flat-rate, no API key needed)
+- **Anthropic** — Claude models with an API key
+- **OpenAI** — OpenAI models with an API key
+- **OpenAI Compatible** — any API that follows the OpenAI format, such as a local model server
+- **OpenRouter** — models of several vendors with an OpenRouter key
+- **ChatGPT Subscription**, **Grok Subscription**, **Claude Subscription** — sign in with a subscription; no API key is needed
 
 ### Model ID
 
@@ -66,7 +67,7 @@ A `temperature` parameter is a raw request-body value, so it behaves differently
 
 | | `temperature` parameter | stored `model.temperature` |
 |---|---|---|
-| `sys_model_invoke` `temperature` input or a `pre_llm_hook` value | the parameter wins | the call's value wins |
+| `model_invoke` `temperature` input or a `pre_llm_hook` value | the parameter wins | the call's value wins |
 | Model takes no sampling parameters (Anthropic with thinking on, OpenAI reasoning models, ChatGPT Subscription) | sent anyway; the provider may reject the request | left out |
 | Switching the agent's provider | removed: Parameters are replaced with the new provider's defaults | kept |
 | A template lock on `model.temperature` | does not pin it; lock `model.params` | pins it |
@@ -81,88 +82,82 @@ For models that take a thinking token budget (Anthropic before Claude 4.7, some 
 
 ### Provider Parameters
 
-Arbitrary key-value pairs passed directly to the provider API. These are not validated by ADF — they're forwarded as-is. Useful for provider-specific features.
+Key-value pairs passed directly to the provider API, for provider-specific features. ADF does not validate them.
 
 ## Instructions (System Prompt)
 
-The `instructions` field is the agent's system prompt. This defines the agent's identity, behavior, and constraints. It's sent to the LLM at the start of every conversation turn.
+The `instructions` field is the agent's own part of the system prompt. It defines the agent's identity, behavior, and constraints. The system prompt is sent with every model request.
 
-Key considerations:
+- Owners can lock instructions with `locked_fields`. Otherwise the agent can change them with `sys_update_config`, which needs approval by default. An instruction change rebuilds the system prompt, so use instructions for policy that changes rarely.
+- Use `mind.md` for knowledge and habits that change over time.
+- A `{{path}}` placeholder in the instructions is replaced with the content of that workspace file.
 
-- Owners can lock instructions with `locked_fields`; otherwise the agent can update them through normal configuration. Instruction changes rebuild the system prompt, so reserve them for durable policy and configuration.
-- Behavioral adaptation normally belongs in `mind.md`, not frequent instruction changes
-- Keep instructions focused on identity and rules; use `mind.md` for evolving knowledge
+The **base system prompt** in Settings applies to all agents and comes before the agent's instructions. **System Prompt** in the Instructions section selects what an agent gets:
 
-There's also a **global system prompt** in Settings that applies to all agents. It runs before per-agent instructions. You can disable this per-agent by unchecking **Include application base system prompt** in the Instructions section — useful for agents that need full control over their system prompt.
+| Option | Content |
+|--------|---------|
+| **Full** (default) | Base prompt, capability sections for the enabled tools, runtime blocks (identity, inner loops, multimodal, autonomous), agent instructions |
+| **No base prompt** | Runtime blocks and agent instructions |
+| **Agent Instructions only** | Agent instructions |
 
-## Context Modes
+**Dynamic Instructions** are separate: inbox hints, context warning, idle reminder and mesh updates each have a checkbox.
 
-Context modes control how the agent accesses its document and mind content.
+## Context
 
-### Document Mode
+The Context section sets how much the agent reads into its context and when the context is compacted:
 
-- **Agentic** (default) — The agent uses `fs_read` to read the document on demand. More efficient for large documents since the agent only reads what it needs.
-- **Included** — Document content is injected into the system prompt every turn. The agent always has full context but uses more tokens.
-
-### Mind Mode
-
-Same options as document mode, applied to `mind.md`:
-
-- **Agentic** — Agent reads mind content as needed
-- **Included** — Mind content is always in context
-
-### Compaction Settings
-
-The context configuration also includes memory management settings:
-
-- **Compact Threshold** — Token count that triggers automatic compaction (see [Memory Management](memory-management.md))
+- **Compact Threshold** — token count that triggers automatic compaction (see [Memory Management](memory-management.md))
+- **Compaction Model** — the model that writes the summary
+- **Media** — the most files and MB that one request carries
+- **Max Tool Result**, **Tool Result Preview**, **Max File Read**, **Max File Write** and the image, audio and video sizes — see [Limits](#limits)
 
 ### Audit
 
-When loop entries, messages, or files are removed, they can optionally be compressed and stored in the audit table. Configure per data source via `audit.{loop,inbox,outbox,files}`:
+When loop entries, messages, or files are removed, they can be compressed and stored in the audit table. Set this per data source with **Audit Control** (`context.audit.{loop,inbox,outbox,files}`). Only `context.audit.loop` is on by default:
 
-- **`audit.loop`** — Compress and store loop entries before clearing
-- **`audit.inbox`** — Capture each inbox message at arrival
-- **`audit.outbox`** — Capture each outbox message at send
-- **`audit.files`** — Snapshot file content before `fs_delete`
+- **`context.audit.loop`** — Compress and store loop entries before clearing
+- **`context.audit.inbox`** — Capture each inbox message at arrival
+- **`context.audit.outbox`** — Capture each outbox message at send
+- **`context.audit.files`** — Snapshot file content before `fs_delete`
 
 See [Memory Management > Audit](memory-management.md#audit) for details.
 
 ## Start-in State
 
-The state the agent enters when the runtime first loads it. Options:
+The state the agent enters when it is started (`start_in_state`). Options:
 
 | State | Description |
 |-------|-------------|
-| `idle` (default) | Idle but responsive to most triggers |
-| `hibernate` | Deep idle, responds only to timers |
-| `off` | Fully stopped, no triggers fire |
-| `active` | Immediately starts the LLM loop |
+| `active` (default) | Runs a turn at the start |
+| `idle` | Waits, and responds to most triggers |
+| `hibernate` | Responds only to timers |
 
 See [Agent States and Lifecycle](agent-states.md) for full details on states and transitions.
 
 ## Autostart
 
-When `autostart` is enabled (`true`), the agent is automatically started as a background agent when the runtime boots. This is useful for agents that should always be running (monitoring, scheduling, message routing, etc.).
+When `autostart` is `true`, the daemon starts the agent when the daemon starts. Use it for agents that should always run, such as monitors and schedulers.
 
 - **Default:** `false`
-- **On creation:** If a parent creates a child with `autostart: true`, the child starts immediately as a background agent
-- **On boot:** The runtime scans tracked directories and starts all agents with `autostart: true`
-- **Password-protected agents** are skipped during autostart — they require human unlock
-- **Changing via `sys_update_config`:** Writing `autostart` only updates the config; it does not start or stop the agent. The change takes effect on next boot
+- **On creation:** If a parent creates a child with `autostart: true`, the child starts immediately
+- **On start of the daemon:** The daemon scans tracked directories and starts all agents with `autostart: true`
+- **Skipped agents:** An agent with a whole-file password, or one that was not reviewed, is skipped. An agent that needs the locked owner identity starts after you unlock it
+- **Changing via `sys_update_config`:** Writing `autostart` only updates the config and does not start or stop the agent. The change applies at the next start of the daemon
 
-## Loop Mode
+## Autonomous
 
-Controls how the LLM loop behaves when the agent is active:
+Controls what happens after a response without a tool call (`autonomous`):
 
-- **Interactive** (default) — The `respond` tool ends the turn. The `ask` tool pauses for human input. Best for conversational agents.
-- **Autonomous** — The `respond` tool logs output but doesn't end the turn. The `ask` tool still pauses for the human, so the agent saves it for when it is blocked. Best for agents that work independently.
+- **Off** (default) — The turn ends and the agent waits for the next message or trigger.
+- **On** — The agent continues until it calls `sys_set_state`. Keep `sys_set_state` enabled and give stopping conditions in the instructions, because each further turn costs tokens. After four responses in a row without a tool call, the runtime sets the agent to idle.
+
+In both cases `ask` pauses the loop until you answer. See [Loop Modes](agent-states.md#loop-modes).
 
 ## Tools
 
-Each tool can be individually enabled or disabled, and its visibility to the LLM toggled separately. `enabled` is the only gate on execution; `visible` controls only whether the tool is advertised in the model's tool schema. So `visible: false` removes a tool from the model's default tool list while keeping it callable — from code, lambdas, and the LLM loop itself (e.g. via a custom schema). Any tool supports `restricted: true`, which gates access: when a tool is enabled and restricted, LLM loop calls automatically get HIL (human-in-the-loop) approval before execution, whether or not the tool is visible. Authorized code can call restricted tools directly, bypassing the approval dialog. Unauthorized code cannot call restricted tools at all.
+Each tool can be individually enabled or disabled, and its visibility to the LLM toggled separately. `enabled` decides whether the tool may be called. `visible` decides whether the tool is advertised in the model's tool schema. A tool with `visible: false` can still be called from code, lambdas, and the LLM loop. Any tool supports `restricted: true`, which gates access: when a tool is enabled and restricted, LLM loop calls automatically get HIL (human-in-the-loop) approval before execution, whether or not the tool is visible. Authorized code can call restricted tools directly, bypassing the approval dialog. Unauthorized code cannot call restricted tools at all.
 
-Tools can also be **locked** (`locked: true`) to prevent the agent from modifying that tool's configuration via `sys_update_config`. Note that disabling a tool without locking it is a suggestion — the agent can re-enable unlocked tools. Agents cannot modify `restricted` or `locked` flags regardless of lock status. Separately, a small set of `security.*` guard switches is hard-denied to `sys_update_config` entirely — no HIL prompt, owner-only; see [Security Architecture > Tool Access Control](security-architecture.md#tool-access-control).
+Tools can also be **locked** (`locked: true`) to prevent the agent from modifying that tool's configuration via `sys_update_config`. The agent can enable a disabled tool again when the tool is not locked. Agents cannot modify `restricted` or `locked` flags regardless of lock status. Some `security.*` guard switches can be changed only by the owner; see [Security Architecture > Tool Access Control](security-architecture.md#tool-access-control).
 
 See [Tools](tools.md) for the full catalog of available tools and what each one does.
 
@@ -172,10 +167,16 @@ See [Tools](tools.md) for the full catalog of available tools and what each one 
 
 New agents come with these tools enabled:
 
-- Turn tools: `respond`, `say`, `ask`
+- Turn tools: `say`, `ask`
 - Filesystem: `fs_read`, `fs_write`, `fs_list`
-- Messaging: `msg_send`, `msg_read`, `msg_list`, `msg_update`, `agent_discover`
-- Config: `sys_get_config`
+- Database: `db_query`
+- Messaging: `msg_send`, `msg_read`, `msg_list`, `msg_update`, `agent_discover`, `chat_info` (not visible to the model)
+- Code: `sys_code`, `sys_lambda`
+- Timers: `sys_set_timer`, `sys_list_timers`, `sys_delete_timer`
+- Config and state: `sys_get_config`, `sys_update_config` (needs approval), `sys_set_state`
+- Meta keys: `sys_get_meta`, `sys_set_meta`, `sys_delete_meta`
+- Inner loops: `loop_send`, `loop_list`, `loop_manage`
+- Network: `sys_fetch`
 
 ### Default Disabled Tools
 
@@ -186,29 +187,25 @@ These tools are disabled by default and must be explicitly enabled:
 - `loop_compact` — Compact conversation history
 - `loop_clear` — Delete loop entries (with optional archiving)
 - `msg_delete` — Delete inbox/outbox messages (permanent for the store; the per-message audit capture at arrival/send is the only archive)
-- `sys_set_state` — Change agent state
-- `sys_code` — Sandboxed code execution
-- `sys_lambda` — Call agent-authored functions from workspace files
-- `sys_set_timer`, `sys_list_timers`, `sys_delete_timer` — Timer management
-- `sys_update_config` — Self-configuration
+- `adf_shell` — Bash-like interface to the agent's tools
+- `ws_connect`, `ws_disconnect`, `ws_connections`, `ws_send` — WebSocket connections
+- `stream_bind`, `stream_unbind`, `stream_bindings` — Stream bindings
+- `compute_exec` (also requires approval), `fs_transfer` — Run commands on compute targets, and copy files to and from them
+- `mcp_install`, `mcp_restart`, `mcp_uninstall` — MCP server management
 - `sys_create_adf` — Agent spawning (also requires approval). Supports template-based creation and file injection from parent to child. See [Tools > sys_create_adf](tools.md#sys_create_adf)
 - `npm_install` — Install npm packages into the code execution sandbox
 - `npm_uninstall` — Remove npm packages from this agent's available packages
 
 ## Messaging Configuration
 
-### Channels
-
-Topics the agent subscribes to for message routing. Messages sent to matching channels are delivered to this agent's inbox. Example: `["metrics", "alerts"]`.
-
 ### Messaging Mode
 
-Controls the agent's ability to send messages:
+Controls the agent's ability to send messages (**Send mode** in Studio):
 
 | Mode | Behavior |
 |------|----------|
-| `proactive` | Can send messages at any time |
-| `respond_only` (default) | Can only reply to received messages (must include `parent_id`) |
+| `proactive` (default) | Can send messages at any time |
+| `respond_only` | Can reply to a received message (with `parent_id`), and can send during a turn that a message started |
 | `listen_only` | Cannot send, only receive |
 
 ### Visibility
@@ -219,39 +216,50 @@ Controls who can discover and message this agent. Set via `messaging.visibility`
 |------|---------------------------------|
 | `directory` | Agents on the same runtime in ancestor directories (same dir counts) |
 | `localhost` (default) | Any agent on the same machine |
-| `lan` | Any agent on the local network |
+| `lan` | Any agent on an allowed network (Settings → Networking) |
+| `public` | Any agent that reaches this computer |
 | `off` | Nobody — no enumeration, no inbound delivery |
 
-Tiers nest: `lan ⊃ localhost ⊃ directory`. Visibility only gates **inbound** — an `off` agent can still send outbound (useful for write-only loggers). See [Messaging > Visibility Tiers](messaging.md#visibility-tiers) for full semantics including runtime binding behavior.
+Tiers nest: `public ⊃ lan ⊃ localhost ⊃ directory`. Visibility gates **inbound** messages only. An `off` agent can still send. See [Messaging > Visibility Tiers](messaging.md#visibility-tiers) for full semantics including runtime binding behavior.
 
 ## Security Settings
 
-### Allow Unsigned
+### Message Security
 
-When `true` (default), accepts messages without cryptographic signatures. Required to be `false` for internet mesh connections. This is a guard path: owner-only — not agent-writable; ask your principal.
+The level (`security.level`) sets the protection of outgoing messages: **Open** (0), **Signed** (1, default) or **Encrypted** (2).
+
+**Require message signature**, **Require payload signature** and **Require encryption** reject incoming messages without that protection. All three are off by default. See [Message Security](security-and-identity.md#message-security).
+
+### Access Limits
+
+The Security section also has [Limited access](security-and-identity.md#limited-access), which adds approval to risky tools of an agent you already accepted. A [network limit](compute.md#network-limits-for-agents-and-templates) for an agent is set in Settings → Compute → Agents.
 
 ## Limits
 
-These settings live under `limits.*` in the config (e.g. `limits.max_active_turns`).
+These settings are stored under `limits.*` in the config (e.g. `limits.max_active_turns`).
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `execution_timeout_ms` | 60000 | Max execution time for document scripts |
-| `max_active_turns` | null | Max consecutive LLM turns before suspension |
+| `execution_timeout_ms` | 60000 | Max execution time for `sys_code` and `sys_lambda` |
+| `max_active_turns` | null | Max consecutive LLM turns before suspension (null: no limit) |
 | `max_file_read_tokens` | 30000 | Max tokens for `fs_read` content return |
+| `max_file_write_bytes` | 5000000 | Max size of a file write. Does not apply to `README.md` or `mind.md` |
+| `max_image_size_bytes` | 5242880 | Max size of an image sent to the model |
+| `max_audio_size_bytes` | 10485760 | Max size of an audio file sent to the model |
+| `max_video_size_bytes` | 20971520 | Max size of a video sent to the model |
 | `max_tool_result_tokens` | 16000 | Max tokens a single tool result may contain before truncation |
 | `max_tool_result_preview_chars` | 5000 | Max characters shown for truncated tool results, split between the start and end |
 | `suspend_timeout_ms` | 1200000 | How long (ms) to wait for human response to suspend prompt (default: 20 min) |
 
 ### Usage tracking (no built-in spend enforcement)
 
-The runtime does not enforce spend limits — providers price differently and subscription providers (e.g. ChatGPT) have no per-token cost at all. Instead, per-call token usage is recorded in existing tables where agents can query it via SQL:
+The runtime does not enforce spend limits. Providers price differently, and subscription providers have no per-token cost. Token usage per call is recorded in tables that agents can query with SQL:
 
 - **Turn calls** — every assistant loop entry carries a `tokens` JSON column (`input`, `output`, `cache_read`, `cache_write`, `reasoning`, `cost_usd`) plus `model` (`adf_loop`). `input` already includes the cache buckets; `cost_usd` is present only when a per-token price is known (provider-reported or from the built-in table) and the usage was reported by the provider rather than estimated.
 - **Compaction calls** — the `[Loop Compacted]` marker entry carries the compaction call's `model`/`tokens` the same way.
-- **`sys_model_invoke` calls** — logged to `adf_logs` with `origin = 'model_invoke'`, `event = 'llm_call'`, and a `data` JSON payload (`provider`, `provider_type`, `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost_usd`).
+- **`model_invoke` calls** — logged to `adf_logs` with `origin = 'model_invoke'`, `event = 'llm_call'`, and a `data` JSON payload (`provider`, `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `reasoning_tokens`).
 
-A lambda can aggregate these on a timer and flip the agent to `idle`/`hibernate` when a custom threshold is exceeded. Note the loop is cleared on compaction (audited first when loop audit is enabled), so loop-derived usage is a per-window record, not an all-time ledger — `adf_logs` rows persist independently (bounded by `logging.max_rows`).
+A lambda on a timer can add these up and set the agent to `idle` or `hibernate` when a threshold is exceeded. Compaction removes loop rows (and archives them first when loop audit is on), so usage read from the loop covers only the rows still present. `adf_logs` rows are kept up to `logging.max_rows`.
 
 ## Serving
 
@@ -271,7 +279,7 @@ Enable to expose workspace files matching glob patterns over HTTP. Patterns use 
 
 ### API Routes
 
-Define HTTP endpoints backed by JavaScript lambda functions. Each route maps a method + path to a `file:functionName` reference. Lambda functions receive an `HttpRequest` and must return an `HttpResponse`. See [HTTP Serving > API Routes](serving.md#api-routes) for the full API.
+Define HTTP endpoints backed by lambda functions. Each route maps a method and path to a `path:function` lambda reference. Lambda functions receive an `HttpRequest` and must return an `HttpResponse`. See [HTTP Serving > API Routes](serving.md#api-routes) for the full API.
 
 ### URL Preview
 
@@ -279,7 +287,7 @@ When the mesh server is running, a clickable URL preview shows the agent's full 
 
 ## Metadata
 
-Optional fields for organization:
+Fields under `metadata` in the config. Studio shows the timestamps, the author and the ADF version:
 
 - **Author** — Who created this agent
 - **Tags** — Categorization labels (e.g., `["monitoring", "dashboard"]`)

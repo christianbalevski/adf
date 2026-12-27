@@ -45,31 +45,31 @@ Every interaction adds to the loop. Over time, this grows and eventually hits li
 - Eventually exceeds the model's context window
 - Older context becomes less relevant
 
-This is where compaction comes in.
+[Compaction](#compaction) reduces the size of the loop.
 
 ## Context Blocks (No Secrets)
 
-Every LLM API call includes content that the user doesn't directly author — the system prompt and per-turn dynamic instructions. ADF follows a "No Secrets" principle: any content injected into the agent's context must be viewable and auditable.
+Every LLM API call includes content that the user does not write directly: the system prompt and per-turn dynamic instructions. Under the "No Secrets" principle of ADF, any content injected into the agent's context is viewable and auditable.
 
-Context blocks are stored as regular entries in `adf_loop` and appear in the Loops tab as collapsible teal blocks. They persist across sessions, survive restarts, and are swept by compaction like any other loop entry.
+Context blocks are stored as regular entries in `adf_loop` and appear in the Loops tab as collapsible blocks. They persist across sessions, survive restarts, and are swept by compaction like any other loop entry.
 
-![A Context Injected block expanded at the top of the Loop tab, revealing the exact system-prompt text that was sent to the model, with its injection timestamp in the block header.](../assets/screenshots/agent-loop-context-block.png)
+![An expanded Context Injected block at the top of the loop. It shows the system prompt text that was sent to the model and the injection timestamp in the block header.](../assets/screenshots/agent-loop-context-block.png)
 
 ### What Gets Recorded
 
 | Category | When Written | Contents |
 |----------|-------------|----------|
-| **System Prompt** | First turn, and whenever the prompt changes (instructions edited, document/mind content changed in included mode, mesh status changed) | The full system prompt sent to the LLM — base prompt, tool guidance, agent instructions, document/mind content (when included), identity, mesh status, messaging guidance |
-| **Dynamic Instructions** | Each turn where non-null and changed from previous | Per-turn context injected as a trailing user message — inbox status notifications, context limit warnings |
+| **System Prompt** | First turn, and whenever the prompt changes (for example instructions, base prompt, enabled tools or loops changed, or injected files read again after a compaction or clear) | The full system prompt sent to the LLM: base prompt, tool guidance, agent instructions, files injected with `{{path}}` placeholders (such as `mind.md`), identity, inner loops, messaging guidance |
+| **Dynamic Instructions** | Each turn where non-null and changed from previous | Per-turn context injected as a trailing user message: inbox status notifications, context limit warnings, mesh changes |
 
 ### Deduplication
 
 Context blocks are only written when their content changes:
 
-- **System prompt** uses the existing hash cache (doc + mind + mesh + config hashes). A new entry is written only when the composite hash differs from the previous turn.
+- **System prompt** uses two hashes: one over the injected files and one over the config values that the prompt depends on. A new entry is written only when either hash differs from the last recorded one.
 - **Dynamic instructions** are compared as strings. A new entry is written only when the content differs from the previous turn.
 
-This avoids spamming the loop in multi-tool-call turns where both functions are called repeatedly.
+This prevents duplicate entries in turns with several model calls.
 
 ### Querying Context Blocks
 
@@ -89,13 +89,13 @@ Compaction is the process of summarizing old conversation history and preserving
 
 ### LLM-Powered Compaction
 
-Compaction uses a dedicated LLM call to generate a high-quality summary. The `loop_compact` tool is **signal-only** — the agent calls it (optionally with an `instructions` string to steer the summary) and the runtime handles the rest:
+Compaction uses a dedicated LLM call to generate a summary. The `loop_compact` tool only requests a compaction: the agent calls it (optionally with an `instructions` string to steer the summary) and the runtime handles the rest:
 
 1. Agent calls `loop_compact()` (no summary parameter needed; an optional `instructions` string can guide the summarizer)
 2. Runtime reads the full conversation transcript
 3. A dedicated LLM call generates a structured briefing covering: current task state, key decisions, files/agents/resources involved, pending work, and constraints
 4. Old loop entries are deleted (audited if audit is enabled)
-5. The LLM-generated summary is inserted as a `[Loop Compacted]` user message
+5. The LLM-generated summary is inserted as a user message that starts with `[Loop Compacted]`, or `[Loop Compacted, audited]` when loop audit is enabled
 6. A compaction banner appears in the UI
 7. Token counter resets
 
@@ -107,9 +107,9 @@ When the loop reaches `context.compact_threshold` (default: 100,000 tokens), the
 
 ### Manual Compaction
 
-Agents can proactively call `loop_compact()` at any time to manage their own memory. This is useful for:
+When `loop_compact` is enabled (it is disabled by default), an agent can call it at any time. Uses:
 
-- Preserving important learnings before they scroll out of context
+- Recording important information in the summary before the threshold is reached
 - Keeping the loop focused on the current task
 - Reducing token costs
 
@@ -119,7 +119,7 @@ Agents can proactively call `loop_compact()` at any time to manage their own mem
 loop_compact()
 ```
 
-This is a signal-only tool — it takes only an optional `instructions` string (guidance for the summarizer), never the summary itself. When called:
+The only parameter is an optional `instructions` string (guidance for the summarizer). The tool does not accept a summary. When called:
 
 1. The runtime makes a dedicated LLM call to summarize the conversation
 2. Old loop entries are deleted (audited if enabled)
@@ -139,27 +139,26 @@ By default the agent's own model writes the summary. Set `context.compaction_mod
 }
 ```
 
-If that model can't be reached (the provider isn't configured, or its key is missing), the compaction fails: the history is kept and a `compaction_failed` row in `adf_logs` names the model and the reason. The runtime never switches to the agent's model on its own. Fix the provider, or remove `compaction_model`.
+If that model can't be reached (the provider isn't configured, or its key is missing), the compaction fails: the history is kept and a `compaction_failed` row in `adf_logs` names the model and the reason. The runtime does not switch to the agent's model. Fix the provider, or remove `compaction_model`.
 
 ### Summarizer input budget
 
 Compaction serializes full textual tool arguments, results and thinking, including
-call IDs and error status. It no longer clips individual arguments/results to
-200/300 characters or applies a fixed 100,000-character transcript ceiling.
+call IDs and error status. Individual arguments and results are not shortened.
 
 The runtime uses the selected summarizer's tokenizer to estimate the complete
 input, including its system prompt, transcript wrapper and compaction instructions.
 For the agent's own model, the existing compaction threshold supplies a planning
 allowance. The runtime reserves 28,192 output tokens and 1,024 tokens of margin.
 A 300,000-token threshold therefore normally permits up to 270,784 estimated input
-tokens, including prompt overhead. A small 8,192-token input floor allows deliberately
-frequent compaction with a low trigger threshold.
+tokens, including prompt overhead. The input budget is at least 8,192 tokens, so
+compaction also works with a low threshold.
 
 A different summarizer uses a conservative allowance of at most 100,000 tokens
 and no more than the host's allowance, unless its existing model configuration
 already supplies a `compact_threshold` hint. Its explicit positive `max_tokens`
-can lower the output reserve. These are planning heuristics, **not discovered
-model context capacities**; provider tokenizers may also differ from local estimates.
+can lower the output reserve. These values are estimates. The runtime does not read the
+context capacity of the model, and provider tokenizers may differ from local estimates.
 Provider rejection, empty summaries, and unfinished summaries (output limit or
 a tool request) leave history intact.
 
@@ -168,8 +167,7 @@ approximately 20% beginning and 80% recent text, with an explicit omitted-middle
 marker. `compaction_input` log rows record estimated input tokens, the budget,
 original/retained character counts, omitted characters, the exact compaction
 system prompt, any `loop_compact` instructions, and the summarized seq range.
-Larger inputs consume more summarizer tokens; the limit now follows the working
-allowance rather than silently discarding most of a long conversation.
+Larger inputs consume more summarizer tokens.
 
 For unresolved research questions that must remain available independently of a
 summary, see [Persistent investigations](../knowledge/persistent-investigations.md)
@@ -180,9 +178,9 @@ through `loop_inject`; there is no investigation-specific runtime integration.
 
 ## Audit
 
-When you clear loop entries, delete messages, delete files, or compact the loop, the data doesn't have to be lost forever. ADF supports an **audit system** that compresses and stores snapshots of cleared data before deletion.
+The **audit system** stores compressed copies of loop entries, messages, and files, so that the data remains available after a clear, compaction, or deletion.
 
-The audit table is written for the **operator**: the agent manages its own context (compact, clear, delete) without that bookkeeping depending on whether history is being retained. It is not hidden from the agent, though — `adf_audit` is a readable table for `db_query` (SELECT only; it is append-only, so writes are rejected), and an agent reflecting on its own past is expected to read it. See the `self-observation` skill for how to decompress rows.
+The owner configures what is recorded. The agent can read `adf_audit` with `db_query` (SELECT only; the table is append-only, so writes are rejected). See the `self-observation` skill for how to decompress rows.
 
 In Studio, scrolling to the top of a fully loaded loop shows **Load archived** when that loop has audit snapshots; each click reads one page of archived rows, newest first, merged across snapshots in display order. Rows still live, or archived from inside the live window (a slice cleared from the middle), are not shown there. Archived messages are display-only and never re-enter the model's context; the line above a live compaction summary marks that boundary.
 
@@ -193,7 +191,7 @@ In Studio, scrolling to the top of a fully loaded loop shows **Load archived** w
 1. Before deletion, the cleared loop entries are serialized to JSON
 2. The JSON is compressed using **brotli compression** for efficient storage
 3. The compressed snapshot is stored in the `adf_audit` table with metadata: `source`, the seq range of the archived entries (`start_seq`/`end_seq`), `entry_count`, `size_bytes`, `created_at`
-4. The original rows are then deleted — their seqs stay addressable via the blob's seq range
+4. The original rows are then deleted. Their seqs can be found through the snapshot's seq range
 
 **Per-message audit (on ingestion/send):**
 
@@ -207,24 +205,28 @@ Per-message capture is the message archive: deleting inbox/outbox messages later
 
 **File audit (on deletion):**
 
-When file audit is enabled, `fs_delete` snapshots the file's content (as base64), path (also stored in the row's `ref` column), mime type, and size before the hard delete. This is especially important for binary/multimodal content (images, audio, etc.) that only exists in `adf_files` — the loop only records the tool call metadata, not the actual bytes.
+When file audit is enabled, `fs_delete` snapshots the file's content (as base64), path (also stored in the row's `ref` column), mime type, and size before the file is deleted. Binary content (images, audio, etc.) is stored only in `adf_files`; the loop records the tool call metadata without the bytes.
 
 ### Configuring Audit
 
-Audit is configured per data source in the agent config:
+Audit is configured per data source, under `context.audit` in the agent config:
 
 ```json
 {
-  "audit": {
-    "loop": true,
-    "inbox": true,
-    "outbox": true,
-    "files": true
+  "context": {
+    "audit": {
+      "loop": true,
+      "inbox": true,
+      "outbox": true,
+      "files": true
+    }
   }
 }
 ```
 
-Each source (loop, inbox, outbox, files) can be independently toggled. **`loop` defaults to `true`; `inbox`, `outbox`, and `files` default to `false`.** Loop audit is on by default because compaction is the one routine operation that discards history irreversibly, and the compressed snapshots are cheap next to losing the transcript. When `inbox` or `outbox` is enabled, each message is captured at ingestion/send time. When `files` is enabled, file content is snapshot before deletion via `fs_delete`. You can also configure audit from the **Agent** configuration panel in the UI, and an agent can toggle these paths itself — e.g. `sys_update_config({ "path": "audit.inbox", "value": true })` (see [sys_update_config](tools.md#sys_update_config)). These writes are HIL-gated (your principal approves) — and disabling `audit.loop` in particular is exactly the kind of self-interested change an owner will scrutinize.
+A top-level `audit` object is read only when `context.audit` is absent. New agents always have `context.audit`.
+
+Each source (loop, inbox, outbox, files) can be independently toggled. **`loop` defaults to `true`; `inbox`, `outbox`, and `files` default to `false`.** Loop audit is on by default because compaction removes history during normal operation. When `inbox` or `outbox` is enabled, each message is captured at ingestion/send time. When `files` is enabled, file content is snapshot before deletion via `fs_delete`. In Studio, set these options under **Audit Control** in the agent's configuration. An agent can request a change with `sys_update_config({ "path": "context.audit.inbox", "value": true })` (see [sys_update_config](tools.md#sys_update_config)). `sys_update_config` requires the owner's approval by default.
 
 ### Audit Sources
 
@@ -254,13 +256,12 @@ Message deletion (`msg_delete`) writes no audit rows — the per-message capture
 
 ### What Goes in Mind
 
-`mind.md` is not a flat notes file — it is the always-loaded **index** over a wiki of memory pages:
+`mind.md` is the index of the agent's memory pages and is loaded every turn. The default file has two sections:
 
-- **`## Always`** — a few lines that must load every turn (principal, standing constraints, current focus)
+- **`## Always`** — a few lines that must load every turn (the owner, the owner's preferences and corrections, current focus)
 - **`## Pages`** — a catalog of one-line links to pages in `mind/<slug>.md`
-- **`## Rules`** — the maintenance rules the agent follows
 
-Durable knowledge lives in the pages (`mind/<slug>.md`, with typed YAML frontmatter, loaded on demand); `mind/log.md` is the append-only history of mind changes. See [Agent Memory](agent-memory.md) for the full pattern — page contract, citations, and the retrieval recipe.
+Long-term knowledge is stored in the pages (`mind/<slug>.md`, with typed YAML frontmatter, loaded on demand); `mind/log.md` is the append-only history of mind changes. See [Agent Memory](agent-memory.md) for the full pattern — page contract, citations, and the retrieval recipe.
 
 ### Mind vs. Instructions
 
@@ -310,7 +311,7 @@ await adf.loop_inject({
 
 Inject **user context** into the active loop from code execution (`sys_code`/`sys_lambda`). Not a regular tool — controlled via the **Code Execution** config section (`code_execution.loop_inject`). ADF writes an auditable versioned `[Context: …]` loop entry immediately, then queues it for the next model boundary. This preserves valid tool-call ordering: context is never inserted between an assistant `tool_use` and its user `tool_result`.
 
-Use `category` to make provenance legible; ADF records the runtime-derived origin so code cannot forge it. Use a stable `key` for mutable state such as a skills registry; if several keyed updates arrive before the next model call, only the latest is sent, while every version stays in `adf_loop` for audit. A key does not remove a value that has already been delivered in provider history. On restart, only the latest keyed entry is re-queued; unkeyed one-shot notices are not replayed. Only text with the user role is accepted—system, assistant, tool-call, and tool-result injection are intentionally unavailable.
+Use `category` to name the kind of context; ADF records the runtime-derived origin so code cannot forge it. Use a stable `key` for mutable state such as a skills registry; if several keyed updates arrive before the next model call, only the latest is sent, while every version stays in `adf_loop` for audit. A key does not remove a value that has already been delivered in provider history. On restart, only the latest keyed entry is re-queued; unkeyed one-shot notices are not replayed. Only text with the user role is accepted. System, assistant, tool-call, and tool-result injection are not available.
 
 ## Strategies for Long-Running Agents
 
@@ -320,20 +321,16 @@ For agents that run frequently, set a reasonable `context.compact_threshold` and
 
 ### Structured Mind
 
-The default mind is already structured: `mind.md` is a small index (`## Always` facts, a `## Pages` catalog, `## Rules`), pages live in `mind/<slug>.md` with typed frontmatter, and `mind/log.md` records changes:
+By default, `mind.md` is a small index (`## Always` facts and a `## Pages` catalog), pages are stored in `mind/<slug>.md` with typed frontmatter, and `mind/log.md` records changes:
 
 ```markdown
 # Mind
 
 ## Always
-- Principal: christian; current focus: Q1 report
+- Owner: Alex; current focus: Q1 report
 
 ## Pages
 - [Monitor agent](adf-file://mind/monitor-agent.md) — slow on weekends, prefers batch queries
-
-## Rules
-1. Keep this index small — details go in pages.
-...
 ```
 
 See [Agent Memory](agent-memory.md) for the full pattern.
@@ -354,11 +351,11 @@ This keeps the mind file for narrative memory and uses tables for structured dat
 
 ## Clearing Agent State
 
-In the UI, you can clear agent state from the Agent configuration panel:
+In Studio, **Clear Agent State** at the end of the agent's configuration resets an agent without recreating the file. After a confirmation it clears:
 
-- **Clear loop** — Delete all conversation history
-- **Clear mind** — Reset mind.md to empty
-- **Clear inbox** — Delete all received messages
-- **Clear all** — Reset everything except config and files
+- `README.md` (the document)
+- `mind.md`
+- The `main` loop (conversation history); inner loops are not cleared
+- All inbox messages
 
-This is useful for resetting an agent without recreating the file.
+The config, `soul.md`, identity, and other workspace files are kept. If loop audit is enabled, the cleared loop entries are archived to the audit log first.

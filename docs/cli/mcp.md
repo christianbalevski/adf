@@ -18,7 +18,7 @@ The form asks for a name, arguments when the server takes them, where it
 runs, and the keys it needs (as dots).
 
 - **Keys** are sealed in the agent's identity store under your owner
-  identity, never in its config. The identity dialog opens first when it is
+  identity. They are not stored in its config. The identity dialog opens first when it is
   not ready. Locked credentials get the Unlock / Replace / Cancel choice
   ([details](identity-and-security.md#locked-credentials)).
 - **Where it runs:** a container by default (the shared one, or the agent's
@@ -56,8 +56,31 @@ or the error with its last log lines; exit code 1 when it did not connect).
 `idle` means that the server starts with the first call to one of its tools
 ([When a server starts](../guides/mcp-integration.md#when-a-server-starts)).
 
+## Allow an agent to use a Settings server
+
+A server registered in Studio's Settings that runs on the host, or that holds
+a key, sign-in or credential file of yours, needs your approval for each agent
+that uses it. Until then it is off for that agent. Attaching the server to the
+agent yourself counts as approval. All rules:
+[MCP integration](../guides/mcp-integration.md#allowing-an-agent-to-use-a-settings-server).
+
+```bash
+adf mcp-access                          # agents that use such a server, and their state
+adf mcp-access allow <agent> <server>   # shows what the agent gets and prints the command that allows it
+adf mcp-access reject <agent> <server>  # keeps a waiting server off
+adf mcp-access revoke <agent> <server>  # ends an approval
+```
+
+`/mcp-access` in the terminal app takes the same arguments.
+
+By default, a server that the agent's own file defines runs in a container until
+you approve it for the host. `adf compute approve <agent-id> <server>` (or
+`/compute approve`) shows what the server runs and prints the command that
+approves exactly that. The **Host access** setting must also be on
+([Host approval](../guides/mcp-integration.md#host-approval)).
+
 ## Not in the terminal app
 
 Remote servers that sign in with OAuth in the browser, and servers with a
-one-time sign-in step, are set up in desktop ADF Studio (Settings → MCP).
-The dialog says so instead of adding a half-working server.
+one-time sign-in step, are set up in desktop ADF Studio (Settings → MCP
+servers). For these servers the dialog shows that message and adds nothing.

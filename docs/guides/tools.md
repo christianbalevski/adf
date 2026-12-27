@@ -8,7 +8,7 @@ see_also:
 
 # Tools
 
-Tools are the capabilities available to an agent during its LLM loop. Each tool has access controls: `enabled` (the tool exists and can be called — by the LLM, lambdas, or other code), `visible` (the tool is advertised in the LLM's tool schema; this only controls what the model is *shown*, not what it may call), and `restricted` (limits access to authorized code, with HIL for loop calls).
+Tools are the capabilities available to an agent during its LLM loop. Each tool has access controls: `enabled` (the tool exists and can be called — by the LLM, lambdas, or other code), `visible` (the tool is advertised in the LLM's tool schema; an enabled tool that is not visible can still be called), and `restricted` (limits access to authorized code, with HIL for loop calls).
 
 ## Tool Categories
 
@@ -76,7 +76,7 @@ Tools for working with the agent's [virtual filesystem](documents-and-files.md).
 
 **Parameters:** `path`, `start_line?`, `end_line?`
 
-Read a file from the VFS. Always returns a JSON object with the full file record: `{ path, content, mime_type, size, protection, created_at, updated_at }`.
+Read a file from the VFS. Always returns a JSON object with the full file record: `{ path, content, mime_type, size, protection, authorized, created_at, updated_at }`.
 
 - **Text files** return raw text content. Use `start_line`/`end_line` for large files.
 - **Binary files** return base64 content in code execution. In chat, the executor strips binary content (metadata only) — use code execution to process binary data programmatically.
@@ -97,7 +97,7 @@ Unified write/edit tool. `mode` is required and selects the operation:
 
 - **`write`** (`content`): Create or overwrite a file. Content size is limited by `limits.max_file_write_bytes` (default: 5 MB) for non-core files. The optional `protection` parameter sets the file's protection level (`read_only`, `no_delete`, or `none`).
 - **`append`** (`content`): Append `content` to the end of the file (creating it if absent). Subject to the same write-size limit.
-- **`edit`** (`old_text` + `new_text`): Find and replace text in-place. `old_text` must match exactly once unless `replace_all: true` is set (which replaces every occurrence). More precise than overwriting the entire file.
+- **`edit`** (`old_text` + `new_text`): Find and replace text in-place. `old_text` must match exactly once unless `replace_all: true` is set (which replaces every occurrence).
   - **Batch edits** — pass `edits: [{ old_text, new_text, replace_all? }]` instead of a single `old_text`/`new_text`. Edits are applied in order and **atomically**: if any edit fails (text not found, ambiguous match, or a no-op where `old_text === new_text`), the whole batch aborts and the file is left unchanged.
 
 All operations on a given file are serialized per (workspace, path) so concurrent edits/appends cannot clobber each other.
@@ -110,13 +110,13 @@ All operations on a given file are serialized per (workspace, path) so concurren
 
 **Parameters:** `prefix?`
 
-List files in the virtual filesystem. Optionally filtered by path prefix (e.g., `fs_list("lib/")` to list only library files). Returns file metadata including protection level.
+List files in the virtual filesystem. Optionally filtered by path prefix (e.g., `fs_list("lib/")` to list only library files). Returns file metadata including protection level. A listing is capped at 500 files, with a footer showing the total count; use a longer prefix, or [`_full: true`](#_full) from code execution.
 
 ### fs_delete
 
 **Parameters:** `path`
 
-Delete a file. Blocked if the file's protection level is `read_only` or `no_delete`. If `audit.files` is enabled, the file's content is snapshot to `adf_audit` before deletion. See [Memory Management > Audit](memory-management.md#audit).
+Delete a file. Blocked if the file's protection level is `read_only` or `no_delete`. If `context.audit.files` is enabled, the file's content is snapshot to `adf_audit` before deletion. See [Memory Management > Audit](memory-management.md#audit).
 
 **Authorized code bypass:** When called from [authorized code](authorized-code.md), `fs_delete` bypasses both `read_only` and `no_delete` protection and can delete any file. Same privilege as the Studio UI.
 
@@ -128,7 +128,7 @@ Tools for working with custom SQLite tables.
 
 **Parameters:** `sql`, `params?`
 
-Execute a read-only SELECT statement. Results are capped at **500 rows** by default — queries returning more are truncated with a footer showing the total count. Add a `LIMIT` clause to your query, or use [`_full: true`](#_full-parameter) from code execution to get all rows. A query still running after `limits.execution_timeout_ms` is stopped with an error.
+Execute a read-only SELECT statement. Results are capped at **500 rows** by default — queries returning more are truncated with a footer showing the total count. Add a `LIMIT` clause to your query, or use [`_full: true`](#_full) from code execution to get all rows. A query still running after `limits.execution_timeout_ms` is stopped with an error.
 
 Can query:
 
@@ -137,7 +137,7 @@ Can query:
 - `adf_timers`, `adf_files` (agent state)
 - `adf_audit`, `adf_logs`, `adf_tasks` (history and diagnostics)
 
-Cannot query `adf_meta`, `adf_config`, or `adf_identity` — use `sys_get_config` instead.
+Cannot query `adf_meta`, `adf_config`, or `adf_identity`. Use `sys_get_meta` for metadata and `sys_get_config` for the configuration.
 
 ### db_execute
 
@@ -182,7 +182,7 @@ Fetch messages from the inbox. Filter by status (`unread`, `read`, `archived`; d
 
 **Parameters:** *(none)*
 
-Lightweight inbox check — returns message counts by status (unread/read/archived/total) without fetching content. Useful for "Do I have mail?" checks.
+Returns message counts by status (unread/read/archived/total) without fetching content.
 
 ### msg_update
 
@@ -194,12 +194,12 @@ Update the status of one or more inbox messages. `message_ids` is a single ID or
 
 **Parameters:** `scope?`, `visibility?`, `handle?`, `description?`, `include_subdirectories?`
 
-Discover agents reachable from this agent. Returns signed agent cards (handle, description, DID, endpoints, public_key, policies, visibility, `in_subdirectory`, `source`) — not a flattened name/address list. Visibility enforcement is symmetric with delivery: you only see an agent if you could also message it.
+Discover agents reachable from this agent. Returns signed agent cards (handle, description, DID, endpoints, public_key, policies, visibility, `in_subdirectory`, `source`). Visibility enforcement is symmetric with delivery: you only see an agent if you could also message it.
 
 | Parameter | Description |
 |-----------|-------------|
-| `scope` | `"local"` (default) or `"all"`. `"all"` merges local-runtime cards with mDNS-discovered LAN peers. See [LAN Discovery](lan-discovery.md). |
-| `visibility` | Array of tiers (`"directory"`, `"localhost"`, `"lan"`, `"off"`) to include. E.g. `["lan"]` to find only LAN-announced agents. |
+| `scope` | `"local"` (default) or `"all"`. `"all"` also returns the agents of other runtimes: LAN peers found with mDNS, tailnet peers, and peers added by hand (`source` is `mdns`, `tailnet` or `manual`). See [LAN Discovery](lan-discovery.md). |
+| `visibility` | Array of tiers (`"directory"`, `"localhost"`, `"lan"`, `"public"`, `"off"`) to include. E.g. `["lan"]` to find only LAN-announced agents. |
 | `handle` | Case-insensitive substring match on the agent handle. |
 | `description` | Case-insensitive substring match on the agent description. |
 | `include_subdirectories` | (Backward-compat for `"local"` scope.) When false, excludes agents in subdirectories. |
@@ -237,7 +237,7 @@ Tools for managing persistent WebSocket connections. All disabled by default. Se
 Start a WebSocket connection. Two modes:
 
 1. **Config-based** — Provide `id` of a connection defined in `ws_connections` config
-2. **Ad-hoc** — Provide `url` for an on-the-fly connection
+2. **Ad-hoc** — Provide `url` for a connection that is not in the config
 
 When `persist` is true (default), the connection definition is saved to `ws_connections` config so it survives agent restarts. Set `persist: false` for ephemeral connections.
 
@@ -264,13 +264,11 @@ Send a single frame over an active WebSocket connection. Frames may carry text o
 - **Text** (default) — pass a string. From sandbox code, text frames default to ALF messages.
 - **Binary** — from sandbox code, pass a `Uint8Array`. From direct LLM tool calls (no `Uint8Array` in JSON), pass base64-encoded `data` with `binary: true`.
 
-Sends are backpressure-aware: `ws_send` awaits a drain when the socket's `bufferedAmount` exceeds the connection's high-water mark, so agents can stream large byte payloads without overrunning the buffer. See [WebSocket Connections](websocket.md#binary-frames) for details.
+`ws_send` waits for the socket to drain when its `bufferedAmount` exceeds the connection's high-water mark. See [WebSocket Connections](websocket.md#binary-frames) for details.
 
 ## Stream Binding Tools
 
-Stream bindings connect two byte endpoints so the runtime pumps data between them **outside the LLM loop**. Once a binding is established, bytes flow endpoint-to-endpoint at wire speed — the agent is not in the data path and does not see, buffer, or pay context tokens for the traffic. The model's job is to *set up* and *tear down* plumbing, not to shuttle every chunk.
-
-This is what lets an agent act as infrastructure rather than a chat endpoint: it can stand up a relay, tunnel, or tap, then step back while the runtime moves the bytes.
+Stream bindings connect two byte endpoints. The runtime copies data between them **outside the LLM loop**: the traffic does not enter the agent's context and uses no tokens. The agent opens and closes the binding with the tools below.
 
 **Endpoint kinds:**
 
@@ -283,12 +281,12 @@ This is what lets an agent act as infrastructure rather than a chat endpoint: it
 
 **Use cases:**
 
-- **Relay / bridge** — connect a remote peer's `ws` connection to a `tcp` service, exposing a local database, API, or device to the mesh without the agent proxying each packet.
-- **Tunnel** — pipe a remote `ws` stream into a host or container `process` (run a CLI tool, stream its stdin/stdout) so an agent can drive real software over the wire.
+- **Relay / bridge** — connect a remote peer's `ws` connection to a `tcp` service, which exposes a local database, API, or device to that peer.
+- **Tunnel** — connect a remote `ws` stream to the stdin/stdout of a host or container `process`, for example a CLI tool.
 - **Tap / observe** — bind the `umbilical` event source into a `process` or `tcp` sink for logging, metrics, or archival of the agent's own activity.
-- **Bulk transfer** — move large payloads between two endpoints at full speed, never materializing them in the model's context.
+- **Bulk transfer** — move large payloads between two endpoints without loading them into the model's context.
 
-Security is config-gated by the agent's `stream_bind` config — TCP, host processes, and each container tier are off unless explicitly enabled. The runtime additionally locks `stream_bind` by default for every agent: an agent's write to these gates is denied but surfaces as a protection request your principal can approve as a one-time override.
+Security is config-gated by the agent's `stream_bind` config — TCP, host processes, and each container tier are off unless explicitly enabled. The runtime additionally locks `stream_bind` by default for every agent: an agent's write to these gates is denied and creates a protection request that your principal can approve as a one-time override.
 
 | Config key | Gates |
 |------------|-------|
@@ -355,7 +353,9 @@ Bind two endpoints. `a` and `b` are endpoint objects (see kinds above). By defau
 | `max_duration_ms` | Hard cap on total binding lifetime |
 | `max_bytes` | Close once this many bytes have been pumped |
 | `flow_summary_interval_ms` | How often to emit flow/byte-count summary events |
-| `close_a_on_b_close` / `close_b_on_a_close` | Tear down one side when the other closes |
+| `close_a_on_b_close` / `close_b_on_a_close` | Close one side when the other closes |
+| `queue_high_water_bytes` | Pause the source while more than this many bytes wait to be written |
+| `drain_timeout_ms` | How long a closing binding waits for bytes still queued |
 
 ```jsonc
 // Bridge a remote WS peer to a local TCP service
@@ -377,7 +377,7 @@ Terminate an active stream binding by ID, closing both endpoints according to th
 
 **Parameters:** *(none)*
 
-List this agent's active and pending bindings. Each entry includes the `binding_id`, sanitized `a`/`b` endpoint summaries, `bidirectional`, `origin` (imperative vs declarative), `status`, `created_at`, and live byte counters (`bytes_a_to_b`, `bytes_b_to_a`) — useful for monitoring throughput and deciding when to tear a binding down.
+List this agent's active and pending bindings. Each entry includes the `binding_id`, sanitized `a`/`b` endpoint summaries, `bidirectional`, `origin` (imperative vs declarative), `status`, `created_at`, and live byte counters (`bytes_a_to_b`, `bytes_b_to_a`).
 
 ## Execution Tools
 
@@ -385,9 +385,9 @@ Tools for running code within the agent's context. All code runs in the [sandbox
 
 ### sys_code
 
-**Parameters:** `code`, `language?`, `timeout?`
+**Parameters:** `code`, `timeout?`, `clear_state?`
 
-Execute code in a sandboxed environment. The sandbox has:
+Execute JavaScript in a sandboxed environment. `timeout` is in milliseconds; its default and maximum are the agent's `limits.execution_timeout_ms`. Each call starts with an empty state (`clear_state` defaults to `true`). With `clear_state: false`, variables and functions of the previous call are kept. They are lost when the sandbox restarts: after a few idle minutes, a timeout, or a restart of the app. The sandbox has:
 
 - Full compute and data processing
 - [Standard library packages](code-execution.md#standard-library-packages): xlsx, pdf-lib, mupdf, docx, jszip, sql.js, cheerio, yaml, date-fns, jimp
@@ -404,7 +404,7 @@ Useful for math, data transformation, document processing (spreadsheets, PDFs, W
 
 ### sys_lambda
 
-**Parameters:** `source`, `args?`
+**Parameters:** `source`, `args?`, `timeout?`
 
 Call a function from a script file in the agent's workspace. The `source` parameter specifies the file and optionally the function name using colon syntax: `"lib/utils.ts:myFunction"`. If no function name is specified, `main()` is called.
 
@@ -423,9 +423,9 @@ The function runs in the same sandboxed environment as `sys_code` and has full a
 - `sys_lambda(source: "lib/utils.js")` — Calls `main()` in `lib/utils.js`
 - `sys_lambda(source: "lib/utils.js:process", args: { data: "hello" })` — Calls `process({ data: "hello" })`
 
-Lambdas replace the need for custom tool registrations — agents can call any script they've written using `sys_lambda`.
+An agent can call any script in its workspace with `sys_lambda`; scripts are not registered as tools.
 
-**Authorization:** When the LLM calls `sys_lambda` targeting an [authorized file](authorized-code.md), the runtime triggers a HIL approval prompt before execution. If approved, the lambda runs with authorization and can call restricted tools and methods. Unauthorized targets run normally with no prompt. This ensures the user has visibility whenever authorized code — and its elevated privileges — is invoked from the conversation loop.
+**Authorization:** When the LLM calls `sys_lambda` targeting an [authorized file](authorized-code.md), the runtime triggers a HIL approval prompt before execution. If approved, the lambda runs with authorization and can call restricted tools and methods. Unauthorized targets run normally with no prompt.
 
 ## Package Management Tools
 
@@ -479,13 +479,13 @@ WASM packages that export `initWasm()` (e.g., `@resvg/resvg-wasm`) are auto-init
 
 ## MCP Management Tools
 
-Tools for installing and managing [MCP servers](mcp.md) on this agent. All disabled by default. Newly discovered MCP tools are enabled and visible but protected by human approval.
+Tools for installing and managing [MCP servers](mcp-integration.md) on this agent. All disabled by default. Newly discovered MCP tools are enabled and visible but protected by human approval.
 
 ### mcp_install
 
 **Parameters:** `package?`, `type?` (`"npm"` | `"pypi"` | `"custom"` | `"http"`, default `npm`), `url?`, `name?`, `args?`, `host?`, `env_keys?`, `env?`, `headers?`, `header_env?`, `bearer_token_env_var?`, `auth?`, `auth_args?`, `auth_port?`, `credential_files?`
 
-Install an MCP server package, attach a custom server, or connect a Streamable HTTP MCP server. When the requested name or package matches a Settings registration marked **Available to agents**, the call ATTACHES that registration instead — the user's configuration, credentials, and run location come along, and no fresh install happens. Provide `package` (name or command) for `npm`/`pypi`/`custom`, or `url` for `type: "http"`. `custom` requires an explicit `name`. Credential values passed in `env` are stored in the agent's identity keystore as `mcp:<name>:<key>`; secret-bearing HTTP headers must go through `header_env` or `bearer_token_env_var` rather than static `headers`. `host: true` runs the server on the host (requires `compute.host_access`). Tools are discovered, enabled, and protected by human approval on connect.
+Install an MCP server package, attach a custom server, or connect a Streamable HTTP MCP server. When the requested name or package matches a Settings registration whose **Agent access** is **On**, the call attaches that registration, with the user's configuration, credentials, and run location, and installs nothing. Provide `package` (name or command) for `npm`/`pypi`/`custom`, or `url` for `type: "http"`. `custom` requires an explicit `name`. Credential values passed in `env` are stored in the agent's identity keystore as `mcp:<name>:<key>`; secret-bearing HTTP headers must go through `header_env` or `bearer_token_env_var` rather than static `headers`. `host: true` runs the server on the host (requires `compute.host_access`). Tools are discovered, enabled, and protected by human approval on connect.
 
 ### mcp_restart
 
@@ -511,7 +511,7 @@ Make an HTTP request. Response bodies are capped at 25 MB. Only `http`/`https` U
 
 **Redirects:** when a redirect goes to a different origin (scheme, host or port), the `Authorization`, `Cookie`, `Proxy-Authorization` and `Host` headers you set aren't sent on.
 
-**Egress (SSRF) guard:** loopback (`localhost`, `127.0.0.0/8`, `::1`) is reachable by default — except the local ADF daemon control API, which is never fetchable. `sys_fetch` blocks link-local and private-network destinations — `169.254.0.0/16` (incl. cloud metadata `169.254.169.254`), `10/8`, `172.16/12`, `192.168/16`, CGNAT `100.64/10`, and the unspecified address (`0.0.0.0`/`::`). The check runs on the **DNS-resolved** address (so a rebinding record pointing at a private IP is rejected) and re-runs on **every redirect hop** (a public URL that 302s to a private IP is stopped). The opt-in escape hatch for private/LAN destinations is `security.allow_local_fetch: true` in config. That flag is locked by default in the runtime, for every agent: a write is denied but surfaces as a protection request your principal can approve as a one-time override (see [sys_update_config](#sys_update_config)).
+**Egress (SSRF) guard:** loopback (`localhost`, `127.0.0.0/8`, `::1`) is reachable by default — except the local ADF daemon control API, which is never fetchable. `sys_fetch` blocks link-local and private-network destinations — `169.254.0.0/16` (incl. cloud metadata `169.254.169.254`), `10/8`, `172.16/12`, `192.168/16`, CGNAT `100.64/10`, and the unspecified address (`0.0.0.0`/`::`). The check runs on the **DNS-resolved** address (so a rebinding record pointing at a private IP is rejected) and re-runs on **every redirect hop** (a public URL that 302s to a private IP is stopped). Set `security.allow_local_fetch: true` in the config to allow private/LAN destinations. That flag is locked by default in the runtime, for every agent: a write is denied and creates a protection request your principal can approve as a one-time override (see [sys_update_config](#sys_update_config)).
 
 **Binary response handling:** The response body format depends on the response's `Content-Type` header:
 
@@ -556,7 +556,7 @@ When more than one environment is authorized, the optional `target` parameter se
 - a safe registered alias such as `docker-python-tools` — an external container
 - `host` — host machine directly (requires `compute.host_access`)
 
-If omitted, the configured default is used. With one authorized environment, `target` is omitted from the schema. Unavailable defaults fail closed rather than falling back.
+If omitted, the configured default is used. With one authorized environment, `target` is omitted from the schema. When the default is not available, the call fails; no other environment is used.
 
 **Has `restricted: true` by default.** Use [`on_task_create`](triggers.md) trigger lambdas to set up auto-approval policies for specific commands.
 
@@ -603,7 +603,7 @@ Additional fields for system scope timers:
 - `lambda` — Script entry point (e.g., `"lib/poller.ts:check"`) or a shell script path (e.g., `"jobs/task.sh"`, run headlessly through the shell runner with event context as env vars). The lambda is executed in a sandboxed environment when the timer fires.
 - `warm` — Keep the sandbox worker alive between invocations (default: `false`). Use for frequently-firing timers to avoid startup overhead.
 
-Timers own their execution config — `lambda` and `warm` are stored on the timer, not inherited from trigger targets. A `lambda` that is an [authorized file](authorized-code.md) needs the owner's approval when the timer is set. See [Timers](timers.md) for full details.
+`lambda` and `warm` are stored on the timer; they are not inherited from trigger targets. A `lambda` that is an [authorized file](authorized-code.md) needs the owner's approval when the timer is set. See [Timers](timers.md) for full details.
 
 ### sys_list_timers
 
@@ -632,7 +632,7 @@ Trigger LLM-powered loop compaction. When called, the runtime:
 
 The agent does not need to provide a summary — the compaction LLM generates a structured briefing with specific details (file paths, decisions, pending work) organized by topic. A compaction banner appears in the UI. The archive label only appears when loop archiving is enabled.
 
-Pass the optional `instructions` string to steer the summarizer — use it to highlight critical context, decisions, or state that must survive compaction (e.g. `{ "instructions": "Keep the full deployment checklist and any open error messages verbatim." }`). When omitted, the summarizer uses its default briefing strategy.
+Pass the optional `instructions` string to steer the summarizer — use it to name context, decisions, or state that the summary must keep (e.g. `{ "instructions": "Keep the full deployment checklist and any open error messages verbatim." }`). When omitted, the summarizer uses its default briefing strategy.
 
 ### loop_clear
 
@@ -655,17 +655,17 @@ To read past loop entries or compute loop statistics (row count, estimated token
 
 Tools for the agent's **inner loops** — named loops running inside the same agent, sharing its file, identity, credentials, and memory. See [Inner Loops](inner-loops.md) for the model.
 
-All three ship **enabled and visible**, and the runtime registers each into `main` whenever its declaration is enabled — like any other capability tool. There is no loop-count gate: an agent with no loops still holds `loop_send` and `loop_list`, and they answer sensibly (`loop_list` returns just `main`; `loop_send` errors on any target it names). Each reaches an *inner* loop only when that loop's own tool allow-list names it.
+All three ship **enabled and visible**, and the runtime registers each into `main` whenever its declaration is enabled. An agent with no inner loops also holds `loop_send` and `loop_list`: `loop_list` returns only `main`, and `loop_send` returns an error for any target. Each reaches an *inner* loop only when that loop's own tool allow-list names it.
 
 ### loop_send
 
 **Parameters:** `to_loop`, `content`, `wake?`
 
-Send a message, insight, or request from one loop of this agent to another (`"main"` is the outward-facing loop). The content is appended to the target loop's stream as a real entry stamped `[from loop:<sender>]`. Peer-to-peer — any loop may address any other; `main` is not a bus. Interior signalling only: it never leaves the agent (use `msg_send` to reach another agent or a person).
+Send a message, insight, or request from one loop of this agent to another (`"main"` is the outward-facing loop). The content is appended to the target loop's stream as an entry stamped `[from loop:<sender>]`. Any loop may address any other. The message does not leave the agent; use `msg_send` to reach another agent or a person.
 
 `content` is capped at 48,000 characters, the same bound `loop_inject` uses.
 
-`wake` decides *when* the target reads the message, not whether it arrives — the row is durable either way:
+`wake` decides when the target reads the message. The message is stored in both cases:
 
 | Target state | `wake` | Behavior |
 |---|---|---|
@@ -673,23 +673,23 @@ Send a message, insight, or request from one loop of this agent to another (`"ma
 | Busy (`main` or an inner loop) | `true` | The message is injected and read at the target's **next model boundary** — roughly its next tool step, mid-turn. If the turn ends first, the pool runs **one** extra content-free "kick" turn to drain it. |
 | Any | `false` (default) | The message waits in the stream and is read whenever the target next runs. Never causes an extra turn. |
 
-Delivery is exactly-once: the kick never re-inlines the content, so the model reads the message once and the UI renders one card. A kick is owed **per target, not per message** — several sends inside one turn are drained by that one turn — and mid-turn compaction preserves anything still undelivered.
+Delivery is exactly-once: the kick turn does not repeat the content, so the model reads the message once and the UI renders one card. There is one kick turn per target: several sends inside one turn are read in that one turn. Compaction during a turn keeps anything still undelivered.
 
 **Cost note:** `wake: true` into a busy target can cost one extra model turn. Leave `wake` off for anything that does not have to be acted on promptly.
 
-A message to a **disabled** loop is delivered (the row lands) but not read until the loop is enabled again; the tool says so in its result. The same goes for a loop that was stopped or could not start, for example because its own model's provider does not exist: the message waits until the loop runs. A message to a loop that is being deleted or removed is refused.
+A message to a **disabled** loop is stored but not read until the loop is enabled again; the tool says so in its result. The same goes for a loop that was stopped or could not start, for example because its own model's provider does not exist: the message waits until the loop runs. A message to a loop that is being deleted or removed is refused.
 
 ### loop_list
 
 **Parameters:** *(none)*
 
-Read-only roster of this agent's loops — each loop's name, a summary of its goal, whether it is enabled, and whether it is running right now. An inner loop whose own saved model is not in use also has `model_not_in_effect`: why, and where its requests go now or that it does not run. Marks which loop you are. This is the discovery step for `loop_send`. `main`'s entry summarizes its goal rather than reproducing its full instructions.
+Read-only roster of this agent's loops — each loop's name, a summary of its goal, whether it is enabled, and whether it is running right now. An inner loop whose own saved model is not in use also has `model_not_in_effect`: why, and where its requests go now or that it does not run. Marks which loop you are. Use it to find the names for `loop_send`. `main`'s entry summarizes its goal rather than reproducing its full instructions.
 
 ### loop_manage
 
 **Parameters:** `action` (`create` | `get` | `update` | `delete`), `name?`, `config?`
 
-Create, inspect, update, and tear down this agent's own inner loops at runtime. Held by `main`, and by any inner loop whose `tools` list names it. The roster is flat: a loop that creates a loop adds a sibling. A loop cannot update or delete itself; either would stop the turn making the call.
+Create, inspect, update, and delete this agent's own inner loops at runtime. Held by `main`, and by any inner loop whose `tools` list names it. The roster is flat: a loop that creates a loop adds a sibling. A loop cannot update or delete itself; either would stop the turn making the call.
 
 | Action | Effect |
 |---|---|
@@ -702,9 +702,9 @@ Create, inspect, update, and tear down this agent's own inner loops at runtime. 
 
 An agent may declare up to **16** inner loops.
 
-**Ungated by default.** Unlike `sys_update_config` and `sys_create_adf`, `loop_manage` ships with no `restricted` flag. A loop's tools are intersected with the agent's own enabled tools, and a restricted tool stays restricted inside the loop, so `loop_manage` cannot expand the agent's capability surface, only subdivide it. Set `restricted: true` on the tool to re-add human approval.
+**Ungated by default.** Unlike `sys_update_config` and `sys_create_adf`, `loop_manage` ships with no `restricted` flag. A loop's tools are intersected with the agent's own enabled tools, and a restricted tool stays restricted inside the loop, so a loop cannot get tools or permissions that the agent does not have. Set `restricted: true` on the tool to require human approval.
 
-**Locks still bind.** `create`, `update`, and `delete` honour [`locked_fields`](#sys_update_config): with the `loops` path locked, all three refuse with the same `'loops' is locked.` sentence `sys_update_config` uses. And `delete` (like removing a loop by config edit) **preserves `locked` timers** stamped to that loop — they are kept and logged rather than deleted, matching the human-only semantics of a lock everywhere else.
+**Locks apply.** `create`, `update`, and `delete` honour [`locked_fields`](#sys_update_config): with the `loops` path locked, all three refuse with the same `'loops' is locked.` sentence `sys_update_config` uses. And `delete` (like removing a loop by config edit) **preserves `locked` timers** stamped to that loop: they are kept and logged, because only a human can remove a locked timer.
 
 ## Message Deletion Tools
 
@@ -723,7 +723,7 @@ Delete messages from inbox or outbox by filter. Requires at least one **supporte
 - `before` — Delete messages with timestamp before this value (epoch ms)
 - `thread_id` — Filter by thread ID
 
-Supported filters: **inbox** = `status`, `from`, `source`, `before`, `thread_id`; **outbox** = `status`, `before`, `thread_id`. An empty filter, or one that supplies a field the target table does not support (e.g. `from`/`source` on outbox), now **errors** instead of silently dropping the clause and deleting the whole table.
+Supported filters: **inbox** = `status`, `from`, `source`, `before`, `thread_id`; **outbox** = `status`, `before`, `thread_id`. An empty filter, or one that supplies a field the target table does not support (e.g. `from`/`source` on outbox), returns an error and deletes nothing.
 
 Deletion is permanent for the store — no audit rows are written at delete time. Messages captured per-message at arrival/send (`inbox_message`/`outbox_message`, when audit was enabled then) are the only archive.
 
@@ -737,7 +737,7 @@ Transition the agent to `idle`, `hibernate`, or `off`. Always ends the LLM loop.
 
 The agent cannot set itself to `active` (that happens via triggers) or `suspended` (that's runtime-only).
 
-In `adf_shell` the same tool is the `state` command — `state idle`, or bare `state` to read the current one — which lets a yield be chained with the work before it in a single tool call. See [Agent States > Setting state from the shell](agent-states.md#setting-state-from-the-shell).
+In `adf_shell` the same tool is the `state` command — `state idle`, or bare `state` to read the current one. It can be chained with other commands in a single tool call. See [Agent States > Setting state from the shell](agent-states.md#setting-state-from-the-shell).
 
 ### sys_get_config
 
@@ -746,9 +746,9 @@ In `adf_shell` the same tool is the `state` command — `state idle`, or bare `s
 Returns the full agent configuration (excluding secrets) by default. Secret **values** — MCP server `env`/`headers`, provider credentials, and secret-named `model`/provider params — are replaced with the `__redacted__` marker; the keys stay visible so the agent can see which credentials exist without reading the material.
 
 - **`card`** — the agent's signed agent card as served on the mesh (introductions, registry posts, inspecting public-facing identity). Only available when the agent is served on the mesh.
-- **`provider_status`** — rate limit and usage metadata from the LLM provider. Currently supported for ChatGPT Subscription providers — fields like `primaryUsedPercent`, `primaryResetAfterSeconds`, `planType`, `creditsBalance`. See [Settings > Rate Limits](settings.md#rate-limits-and-provider-status). Useful for self-managing agents that throttle or defer work by remaining quota.
+- **`provider_status`** — rate limit and usage metadata from the LLM provider. Currently supported for ChatGPT Subscription providers — fields like `primaryUsedPercent`, `primaryResetAfterSeconds`, `planType`, `creditsBalance`. See [Settings > Rate Limits](settings.md#rate-limits-and-provider-status). An agent can use it to defer work when little quota remains.
 - **`tools`** — full tool discovery metadata (name, enabled/visible/restricted/locked state, source, description, and JSON schema) for **every** tool, including hidden and disabled ones. Equivalent to the shell's `config tools`. Use this to fetch exact schemas before calling `adf.<tool>({...})` from code.
-- **`limits`** — just the `limits` section (execution timeouts, truncation and size caps).
+- **`limits`** — only the `limits` section (execution timeouts, truncation and size caps).
 
 ### sys_update_config
 
@@ -773,7 +773,7 @@ Update agent configuration using a dot-path. Any field not in the deny list (`ad
 | Remove by index | `{ "path": "serving.api", "action": "remove", "index": 1 }` |
 | Replace entire array | `{ "path": "tools", "value": [...] }` |
 
-**Name-based path segments** address items in arrays of named objects by their `name` property — no need to know the index:
+**Name-based path segments** address items in arrays of named objects by their `name` property:
 
 - `{ "path": "tools.fs_read.enabled", "value": true }` — enable the `fs_read` tool
 - `{ "path": "tools.sys_code.enabled", "value": false }` — disable the `sys_code` tool
@@ -786,19 +786,21 @@ A string segment on an array is resolved by matching the element whose `name` eq
 - `{ "path": "triggers.on_inbox.targets.2.filter.status", "value": "approved" }` — update field on 3rd target
 - `{ "path": "serving.api.0.warm", "value": true }` — update field on 1st route
 
-**Locking:** A write against fields in `locked_fields` or items with `locked: true` (triggers, targets, routes, tools) is denied, but surfaces as a protection request your principal can approve as a one-time override — never blanket-approvable. Approved overrides are audited and the result is marked ⚠.
+**Locking:** A write against fields in `locked_fields` or items with `locked: true` (triggers, targets, routes, tools) is denied and creates a protection request that your principal can approve as a one-time override. **Always approve** is not available for it. Approved overrides are audited and the result is marked ⚠.
 
 **Restriction protection:** Agents cannot modify `restricted` or `restricted_methods` fields — these are owner-only security boundaries. A write of a whole object or array element that omits one of them keeps the current value; one that would clear it, or drop the restricted entry, is refused. `mcp_install` and `mcp_uninstall` follow the same rule. It also holds for authorized code, which may only remove a restricted entry as a whole.
 
-**Guard-system config is not agent-writable (hard error).** The switches that decide what needs approval in the first place are off-limits to the agent entirely — not HIL-gated, not overridable. Writing any of these **hard-errors** with no approval path and no one-time override:
+**Guard-system config is not agent-writable (hard error).** An agent cannot write the switches that decide what needs approval. Writing any of these returns an error, with no approval request and no one-time override:
 
 - `security` (wholesale replacement of the guard block)
 - `security.require_middleware_authorization`
 - `security.middleware.*` / `security.fetch_middleware`
 
-Dangerous capability toggles that are *not* approval-deciding — `security.allow_local_fetch` (the `sys_fetch` egress-guard escape hatch) and the `stream_bind` gates — are instead **locked by default**: the runtime locks them by default for every agent, so a write is denied but surfaces as a protection request your principal can approve as a one-time override. Ordinary capability toggles (`code_execution.*`, `tools.*.enabled`, `limits.*`) remain HIL-gated as usual — only genuine guard switches are hard-denied. Ask your principal to change those in the app.
+Ask your principal to change these in the app.
 
-**Declaration integrity (tools and other named-object arrays).** A `set`/`append` that writes a declaration cannot: (1) reuse the `name`/`id` of an existing element in that array (duplicates always shadow — update the existing entry instead), or (2) carry `restricted: false` / `locked: false` when the tool's effective declaration (current config, else the built-in default) has that flag `true` (a tool that its restricted server restricts anyway may say `restricted: false`; it stays restricted). This closes the "fresh duplicate declaration" route to self-de-restricting or self-unlocking a tool. See [Duplicate Tool Declarations](#duplicate-tool-declarations).
+Two settings that widen access are **locked by default** for every agent: `security.allow_local_fetch` (private destinations for `sys_fetch`) and the `stream_bind` gates. A write is denied and creates a protection request that your principal can approve as a one-time override. Other capability settings (`code_execution.*`, `tools.*.enabled`, `limits.*`) follow the approval setting of `sys_update_config`.
+
+**Declaration integrity (tools and other named-object arrays).** A `set`/`append` that writes a declaration cannot: (1) reuse the `name`/`id` of an existing element in that array (duplicates always shadow — update the existing entry instead), or (2) carry `restricted: false` / `locked: false` when the tool's effective declaration (current config, else the built-in default) has that flag `true` (a tool that its restricted server restricts anyway may say `restricted: false`; it stays restricted). An agent therefore cannot remove a restriction or a lock by declaring a tool a second time. See [Duplicate Tool Declarations](#duplicate-tool-declarations).
 
 **Disallowed (immutable):** `adf_version`, `id`, `metadata`, `locked_fields`, `providers`
 
@@ -812,7 +814,7 @@ The new file is created in the same directory as the calling agent by default, o
 
 #### Autostart
 
-When `autostart: true` is set, the child agent is immediately started as a background agent after creation — the child is working before the parent's turn ends. The tool result includes `Autostarted: true` to confirm. If the child requires a password (encrypted identity), autostart is skipped and `Autostarted: false` is returned. Setting `autostart` also means the agent will auto-start on subsequent runtime boots.
+When `autostart: true` is set, the child agent is started immediately after creation. The tool result includes `Autostarted: true`, or `Autostarted: false` when the start failed. Setting `autostart` also means the agent will auto-start on subsequent runtime boots.
 
 #### Template-Based Creation
 
@@ -851,7 +853,7 @@ When an agent creates a child via `sys_create_adf`, the parent's identity is rec
 
 **Parameters:** `key?`
 
-Read metadata values from `adf_meta`. Pass a key to get just the value, or omit to list all entries as `key\tvalue` lines. Query `adf_meta` via `db_query` if you need protection levels.
+Read metadata values from `adf_meta`. Pass a key to get only its value, or omit to list all entries as `key\tvalue` lines.
 
 ### sys_set_meta
 
@@ -859,7 +861,7 @@ Read metadata values from `adf_meta`. Pass a key to get just the value, or omit 
 
 Write a key-value pair to `adf_meta`. Creates the key if missing, overwrites if present. With `inc: true`, the (numeric) `value` is atomically ADDED to the current value instead of overwriting it.
 
-**Counters: use `inc: true`.** An atomic add creates the key at `value` if missing and returns the new total. Doing it yourself — read, add, write — loses updates when two async tasks interleave: both read the same base, the larger write lands first, and the smaller one arrives *lower* than what is now stored. On an `increment` key that surfaces as a spurious "must increase" denial and a human approval prompt for what is really a lost update (and approving it would write the lower value, erasing the other task's contribution). An atomic add cannot race: the read-modify-write happens inside one write-locked transaction, and a positive add on an `increment` key never trips the protection. In the shell: `meta incr llm_tokens_total 1200`.
+**Counters: use `inc: true`.** An atomic add creates the key at `value` if missing and returns the new total. A separate read, add and write loses updates when two async tasks interleave: both read the same base, and the second write can be lower than the value stored by then. On an `increment` key the lower write is denied with "must increase" and asks a human for approval; approving it would write the lower value and lose the other task's update. With `inc: true` the read and write happen inside one write-locked transaction, and a positive add on an `increment` key is always allowed. In the shell: `meta incr llm_tokens_total 1200`.
 
 *(Legacy: earlier versions took `delta: <number>` instead of `inc`; old-style calls are still accepted and mapped to `inc: true`.)*
 
@@ -887,20 +889,20 @@ Delete a key from `adf_meta`. Blocked if the key's protection level is `readonly
 
 ## Shell Tool
 
-### shell
+### adf_shell
 
 **Parameters:** `command`
 
-A virtual shell that provides a bash-like interface, consolidating many individual tools into a single command-line experience. When the shell tool is enabled, it **absorbs** most filesystem, text, database, messaging, timer, code execution, and configuration tools — those tools are removed from the LLM's tool list and their functionality is accessed through shell commands instead.
+A virtual shell with a bash-like interface that can run the agent's other tools by name. Enabling it does not hide any tool: each tool is advertised according to its own `enabled` and `visible` flags. To reduce the size of the tool schema, set `visible: false` on tools the shell can run, for example the filesystem, database, messaging, timer, code execution, and configuration tools. The shell can still run them. A command whose tool is disabled exits with code 126.
 
-**Supported syntax:** pipes (`|`), chaining (`&&`, `||`, `;`), redirects (`>`, `>>`, `<`), variables (`$VAR`, `${VAR}`), command substitution (`$(cmd)`), quoting, heredocs. Chaining follows bash precedence: in `a && b ; c`, `c` runs even when `a` fails.
+**Supported syntax:** pipes (`|`), chaining (`&&`, `||`, `;`), redirects (`>`, `>>`, `<`), variables (`$VAR`, `${VAR}`), command substitution (`$(cmd)`), glob expansion in arguments (`grep TODO *.md`), quoting, heredocs. Chaining follows bash precedence: in `a && b ; c`, `c` runs even when `a` fails.
 
 **Built-in commands by category:**
 
 | Category | Commands |
 |----------|----------|
-| Filesystem | `cat`, `ls`, `rm`, `cp`, `mv`, `touch`, `find`, `du`, `chmod`, `head`, `tail` |
-| Text | `grep`, `sed`, `sort`, `uniq`, `wc`, `cut`, `tr`, `tee`, `rev`, `tac`, `diff`, `xargs` |
+| Filesystem | `cat`, `ls`, `rm`, `cp`, `mv`, `mkdir`, `touch`, `find`, `du`, `chmod`, `head`, `tail` |
+| Text | `grep`, `sed`, `sort`, `uniq`, `wc`, `cut`, `tr`, `tee`, `rev`, `tac`, `diff`, `xargs`, `seq`, `printf` |
 | Data | `jq`, `sqlite3` |
 | Messaging | `msg`, `who`, `ping` |
 | Network | `curl` (`wget`) |
@@ -908,22 +910,23 @@ A virtual shell that provides a bash-like interface, consolidating many individu
 | Code | `node`, `./` |
 | Process | `ps`, `kill`, `wait` |
 | Identity | `whoami`, `config`, `status`, `state`, `meta`, `env`, `export`, `pwd`, `date` |
+| Tools | `adf <tool> '<json>'` (any tool by name), `mcp` |
 | General | `help`, `echo`, `true`, `false`, `sleep` |
 
 Use `<command> -h` for detailed help on any command.
 
-**Not supported:** background processes (`&`), subshells, glob expansion in arguments, arithmetic `$(())`, process substitution `<()`, if/for/while/case blocks (use `&&`/`||` chaining instead).
+**Not supported:** background processes (a command line with `&` fails with an error), subshells, arithmetic `$(())`, process substitution `<()`, if/for/while/case blocks (use `&&`/`||` chaining instead).
 
-The shell parser and most commands run in JavaScript (not real bash). The filesystem is flat (no real directories). When enabled, the system prompt automatically switches from individual tool guidance to a comprehensive shell guide.
+The shell parser and most commands run in JavaScript (not real bash). The filesystem is flat (no real directories). The shell's guide is part of the tool's description, so the model receives it only when `adf_shell` is visible.
 
 ### Real Tools via WebAssembly
 
-Several commands are the **real tools**, not reimplementations:
+Several commands are WebAssembly builds of the original programs:
 
 - **`jq` is real jq 1.8.2** — a WebAssembly build of actual jq. The full jq language works: `def` user functions, `foreach`, `label`/`break`, `@base64`/`@base64d`/`@uri`/`@sh`, multi-document/NDJSON stdin, and `input`/`inputs`. Supported flags: `-r`, `-s`/`--slurp`, `-c`, `-n`, `-e`, `-j`, `--tab`.
 - **`sort`, `uniq`, `wc`, `cut`, `tr` are real GNU coreutils** (uutils compiled to wasm32-wasip1) running in an in-memory WASI sandbox — no host filesystem access; file arguments are read through the audited `fs_read` path. Full flag surfaces are available: `sort -t/-k/-h/-V/-f`, `tr` ranges + character classes + `-d`/`-s`/`-c`, `cut -c/-b`, `uniq -f/-s/-d/-i`.
 
-`grep` and `sed` remain built-in implementations (ERE-only regex) — unchanged.
+`grep` and `sed` are built-in implementations (ERE-only regex). A flag they do not support returns an error.
 
 ### Shell Scripts
 
@@ -931,22 +934,20 @@ Several commands are the **real tools**, not reimplementations:
 
 ### Tool Schema Discovery (`config tools`)
 
-`config tools` lists **every** tool — including hidden, absorbed, and disabled ones — with name, state, and a one-line summary. `config tools <name|substring>` returns the full JSON schemas for matches. `config card` and `config provider` print the agent card and provider config.
+`config tools` lists **every** tool — including hidden and disabled ones — with name, state, and a one-line summary. `config tools <name|substring>` returns the full JSON schemas for matches. `config card` and `config provider` print the agent card and provider config.
 
-Use this to fetch exact schemas before writing lambda code that calls `adf.<tool>({...})` — never guess input shapes. From sandbox code, the equivalent is `await adf.sys_get_config({ section: 'tools' })`.
+Use this to fetch exact schemas before writing lambda code that calls `adf.<tool>({...})`. From sandbox code, the equivalent is `await adf.sys_get_config({ section: 'tools' })`.
 
 ### Media Files
 
-`cat` on an image, audio, or video file emits a short marker in stdout plus a media manifest; the tool result is followed by a `file_ref` reference to each file, as for `fs_read`. The same size limits apply (`max_image_size_bytes`, etc.). Base64 never flows through stdout.
+`cat` on an image, audio, or video file emits a short marker in stdout plus a media manifest; the tool result is followed by a `file_ref` reference to each file, as for `fs_read`. The same size limits apply (`max_image_size_bytes`, etc.). Stdout does not contain base64 data.
 
 ## Enabling and Disabling Tools
 
 In **Agent → Config → Tools**, each tool row has four controls, left to right: a lock (**Locked**, see [Tool Locking](#tool-locking)), **Needs approval** (a person with a check; stored as `restricted: true`, see [Restricted Tools](#restricted-tools)), **Visible** (an eye) and an enabled checkbox. Each group header sets **Needs approval**, visibility and enabled for every tool in the group. Enabled and visible are two independent toggles:
 
 - **Enabled** — whether the tool exists for the agent at all, and the **only** gate on whether a call executes. A disabled tool cannot be called by the LLM, lambdas, or other code (the one exception: a disabled tool that is also `restricted` may still be called by authorized code).
-- **Visible** — whether the tool is advertised in the LLM's tool schema. This controls only what the model is *shown*; it does **not** gate execution. An enabled tool is callable from the LLM loop whether or not it is visible.
-
-These are separate flags. Toggling visibility off does not disable the tool and does not block the LLM from calling it — it only removes the tool from the advertised schema.
+- **Visible** — whether the tool is advertised in the LLM's tool schema. It does **not** gate execution: an enabled tool is callable from the LLM loop whether or not it is visible.
 
 ![The Tools section of the Agent → Config panel: tools grouped by category (ADF Shell, Filesystem, System, Timers, Packages, MCP, Compute) with three controls per row — a shield icon that is purple on restricted tools like sys_update_config and compute_exec, an eye icon for visibility, and an enabled checkbox.](../assets/screenshots/agent-config-tools.png)
 
@@ -954,25 +955,25 @@ These are separate flags. Toggling visibility off does not disable the tool and 
 
 The runtime gates tool execution on `enabled` **only**. If the LLM calls a tool that is not enabled, the runtime **rejects the call** and returns an error to the model instead of executing it. Visibility is not part of this check: an enabled tool runs even when `visible: false` and absent from the advertised schema.
 
-This is deliberate — because execution is decoupled from the advertised schema, you can present the model with **custom or simplified tool definitions** (different names, trimmed parameters, merged operations) and still have those calls dispatch to the underlying enabled tools. The schema the model sees and the set of tools it may call are separate concerns.
+You can therefore hide a tool's schema and describe its use to the model in another place, such as the agent's instructions. A call by the tool's name then runs.
 
 ### Hiding Tools from the LLM (visibility)
 
-Set `visible: false` on an enabled tool to remove it from the LLM's advertised schema while keeping it fully callable — both from code and from the LLM loop if the model invokes it by name (e.g. via a custom schema). This is the recommended way to expose a capability without surfacing it in the model's default tool list.
+Set `visible: false` on an enabled tool to remove it from the LLM's advertised schema while keeping it fully callable — both from code and from the LLM loop if the model invokes it by name.
 
 ### Restricted Tools
 
-Any tool can have `restricted: true`. This is the unified access control for gating a tool behind authorization. Studio labels this flag **Needs approval**; its **Restricted** label is for things only authorized code can call or write, such as restricted methods and protected tables. When a tool is restricted:
+Any tool can have `restricted: true`. Studio labels this flag **Needs approval**; its **Restricted** label is for things only authorized code can call or write, such as restricted methods and protected tables. When a tool is restricted:
 
 - **LLM loop calls** — if also `enabled`, the runtime creates a task in `adf_tasks` with `pending_approval` status and shows a confirmation dialog (HIL). The task can be approved via the UI dialog or externally via `task_resolve` (e.g., from an `on_task_create` trigger lambda).
 - **Authorized code** — can call the tool directly without approval, regardless of `enabled`.
 - **Unauthorized code** — always blocked.
 
-**`_reason` (approval context).** The runtime injects a `_reason` string parameter (~10 words: "why you are calling this tool") into every tool schema shown to the model. It is not part of any tool's own schema and is stripped before the tool executes. For a restricted call, the model's `_reason` rides along on the `pending_approval` task and the `tool_approval_request`, surfacing to the human approver as the stated justification for the call. Treat supplying an honest `_reason` as part of the HIL/restricted contract.
+**`_reason` (approval context).** The runtime injects a `_reason` string parameter (~10 words: "why you are calling this tool") into every tool schema shown to the model. It is not part of any tool's own schema and is stripped before the tool executes. For a restricted call, the model's `_reason` is stored with the `pending_approval` task and the `tool_approval_request`, and is shown to the human approver.
 
 #### Access Matrix
 
-The **LLM loop** column below reflects calls the model actually makes. `visible` controls only whether a tool appears in the advertised schema (the "Advertised" column) — it never blocks execution, so an enabled tool the model invokes by name runs regardless of visibility.
+The **LLM loop** column shows what happens when the model calls the tool. `visible` controls whether a tool appears in the advertised schema (the "Advertised" column). It does not block execution.
 
 | `enabled` | `visible` | `restricted` | Advertised | LLM loop | Authorized code | Unauthorized code |
 |-----------|-----------|--------------|------------|----------|-----------------|-------------------|
@@ -987,7 +988,7 @@ Key implications:
 
 - **`enabled: true, visible: true, restricted: false`** — the common case. Advertised to the model and available to all code with no gates.
 - **`enabled: true, visible: true, restricted: true`** — advertised; the LLM can use the tool but each call requires human approval. Authorized code bypasses the dialog.
-- **`enabled: true, visible: false`** — not advertised in the model's tool list, but still callable from code, lambdas, and the LLM loop itself (e.g. via a custom schema). Restriction/HIL still apply if `restricted: true`.
+- **`enabled: true, visible: false`** — not advertised in the model's tool list, but still callable from code, lambdas, and the LLM loop itself. Restriction/HIL still apply if `restricted: true`.
 - **`enabled: false, restricted: true`** — off for the LLM and unauthorized code, but authorized code can still call it. Useful for tools that should only be invoked programmatically from trusted lambdas.
 - **`enabled: false, restricted: false`** — fully off. Nobody can call it.
 
@@ -995,7 +996,7 @@ Key implications:
 
 Code execution methods can be individually restricted via `code_execution.restricted_methods`. This works the same way: restricted methods can only be called from authorized code. From the LLM loop, calls to restricted methods get HIL automatically.
 
-**Default:** `restricted_methods` defaults to `['attestation_issue']` — signing attestations about other DIDs is a deliberate trust act and is authorized-code-only out of the box. This is a plain array, not a merge: providing an explicit `restricted_methods` list **replaces** the default entirely, so a list that omits `attestation_issue` silently un-restricts it. To restrict additional methods while keeping the default, include `attestation_issue` in your list.
+**Default:** `restricted_methods` defaults to `['attestation_issue']`: only authorized code can sign attestations about other DIDs. An explicit `restricted_methods` list **replaces** the default, so a list that omits `attestation_issue` removes the restriction from it, without a warning. To restrict additional methods while keeping the default, include `attestation_issue` in your list.
 
 #### MCP Servers
 
@@ -1024,7 +1025,7 @@ These controls serve different purposes:
 | **Needs approval** (`restricted`) | Requires trust to call (HIL or authorized code) | All callers | No — owner only |
 | **Locked** | Prevents agent from modifying this tool's config | Agent's `sys_update_config` | No — owner only |
 
-**Important:** Disabling a tool without locking it is a *suggestion*, not a boundary. If `sys_update_config` is available, the agent can re-enable disabled tools. To enforce a tool being off, either lock it or disable `sys_update_config`.
+**Important:** If `sys_update_config` is available, the agent can re-enable a disabled tool that is not locked. To keep a tool off, lock it or disable `sys_update_config`.
 
 ### What agents can and cannot modify
 
@@ -1038,10 +1039,10 @@ Via `sys_update_config`:
 When the `tools[]` array contains more than one declaration for the same tool name, the runtime collapses them to one before building the tool set:
 
 - **First declaration wins** for ordinary fields (`enabled`, `visible`, etc.).
-- **`restricted` and `locked` are sticky-true** — if *any* duplicate sets either to `true`, the surviving declaration keeps it `true`. A later duplicate can never clear an earlier `restricted`/`locked`.
-- Duplicates are **logged** (a `duplicate_tool_declaration` warning) so the collapse is observable.
+- **`restricted` and `locked` are sticky-true** — if *any* duplicate sets either to `true`, the surviving declaration keeps it `true`. A later duplicate cannot clear an earlier `restricted`/`locked`.
+- Duplicates are **logged** (a `duplicate_tool_declaration` warning).
 
-`sys_update_config` enforces the same boundary at write time: it rejects an `append`/`set` that duplicates an existing tool `name`, or that declares `restricted: false` / `locked: false` on a tool whose effective declaration has that flag `true` (see [Declaration integrity](#sys_update_config)). Together these close the route of shadowing a restricted tool with a fresh, unrestricted duplicate.
+`sys_update_config` enforces the same boundary at write time: it rejects an `append`/`set` that duplicates an existing tool `name`, or that declares `restricted: false` / `locked: false` on a tool whose effective declaration has that flag `true` (see [Declaration integrity](#sys_update_config)).
 
 ## Cross-Cutting Parameters
 
@@ -1051,7 +1052,7 @@ These reserved parameters (prefixed with `_`) modify tool behavior across tools.
 
 Add `_async: true` to a tool call to execute it in the background. The tool returns immediately with a task reference.
 
-- **LLM tool calls:** offered on tools that wait on something outside the process (`adf_shell`, `sys_code`, `sys_lambda`, `sys_fetch`, `compute_exec`), on every MCP server tool, and on any tool restricted for this agent. On a restricted tool the task is created with `pending_approval` status, so the agent keeps working while the owner decides. On other tools the flag is not offered, and a call that passes it anyway runs in the turn. The local `fs_*` and `db_*` tools run on in-process SQLite, so a task would not free anything.
+- **LLM tool calls:** offered on tools that wait on something outside the process (`adf_shell`, `sys_code`, `sys_lambda`, `sys_fetch`, `compute_exec`), on every MCP server tool, and on any tool restricted for this agent. On a restricted tool the task is created with `pending_approval` status, so the agent keeps working while the owner decides. On other tools the flag is not offered, and a call that passes it anyway runs in the turn. The local `fs_*` and `db_*` tools run on in-process SQLite, so running them as a task has no benefit.
 - **Code execution:** any tool except `say` and `ask` can run as a task, e.g. `adf_shell` running `mcp_install` in the background.
 - `loop_compact` / `loop_clear` are refused with `_async` on either path: they only work as direct calls.
 
@@ -1059,17 +1060,16 @@ See [Tasks](tasks.md) for details.
 
 ### `_full`
 
-Add `_full: true` to bypass output limits on tools that truncate results. **Only available from code execution** (`sys_code`/`sys_lambda`) — the runtime strips this parameter from direct LLM tool calls to protect the context window.
-
-This is designed for programmatic use cases where code needs to process more data than would fit in the LLM context. The result goes to your code, not the model.
+Add `_full: true` to bypass output limits on tools that truncate results. **Only available from code execution** (`sys_code`/`sys_lambda`) — the runtime strips this parameter from direct LLM tool calls to protect the context window. The result is returned to your code and does not enter the LLM context.
 
 Tools that support `_full`:
 
 | Tool | Default Limit | With `_full: true` |
 |------|---------------|---------------------|
 | `db_query` | 500 row cap | Returns all rows |
+| `fs_list` | 500 file cap | Returns all files |
 
-Note: `fs_read` no longer needs `_full` — it always returns full content. Truncation is applied by the executor only when results go to the LLM context.
+Note: `fs_read` does not need `_full`; it always returns full content. Truncation is applied by the executor only when results go to the LLM context.
 
 ```javascript
 // In sys_code or sys_lambda:
@@ -1087,35 +1087,39 @@ The canonical default is `DEFAULT_TOOLS` in `src/shared/types/adf-v02.types.ts`.
 - HTTP: `sys_fetch`
 - State & meta: `sys_set_state`, `sys_get_meta`, `sys_set_meta`, `sys_delete_meta`
 - Config: `sys_get_config`
-- Inner loop tools: `loop_send`, `loop_list`, `loop_manage` — `loop_manage` ships ungated
+- Database: `db_query`
+- Timer tools: `sys_set_timer`, `sys_list_timers`, `sys_delete_timer`
+- Inner loop tools: `loop_send`, `loop_list`, `loop_manage` (`loop_manage` needs no approval)
 - `sys_update_config` — **enabled and `restricted: true`** (advertised; every LLM-loop call needs approval)
-- `chat_info` — **enabled but not visible** (callable from sandbox code as `adf.chat_info`; flip `visible` to expose it to the model)
-- `db_query` — **enabled but not visible** (callable from sandbox code as `adf.db_query`; flip `visible` to expose it to the model)
+- `chat_info` — **enabled but not visible** (callable from sandbox code as `adf.chat_info`; set `visible` to advertise it to the model)
 
 The following are **disabled** by default:
 
 - `fs_delete`, `db_execute`
 - `loop_compact`, `loop_clear`
 - `msg_delete`
-- Timer tools: `sys_set_timer`, `sys_list_timers`, `sys_delete_timer`
 - WebSocket tools: `ws_connect`, `ws_disconnect`, `ws_connections`, `ws_send`
 - Stream binding tools: `stream_bind`, `stream_unbind`, `stream_bindings`
 - `sys_create_adf` (also `restricted: true`)
 - Compute tools: `compute_exec` (also `restricted: true`), `fs_transfer`
 - MCP management: `mcp_install`, `mcp_restart`, `mcp_uninstall`
+- Package management: `npm_install`, `npm_uninstall`
 - `adf_shell`
 
 ## System Prompt & Tools
 
 The system prompt is assembled dynamically based on which tools and features are enabled. Conditional prompt sections provide guidance that cannot be conveyed through tool schemas alone:
 
-- **Tool Best Practices** — injected when shell is disabled (cross-tool workflow guidance)
-- **Shell** — injected when shell is enabled (replaces Tool Best Practices)
+- **Tool Best Practices** — injected when `adf_shell` is disabled (the shell's guide is in its tool description)
 - **Code Execution & Lambdas** — injected when `sys_code` or `sys_lambda` is enabled
-- **Multi-Agent Collaboration** — injected when messaging is enabled
+- **Multi-Agent Collaboration** — injected when `messaging.receive` is enabled
 - **Database Schema** — injected when `db_query` or `db_execute` is enabled
-- **HTTP Serving** — injected when serving features are configured
-- **Skills** — always injected; carries the `{{skills-registry.json}}` catalog
+- **HTTP Serving** — injected when `serving.public`, `serving.shared` or `serving.api` is configured; otherwise a short stub says that serving is available
+- **WebSocket Connections** — injected when at least one WebSocket connection is configured
+- **State Management** — injected when `sys_set_state` is enabled and the base prompt is included
+- **Computer** — injected when the agent has its own compute environment with the visible desktop
+- **Autonomous Mode** and **Idle Reminder** — appended for autonomous agents
+- **Skills** — always injected; contains the `{{skills-registry.json}}` catalog
 
 An agent can drop all of them at once with `bare_prompt` (see
 [Settings › System Prompt](settings.md#base-prompt-global-system-prompt)) — tool schemas are

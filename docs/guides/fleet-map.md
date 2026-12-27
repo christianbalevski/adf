@@ -1,120 +1,120 @@
 ---
 type: guide
-description: Operating the RTS-style Mesh view — reading the world, selecting and commanding agents, moving, founding, and approvals
+description: Using the Mesh view — reading the map, selecting and commanding agents, moving tiles, creating agents, and approvals
 see_also:
   - agent-states.md — the state model behind what the tiles show
 ---
 
 # Mesh view
 
-The Mesh view is ADF Studio's RTS-style command surface for your agent fleet. Every agent in your tracked directories appears as a unit on a hex-tile world: tracked folders become territories, subfolders become districts, messages travel visible traces between tiles, and the channels connecting your fleet to the outside world stand as stations on the perimeter. You select agents like units, command them with hotkeys, and answer their approval requests without leaving the map.
+The Mesh view of ADF Studio shows your agents on a map of hex tiles. Every agent in your tracked directories has a tile. Tracked folders are territories, and subfolders are districts. Lines between tiles, called traces, show messages. The channels of your agents are stations at the edge of the map. You can select agents, control them with hotkeys, and answer their approval requests on the map.
 
-Open it with the hexagon button in the title bar, **Mesh**, or with View → Mesh. The view requires the mesh — if it isn't enabled yet you'll get an **Enable Mesh** button instead of the world.
+Open it with the hexagon button in the title bar, **Mesh**, or with View → Mesh. The view requires the mesh. If the mesh is not enabled, the view shows an **Enable Mesh** button.
 
 ## Overview
 
-The map is built for standing fleets: dozens of agents across folders, some running, some parked, some waiting on you. Its design borrows deliberately from real-time strategy games:
+The map is intended for fleets with dozens of agents in several folders. The controls resemble those of real-time strategy games:
 
-- **Single click selects, double-click opens.** Selection never moves the camera unless you ask.
-- **Marquee, control groups, and batch commands** work on many agents at once.
-- **Alerts come to you** — a "Needs you" queue pings when an agent blocks on your input, wherever you're looking.
-- **Geography is stable.** Agents keep their hexes across sessions; growth appears at the edges instead of reshuffling the world.
+- **Single click selects, double-click opens.** A click does not move the camera.
+- **Marquee, control groups, and batch commands** apply to many agents at once.
+- **Alerts:** a "Needs you" queue flashes when an agent waits for your input.
+- **Stable layout:** agents keep their hexes across sessions. New agents are added at the edges.
 
-The map polls fleet status every 5 seconds and streams live events (messages, tool calls, state changes) between polls. Accumulated telemetry — trace heat, token burn totals, and the world's geography — is saved to app settings every 60 seconds and when you close the map, so the world survives restarts.
+The map polls fleet status every 5 seconds and streams live events (messages, tool calls, state changes) between polls. Trace heat, token totals and the layout are saved to app settings every 60 seconds and when you close the map, so they are kept across restarts.
 
-Press `?` at any time for the built-in keyboard command card.
+Press `?` for the keyboard command card.
 
 ## The map at a glance
 
-![The Mesh view: two territories named squad and ops rendered as tinted hex landmasses with agent tiles and floating voice chips, an internet gateway station on the left, the terrain lens legend top right, map controls bottom left, and the minimap bottom right.](../assets/screenshots/fleet-map-overview.png)
+![The Mesh view of an earlier release: two territories named squad and ops as tinted hex areas with agent tiles and voice chips, an internet gateway station on the left, the terrain lens legend top right, map controls bottom left, and the minimap bottom right.](../assets/screenshots/fleet-map-overview.png)
 
 | Element | What it is |
 |---------|------------|
-| **Territory** | A tracked folder — a contiguous landmass of tinted hexes, one hue per folder |
-| **District** | A subfolder — a distinct plot on the same landmass, in a shifted shade of the folder's hue |
+| **Territory** | A tracked folder: a contiguous area of tinted hexes, one hue per folder |
+| **District** | A subfolder: a separate part of the same area, in a different shade of the folder's hue |
 | **Agent tile** | One hex per agent: orbital, name + state dot, a live line (the current tool call while active, the status quote otherwise), token burn, and a context-window gauge. Dashed/grey when offline (a "ghost"). Detail text appears as you zoom in |
-| **Station** | A perimeter platform: one per configured channel adapter (Telegram, email, Discord…), plus the web gateway and one per discovered peer runtime |
-| **Trace** | A message route along the hex lattice — accumulates heat with traffic |
-| **Street** | On a peer platform: the persistent last hop from the platform gate to a recipient tile |
-| **Top bar** | Doubles as the window titlebar: app navigation (Home, Mesh, Settings, the notifications bell and, while an agent is open, its avatar) and the agent count. While an agent file is open, the title becomes that agent's identity cluster (orbital, name, state, status) — click it to fly to the tile, or the ✕ beside it to close the agent (the side panel and status bar return to the fleet). The open tile also wears a blue corner badge, and the bottom status bar leads with the same name |
-| **Map controls** (bottom left) | Zoom, fit view, `?` shortcuts, full screen (F — the real thing, not windowed), and the Log drawer |
+| **Station** | A platform at the edge of the map: one per configured channel adapter (Telegram, email, Discord…), plus the web gateway and one per discovered peer runtime |
+| **Trace** | A message route along the hex grid. Its heat increases with traffic |
+| **Street** | On a peer platform: the last part of a route, from the platform gate to a recipient tile |
+| **Top bar** | The window title bar: app navigation (Home, Mesh, Settings, the notifications bell and, while an agent is open, its avatar) and the agent count. While an agent file is open, the bar shows that agent's name, state and status instead of the title. Click them to center the map on the tile, or the ✕ at the right to close the agent. The open tile also has a blue corner badge, and the bottom status bar shows the same name |
+| **Map controls** (bottom left) | Zoom, fit view, `?` shortcuts, full screen (F), and the Log drawer |
 | **Alert bar** | Fleet state counts, token burn, tool/message rates, named-group chips, the "Needs you" queue |
-| **Left rail** | Stewards panel (group voices) and the burn leaderboard |
-| **Lens legend** (top right) | Explains the active lens coloring; hosts the lens cycle button |
+| **Left rail** | Stewards panel, **Burn** (agents by token rate) and **Timers** (the next timers of all agents, soonest first) |
+| **Lens legend** (top right) | Explains the colors of the active lens; contains the lens cycle button |
 | **Command bar** (bottom center) | Batch commands for the current selection |
-| **Minimap** (bottom right) | Overview with state colors; needs-input beats state so alerts stay visible zoomed out |
+| **Minimap** (bottom right) | Overview with state colors. An agent that needs input is amber in every state |
 
 ## Reading the map
 
 ### Agent states
 
-Under the default **terrain** lens, each tile's color is its live state:
+Under the default **terrain** lens, each tile's color shows its live state:
 
 | Color | State |
 |-------|-------|
-| Warm yellow | **Active** — working right now |
-| Green | **Idle** — ready |
+| Yellow, pulsing | **Active** — working |
+| The folder's hue, with a green state dot | **Idle** — ready |
 | Red | **Error** |
-| Grey, dashed | **Offline** — not started (a ghost tile; hover it for a start button) |
+| Grey, dashed | **Offline** — not started (a ghost tile with a start button) |
 | Amber ring / amber tile | **Needs your attention** — a pending approval or question |
 
-A tile waiting on you goes amber under *every* lens — an agent that can't proceed without you outranks whatever metric you're looking at — and its text layer carries a `!` badge.
+A tile that waits for you is amber under *every* lens and has a `!` badge.
 
 ### Tile anatomy
 
-Each occupied hex is a unit plate, and its text adapts to zoom — icons and state lighting read from orbit, names join at mid zoom, and the detail lines appear once you're close enough to read them:
+The content of an occupied hex depends on the zoom level. Far out, a tile shows its color, then also its icon and state dot. Closer in, it shows the name and these details:
 
-- **Name + state dot** — the dot doubles the state encoding (color fill alone shouldn't have to carry it); it pulses while the agent works.
-- **The live line** — an *active* agent shows the tool call it's executing right now (`▸ fs_write reports/patrol-log.md`); everyone else shows their status line, wrapped onto up to two lines.
-- **Burn** — lifetime Σ tokens plus live rate (`Σ 16.3M · 37.3k/m`) when the agent has consumed any.
-- **Context gauge** — a thin bar showing how full the agent's context window is against its auto-compact threshold: green, then amber past 60%, red past 85%. When it fills, the agent compacts.
+- **Name + state dot** — the dot repeats the state color; it pulses while the agent works.
+- **The live line** — an *active* agent shows its latest tool call or message (`fs_write reports/patrol-log.md`); other agents show their status line, on up to two lines.
+- **Burn** — total Σ tokens plus live rate (`Σ 16.3M · 37.3k/m`) when the agent has consumed any.
+- **Context gauge** — a bar showing how full the agent's context window is against its auto-compact threshold: green, amber above 60%, red above 85%. At the threshold, the agent compacts.
 
-The model id lives in the hover card and the readout (and has its own lens) rather than on the tile.
+The model id is in the hover card and the readout, and has its own lens.
 
-![The squad district with the commander tile amber and pulsing for attention while its neighbors stay green, the district count showing one amber member. The alert bar on top shows fleet burn totals, the burn leaderboard drawer lists commander's pending sys_update_config call, and a "Needs you (1)" queue chip reads "commander wants sys_update_config".](../assets/screenshots/fleet-map-needs-you.png)
+![A map of an earlier release: the commander tile in the squad territory is amber while its neighbors stay green, and the territory count shows one amber member. The alert bar on top shows fleet burn totals, the burn leaderboard drawer lists commander's pending sys_update_config call, and a "Needs you (1)" queue chip reads "commander wants sys_update_config".](../assets/screenshots/fleet-map-needs-you.png)
 
 ### Lenses
 
-Lenses recolor the same geography to answer different questions. Press `L` to cycle, or click the lens name in the legend (top right). The legend swaps its key to match the active lens.
+A lens colors the same map by a different property. Press `L` to cycle, or click the lens name in the legend (top right). The legend shows the key of the active lens.
 
 | Lens | Colors by | Notes |
 |------|-----------|-------|
-| `terrain` | Live state (default) | The everyday view; voices show by default |
-| `burn` | Token heat per agent | Log scale, cold blue → hot red; the hottest tile pulses |
-| `model` | Which LLM runs each hex | One hue per model; legend lists models with counts |
-| `health` | Where the problems are | error / needs you / held / offline / fine |
-| `lineage` | Agent dynasties | One hue per family, darkest = founder, lighter = younger generations; dashed = broken chain or offline; solo agents stay neutral |
+| `terrain` | Live state (default) | Voices show by default |
+| `burn` | Token rate per agent | Log scale, cold blue → hot red; the hottest tile pulses |
+| `model` | The model of each agent | One hue per model; legend lists models with counts |
+| `health` | Problems | error / needs you / offline / fine |
+| `lineage` | Agent families | One hue per family, darkest = founder, lighter = younger generations; dashed = broken chain, shared DID or offline; solo agents are neutral |
 
-Foreign runtimes keep their allegiance hue under every lens (see [Foreign runtimes](#foreign-runtimes)) — you always need to know whose agents you're looking at.
+Foreign runtimes keep their own hue under every lens (see [Foreign runtimes](#foreign-runtimes)).
 
-![The burn lens active: the legend top right switches to a cold-to-hot key with the fleet burn rate and a log-scale note, the commander tile glows hot orange while idle tiles stay dark, and the burn leaderboard drawer on the left names the hottest agent with its up/down token rates.](../assets/screenshots/fleet-map-burn-lens.png)
+![The burn lens active: the legend top right switches to a cold-to-hot key with the fleet burn rate and a log-scale note, the commander tile is orange while idle tiles are dark, and the Burn panel on the left lists the agent with the highest rate with its up/down token rates.](../assets/screenshots/fleet-map-burn-lens.png)
 
 ### Voices
 
-Voice chips are floating group-status lines over each territory — what the folder is collectively working on. They're on by default for the terrain lens and hidden on the diagnostic lenses; press `V` (or the **voices** pill in the alert bar) to override either way. Changing lens resets the override to automatic.
+Voice chips show a status line over each territory. They are on by default for the terrain lens and off for the other lenses; press `V` (or the **voices** button in the alert bar) to change this. Changing the lens restores the default.
 
-The chip speaks with the group's **steward** if one is appointed, otherwise with the most recently active member. Clicking a chip opens the full [group readout](#group-readout).
+The chip shows the status line of the group's **steward** if one is appointed, otherwise that of the most recently active member. Click a chip to open the [group readout](#group-readout).
 
 ### Traces and streets
 
-Messages don't fly in straight lines — they travel **circuit-style traces routed along the hex lattice**, with a rounded bend, plugging into tile borders like traces meeting component pads. Routes are deterministic per pair of cells, so busy corridors stack into visible trunks.
+Messages are drawn as traces along the hex grid. The route between two cells is always the same, so routes with common sections overlap.
 
-- **Heat.** Every delivered message heats its trace. Heat is log-scaled by volume and decays over a ~4-hour window (never fully vanishing inside it), so the fleet's communication backbone builds up visibly rather than evaporating between bursts. Heat persists across sessions (7-day retention).
-- **Direction.** Traces are shared per pair; an **arrowhead marks each end that receives traffic**, and a solder-pad dot marks an end that only sends.
-- **Live pulses.** Each message replays a bright packet animation along the trace.
-- **Selection lights the web.** Selecting an agent accents every trace touching it — its whole communication web — and those traces survive far-zoom culling. (At territory-overview zoom, faint traces are culled to near-invisible so trunks stay legible.)
-- **Channel edges.** An agent holding an open WebSocket to the outside renders a dashed line to the web gateway — "has a live connection out" is a different statement than "sent a request".
-- **Streets.** On peer-runtime platforms, delivered cross-runtime messages leave persistent **delivery streets** from the platform gate to the exact recipient tile, with the same heat/decay semantics. Trunk to the settlement, streets to the door.
+- **Heat.** Every delivered message adds heat to its trace. Heat is log-scaled by volume and decays over about 4 hours. It is kept across sessions for 7 days.
+- **Direction.** Two agents share one trace. An **arrowhead marks each end that receives traffic**, and a dot marks an end that only sends.
+- **Live pulses.** Each message is animated along the trace.
+- **Selection.** Selecting an agent highlights every trace that touches it, at every zoom level. When you zoom far out, other traces with little traffic are nearly invisible.
+- **Channel edges.** An agent with an open WebSocket to the outside has a dashed line to the web gateway.
+- **Streets.** On peer-runtime platforms, delivered cross-runtime messages leave **delivery streets** from the platform gate to the recipient tile. Their heat decays in the same way.
 
-Lineage is *not* drawn as permanent lines — use the lineage lens. Only live traffic draws edges.
+Lineage is not drawn as lines; use the lineage lens.
 
 ### Say bubbles
 
-When an agent ends a turn with plain text, its words pop up over its tile in a comic-style bubble for up to ~75 seconds. Bubbles are **pointer-transparent** — clicks and drags pass through to the tiles beneath — except for their ✕ dismiss button. Hover cards and the cursor-hex highlight politely stay quiet while your pointer is reading a bubble.
+When an agent ends a turn with plain text, the text appears in a bubble over its tile for up to 75 seconds. Clicks and drags pass through a bubble to the tiles beneath, except on its ✕ dismiss button. Hover cards do not appear while the pointer is over a bubble.
 
 ### Serving badges
 
-An agent serving a website carries a 🌐 corner badge — click it to open the page. Remote agents on peer platforms get the same badge; their link opens on the runtime URL the peer was actually discovered at.
+An agent that serves a website has a 🌐 corner badge. Click it to open the page. Remote agents on peer platforms have the same badge; their link uses the runtime URL at which the peer was discovered.
 
 ## Selecting and commanding
 
@@ -124,29 +124,29 @@ An agent serving a website carries a 🌐 corner badge — click it to open the 
 |--------|--------|
 | Click a tile | Select it (camera stays put) |
 | ⇧-click | Add or remove from the selection |
-| Left-drag on open ground | Marquee select |
+| Left-drag on empty space | Marquee select |
 | `A` | Select all running agents |
 | `Esc` | Clear selection |
 | `Space` | Jump the camera to the selection (or fit the whole world) |
 
-Right- or middle-drag pans; two-finger scroll pans; pinch or ⌃/Ctrl-scroll zooms; `+`/`-` zoom from the keyboard; arrow keys pan. In full screen (`F`), parking the cursor at a screen edge pans the camera RTS-style (edge scrolling is fullscreen-only — in a window the cursor constantly exits past the edges and it would misfire).
+Right- or middle-drag pans; two-finger scroll pans; pinch or ⌃/Ctrl-scroll zooms; `+`/`-` zoom from the keyboard; arrow keys pan. In full screen (`F`), holding the cursor at a screen edge pans the camera. This does not work in a window.
 
 ### Control groups
 
-Session-scoped, StarCraft rules:
+Control groups last until you close the map:
 
 | Keys | Effect |
 |------|--------|
 | ⌘1–9 | Assign the selection to that group (replaces) |
 | ⇧1–9 | Add the selection to the group |
-| 1–9 | Recall the group — selects **without moving the camera**, so you can command one group while watching another |
-| 1–9, tapped twice quickly | Recall *and* jump the camera to it |
+| 1–9 | Select the group **without moving the camera** |
+| 1–9, tapped twice quickly | Select the group and move the camera to it |
 
-For groups that should outlive the session, use **More ▾ → Save as group…** in the command bar. Named groups persist in settings and appear as chips in the alert bar (collapsing into a dropdown when you have more than three); click one to select and fly to its members, ✕ to forget it.
+To keep a group, use **More ▾ → Save as group…** in the command bar. Named groups are stored in settings and appear as chips in the alert bar (in a dropdown when you have more than three). Click one to select its members and move the camera to them, or ✕ to delete the group.
 
 ### The command bar
 
-Selecting any agents raises the command bar at the bottom:
+When agents are selected, the command bar appears at the bottom:
 
 | Command | Effect |
 |---------|--------|
@@ -154,16 +154,15 @@ Selecting any agents raises the command bar at the bottom:
 | **Details** (single selection) | Full agent readout (same as `I`) |
 | **Center** | Center the map on the selection |
 | **Start** | Start the selected offline agents |
-| **Stop** | Shut down the selected running agents |
-| **Hold / Resume** | Hold: the current turn finishes, then triggers queue until resumed. Resume: queued triggers fire immediately |
-| **Message** | Open the composer — the message is delivered into each selected agent's inbox over the normal mesh rails. Messaging offline agents boots them |
-| **More ▾ → Hibernate** | Only timers wake them |
-| **More ▾ → Wake** | Leave hibernate, then nudge each agent with a real user turn to continue its work |
+| **Idle** | End the current turn. The agents stay ready for configured triggers |
+| **Hibernate** | End the current turn and enter hibernation (see [Agent States](agent-states.md)) |
+| **Off** | Stop the selected running agents. They run again only after a manual start |
+| **Message** | Open the composer. The message is delivered to each selected agent. Offline agents are started |
 | **More ▾ → Restart** | Stop, then start |
-| **More ▾ → Halt** | Abort the current turn *and* hold — the strong "stop what you're doing" without killing the process |
-| **More ▾ → Steward of …** | Appoint the single selected agent steward of its folder, a parent, or the tracked root (see [Stewards](#stewards)) |
-| **More ▾ → Move agents / group / territory…** | Click-to-place moves (see [Moving things](#moving-things)) |
-| **More ▾ → Reset layout** | Forget every manual move and re-pack the world automatically |
+| **More ▾ → Steward of** | Appoint the single selected agent steward of its folder, a parent, or the tracked root (see [Stewards](#stewards)) |
+| **More ▾ → Save as group…** | Save the selection as a named group |
+| **More ▾ → Move → Agents… / Group… / Territory…** | Move by clicking a hex (see [Moving things](#moving-things)) |
+| **More ▾ → Reset layout** | Clear all manual positions, after a confirmation |
 
 ### Command hotkeys
 
@@ -172,166 +171,162 @@ With a selection active:
 | Key | Command |
 |-----|---------|
 | `M` | Message the selection |
-| `H` | Hold / resume (toggles against live status, so a quick H-H round-trips correctly) |
-| `G` | Go — start the selected offline agents |
-| `S` | **Halt** — abort the turn + hold. The unit stays alive |
-| ⇧`S` | **Stop** — process shutdown. Deliberately behind Shift so a mashed reflex key can't kill agents |
+| `G` | Start the selected offline agents |
+| ⇧`S` | Stop the selected running agents (the same as **Off**) |
 | `Enter` | Open the focused agent |
-| `I` | Inspect — full readout for the focused (or single selected) agent |
+| `I` | Show the readout for the focused (or single selected) agent |
 
-Two more RTS staples:
+Mouse commands:
 
-- **Right-click a tile** to open the message composer addressed to that agent (right-*drag* still pans).
-- **Double-click a tile** to open the agent's document plus the right panel. The panel keeps whatever tab you were on — only the agent context swaps.
+- **Right-click a tile** to open the message composer addressed to that agent (right-*drag* pans).
+- **Double-click a tile** to open the agent's document and the right panel. The panel keeps its current tab.
 
 ### Cycling: `.` and `,`
 
-- `.` — jump to the **next agent needing you** (pending approval or question).
-- `,` — jump to the **next idle agent** (the RTS idle-worker key).
+- `.` — go to the **next agent needing you** (pending approval or question).
+- `,` — go to the **next idle agent**.
 
-Both center the camera *and* select the agent, so your command keys (M/H/G/S) work the moment you arrive. If the approval modal is open, `.` advances it through the queue — the modal's content follows the cycle.
+Both center the camera and select the agent, so the command keys apply to it. If the approval modal is open, `.` shows the next request in it.
 
 ## Moving things
 
-Tiles are movable, and the map uses the RTS building-placement idiom: while you drag, a hex **ghost** previews every cell the move would claim — **violet when the drop is legal, red when any target cell would land on an agent outside the moving set**. An illegal drop flashes the red ghost for a beat and snaps everything back; moves are all-or-nothing, never half-applied.
+You can move tiles. While you drag, a hex **ghost** shows every target cell. It is **violet when the move is allowed and red when a target cell holds an agent that is not part of the move**. If the move is not allowed, no tile is moved.
 
 | Drag | Moves |
 |------|-------|
-| Drag a tile | Just that agent (or every selected agent, if you drag one of a multi-selection) — each gets a solo pin on its dropped hex |
-| ⌥-drag a tile | Its whole **group** (district — the subfolder plot) rigidly |
-| ⌘-drag a tile | Its whole **territory** (the tracked root) rigidly |
-| Drag a station by its pads | Re-pins the platform to the dropped cell |
+| Drag a tile | That agent, or every selected agent if you drag one of a multi-selection. Each is pinned to its new hex |
+| ⌥-drag a tile | Its whole **group** (the district of its subfolder) |
+| ⌘-drag a tile | Its whole **territory** (the tracked root) |
+| Drag a station by its pads | The platform, to the cell where you drop it |
 
-If dragging is awkward (deep zoom, trackpads, precision moves), use **More ▾ → Move agents… / Move group… / Move territory…** instead: the ghost follows your cursor hex, a click places, `Esc` cancels. Same rules, same ghost.
+You can also use **More ▾ → Move → Agents… / Group… / Territory…**: the ghost follows the cursor, a click places it, `Esc` cancels. The same rules apply.
 
 ### Frozen geography
 
-Layout is deterministic *and* frozen. The map remembers:
+The layout is stored in settings and kept across sessions:
 
-- **Region origins** — where each territory sits on the world lattice. A territory never moves because a neighbor grew.
-- **District anchors** — where each subfolder plot sits within its region. One district growing never re-packs its siblings.
-- **Cell pins** — the exact hex you founded or dragged an agent to.
-- **Station pins** — where each platform stands.
+- **Region origins** — the position of each territory on the grid. A territory does not move when a neighbor grows.
+- **District anchors** — the position of each subfolder within its territory. A district that grows does not move the other districts.
+- **Cell pins** — the hex on which you created an agent or to which you dragged it.
+- **Station pins** — the position of each platform.
 
-All of this persists in settings across sessions. New agents take the tail of their district's spiral, so growth appears at the edge instead of reshuffling the cluster. New territories pack into free space without moving anyone.
+New agents are placed at the edge of their district. New territories are placed in free space. Existing tiles do not move.
 
-A few consequences worth knowing:
-
-- **Districts can become exclaves.** ⌥-drag a district out into open water and it stays there as a separate island — still wearing its family's tint, still part of the same folder.
-- **Stations resolve conflicts politely.** If a returning peer runtime finds its old ground claimed, the loser bumps along a spiral to the nearest clear ground *without* rewriting its pin — when the occupant leaves, the displaced station simply returns home. A user-dragged pin outranks a frozen auto-slot, which outranks a new arrival.
-- **Reset layout** (More ▾) wipes every pin, anchor, and origin: the world re-packs automatically from scratch, and the new automatic geography freezes again.
+- **Separate districts.** You can ⌥-drag a district away from its territory. It keeps the tint of the folder and remains part of it.
+- **Station conflicts.** If the position of a returning peer runtime is occupied, its station moves to the nearest free cell and keeps its pin. When the position is free again, the station returns to it. A position that you set by dragging has priority over a stored automatic position, and both have priority over a new station.
+- **Reset layout** (More ▾) clears every pin, anchor, and origin. The map creates a new automatic layout and stores it.
 
 ## Founding agents
 
-Double-click empty land to found a new agent there — city-style. An inline naming card appears on the hex; **Enter creates, Esc (or clicking away) abandons**. The newborn is pinned to the clicked hex, and on creation its document and loop panel open so you can brief it immediately.
+Double-click an empty hex to create an agent there. A card for the name appears on the hex. **Enter creates the agent; Esc or a click elsewhere cancels.** The agent is pinned to the clicked hex. Studio then closes the map and opens the agent's document and loop panel.
 
-*Where* you double-click decides *which folder* the agent is created in:
+The hex decides the folder of the new agent:
 
 | Click location | Result |
 |----------------|--------|
 | Empty hex inside a district | Agent created in that subfolder |
-| Empty hex on the capital (root-level land) | Agent created in the tracked root |
-| Open ocean near a coastline | A **new group**: the name creates a new subfolder under the nearest territory's root. A plain name founds a group of the same name; `group-name/agent-name` names both explicitly |
-| Far ocean (well clear of every coastline — roughly 3–4 hex rows) | A **brand-new tracked root**, created beside the nearest existing root and auto-tracked — its own territory |
+| Empty hex in a territory outside its districts | Agent created in the tracked root |
+| Outside a territory, close to it | A **new group**: a new subfolder under the root of the nearest territory. A plain name is used for the group and the agent; `group-name/agent-name` names both |
+| More than about 3.5 hex rows from every territory | A **new tracked root**, created beside the nearest existing root and tracked automatically |
 
-Names may contain `/` anywhere to nest freely (`research/scout-1` creates `research/scout-1.adf` under the target folder).
+You can create agents this way only in territories of this computer, not in those of a connected server. A name can contain `/` to create subfolders (`research/scout-1` creates `research/scout-1.adf` under the target folder).
 
-![Founding an agent in the Mesh view: a violet dashed hex marks the clicked spot in open ocean, with an inline card reading "Create an agent in a new root folder" and a group-name/agent-name input beneath it.](../assets/screenshots/fleet-map-found-agent.png)
+![Creating an agent in the Mesh view: a violet dashed hex marks the clicked position outside the territories, with an inline card reading "Create an agent in a new root folder" and a group-name/agent-name input beneath it.](../assets/screenshots/fleet-map-found-agent.png)
 
 ## Approvals on the map (HIL)
 
-When an agent blocks on a tool approval or a question, the map makes sure you can't miss it and can answer from wherever you are:
+When an agent waits for a tool approval or an answer, the map shows it in these places:
 
-- The tile goes **amber under every lens**, with a pulsing ring and a `!` badge; the minimap paints it amber too.
-- The **"Needs you" queue** appears at the right of the alert bar — `handle wants tool` or `handle asks` chips. When the queue *grows*, it flashes an amber ring (the RTS alert ping) so new requests register even while you're watching elsewhere. Two or fewer show inline; more collapse into a dropdown.
+- The tile is **amber under every lens**, with a pulsing ring and a `!` badge. It is amber on the minimap too.
+- The **"Needs you" queue** appears at the right of the alert bar, with `handle wants tool` or `handle asks` chips. It flashes when a request is added. Up to two requests show as chips; more are in a dropdown.
 - Press `.` to cycle through agents needing you.
 
 ### Answering inline
 
-At close and medium zoom, the tile carries a compact **pending card**:
+At close and medium zoom, the tile has a **pending card**:
 
-- **Questions** (`ask`): the agent's questions — answer (or skip) and send right on the map.
-- **Approvals**: the tool name, the agent's stated reason (its `_reason`, clamped to two lines), and Approve / Always approve / Reject-with-feedback controls, plus a "view full context" link.
+- **Questions** (`ask`): you can answer a single free-text question on the card. For other forms, **Answer in agent** opens the agent's chat.
+- **Approvals**: the tool call, the agent's stated reason, and Approve / Always approve / Reject with feedback controls. If the call is too long for the card, **Read and approve…** opens the modal.
 
-Clicking the card's dead space (anything that isn't a button or input) opens the full-context modal. At far zoom the card isn't rendered — there, a single click on an amber tile opens the modal after a beat (a double-click still wins and opens the agent instead).
+Click the card outside its buttons and inputs to open the full-context modal. At far zoom there is no card; a single click on an amber tile opens the modal, and a double-click opens the agent.
 
 ### The full-context approval modal
 
-The modal is the map's tool inspector — the decision shouldn't be made off a tile-sized summary:
+The modal shows the complete tool call:
 
-- Who wants what: agent orbital, handle, tool name, file path.
+- The agent's orbital, handle and file path, and the tool name.
 - The agent's stated **reason**.
-- The **complete arguments**, formatted for judgment rather than parsing: string values read as prose, scalars get a tint, nested structures fall back to pretty-printed JSON.
+- The **complete arguments**, with nested values as formatted JSON.
 - **Approve**, **Always approve**, or **Reject with feedback**.
-- **Open agent** jumps to the agent's document and loop — the approval stays pending.
+- **Open agent** opens the agent's document and loop. The approval stays pending.
 
-Closing the modal (Esc, ✕, click-away) does **not** resolve the approval — it just returns you to the map. With the modal open, `.` advances it to the next pending agent.
+Closing the modal (Esc, ✕, or a click outside it) does **not** resolve the approval. With the modal open, `.` shows the next pending agent.
 
 ![The full-context approval modal over a dimmed Mesh view: the commander agent "wants to call sys_update_config" with an awaiting-approval badge, the agent's file path, the formatted arguments (path: serving.shared, value: ["reports/*.md"]), green Approve and red Reject buttons with dropdown variants, and an Open agent button.](../assets/screenshots/hil-approval-modal.png)
 
-**Always approve** removes the HIL gate for that tool on that agent (the tool becomes enabled and unrestricted in its config), then approves the pending call. Use it when you've decided the tool no longer needs a human in the loop — it's a config change, not a one-off.
+**Always approve** removes the HIL gate for that tool on that agent (the tool becomes enabled and unrestricted in its config), then approves the pending call. The change in the config remains until you undo it.
 
 ## Readouts and cards
 
 ### Hover cards
 
-Hovering a tile or station arms a preview card after **550ms** (so sweeping the cursor across the map doesn't strobe cards). Leaving the hex fades the card on a short grace timer rather than instantly — you can travel your pointer *onto* the card and click it. Hover cards yield to an open approval card on the same tile, and never appear mid-drag.
+A preview card appears when the pointer is over a tile or station for **550 ms**. The card closes shortly after the pointer leaves the hex, so you can move the pointer onto the card and click it. Hover cards do not appear while you drag or on a tile with an open approval card.
 
 ### Agent readout
 
-Press `I` (or click **Details**, or click through the hover card) for the full single-agent readout — the deep-dive modal for one local agent.
+Press `I` (or click **Details**, or click through the hover card) for the readout of one agent.
 
 ![The single-agent readout modal for the scout agent: icon, name, idle state dot, file path, an Open button, the current status line with when it was set, model and mesh chips, a FAMILY row linking to its commander parent, and the agent's DID.](../assets/screenshots/fleet-map-agent-readout.png)
 
 ### Group readout
 
-Click a voice chip to open the group readout: the complete (untruncated) group status line, who's speaking (steward or voice), cluster vitals (online, active, errors, need-you, Σ tokens, burn rate, last activity), and the member roster. **Members sort working-first: needs-you → errors → active → idle → offline, alphabetical within each band** — a 90-ghost folder can't bury the two agents actually doing things. Clicking a member flies to it.
+Click a voice chip to open the group readout: the complete group status line, the agent it comes from, group statistics (online, active, errors, need-you, Σ tokens, burn rate, last activity), and the member list. **Members are sorted needs-you → errors → active → idle → offline, alphabetically within each state.** Click a member to center the map on it.
 
 ### The alert bar
 
-Under the top bar, always on:
+The bar under the top bar contains:
 
 - **State counts** — active / idle / error / offline dots.
-- **Fleet burn** — Σ tokens this session plus live in/out tokens per minute (5-minute window).
+- **Fleet burn** — Σ tokens of all time plus live in/out tokens per minute (5-minute window).
 - **Rates** — fleet tool calls and agent-to-agent messages per minute.
-- **Hottest burner** — the agent with the highest current burn; click to fly there.
+- **Highest burn** — the agent with the highest token rate; click it to center the map on it.
 - **Named group chips** and the **Needs you** queue, described above.
 
 ### Stewards
 
-A steward is one agent per directory whose status line speaks for the whole group — on voice chips, in the stewards panel (left rail), and in group readouts. Select a single agent and use **More ▾ → Steward of …**; an agent can steward any level of its ancestor chain (its own folder, a parent, or the tracked root), so nested fleets get a voice at every layer.
+A steward is one agent per directory whose status line is shown as the status of the whole group on voice chips, in the stewards panel (left rail), and in group readouts. Select a single agent and use **More ▾ → Steward of**. An agent can be steward of its own folder, a parent, or the tracked root.
 
-Appointment is delivered as a real owner message over the normal chat rails: the agent is charged to survey its group with `agent_discover`, distill a group status via `sys_set_meta`, and keep it fresh on a recurring timer. Relieving a steward sends the matching stand-down order. Offline stewards are started first so the orders land; the appointment itself persists in settings either way.
+The appointment is sent to the agent as an owner message in its chat. The message tells the agent to read the status of its group with `agent_discover`, write a group status with `sys_set_meta`, and update it with a recurring timer. When you remove a steward, a second message tells it to delete the timer. An offline agent is started first so that it receives the message. The appointment is stored in settings.
 
 ## Foreign runtimes
 
-Other ADF runtimes discovered on your LAN appear as **satellite platforms** on the perimeter ring. Each platform renders **one tile per remote agent** — another machine's runtime reads as a settlement, not a monolith. (If the peer's directory is unreachable, you get a plain platform and an amber "directory unreachable" status instead.)
+Other ADF runtimes that were discovered (see [LAN Discovery](lan-discovery.md)) appear as **platforms** at the edge of the map, with **one tile per remote agent**. If the peer's directory is unreachable, the platform has no agent tiles and an amber "directory unreachable" status. The agents of a server that is connected under Settings → Connections appear as territories, and you can command them.
 
 How to read a peer platform:
 
 | Signal | Meaning |
 |--------|---------|
-| **Violet** ground/border | A runtime sharing **your owner identity** — the player color, same violet as your selection and message pulses. Yours-at-a-glance; no caption needed |
-| **Cool blue hue** | A foreign runtime — one deterministic hue per runtime (the legend lists them under "foreign runtimes"), never colliding with your warm folder palette |
-| **Dashed perimeter** | Not controllable from here — whatever the hue says about allegiance, this base takes no orders from this window. Your local territories draw solid borders |
+| **Violet** ground/border | A runtime with **your owner identity** |
+| **Cool blue hue** | A foreign runtime, with one hue per runtime. The legend lists them under "other servers" |
+| **Dashed perimeter** | You cannot control this runtime from the map. Territories have solid borders |
 | **Green corner dot** on a tile | That agent's card signature verified |
 | **🌐 corner badge** | The agent serves a site; click opens it |
 | **"owned by …"** caption | Verified owner attestation. `name · unverified` marks a self-claim |
 | **Green / amber status dot** | Directory reachable (agent count known) vs not |
 
-Hovering a remote tile arms its card on the same 550ms contract as local tiles; clicking pins the full card readout. Clicking the platform itself opens the runtime readout (alias, owner, agents, traffic).
+The card of a remote tile appears after 550 ms, as for local tiles; a click opens the full readout. A click on the platform opens the runtime readout (alias, owner, agents, traffic).
 
-Cross-runtime messages fly the map trace to the platform's gate, then a bright last-hop connector sweeps to the exact recipient tile — and leave a persistent [delivery street](#traces-and-streets) behind.
+A cross-runtime message is animated along the trace to the platform's gate and then to the recipient tile. It leaves a [delivery street](#traces-and-streets).
 
-Channel stations (Telegram, email, Discord, the web gateway…) hold fixed compass slots around the fleet so starting a new adapter never re-deals the ring. Busy channels **annex extra pads** like a growing settlement — tiles accrete at traffic thresholds and dissolve as the channel goes quiet. All stations can be dragged by their pads to a new spot, which they keep.
+Channel stations (Telegram, email, Discord, the web gateway…) have fixed positions around the fleet, so a new channel does not move the others. A station gets **extra pads** when its traffic increases and loses them when it decreases. You can drag a station by its pads to a new position, which it keeps.
 
-Clicking any station **selects** it — the platform rings in violet and every trace and channel link plugged into it lights up, so "who uses telegram?" is one click. Adapter and gateway stations pin their stats card on click; clicking the card opens the full station readout (health, traffic ledger, and the agents that use it, click-through to their readouts). Esc or clicking elsewhere clears the selection.
+Clicking a station **selects** it: the platform gets a violet ring, and every trace and channel link connected to it is highlighted. A click on a channel or gateway station also keeps its card open; click the card for the full station readout (health, traffic, and the agents that use it). Esc or a click elsewhere clears the selection.
 
 ## Keyboard reference
 
-The authoritative in-app list is the `?` command card. On Windows/Linux, ⌘ / ⌥ / ⇧ read as **Ctrl / Alt / Shift** — the commands accept both modifiers everywhere; only the labels differ.
+The `?` command card shows the same list in the app. On Windows/Linux, ⌘ / ⌥ / ⇧ are **Ctrl / Alt / Shift**.
 
-![The in-app keyboard command card opened with the ? key, listing Camera, Selection, Command, Move, and View bindings exactly as documented in the tables below.](../assets/screenshots/fleet-map-keyboard-card.png)
+![The keyboard command card of an earlier release, opened with the ? key. It also lists H and S, which are no longer assigned.](../assets/screenshots/fleet-map-keyboard-card.png)
 
 ### Camera
 
@@ -361,9 +356,7 @@ The authoritative in-app list is the `?` command card. On Windows/Linux, ⌘ / �
 | Keys | Command |
 |------|---------|
 | `M` | Message the selection |
-| `H` | Hold / resume |
 | `G` | Start selected (offline) |
-| `S` | Halt selected — abort turn + hold |
 | ⇧`S` | Stop selected (shut down) |
 | `Enter` | Open focused agent |
 | `I` | Inspect — full agent readout |
@@ -378,7 +371,7 @@ The authoritative in-app list is the `?` command card. On Windows/Linux, ⌘ / �
 | ⌥ drag | Move its whole group |
 | ⌘ drag | Move its whole territory |
 | Drag base | Move a runtime or channel platform |
-| Double-click land | Found a new agent on an empty hex |
+| Double-click an empty hex | Create an agent there |
 
 ### View
 
@@ -390,11 +383,11 @@ The authoritative in-app list is the `?` command card. On Windows/Linux, ⌘ / �
 | `,` | Next idle agent |
 | `?` | Keyboard command card |
 
-`Esc` peels one layer at a time: an open founding card, then move mode, then the command card, then full screen, and finally focus + selection.
+Each press of `Esc` closes one item, in this order: the card for a new agent, move mode, the command card, full screen, and then the focus and selection.
 
 ## Related
 
-- [Messaging](messaging.md) — the mesh rails fleet messages travel on.
-- [LAN Discovery](lan-discovery.md) — how peer runtimes end up on your perimeter.
-- [Agent States](agent-states.md) — hold, hibernate, error, and the rest of the state model.
-- [Serving](serving.md) — what the 🌐 badge points at.
+- [Messaging](messaging.md) — how messages between agents are delivered.
+- [LAN Discovery](lan-discovery.md) — how peer runtimes are found.
+- [Agent States](agent-states.md) — idle, hibernate, error, and the other states.
+- [Serving](serving.md) — the pages that the 🌐 badge opens.

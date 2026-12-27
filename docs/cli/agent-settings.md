@@ -1,9 +1,9 @@
 # Agent settings
 
-Inspect › Settings (`4`, then the Settings tab; `/inspect settings`) is
-Studio's agent config as rows. Instructions, Tools and Compaction open
-dialogs; Autonomous, Autostart, Receive messages, Host access, Visibility,
-Send mode, Inbox mode and "New MCP tools need approval" flip in place with
+Inspect › Settings (`4`, then the Settings tab; `/inspect settings`) lists
+the main settings of the agent. Instructions, Tools and Compaction open
+dialogs; Media shows the `/media` command that sets it; Autonomous, Autostart, Receive messages, Host access, Visibility,
+Send mode, Inbox mode and "New MCP tools need approval" change in place with
 `Enter` or `Space`. Turning on autonomy or host access, and LAN or public
 visibility, asks first with Studio's warnings. `l` locks the highlighted
 section so the agent cannot change it itself (`locked_fields`; you still
@@ -15,7 +15,7 @@ and reports the result.
 `/instructions` opens an editor in the app: `Enter` is a newline, `Ctrl+S`
 saves, `Ctrl+O` continues in your external editor, `Esc` cancels (asking when
 there are unsaved changes). `/instructions edit` (or `e` on the Settings tab)
-goes straight to the external editor. If the daemon's copy changed meanwhile,
+opens the external editor directly. If the daemon's copy changed meanwhile,
 saving asks before overwriting.
 
 ## Tools
@@ -50,6 +50,31 @@ When a loop's context reaches its threshold, its history is summarized
 
 `/compaction 80k` sets the selected loop's threshold directly. `/compact`
 compacts the selected loop now. What fills the context: [Context](context.md).
+
+## Media limit
+
+`/media <files> <MB>` sets how many attached files, and how many MB of them, one
+model request carries. The default is 20 files and 20 MB; `/media default`
+restores it. See
+[Request media limit](models-and-providers.md#request-media-limit).
+
+## Compute and network
+
+These commands are the same in a shell and in the terminal app (`/compute`,
+`/host-bindings`):
+
+```bash
+adf compute agents                                    # agents and their IDs
+adf compute agent <agent>                             # where the agent's commands run
+adf compute tools <agent>                             # compute_exec and fs_transfer
+adf compute network <agent-id>                        # its network limit
+adf compute network <agent-id> allowlist example.org  # shows the effect; --yes saves it
+adf host-bindings <agent>                             # programs that its stream bindings run on the host
+```
+
+A network limit is **No limit**, **Allowed sites** or **Offline**. A changed limit
+applies after the daemon restarts. See [Compute](../guides/compute.md) and
+[Host bindings](../guides/tools.md#host-bindings).
 
 ## Model
 

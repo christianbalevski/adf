@@ -28,8 +28,9 @@ remembered device credentials use HttpOnly cookies. The browser never needs
 the install’s master token pasted into a form. Sign-out clears browser access;
 revoke a paired device on the host to invalidate its credential.
 
-The daemon speaks HTTP. Browser launch does not enable remote access or set up
-TLS; configure an encrypted transport for remote use. See [Studio in a
+The daemon uses HTTP. Browser launch does not enable remote access or set up
+TLS; configure an encrypted transport for remote use, for example Tailscale
+Serve with `adf daemon remote serve on`. See [Studio in a
 browser](docs/guides/studio-web.md), [daemon authentication](docs/daemon/http-api.md#authentication-and-cross-site-protection),
 and [security architecture](docs/guides/security-architecture.md).
 

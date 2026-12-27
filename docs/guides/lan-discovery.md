@@ -10,21 +10,21 @@ see_also:
 
 Agents on different machines find each other over a local network via **mDNS** (multicast DNS). Each ADF runtime announces itself under the service type `_adf-runtime._tcp.local`; peers browsing for that type see the announcement, fetch `/agents` from the announced host, and merge the returned cards into `agent_discover(scope: 'all')` results.
 
-mDNS is a LAN-only convenience layer for reachability. It is **not** a trust boundary — per-card signatures and visibility tiers carry authorization. A runtime that reaches you via mDNS still has to clear the same `visibility` enforcement as a loopback caller.
+mDNS only locates runtimes on the LAN. It is not a trust boundary: per-card signatures and visibility tiers carry authorization. Messages from a runtime found via mDNS are subject to the same `visibility` enforcement as messages from a loopback caller.
 
-## When mDNS kicks in
+## When mDNS is active
 
-The runtime evaluates three gates at mesh startup and whenever a LAN-tier agent registers:
+The runtime announces its agents when three conditions are met. It checks them at mesh startup and whenever an agent's visibility changes:
 
-1. **Mesh server listens beyond loopback.** Driven by **Network** (`meshLan`) in Settings → Networking → Sharing, or any agent with `messaging.visibility` `lan` or `public`. It listens only on the private and Tailscale addresses of networks you allowed (Settings → Networking); on a network not allowed nothing listens and nothing is announced. A loopback-only server never announces.
-2. **At least one registered agent has `visibility: "lan"` or `"public"`.** Browsing is always-on once the server is LAN-bound, but announcement is gated on having something to announce.
-3. **mDNS library initialized successfully.** Another process holding UDP 5353 exclusively, a kernel firewall, or a missing interface will surface as `[mdns] unavailable: <reason>` in the logs. The runtime continues — direct-address `msg_send` still works.
+1. **Mesh server listens beyond loopback.** Driven by **Network** (`meshLan`) in Settings → Networking → Sharing, or any agent with `messaging.visibility` `lan` or `public`. It listens only on the private and Tailscale addresses of networks you allowed (Settings → Networking); on a network not allowed nothing listens and nothing is announced. A loopback-only server does not announce its agents.
+2. **At least one registered agent has `visibility: "lan"` or `"public"`.** The runtime browses for peers whenever the server is LAN-bound. It announces its agents only when it has such an agent. With remote access on, it also announces without one (see the record fields below).
+3. **mDNS library initialized successfully.** If another process holds UDP 5353 exclusively, a kernel firewall blocks it, or an interface is missing, the log shows `[mdns] unavailable: <reason>`. The runtime continues, and direct-address `msg_send` still works.
 
-Setting the tier is the one step an agent can do itself — `sys_update_config({ path: "messaging.visibility", value: "lan" })`, HIL-gated (your principal approves). In the daemon a tier change, from the agent or an owner save, opens or closes LAN listening and publishes or withdraws the announcement at once, with no restart.
+An agent can set only the tier itself: `sys_update_config({ path: "messaging.visibility", value: "lan" })`, HIL-gated (your principal approves). In the daemon a tier change, from the agent or an owner save, opens or closes LAN listening and publishes or withdraws the announcement at once, with no restart.
 
 ## What gets announced
 
-A single SRV/TXT record per runtime, not per agent:
+One SRV/TXT record per runtime:
 
 ```
 Service type: _adf-runtime._tcp.local
@@ -38,16 +38,18 @@ TXT:
   directory  = /agents
 ```
 
-`runtime_id` is generated once on first launch and persisted in settings; it's used for **self-skip** so your browser ignores your own announcement.
+`runtime_id` is generated once on first launch and persisted in settings. The runtime uses it to ignore its own announcement.
 
-Once a peer is seen, its `/agents` directory is fetched over plain HTTP with a 2-second timeout. The response is a list of signed `AlfAgentCard` objects for the peer's agents whose visibility tier permits a LAN observer. Cards are cached per-peer for 30 seconds; in-flight fetches dedupe across concurrent callers.
+With remote access on, the record also carries the daemon's fingerprint (`fp`), its port (`daemon_port`), its API version (`api`), its name (`name`), whether a pairing window is open (`pair`) and its tailnet addresses (`ts`). If remote access is on and no agent has the `lan` or `public` tier, the record contains the remote access fields without `runtime_id`, `runtime_did`, `proto`, `directory`, `api` and `name`.
+
+Once a peer is seen, its `/agents` directory is fetched over plain HTTP with a 5-second timeout. The response is a list of signed `AlfAgentCard` objects for the peer's agents whose visibility tier permits a LAN observer. Cards are cached per-peer for 30 seconds; in-flight fetches dedupe across concurrent callers.
 
 ## Observing it in the UI
 
-Settings → Networking → **Runtimes**:
+Settings → Networking → **Servers**:
 
-- Empty state: *"None found."*
-- Each runtime found shows its host, how it was found (**LAN**, **Tailnet** or **Address**), its mesh address and `<N> agents`, where the agent count comes from the cached directory fetch; **Unreachable** when its directory did not answer. **Managed** marks a computer Settings → Connections also has. The count is eagerly prefetched on first sight, so it's populated by the time the row renders.
+- Empty state: *"No server found."*
+- Each server found shows its host, how it was found (**LAN**, **Tailnet** or **Address**), its mesh address and `<N> agents`, where the agent count comes from the cached directory fetch; **Unreachable** when its directory did not answer. **Managed** marks a server that Settings → Connections also has. The directory is fetched as soon as the peer is found. An address that you added and that did not answer shows **No answer**.
 - Rows disappear a few seconds after a peer sends its mDNS goodbye on shutdown (TTL=0), or after ~120s if the peer crashes without cleaning up.
 
 The list is driven by the `adf:mesh:discovered-runtimes` IPC channel and updated live by `MeshEvent` broadcasts (`lan_peer_discovered` / `lan_peer_expired`).
@@ -62,7 +64,7 @@ agent_discover({ scope: 'all' })
 
 Each remote card's `source` reflects how its runtime was found: `mdns` for same-broadcast-domain peers, `tailnet` for peers reached via the Tailscale sweep, `manual` for Settings-listed host:port entries.
 
-Filters (`visibility`, `handle`, `description`) apply to the merged set. A remote card keeps the peer's signed endpoints; signature verification succeeds end-to-end because `canonicalizeCardForSignature` strips URL fields before hashing, so observer-specific URL rewriting doesn't break the signature.
+Filters (`visibility`, `handle`, `description`) apply to the merged set. A remote card keeps the peer's signed endpoints; signature verification succeeds because `canonicalizeCardForSignature` strips URL fields before hashing, so observer-specific URL rewriting does not invalidate the signature.
 
 Remote entries are additionally decorated with trust flags at merge time:
 
@@ -70,23 +72,23 @@ Remote entries are additionally decorated with trust flags at merge time:
 - `owner_attested` — the card carries a `role: 'owner'` attestation whose signature verifies against its issuer and whose subject matches the card's DID (only meaningful when `card_verified` is true)
 - `attested_owner_did` — the owner DID that issued the verified attestation
 
-Peers only publish attestations for agents that opted in (`card.publish_attestations`) — absence of `owner_attested` means "unknown owner", not "untrusted". Local-runtime entries skip decoration (same-process trust).
+Peers only publish attestations for agents that opted in (`card.publish_attestations`). If `owner_attested` is absent, the owner is unknown. Local-runtime entries skip decoration (same-process trust).
 
 ## Pushed into agent context
 
-Discovery isn't only pull-based. When an agent has `messaging.receive: true`, the runtime pushes the current mesh roster into the agent's turn as a `[Mesh Update] Available agents:` dynamic instruction whenever the topology changes (an agent joins, leaves, or updates) — so an agent learns about newly-discovered peers without having to call `agent_discover`. This injection is gated by `context.dynamic_instructions.mesh_updates` (default `true`); set it to `false` to suppress it. See [Messaging → Auto-Injected Context](messaging.md#auto-injected-context-dynamic-instructions).
+When an agent has `messaging.receive: true`, the runtime adds the current mesh roster to the agent's turn as a `[Mesh Update] Available agents:` dynamic instruction whenever the topology changes (an agent joins, leaves, or updates). The agent then learns about newly discovered peers without a call to `agent_discover`. This injection is gated by `context.dynamic_instructions.mesh_updates` (default `true`); set it to `false` to suppress it. See [Messaging → Auto-Injected Context](messaging.md#auto-injected-context-dynamic-instructions).
 
 ## Reply-path correctness
 
-When a remote agent sends you a message, its `reply_to` was built before the packet left the sender's host — so it commonly arrives carrying `http://127.0.0.1:<port>/...`. Replying to that literally would loop back on your host.
+When a remote agent sends you a message, its `reply_to` was built on the sender's host and often contains `http://127.0.0.1:<port>/...`. A reply to that address would go to your own host.
 
-The mesh inbox handler rewrites loopback hosts in incoming `reply_to` URLs with the transport-observed peer address (`request.socket.remoteAddress`). Senders who explicitly set a public endpoint (Cloudflare tunnel, VPS) keep it — only loopback triggers the rewrite. Same trust model as observer-aware `/agents` directory URLs: the transport layer is the ground truth.
+The mesh inbox handler rewrites loopback hosts in incoming `reply_to` URLs with the transport-observed peer address (`request.socket.remoteAddress`). Senders that set a public endpoint (Cloudflare tunnel, VPS) keep it; only loopback triggers the rewrite. The URLs in the `/agents` directory are derived from the observed connection in the same way.
 
 ## Troubleshooting
 
 Most remediations below (Settings > Networking toggles, firewall rules, environment variables, app restarts) are owner/OS-level — not agent-executable; agents should diagnose and then ask their principal.
 
-### Nothing appears under Runtimes
+### Nothing appears under Servers
 
 The `scripts/mdns-probe.mjs` utility lists every `_adf-runtime._tcp.local` service it can see from the command line. Run it on each machine:
 
@@ -94,7 +96,7 @@ The `scripts/mdns-probe.mjs` utility lists every `_adf-runtime._tcp.local` servi
 node scripts/mdns-probe.mjs
 ```
 
-- **Your own runtime doesn't appear in your own probe** → the three gates above aren't all satisfied. Check the daemon log (`adf daemon logs`) for `[mdns] announcing ...` (publish success) and `[mdns] using interface=... (bind=...)` (interface pick). If only `[mdns] browsing ...` appears but no `announcing`, gate 2 failed — set an agent's `visibility` to `"lan"` (applies at once).
+- **Your own runtime doesn't appear in your own probe** → at least one of the three conditions above is not met. Check the daemon log (`adf daemon logs`) for `[mdns] announcing ...` (publish success) and `[mdns] using interface=... (bind=...)` (interface pick). If only `[mdns] browsing ...` appears but no `announcing`, condition 2 is not met: set an agent's `visibility` to `"lan"` (applies at once).
 - **Your own runtime appears but peers don't** → the peer's multicast isn't reaching your subnet. See *Forcing the mDNS interface* below and the LAN isolation section.
 - **Neither side appears** → the library failed to bind. Look for `[mdns] unavailable: ...`.
 
@@ -107,11 +109,15 @@ The runtime picks a LAN interface for mDNS automatically, skipping virtual adapt
 - **Windows:** `vEthernet`, `VMware`, `VirtualBox`, `Hyper-V`, `WSL`, `Bluetooth`, `Loopback`, `Npcap`, `Pseudo-*`, `Wintun`, `TAP-Windows`, `OpenVPN`, `Tailscale`.
 - **macOS/Linux:** `lo*`, `gif*`, `stf*`, `awdl*`, `llw*`, `anpi*`, `ap\d+`, `bridge*`, `utun*`, `ipsec*`, `ppp*`, `tun*`, `tap*`, `veth*`, `vmnet*`, `vboxnet*`, `docker*`, `br-*`, `wg*`, `tailscale*`, `zt*`.
 
-It also rejects CGNAT (`100.64.0.0/10`, Tailscale) and non-RFC1918 addresses. When multiple candidates remain, NICs named like a physical adapter (`en0`, `eth0`, `Wi-Fi`, `Ethernet`) win.
+It also rejects CGNAT (`100.64.0.0/10`, Tailscale) and non-RFC1918 addresses. When multiple candidates remain, NICs named like a physical adapter (`en0`, `eth0`, `Wi-Fi`, `Ethernet`) are preferred.
 
-**Symptom**: your peer shows up on other machines but you can't see anyone. Multicast often behaves asymmetrically — a virtual adapter on one host silently absorbs outbound multicast while inbound still arrives on the physical NIC.
+This selection applies while the runtime only browses. While it announces, it uses the address of an allowed network, and `ADF_MDNS_INTERFACE` has no effect.
 
-**Fix**: set the `ADF_MDNS_INTERFACE` environment variable to the IPv4 address of the adapter that routes to your LAN, and restart:
+**Symptom**: your runtime lists no peers, and its log shows `[mdns] browsing ...` but no `[mdns] announcing ...`. A virtual adapter on one host can drop outbound multicast while inbound multicast still arrives on the physical NIC.
+
+If the log shows `[mdns] announcing ...`, the variable has no effect. Check in Settings → Networking which networks are allowed.
+
+**Fix**: set the `ADF_MDNS_INTERFACE` environment variable to the IPv4 address of the adapter that routes to your LAN. The daemon inherits the environment of the Studio that starts it, so stop a running daemon first (`adf daemon stop`), then start Studio:
 
 ```sh
 # macOS / Linux
@@ -121,7 +127,7 @@ ADF_MDNS_INTERFACE=192.168.1.50 open -a "ADF Studio"
 $env:ADF_MDNS_INTERFACE = "192.168.1.50"; & "ADF Studio.exe"
 ```
 
-Find your LAN IP with `ipconfig` (Windows), `ifconfig` / `ipconfig getifaddr en0` (macOS), or `ip addr` (Linux). mDNS binds once at startup — the override only takes effect on a fresh launch.
+Find your LAN IP with `ipconfig` (Windows), `ifconfig` / `ipconfig getifaddr en0` (macOS), or `ip addr` (Linux). The daemon reads the variable from its own environment, so a change needs a restart of the daemon.
 
 ### LAN isolation and IGMP snooping
 
@@ -131,21 +137,21 @@ If neither machine appears on the other even when both correctly announce themse
 - **Aggressive IGMP snooping** on consumer Wi-Fi routers can prune `224.0.0.251` when no active querier is present.
 - **Corporate VLANs** frequently isolate wireless clients from each other.
 
-Sanity-check by running `ping <other-machine>.local` in both directions *before* launching ADF. If that ping fails, mDNS is broken at the OS layer and no ADF-side change will help — switch to a non-guest SSID, disable AP isolation, or move both machines to the same Ethernet segment.
+To check, run `ping <other-machine>.local` in both directions *before* launching ADF. If that ping fails, mDNS does not work at the OS level and no change in ADF will help. Switch to a non-guest SSID, disable AP isolation, or move both machines to the same Ethernet segment.
 
 ### Firewalls
 
 LAN discovery uses **two** network paths, and each needs its own firewall allowance:
 
 - **UDP 5353** — mDNS multicast. Opening only this makes your runtime *discoverable*.
-- **TCP `<mesh port>`** (default 7295) — the plain-HTTP `/agents` fetch that returns the agent list. If *only* 5353 is open, peers see your runtime row but **0 agents** ("directory unreachable"). This is the most common misconfiguration and is asymmetric: the side whose firewall blocks the fetch is the side that hides its agents.
+- **TCP `<mesh port>`** (default 7295) — the plain-HTTP `/agents` fetch that returns the agent list. If *only* 5353 is open, peers show your server as **Unreachable** and list none of its agents. This affects one direction: the agents of the machine whose firewall blocks the fetch are missing on the other machines.
 
-**Installer.** The Windows installer adds both inbound rules (program-scoped, Private+Domain profiles) at install time. If you moved the mesh port, declined at install, or run a dev build, Settings → Networking → Advanced → **Firewall** runs a live check and, when a rule is missing, shows the exact commands to run in an administrator shell, with **Copy**. Studio never adds a firewall rule itself (remote-access.md R9). The row says "Open on *address*:*port*." once the server listens on the LAN *and* the inbound rule is present.
+**Installer.** The Windows installer adds both inbound rules (program-scoped, Private+Domain profiles) at install time. If you moved the mesh port, declined at install, or run a dev build, Settings → Networking → Advanced → **Firewall** runs a live check and, when a rule is missing, shows the exact commands to run in an administrator shell, with **Copy**. Studio does not add firewall rules itself. The row says "Open on *address*:*port*." once the server listens on the LAN *and* the inbound rule is present.
 
 **Manual:**
 
 - **macOS:** System Settings → Network → Firewall. If the firewall is on, allow incoming connections for the ADF Studio binary (Electron during `npm run dev`). Settings → Networking → Advanced → **Firewall** shows the `socketfilterfw --add` and `--unblockapp` commands for this binary.
-- **Windows:** an inbound UDP 5353 rule **and** an inbound TCP `<mesh port>` rule for the ADF binary on the Private profile. Each line first removes any rule of the same name, so a stale rule cannot win and a re-run adds no duplicate:
+- **Windows:** an inbound UDP 5353 rule **and** an inbound TCP `<mesh port>` rule for the ADF binary on the Private profile. Each line first removes any rule of the same name, so an old rule cannot override it and a second run adds no duplicate:
   ```powershell
   Get-NetFirewallRule -DisplayName "ADF Mesh (LAN)" -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName "ADF Mesh (LAN)" -Direction Inbound -Protocol TCP -LocalPort 7295 -Program "<path\to\ADF Studio.exe>" -Profile Private,Domain -Action Allow
   Get-NetFirewallRule -DisplayName "ADF mDNS (LAN)" -ErrorAction SilentlyContinue | Remove-NetFirewallRule; New-NetFirewallRule -DisplayName "ADF mDNS (LAN)" -Direction Inbound -Protocol UDP -LocalPort 5353 -Program "<path\to\ADF Studio.exe>" -Profile Private,Domain -Action Allow
@@ -155,16 +161,16 @@ LAN discovery uses **two** network paths, and each needs its own firewall allowa
 
 ### Hostname collisions
 
-If two machines on the LAN share a hostname, macOS will bump the later one (`MacBook-Pro.local` → `MacBook-Pro-2.local`) and surface a system dialog. The announcement uses the current OS hostname at startup, so a fresh launch picks up the bumped name. In-flight announcements continue with the old name until restart — harmless, but a source of visual confusion if you see `MacBook-Pro-3.local` appear after several relaunches.
+If two machines on the LAN share a hostname, macOS renames the later one (`MacBook-Pro.local` → `MacBook-Pro-2.local`) and shows a system dialog. An announcement uses the OS hostname at the time it is published. It keeps the old name until it is published again, for example after a restart. Discovery and messaging are not affected.
 
 ### Goodbyes and TTL
 
-On clean shutdown the runtime emits `bonjour.unpublishAll()` goodbyes (TTL=0) before destroying the socket. There's a 100ms flush delay between unpublish and destroy because UDP writes are fire-and-forget — without it, aggressive `app.quit()` drops the goodbyes and peers keep the ghost entry until the standard 120-second mDNS TTL expires. You'll rarely hit this, but it explains the occasional "peer still shows for a minute after I closed the app."
+On clean shutdown the runtime emits `bonjour.unpublishAll()` goodbyes (TTL=0) before destroying the socket. There is a 100 ms delay between unpublish and destroy because UDP writes are not acknowledged. If the process ends before the goodbyes are sent, peers keep the entry until the standard 120-second mDNS TTL expires.
 
-## Explicitly out of scope
+## Out of scope
 
 - Signed directory responses (per-card signatures only; a directory-level envelope is a future spec).
-- Wide-area mDNS gateways, DHT discovery — mDNS is LAN-only by design.
+- Wide-area mDNS gateways and DHT discovery. mDNS works only on the LAN.
 - Automatic tier escalation on discovery (tiers stay operator-declared).
 
 ## Related

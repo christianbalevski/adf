@@ -17,7 +17,7 @@ For development from a source checkout: `npm run tui:mock` runs the app
 against an in-memory mock daemon (no daemon or model provider needed), with
 two agents (`agent-1` with the loops `main`, `consolidator` and
 `researcher`, and `agent-2`), a pending approval, files, timers, triggers and
-scripted replies. The mock lives in `tests/tui/fixtures/`.
+scripted replies. The mock is in `tests/tui/fixtures/`.
 
 - `ADF_MOCK_IDENTITY=none|locked|restore-needed` (default ready) and
   `ADF_MOCK_FLEET=empty` try the first run; `ADF_MOCK_STORAGE=file` uses a
