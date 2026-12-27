@@ -9,8 +9,8 @@ see_also:
 
 # Studio backend
 
-The desktop ADF Studio app runs no agents itself. It connects to a background
-service on this computer, which uses the same settings file and agent files as
+The desktop ADF Studio app connects to a background service on this computer,
+which runs the agents and uses the same settings file and agent files as
 Studio, and to every saved connection to another computer. Studio and the
 terminal app (`adf`) show the same agents at the same time; with **Keep running
 after Studio quits** on, agents keep running when Studio is closed. Adding or
@@ -21,8 +21,8 @@ service there. Each saved connection is a runtime of its own, listed with
 the local runtime ([Remote computer](#remote-computer)).
 
 Studio 0.7.x ran agents in its own process, and 0.8.x kept that as **Inside
-Studio (legacy)**. It is removed: an install that still used it is moved to the
-background service at its next start ([Upgrading from
+Studio (legacy)**. 0.9.0 removed it. An install that still used it moves to the
+background service at its first start of 0.9.0 or later ([Upgrading from
 0.7.x](#upgrading-from-07x)).
 
 The background service is the agent server (the ADF daemon, `adf daemon`).
@@ -43,11 +43,9 @@ with `"mode": "embedded"` or `"mode": "remote"` is migrated at the first launch
 ([Upgrading from 0.7.x](#upgrading-from-07x), [Upgrading from
 remote mode](#upgrading-from-remote-mode)). Saved connections with a fingerprint
 are in `cli-remotes.json` ([Saved connections and adf](#saved-connections-and-adf)).
-The environment variable `ADF_STUDIO_BACKEND` of earlier releases does nothing;
-the main log says so when it is set.
 
-A runtime on another computer differs from the local runtime where the machine
-boundary forces it; [Remote computer](#remote-computer) lists each difference.
+Some functions of a runtime on another computer differ from those of the local
+runtime; [Remote computer](#remote-computer) lists each difference.
 
 ## Connection
 
@@ -70,8 +68,8 @@ See [Studio in a browser](studio-web.md) for browser behavior and limitations.
 
 Settings has two groups (design:
 [settings-scopes.md](../design/settings-scopes.md)): **Studio**, the app on
-this computer (Appearance, Connection, Notifications, Updates, Privacy,
-About), and the runtime's pages (Prompts, Agent templates, Providers,
+this computer (Appearance, Notifications, Updates, Privacy, About,
+Connections), and the runtime's pages (Prompts, Agent templates, Providers,
 Packages, MCP servers, Skills, Channels, Files, Identity, Networking,
 Compute, Usage). With the local runtime only, the runtime group has no heading.
 With a connection saved, it is headed **Server** with a picker of the
@@ -94,20 +92,22 @@ status bar, the sidebar, Go to Agent, the Mesh view, the bell, notifications,
 agent window titles and the Help menu.
 
 **Studio → Connections** has one **Add** at the top ([Add](#add)), then
-three sections, from top to bottom (design:
+four sections, from top to bottom (design:
 [multi-runtime.md §6.5](../design/multi-runtime.md#65-connections-page)):
 
 1. **Local server** ("The agent server on this computer."): *name* (Local)
    ([Local server](#local-server)).
-2. **Remote servers** ("Agent servers on other computers that this Studio
+2. **Browser Studio**: **Open in browser** ([Open Studio in a
+   browser](#open-studio-in-a-browser)) and the Tailscale link for a phone
+   ([Studio in a browser](studio-web.md)).
+3. **Remote servers** ("Agent servers on other computers that this Studio
    connects to."): the saved connections ([Remote servers](#remote-servers)).
-3. **Devices** ("Devices that can access *name* (Local)."): the other
+4. **Devices** ("Devices that can access *name* (Local)."): the other
    computers and Studios that use the local server ([Devices](#devices)).
 
 Remote servers and Devices fold to their heading line while they hold
 nothing; the heading keeps the count ("None", "2 servers") or the state
-("Off", "On · 2 devices") in view, and a click opens them. Nothing is hidden
-outright.
+("Off", "On · 2 devices") in view, and a click opens them.
 
 ### Local server
 
@@ -121,9 +121,8 @@ The local server is always listed here, never under Remote servers:
 its version and the trust in its key ([Local server status](#local-server-status)).
 
 The section also holds **Keep running after Studio quits**
-([Quit Studio](#quit-studio)), the one quit setting, and "Default changed"
-after the upgrade from 0.7.x or Inside Studio
-([Upgrading from 0.7.x](#upgrading-from-07x)).
+([Quit Studio](#quit-studio)), and "Default changed" after the upgrade from
+0.7.x or Inside Studio ([Upgrading from 0.7.x](#upgrading-from-07x)).
 
 ### Remote servers
 
@@ -170,7 +169,7 @@ answer. Kill also aborts every tool call still running and waits up to 5
 seconds for them to return. One that has not returned by then (a tool that
 does not stop when asked) makes the result "Stop incomplete · 1 tool call
 still running"; the line stays until the call returns, then shows what was
-stopped. The agents are already off meanwhile. The arrow is red while a runtime not shown is not connected. `↑`/`↓`
+stopped. The agents are off during that time. The arrow is red while a runtime not shown is not connected. `↑`/`↓`
 move between the buttons; `Esc` closes the list and returns to the arrow. An
 agent window shows the group of its own runtime and no arrow.
 
@@ -277,7 +276,7 @@ update it."
 ## Upgrading from 0.7.x
 
 Studio 0.7.x ran agents itself, and 0.8.x did so when it was set to **Inside
-Studio (legacy)**. From this release on, agents run only in the ADF daemon. The
+Studio (legacy)**. From 0.9.0 on, agents run only in the ADF daemon. The
 first launch after the upgrade runs a handover (see [What
 moves](#what-moves-at-the-upgrade)):
 
@@ -331,7 +330,7 @@ written, the dialog names the path and the error; fix its permissions or delete
 it, then restart Studio. Until then Studio uses the defaults and does not save
 changes in Settings → Connections.
 
-This release has no way back to running agents inside Studio. To go back to
+0.9.0 and later cannot run agents inside Studio. To go back to
 0.7.x, install Studio 0.8.x first, choose **Inside Studio (legacy)** in the
 local server row's **More** menu there, restart, check that the summary lists no
 pending item, quit Studio, stop the daemon (`adf daemon stop`) and install
@@ -344,20 +343,14 @@ sign-ins with the daemon, and the theme, recent files and fleet layout in
 
 An earlier release ran agents on one other computer at a time
 (`"mode": "remote"` in `studio-backend.json`, chosen with **Connect** and a
-restart). This release has no remote mode: every saved connection is
-connected while it is saved. At the first launch of this release on such an
-install, before it connects to anything, Studio:
+restart). Current releases connect to every saved connection. At the first
+launch after the upgrade of such an install, Studio:
 
-1. in `studio-client-settings.json`, moves that computer's Open Recent
-   (`remoteRecentFiles`) to `runtimeRecentFiles`, its Mesh view groups,
-   stewards and layout (`fleetGroups`, `fleetStewards`, `fleetMapState`) to
-   `runtimeFleet`, and its saved agent windows (`agentWindows`) to its
-   runtime, each with the fingerprint it was paired with;
-2. writes `"mode": "local"` to `studio-backend.json`, removes `remote.name`,
-   and writes `runtimeOrder` with the connection that was in use first, then
-   the other saved connections in the order they were paired;
+1. keeps that computer's Open Recent list, Mesh view groups, stewards and
+   layout, and saved agent windows, and assigns them to its runtime;
+2. writes `"mode": "local"` to `studio-backend.json`;
 3. starts the local runtime's daemon, which starts the agents set to start
-   automatically, as at any launch, and connects to every saved connection.
+   automatically, and connects to every saved connection.
 
 Agents on the other computer keep running there; nothing restarts them.
 Once the window is open, one dialog says "*name* is in Settings →
@@ -366,24 +359,10 @@ is no longer saved (`adf remotes forget`), the dialog says "*name* is no
 longer saved; add it again in Settings → Connections." and Studio uses the
 local server only.
 
-If either file cannot be written, this launch runs the same way, Settings →
-Connections says "studio-backend.json still says remote …", and the next
-launch migrates it again. If `studio-client-settings.json` cannot be
-written, `studio-backend.json` is not rewritten either; this launch moves
-the client keys in memory and writes them with the next change to that
-file. Until `studio-backend.json` is migrated, every save of it in that
-launch (the runtime order, Settings → Connections) keeps `"mode": "remote"`
-and `remote.name`. While `studio-backend.json` still says remote after the
-client keys moved, `studio-client-settings.json` holds
-`"remoteModeMigrated": true`: the next launch does not move the Mesh view
-keys again, so the ones the local runtime wrote meanwhile stay the local runtime's.
-Any launch that reads a `studio-backend.json` that does not say remote
-removes it. A launch that cannot read `cli-remotes.json` moves the client
-keys, leaves `studio-backend.json` for the first launch that can read it,
-and Settings → Connections says "studio-backend.json still says remote; it
-is migrated at the first launch that can read the saved connections." An older
-Studio that reads the migrated file runs the local runtime only; the
-connections stay saved in `cli-remotes.json`.
+If Studio cannot write `studio-backend.json` or
+`studio-client-settings.json`, or cannot read `cli-remotes.json`, Settings →
+Connections says "studio-backend.json still says remote …". The launch
+continues, and a later launch migrates the file again.
 
 ### Messages on the Connection page
 
@@ -401,8 +380,8 @@ connections stay saved in `cli-remotes.json`.
 Some state cannot be shared between Studio and the daemon, so it moves to the
 daemon's side once. Studio performs each move at its next start, before it
 starts or attaches to the daemon. Each move writes the destination, reads it
-back, then deletes the source, so a crash in the middle leaves two copies,
-never none; the next start finishes the move.
+back, then deletes the source. If Studio stops in the middle, both copies
+exist and the next start finishes the move.
 
 | State | Where it goes |
 |---|---|
@@ -469,10 +448,8 @@ the next start. Common reasons:
 ## Quit Studio
 
 **Settings → Connections → Local server → Keep running after Studio quits**
-(`keepDaemonRunning`, the local server only, default off). It is the one
-quit setting: the "Background" switch and the "On quit" **Keep running**
-button of earlier releases both wrote it. The row says what happens at quit,
-in one sentence:
+(`keepDaemonRunning`, the local server only, default off) sets what happens
+to the server when you quit. The row says it in one sentence:
 
 | Row says | When |
 |---|---|
@@ -546,20 +523,19 @@ While the strip is up, Ctrl+S saves nothing and moves focus to Reload.
 Closing the tab, closing the agent or switching agents asks first: "Discard
 your unsaved changes to …? Someone else changed it while you were editing."
 ("them" for several files).
-A tab without unsaved edits updates in place, as before.
+A tab without unsaved edits updates in place.
 
 If Studio quits or crashes while the strip is up, your version is kept in
 `<userData>/recovered/<agent>-<hash>/<path>`. The next launch shows "Studio
 kept your unsaved version of *agent/path* from the last session, which ended
-while someone else's change was waiting for your answer." with **Show
-folder** and **Dismiss**. Dismiss moves the copies to
+before it was saved." with **Show folder** and **Dismiss**. Dismiss moves the copies to
 `recovered/archive/<time>/` (kept 30 days, at most 50 dismissals).
 
 The terminal app checks before it writes. If the file changed since you
 opened it, it shows "Concurrent change: *file*" ("WARNING: *file* changed
 while you were editing (their change: …). Writing replaces that version.")
 with **Overwrite** and **Discard** ("Not written. Your edited copy is kept at
-*path*"). If another write lands between that check and the save, it asks
+*path*"). If another write occurs between that check and the save, it asks
 "*File* was changed by … after you opened it. Overwrite replaces their
 version with yours. Reload keeps theirs." with **Overwrite** and **Reload
 theirs** (nothing is written; your edited copy is kept).
@@ -592,8 +568,8 @@ Three places show the local server (the daemon) Studio uses:
   file, a dialog says "Could not open the daemon log." with the path and the
   reason). While the connection is
   down, a status line ("ADF daemon: connecting…", "ADF daemon: not connected
-  (*url*), retrying", "ADF daemon: not connected") and **Reconnect to the ADF
-  Daemon**.
+  (*url*), retrying", "ADF daemon: exited (pid *N*); agents are stopped",
+  "ADF daemon: not connected") and **Reconnect to the ADF Daemon**.
 - **`adf daemon status`** in a terminal: also `started by …`, and `proof
   unavailable: …` when the daemon runs without its local proof (below).
 
@@ -609,7 +585,9 @@ of the server's data folder. Then restart the server." **Details** shows
 |---|---|---|
 | Task-bar progress and the line "Starting the ADF daemon…" | Studio is starting the daemon | Wait; Studio connects when it answers |
 | The line "Waiting for the ADF daemon (pid N)…" and one notification "Waiting for the ADF daemon (pid N)… Studio connects when it answers." | Another daemon is starting or stopping on these settings | Wait |
-| Dialog "Studio lost its connection to the ADF daemon." (**Reconnect Now**, **Open Daemon Log**, **Dismiss**) | The connection dropped for more than 3 seconds. Studio keeps reconnecting. The dialog is not shown again within 60 seconds | Check `adf daemon status`. If the daemon stopped, start it (`adf daemon start`) or restart Studio, which starts one. Studio reconnects by itself and notifies "Reconnected to the ADF daemon." |
+| Dialog "Studio lost its connection to the ADF daemon." (**Reconnect Now**, **Open Daemon Log**, **Dismiss**) | The connection dropped for more than 3 seconds. Studio keeps reconnecting. The dialog is not shown again within 60 seconds | Check `adf daemon status`. Studio reconnects by itself and notifies "Reconnected to the ADF daemon." |
+| Notification "The ADF daemon (pid N) exited (*cause*); agents are stopped. Studio is starting it again.", then "Studio started the ADF daemon again (pid N). Agents running again: *X* of *Y*." | The daemon that Studio started exited. Studio starts it again after 2 seconds, at most once in 10 minutes, and starts the agents that were running | None. If the notification names agents under "Not started", start them |
+| Dialog "The ADF daemon (pid N) exited (*cause*); agents are stopped." with **Start the ADF Daemon**, **Open Daemon Log** and **Dismiss** | The daemon exited and Studio does not start it again by itself: the CLI or a service started it, it was stopped on purpose, or Studio already started it again in the last 10 minutes. The dialog gives the reason | **Start the ADF Daemon** starts it again with the agents that were running. After **Dismiss**, use **Help → Reconnect to the ADF Daemon** or `adf daemon start` |
 | Dialog "Studio could not connect to an ADF daemon." with **Reconnect** and **Open Daemon Log** | No daemon for this launch (see the table below) | Fix the cause (Settings → Connections works without a daemon), then **Reconnect**: it restarts Studio and tries the daemon again. The Help menu offers it later (**Reconnect to the ADF Daemon**) |
 | An action fails with "Cannot reach daemon at *url*: …" | The call was made while disconnected. Nothing was done | Retry after the reconnect |
 | A chat waiting for its answer ends after 15 seconds without the daemon | Studio stops waiting; the daemon may still run the turn | Reopen the agent after the reconnect |
@@ -618,8 +596,8 @@ of the server's data folder. Then restart the server." **Details** shows
 | Notification "Studio could not reopen *agent* on the ADF daemon after reconnecting (…). Open it again." | The open agent could not be held again after a reconnect | Open it again |
 | Notification "*agent* is locked again after the ADF daemon restarted. Open it again to enter its password." | The daemon restarted and forgot the file password | Open the agent and enter its password |
 
-Without the daemon no agent runs on this computer; Studio does not run them
-itself. The reasons in "Studio could not connect to an ADF daemon." include:
+Without the daemon no agent runs on this computer. The reasons in "Studio
+could not connect to an ADF daemon." include:
 
 | Reason | Fix |
 |---|---|
@@ -633,9 +611,9 @@ itself. The reasons in "Studio could not connect to an ADF daemon." include:
 
 ## Version mismatch
 
-Studio and a daemon talk through a client API with a version number. If a
+Studio and the daemon use a client API that has a version number. If a
 daemon with another client API version runs on Studio's settings, Studio asks
-before it touches it: "The running ADF daemon is version *X*; this Studio is
+before it stops or uses it: "The running ADF daemon is version *X*; this Studio is
 *Y*."
 
 | Button | What happens |
@@ -711,7 +689,7 @@ its state in Settings → Connections, the sidebar and the status bar; **Help
 
 ### Files on the server
 
-Agent files live on the server. Where Studio would show a file dialog of this
+Agent files are stored on the server. Where Studio would show a file dialog of this
 computer, it shows a picker of the server's folders instead (Open agent…,
 New agent, Track folder, folder fields). Its locations are the server's home
 folder, each tracked folder and the agents folder, listed separately. With
@@ -749,14 +727,12 @@ daemon. …". ChatGPT sign-in relays its callback the same way, for the local se
 | Action | On a runtime on another computer |
 |---|---|
 | Reveal in folder, Reveal template | A dialog: "This file is on *host*." (or "The templates folder is on *host*.") with the path and **Copy path** |
-| Back up seed phrase, Import identity, Restore identity | Disabled, with the commands to run on the server (`adf identity new`, `adf identity restore`, `adf identity import`). Studio does not send a seed phrase to another machine; this holds through an SSH tunnel too |
-| Stored credential values (Identity tab, provider key field, MCP and channel forms) | Never sent. Reveal and the provider key field say "Stored credential values stay on the daemon's machine: a remote daemon never sends them to Studio."; the MCP form and Identity values show a placeholder; the channel form shows the key as stored. Leave a placeholder as it is to keep the stored value, or clear the field and type the whole new value. An edited placeholder is refused ("… was shown as a placeholder …, so an edit of it cannot be saved.") |
+| Back up seed phrase, Import identity, Restore identity | "Change on *name*." Run `adf identity new`, `adf identity restore` or `adf identity import` on the server. Studio does not send a seed phrase to another machine, also not through an SSH tunnel |
+| Stored credential values (Identity tab, provider key field, MCP and channel forms) | Never sent. Reveal and the provider key field say "Stored on *name*."; the MCP form and Identity values show a placeholder; the channel form shows the key as stored. Leave a placeholder as it is to keep the stored value, or clear the field and type the whole new value. An edited placeholder is refused ("… was shown as a placeholder …, so an edit of it cannot be saved.") |
 | Locked credentials question | Names "the daemon's machine" instead of "this machine" |
 | Computer tab | Shown here, through a connection of Studio's own to the server. A server too old for it: "Open on *name*, or update ADF there to see this desktop here." |
-| LAN firewall check | "Change on *name*." No Fix button |
-| Remote access, Allowed networks, Devices | Settings → Networking shows **Remote access** with "Change on *name*."; the network status line is not shown |
-| Owner identity (back up, import, restore) | "Change on *name*." under Owner Identity; run `adf identity …` on the server |
-| Agent endpoints, Agent directory URL | Not shown: they are the server's loopback addresses |
+| Networks, HTTPS, Firewall, Endpoints (Settings → Networking) | "Change on *name*."; the status card has no **Network** line |
+| Directory (Settings → Identity → Server key) | Not shown: it is the server's loopback address |
 | Open Daemon Log | Disabled; run `adf daemon logs` on the server |
 | Recent files | Paths on the server, listed under its name in Open Recent; not added to the OS recent documents |
 
@@ -875,8 +851,7 @@ Remote access's own line, under the **Remote access** switch in
 While Studio stops the server at quit (it started it, and **Keep running
 after Studio quits** is off), the row says "When you quit Studio, Studio
 stops this server. Then devices cannot connect until you start Studio
-again. To change this, turn on Keep running after Studio quits." There is
-no second quit control here.
+again. To change this, turn on Keep running after Studio quits."
 
 ### Share
 
@@ -900,7 +875,7 @@ refuses shows "Use 1 to 63 characters. Do not use control characters." After con
 
    | Group | Address | Label |
    |---|---|---|
-   | Tailscale | `https://<machine>.<tailnet>.ts.net` (`tailscale serve`), then `http://100.x.y.z:7385` | Encrypted |
+   | Tailscale | `https://<machine>.<tailnet>.ts.net:9443` (`tailscale serve`), then `http://100.x.y.z:7385` | Encrypted |
    | The LAN's name, for example "Wi-Fi (192.168.1.0/24)" | `http://192.168.x.y:7385` | Not encrypted |
    | Other | `http://<name>.local:7385`, an address of no known network | Not encrypted |
 
@@ -909,7 +884,7 @@ refuses shows "Use 1 to 63 characters. Do not use control characters." After con
 
    Prefer the encrypted ones. Settings → Networking → Advanced → **HTTPS**
    turns on `tailscale serve`; it shows the command (`tailscale serve --bg
-   7385`) and runs it only after you confirm.
+   --https=9443 7385`) and runs it only after you confirm.
 
 On the other computer: **Add → Connect**, pick this computer (or type one
 of the addresses) and enter the code ([Connect](#connect)). With the CLI:
@@ -930,24 +905,22 @@ it is lost, revoke the device and add it again. On the other computer:
 daemon devices add <label>`.
 
 This computer's name for other devices is its runtime alias (Settings →
-Identity → Runtime alias), else its host name: the same name in mDNS, the
+Identity → Server key → **Alias**), else its host name: the same name in mDNS, the
 pairing dialog and other devices' lists.
 
 The code alone never pairs a device: you must also allow it. Five wrong
 codes from one device lock that device out of the window ("Pairing: a device
 was locked out after 5 wrong codes."); the window shows how many are locked
 out and stays open for others. Twenty wrong codes in all close it ("Pairing
-closed after too many wrong codes."); open a new one. Both limits are
-accepted as they are: a window you open allows at most 20 guesses out of a
-million codes, and a device that guesses wrong 5 times is shut out of that
-window without blocking the others.
+closed after too many wrong codes."); open a new one. One window therefore
+allows at most 20 guesses out of a million codes.
 
 Behind `tailscale serve`, every tailnet user arrives from this computer's
 own address, so all of them count as one device, and **Allow device** says
 "through tailscale serve (user unverified)". Setting
 `ADF_DAEMON_BEHIND_PROXY=1` for the daemon gives per-user limits and the
-verified Tailscale login in **Allow device**; it trusts every process on
-this computer to tell the truth about the user (see remote-access.md §9).
+verified Tailscale login in **Allow device**. The daemon then accepts the
+user name that any process on this computer reports (see remote-access.md §9).
 
 The token in `adf daemon token` (this computer's own) is refused from other
 devices. In the terminal, `adf daemon pair` opens the same pairing window.
@@ -1007,7 +980,7 @@ address** dialog ("*name* is now at *url*."). The dialog then shows **Done**.
 | "*host* is already asking about another device. …" | Wait, then try again |
 | "*url* has remote access off. …" | On the host: **Add → Share** |
 | "*host* runs an older ADF. Update ADF there, then pair again." / "*host* runs an older ADF; update it." | The host's ADF predates this feature or cannot prove who it is |
-| "*url* could not prove it is *host*; Studio saved nothing, so remove "*device*" on *host*." | The address did not prove it issued the token it just delivered. Remove the device on the host and pair again |
+| "*url* could not prove it is *host*; Studio saved nothing, so remove "*device*" on *host*." | The address did not prove that it issued the token it sent. Remove the device on the host and pair again |
 | "*file* … Fix or remove it; nothing was changed." | The list of saved connections cannot be read; nothing was sent to the host. Fix or remove the file |
 | "*address* now answers with fingerprint *X*, not *Y* as when *name* was paired; Studio sent nothing, and if it was set up again, remove *name* and pair again." | Another computer answers at the saved address. If that computer was set up again, remove *name* first |
 | "The approval came with fingerprint *X*, but *host* showed *Y*. …" | Nothing was saved; revoke the device on the host and pair again |
@@ -1033,8 +1006,9 @@ connected, it asks the same with "Devices may be connected".
 
 **Keep running** leaves the daemon running after Studio quits, this time
 only; the setting does not change. **Stop daemon** stops it and disconnects
-them. **Cancel** keeps Studio open. Quitting from the menu, the tray, Cmd+Q
-and closing the window on Windows and Linux all ask.
+them. **Cancel** keeps Studio open. Studio asks when you quit from the menu,
+the macOS menu bar icon or Cmd+Q, and when you close the window on Windows
+and Linux.
 
 ## Agents in two runtimes
 
@@ -1050,8 +1024,7 @@ refused with code `agent_leased` and a sentence naming the holder:
   agent there or quit that Studio, then start it here."
 
 Autostart skips such agents (`leased_elsewhere` in the daemon's autostart
-report). Studio itself runs no agents and holds no leases, so `adf daemon
-start` does not refuse it.
+report).
 
 One Studio shows the agents of the local runtime and of each saved connection at
 the same time; a second Studio is not needed to watch two computers. The
@@ -1098,7 +1071,7 @@ Every message the backend features show, and where it is explained. Text in
 | Help menu "ADF daemon: …" / Reconnect to the ADF Daemon / Open Daemon Log | [Local server status](#local-server-status) |
 | "Studio cannot show stored values or import an identity. …" / "Local proof: not available (…)" / "Key not trusted" | [Local server status](#local-server-status) |
 | "Starting the ADF daemon…" / "Waiting for the ADF daemon (pid N)…" | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
-| "Studio lost its connection to the ADF daemon." / "Reconnected to the ADF daemon." | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
+| "Studio lost its connection to the ADF daemon." / "Reconnected to the ADF daemon." / "The ADF daemon (pid N) exited …" / "Studio started the ADF daemon again …" / Start the ADF Daemon | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
 | "Studio could not connect to an ADF daemon." and its reasons | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
 | "Studio could not reopen … after reconnecting" / "… is locked again after the ADF daemon restarted." | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
 | The other Connection page messages | [Messages on the Connection page](#messages-on-the-connection-page) |
@@ -1111,7 +1084,7 @@ Every message the backend features show, and where it is explained. Text in
 | "The running ADF daemon is version *X*; this Studio is *Y*." / Restart It Anyway | [Version mismatch](#version-mismatch) |
 | The remote sentences | [Connection problems](#connection-problems) |
 | "The OS keychain did not give the token for *name*; …" / "In use." | [Connection](#connection) |
-| "No fingerprint; identity not checked." / "Saved without a fingerprint; identity not checked." / "Replace connection" | [Add](#add) |
+| "Saved without a fingerprint; identity not checked." / "Replace connection" | [Add](#add) |
 | Unencrypted / "This address uses http. …" / "Enter the 6-digit code." | [Add](#add) |
 | "Waiting for the remote ADF daemon at …" | [Connection problems](#connection-problems) |
 | "Turn on remote access" / "Devices that you pair … get full control of this server. …" / "When you quit Studio, Studio stops this server. …" / "Change on *name*." | [Remote access](#remote-access) |
@@ -1128,10 +1101,10 @@ Every message the backend features show, and where it is explained. Text in
 | "Open a sign-in page on …?" / "The ADF daemon sent a sign-in page Studio does not open: …" | [Sign-in pages](#sign-in-pages) |
 | "This file is on *host*." / Copy path | [What stays on the server](#what-stays-on-the-server) |
 | "A remote ADF daemon never sends its owner seed phrase …" / "The owner identity of a remote ADF daemon is changed on its machine …" | [What stays on the server](#what-stays-on-the-server) |
-| "Stored credential values stay on the daemon's machine …" | [What stays on the server](#what-stays-on-the-server) |
+| "Stored on *name*." | [What stays on the server](#what-stays-on-the-server) |
 | "Open on *name*, or update ADF there to see this desktop here." | [What stays on the server](#what-stays-on-the-server) |
 | "The firewall check applies to this computer, but the mesh server runs on the remote daemon's machine." | [What stays on the server](#what-stays-on-the-server) |
 | "… is already running in the ADF daemon (pid N)." (`agent_leased`) | [Agents in two runtimes](#agents-in-two-runtimes) |
 | "ADF Studio (pid N) is running agents from the same settings file (…)." | [Troubleshooting](../cli/troubleshooting.md#studio-at-the-same-time) |
 | "Agent leases unavailable: …" / "… its lease file … could not be read or replaced" | [Troubleshooting](../cli/troubleshooting.md#agent-is-already-running-agent_leased) |
-| "*X* was left running: used by …" (Settings → Compute) | [Troubleshooting](../cli/troubleshooting.md#containers-left-running) |
+| "*X* was left running because used by …" (Settings → Compute) | [Troubleshooting](../cli/troubleshooting.md#containers-left-running) |

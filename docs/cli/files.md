@@ -1,6 +1,6 @@
 # Files
 
-Every agent carries its own files inside its `.adf`: the **document**, its
+Every agent's own files are stored in its `.adf` file: the **document**, its
 **mind** (memory), and any other files it or you write. The Files view (`2`,
 or `/files`) browses and edits them.
 
@@ -10,6 +10,7 @@ or `/files`) browses and edits them.
 |---|---|
 | `↑`, `↓` | Move; the viewer previews the highlighted entry |
 | `Enter` | Open the file in the viewer · open or close a folder |
+| `Space` | Open or close a folder |
 | `Backspace` | Close the folder · then go to the parent folder (never deletes) |
 | `←`, `→` | Tabs: Files · Inbox · Outbox · Meta |
 | `/` | Filter by path (fuzzy); `Backspace` edits the filter while you type |
@@ -23,6 +24,8 @@ selected. A badge names the loop that last wrote a file.
 | Key | Action |
 |---|---|
 | `e` | Edit in your external editor, then confirm the write (a diff is shown; a change made meanwhile by the agent is detected) |
+| `o` | Open a copy in the default app (spreadsheets, images, PDF) |
+| `s` | Save that copy back to the agent (asks) |
 | `n` | New file |
 | `m` | Rename or move (a folder moves with its files) |
 | `d`, `Delete` | Delete (asks) |
@@ -47,7 +50,8 @@ point the agent at a file.
 
 The external editor is `ADF_EDITOR`, then `VISUAL`, then `EDITOR`
 (default `notepad` on Windows, else `nano`, then `vi`). Binary files can be
-viewed but not edited. A folder cannot be deleted in one go: delete its files.
+viewed but not edited in the external editor; use `o` and `s` for them. A folder
+cannot be deleted as a whole: delete its files.
 
 Chat attachments are files too (`loop-upload/`, `imported/`). Renaming or
 moving a file updates every message that refers to it; deleting one leaves

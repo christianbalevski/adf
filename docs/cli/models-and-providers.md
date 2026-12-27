@@ -12,10 +12,10 @@ servers (Ollama, LM Studio, …) and any OpenAI-compatible URL. `/` filters.
 The form asks for a name, the base URL when needed, the API key (as dots,
 with where to get one) and an optional default model.
 
-The key goes once to the daemon, which keeps it in its secret store: the OS
-keychain, or the owner's passphrase file where there is none. It is never
-written to the settings file, never shown again, and never returned (only
-"has a key"). When that store is locked, the identity dialog opens first.
+The key is sent to the daemon, which keeps it in its secret store: the OS
+keychain, or the owner's passphrase file where there is none. It is not
+written to the settings file, and the daemon does not return it (it reports
+only "has a key"). When that store is locked, the identity dialog opens first.
 
 | Command | Action |
 |---|---|
@@ -76,7 +76,7 @@ or newer on the daemon's machine. `adf auth logout claude` runs `claude auth
 logout`, which signs Claude Code out on that machine too.
 
 When the daemon runs on another machine, ChatGPT's browser callback is
-received on your machine and handed to the daemon (relay mode, chosen
+received on your machine and sent to the daemon (relay mode, chosen
 automatically for a remote `--url`; `--relay` / `--loopback` override it).
 Grok's device code works anywhere. For Claude, open the shown URL in any
 browser and paste the code the page shows. Details:
@@ -98,11 +98,11 @@ and `ChatGPT not signed in — /login chatgpt` in Chat.
 
 ## Media when changing models
 
-The table below is what ADF can send to each provider. It says nothing about
-whether a model understands that media. That is your choice: set
+The table below shows what ADF can send to each provider. ADF does not detect
+whether a model understands that media. Set
 `model.multimodal.image`, `.audio`, and `.video` per agent to match the
-model you selected. ADF does not detect model capabilities. The toggles can
-only narrow the table, never widen it:
+model you selected. These settings cannot enable a kind that the table does
+not allow for the provider:
 
 | Provider | Image | Audio | Video |
 | --- | --- | --- | --- |
@@ -112,7 +112,7 @@ only narrow the table, never widen it:
 | OpenRouter, OpenAI compatible | yes | yes | yes |
 
 A new chat message with an attachment the model cannot take is refused with
-the reason (`400 media_unsupported` on `POST /agents/:id/chat`). It is never
+the reason (`400 media_unsupported` on `POST /agents/:id/chat`). It is not
 sent without the attachment. Studio's composer refuses such a file before
 upload and shows the reason. `GET /agents/:id/status` answers each loop's
 effective set as `media`.
@@ -120,7 +120,7 @@ effective set as `media`.
 ### Attachments are files
 
 Every attachment is a file in the agent's Files. A message stores a reference
-to the file (a `file_ref` content block), never the bytes:
+to the file (a `file_ref` content block) and does not store the bytes:
 
 - Studio uploads, and `adf chat <agent> --attach <file> <message>`, write the
   file to `loop-upload/` first. A taken name gets a number (`cat-2.png`).
@@ -139,14 +139,16 @@ kind receives it, however old the message is. Before each attached file the
 request carries one line for the model with the file's path, type and size
 (`[Attached file: loop-upload/cat.png (image/png, 48.2 KB). Read it with
 fs_read.]`), so the agent can open it with a file tool. That line is built
-from the reference on each request and never appears in your text.
+from the reference on each request and does not appear in your text.
 
-Messages stored before this change hold `[Uploaded file: …]` lines in their
-text. They are not rewritten; Studio and the terminal app show those lines as
-chips too. For any other model the request
+For a model that does not take the kind, the request
 carries a placeholder, and the first request of a turn that leaves any out adds
-a System row to the loop that names them and why. Switching models back and
-forth therefore never loses an attachment.
+a System row to the loop that names them and why. The reference is kept, so
+changing models does not remove an attachment.
+
+Messages stored by versions without file references hold `[Uploaded file: …]`
+lines in their text. They are not rewritten; Studio and the terminal app show
+those lines as chips too.
 
 A request leaves a reference out, with a placeholder that gives the reason,
 when:
@@ -170,7 +172,8 @@ Anthropic takes at most 100 images and 32 MB per request.
 
 Both are positive whole numbers with no upper bound. ADF does not lower them
 to fit a provider; a provider that refuses the request fails the turn with its
-own error, shown in the chat. In Studio: agent Config › Context › Media.
+own error, shown in the chat. In Studio: agent Config › Context › Media. In the
+terminal app: `/media <files> <MB>`, or `/media default`.
 
 Past either limit, the oldest files are left out until the rest are within
 half of both limits. The newest file is always sent. Every request that
@@ -179,22 +182,22 @@ counts them, for example `[System] Not sent to this model: 11 images (older
 than the request media limit: 20 files, 20.0 MB).` History keeps every
 reference.
 
-Dropping to half protects the prompt cache. A window that moved by one file
-on every new attachment would change an early part of every request and miss
-the cache each time. With the drop to half, the files sent stay the same for
-the next half a limit of attachments (10 with the defaults), so those
-requests repeat the same bytes and hit the cache. The window depends only on
-the history, so it is the same after a restart.
+The reduction to half is for the prompt cache. Removing one file for every new
+attachment would change an early part of every request and miss
+the cache each time. With the reduction to half, the files sent stay the same
+for the next half a limit of attachments (10 with the defaults), so the early
+part of those requests can be read from the cache. The selection depends only
+on the history, so it is the same after a restart.
 
 Renaming or moving a file updates every reference to it. Deleting a file
-keeps the reference as a tombstone: the request and every chat view (Studio,
+keeps the reference: the request and every chat view (Studio,
 the terminal app) show `[deleted: name]`, and turns run as before. A file
 overwritten in place is sent with its new contents.
 
 A reference resolves to the same bytes on every request, so older messages
-stay byte-identical and the cached prompt prefix holds. Deleting or changing a
-referenced file changes the prefix once. Changing models requires a separate
-cache warmup.
+are byte-identical and the cached prompt prefix stays valid. Deleting or
+changing a referenced file changes the prefix once. Each model has its own
+cache.
 
 ## Prompt caching
 

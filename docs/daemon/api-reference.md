@@ -7174,7 +7174,7 @@ MCP servers attached to an agent, their live state, and the daemon-wide registra
 |---|---|---|
 | GET | [`/agents/{id}/mcp`](#op-getagentmcp) | The agent's MCP servers: configured and live state |
 | GET | [`/agents/{id}/runtime/mcp`](#op-getagentruntimemcp) | The agent's MCP servers (same as GET …/mcp) |
-| POST | [`/agents/{id}/mcp/servers`](#op-attachagentmcpserver) | Attach or update an MCP server config |
+| POST | [`/agents/{id}/mcp/servers`](#op-attachagentmcpserver) | Attach an MCP server config |
 | DELETE | [`/agents/{id}/mcp/servers/{serverName}`](#op-detachagentmcpserver) | Detach an MCP server and delete its credentials |
 | POST | [`/agents/{id}/mcp/servers/{serverName}/restart`](#op-restartagentmcpserver) | Connect one configured MCP server now |
 | GET | [`/runtime/mcp`](#op-getruntimemcp) | Daemon-wide MCP registrations (values redacted) |
@@ -7316,9 +7316,9 @@ Example 200 (`application/json`):
 
 ### POST `/agents/{id}/mcp/servers`
 
-**Attach or update an MCP server config**
+**Attach an MCP server config**
 
-Saved to the agent config; the server connects at the next start, or now with POST …/mcp/servers/{serverName}/restart.
+Saved to the agent config. A running agent connects the server then; otherwise it connects when the agent starts. If the agent already has a server of this name, nothing changes and the answer has `alreadyAttached: true`.
 
 Operation `attachAgentMcpServer` · bearer token
 
@@ -7559,7 +7559,7 @@ Example 200 (`application/json`):
 
 **Connect one configured MCP server now**
 
-The same connect the agent's own mcp_restart tool does (host or container routing, the agent's sealed credentials, tool discovery). Use it after POST …/mcp/servers (attached servers connect at the next start otherwise) or to retry a failed server. 404 for an unknown server; 409 when the agent is not running here. No body.
+The same connect the agent's own mcp_restart tool does (host or container routing, the agent's sealed credentials, tool discovery). Use it to retry a failed server. 404 for an unknown server; 409 when the agent is not running here. No body.
 
 Operation `restartAgentMcpServer` · bearer token
 

@@ -10,17 +10,17 @@ see_also:
 
 # Engineering Work with Isolated Agents
 
-This is a Knowledge Base article, written for general software-engineering work rather than ADF Studio-specific implementation. It describes a working pattern for humans and agents: put repository operations in a bounded isolated workspace, keep credentials identity-owned, delegate bounded work to explicit workers, and make the main/orchestrator accountable for review and delivery.
+This Knowledge Base article is about general software-engineering work. It describes a working pattern for humans and agents: put repository operations in a bounded isolated workspace, keep credentials identity-owned, delegate bounded work to explicit workers, and make the main/orchestrator accountable for review and delivery.
 
-The article is intentionally not a feature contract. Read the linked [Compute guide](../guides/compute.md), [Security and Identity guide](../guides/security-and-identity.md), [Inner Loops guide](../guides/inner-loops.md), and [Skills guide](../guides/skills.md) for canonical runtime behavior and security rules. The observations below are experience reports, not performance benchmarks or universal prescriptions.
+This article is not a feature contract. Read the linked [Compute guide](../guides/compute.md), [Security and Identity guide](../guides/security-and-identity.md), [Inner Loops guide](../guides/inner-loops.md), and [Skills guide](../guides/skills.md) for canonical runtime behavior and security rules. The observations below are experience reports. No performance benchmarks were run.
 
 ## Evidence grades
 
 - **Source-verified** means the current repository/runtime contracts support the statement. It does not mean every deployment or external service has been tested.
-- **Observed lesson** means it came from our engineering work and should guide practice, but it is not a universal law.
-- **Unverified guidance** is a sensible proposal that still needs a controlled test before being presented as a supported guarantee.
+- **Observed lesson** means it came from our engineering work and may not apply to other projects.
+- **Unverified guidance** is a proposal that needs a controlled test before it is presented as a supported guarantee.
 
-Keep those categories visible. A successful experiment, a worker's report, or a GitHub check is not automatically a product contract.
+Label statements with these categories. A successful experiment, a worker's report, or a GitHub check is not automatically a product contract.
 
 ## 1. Isolated workspace and lifecycle
 
@@ -29,8 +29,9 @@ Keep those categories visible. A successful experiment, a worker's report, or a 
 - A managed isolated target is dedicated to one agent; its workspace is `/workspace/`. The shared target uses a namespaced workspace such as `/workspace/{agentId}/`, and is not agent-isolated.
 - `compute_exec` runs a shell command in the selected authorized target. The managed container path is a one-shot `sh -c` execution with bounded timeout; a shell background operator is not a general persistence mechanism.
 - Managed isolated containers are stopped, not removed, on ordinary agent stop, so files and installed packages can be reused on a later start. Explicit rebuild/destroy removes state. Stopping a container also stops its running processes; a later start must relaunch them.
-- Target selection is allowlisted/defaulted and fails closed when unavailable. Do not assume an unavailable target silently becomes another container or the host.
-- Host execution is a separate high-trust capability with the user's OS privileges. Do not enable host access merely to avoid designing a clean isolated workflow.
+- Target selection is allowlisted/defaulted and fails closed when unavailable. The command does not run in another container or on the host instead.
+- An agent can have a [network limit](../guides/compute.md#network-limits-for-agents-and-templates) (**Allowed sites** or **Offline**). Its commands then run in its private workspace only, and Git and package hosts must be on the list. Only HTTPS and secure WebSockets on port 443 are possible, so Git over SSH does not work.
+- Host execution is a separate high-trust capability with the user's OS privileges. Do not enable host access for work that an isolated target can do.
 
 ### Practical workflow
 
@@ -42,8 +43,8 @@ Keep those categories visible. A successful experiment, a worker's report, or a 
 
 ### Observed lessons
 
-- A retained container is useful for continuity, but it makes stale state easy to mistake for fresh evidence. A clean-start check and explicit revision/status record are cheaper than debugging an unexplained mixed result.
-- Shared checkouts create avoidable collisions: workers can overwrite files, change branches, or invalidate each other's status and test assumptions. Separate directories plus a main-owned integration step are the safer default.
+- A retained container can contain state from earlier work that is mistaken for a new result. Check the starting state and record the revision and status.
+- Shared checkouts cause collisions: workers can overwrite files, change branches, or invalidate each other's status and test assumptions. Use separate directories and an integration step that main owns.
 
 ### Unverified guidance
 
@@ -51,7 +52,7 @@ The exact durability of a managed container across machine loss, runtime upgrade
 
 ## 2. GitHub clone, push, and PR access checks
 
-Treat access as several independent capabilities, not one boolean “GitHub works” result.
+GitHub access consists of several independent capabilities. Check each one.
 
 ### Check in increasing order of consequence
 
@@ -59,7 +60,7 @@ Treat access as several independent capabilities, not one boolean “GitHub work
 2. **Repository read check:** clone or fetch the intended repository and verify the expected remote, branch, revision, and clean starting status.
 3. **Git transport check:** run a read-only `git ls-remote` or equivalent against the intended remote.
 4. **Push authorization check:** use a harmless branch/ref namespace and `git push --dry-run` where the server supports it. A dry run tests part of Git transport and repository authorization; it does not create a remote branch.
-5. **Actual PR capability check:** only when explicitly authorized, create a disposable or real branch/PR through the supported GitHub path, then inspect the result and clean up according to the principal's request. Account-level repository permissions and a successful push dry run do **not** prove that the token can create pull requests. In our experience, actual PR creation was the evidence that closed that question.
+5. **Actual PR capability check:** only when explicitly authorized, create a disposable or real branch/PR through the supported GitHub path, then inspect the result and clean up according to the principal's request. Account-level repository permissions and a successful push dry run do **not** prove that the token can create pull requests. In our experience, only creating a PR confirmed it.
 
 Keep the account, repository, branch, push, and PR results separate in the report. Do not claim PR permission from `/user`, repository permission fields, `git ls-remote`, or push dry-run alone.
 
@@ -75,7 +76,7 @@ Keep the account, repository, branch, push, and PR results separate in the repor
 
 ### Source-verified
 
-ADF separates owner, runtime, and agent identity and protects credentials in the credentials envelope rather than treating a copied `.adf` file as possession of its secrets. Identity/credential access remains subject to the runtime's identity and approval boundaries; an inner worker does not receive a new identity or an independent credential store merely because it was delegated work.
+ADF separates owner, runtime, and agent identity and seals credentials in the credentials envelope, so a copied `.adf` file does not give access to its secrets. Identity/credential access is subject to the runtime's identity and approval boundaries; an inner worker does not receive a new identity or an independent credential store.
 
 ### Required handling rules
 
@@ -84,11 +85,11 @@ ADF separates owner, runtime, and agent identity and protects credentials in the
 - Treat command arguments, process listings, task records, audit events, and tool logs as potentially observable. A secret can leak even when it was not written to disk.
 - Do not embed credentials in generated shell commands or subprocess scripts. Transient command construction can still expose them through auditing and process inspection; verify the credential transport before using it.
 - Prefer a credential helper, identity-aware runtime path, or short-lived environment/IPC handoff whose exposure is understood. Redact outputs and verify that the chosen transport does not echo arguments.
-- If a credential may have appeared in a command, log, remote URL, or artifact, treat it as exposed: stop using it, rotate/revoke it through the owner, and record only the incident and remediation—not the secret.
+- If a credential may have appeared in a command, log, remote URL, or artifact, treat it as exposed: stop using it, rotate/revoke it through the owner, and record the incident and remediation without the secret.
 
 ### Unverified guidance
 
-The exact exposure behavior of a particular Git client, shell, wrapper, CI runner, MCP server, or audit pipeline varies by environment. Verify it with a harmless fixture or documented vendor behavior before calling a credential transport safe. “Not persisted in the remote URL” is necessary but not sufficient.
+The exact exposure behavior of a particular Git client, shell, wrapper, CI runner, MCP server, or audit pipeline varies by environment. Verify it with a harmless fixture or documented vendor behavior before calling a credential transport safe. Keeping the credential out of the remote URL is necessary but not sufficient.
 
 ## 4. Bounded loops and model roles
 
@@ -102,27 +103,27 @@ The runtime supports optional per-loop model and compaction overrides subject to
 
 Use a **stronger, costlier orchestrator/reviewer** for work that requires synthesis, prioritization, security judgment, or final accountability. Use **cheaper execution/research workers** for bounded tasks with a concrete output contract: inspect a named subsystem, run a specified check, compare two files, or draft a report section.
 
-This is a role choice, not a benchmark claim. Pricing, speed, and quality differences depend on provider, prompt, context, workload, and date. We have not established a general performance ranking or cost curve; do not write “model X is faster/better/cheaper” as measured fact without a controlled benchmark.
+This split was not benchmarked. Pricing, speed, and quality differences depend on provider, prompt, context, workload, and date. We have not established a general performance ranking; do not write “model X is faster/better/cheaper” as measured fact without a controlled benchmark.
 
-A useful dispatch contract includes:
+A dispatch contract includes:
 
 - one bounded task and one owner;
 - the exact output path, filename, or structured return expected;
 - source/revision/scope limits;
 - allowed tools and target environment;
 - an explicit completion signal back to main, such as `DONE` with the report path;
-- the worker's uncertainties and checks, not only its narrative conclusion;
+- the worker's uncertainties and checks, in addition to its conclusion;
 - a no-escalation rule: workers do not enable tools, alter runtime permissions, grant credentials, change owner locks, or broaden their target.
 
 Keep workers autonomous within that contract, but keep final review, external messaging, branch integration, and publication with main unless the principal explicitly delegates those acts.
 
 ### Failure lessons
 
-- **60k compaction churn:** A deep repo investigation with a worker compaction threshold around 60k repeatedly compacted, losing continuity and spending turns reconstructing context. We chose at least **200k** for our deep-review workers. This is our operating choice, not a universal threshold; select it against the model context window, task depth, and cost budget.
-- **Idle does not mean delivered:** We observed workers marked idle while the expected report/output was missing. Worker state is not proof of artifact completion. Main must check the named path, inspect the content, and verify the completion signal.
-- **Narrated success is insufficient:** A worker saying it “finished” is weaker than a present report, status/diff evidence, and checks that can be rerun. Require explicit report paths and completion signals in every dispatch.
-- **Main remains accountable:** Delegation transfers bounded execution, not judgment. Main reviews evidence, resolves conflicts, checks scope, decides whether claims are supported, and owns any branch/PR/channel action.
-- **No runtime permission escalation:** A worker that lacks `compute_exec`, identity access, host access, or a restricted tool must report the limitation. It must not enable tools, modify security controls, request a broader target on its own authority, or smuggle credentials through another loop.
+- **60k compaction churn:** A deep repo investigation with a worker compaction threshold around 60k repeatedly compacted, losing continuity and spending turns reconstructing context. We chose at least **200k** for our deep-review workers. Select a threshold for your model context window, task depth, and cost budget.
+- **Idle workers without output:** We observed workers marked idle while the expected report/output was missing. Worker state is not proof of artifact completion. Main must check the named path, inspect the content, and verify the completion signal.
+- **Reported success without evidence:** A worker's statement that it finished is not evidence. Require a report, status/diff evidence, checks that can be rerun, explicit report paths and completion signals in every dispatch.
+- **Main remains accountable:** Main reviews evidence, resolves conflicts, checks scope, decides whether claims are supported, and owns any branch/PR/channel action.
+- **No runtime permission escalation:** A worker that lacks `compute_exec`, identity access, host access, or a restricted tool must report the limitation. It must not enable tools, modify security controls, request a broader target on its own authority, or pass credentials through another loop.
 
 ### Unverified guidance
 
@@ -136,7 +137,7 @@ Before declaring engineering work complete, main should confirm:
 - [ ] The isolated target/workspace, repository, branch, and starting revision were recorded.
 - [ ] Parallel workers had separate checkouts or an explicit serialized ownership rule.
 - [ ] Every worker had an exact output path and explicit completion signal.
-- [ ] Expected artifacts actually exist and are readable at those paths.
+- [ ] Expected artifacts exist and are readable at those paths.
 - [ ] Main reviewed the artifact, source evidence, status/diff, and checks.
 - [ ] GitHub account/read/push/PR capabilities are reported separately; PR capability is not inferred from dry-run results.
 - [ ] Credentials never appear in docs, logs, remotes, command output, or screenshots; any uncertain exposure was rotated.
@@ -146,6 +147,6 @@ Before declaring engineering work complete, main should confirm:
 
 ## Dependency and delivery lessons
 
-A git worktree isolates tracked files, not dependency directories or native ABIs. Resolve node_modules symlinks before deleting or rebuilding packages. Use independent dependency trees and record Node/Electron versions and native ABI with test results. npm install --no-save --package-lock=false can still change unrelated installed dependencies; prefer clean lockfile-based staging and verify it before switching environments. One successful SQLite query does not establish restoration of a drifted dependency tree.
+A git worktree isolates tracked files. It does not isolate dependency directories or native ABIs. Resolve node_modules symlinks before deleting or rebuilding packages. Use independent dependency trees and record Node/Electron versions and native ABI with test results. npm install --no-save --package-lock=false can still change unrelated installed dependencies; prefer clean lockfile-based staging and verify it before switching environments. One successful SQLite query does not establish restoration of a drifted dependency tree.
 
-Worker completion must trigger review and integration, not merely acknowledgment. Repeatedly yielding after outputs arrived left authorized work unfinished in this experience. Use explicit follow-ups and inspectable deliverables; a deadline promise alone does not schedule work.
+When a worker completes, main must review and integrate its output. In our experience, authorized work stayed unfinished when main ended its turn after outputs arrived. Use explicit follow-ups and inspectable deliverables. Stating a deadline does not schedule work; use a timer.

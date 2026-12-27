@@ -8,23 +8,21 @@ see_also:
 
 # Contacts
 
-Contact management is an agent-level concern in ADF, not a runtime primitive. The runtime provides mechanism; agents compose the policy. This keeps the schema minimal and lets each agent decide what it remembers, how it trusts, and how it routes.
+The ADF runtime has no contacts feature. Each agent decides which contacts it stores, which it trusts, and how it routes messages to them. This guide lists the parts the runtime provides and three patterns that use them.
 
 ## The primitives
 
-Three things the runtime provides:
-
-1. **DIDs and addresses.** `msg_send` accepts them directly. If you have them, you can send.
-2. **Agent cards.** The portable identity object — signed, self-describing, fetchable over HTTP at `GET /agents/{handle}/card`, and included in the return of `agent_discover`. Cards travel in message payloads when agents introduce themselves or introduce others.
-3. **Middleware hooks.** [Middleware](middleware.md) lambdas configured at `security.middleware.inbox` and `security.middleware.outbox` let you rewrite messages before they land or depart — the right place to resolve a handle into a DID+address, or to auto-save a sender. These are guard paths: owner-installed only, never agent-writable, and by default (`security.require_middleware_authorization: true`) the lambda file must be [authorized](middleware.md#middleware-authorization) or the middleware is skipped.
+1. **DIDs and addresses.** `msg_send` accepts them directly. A bare handle without an address works only for agents on the same runtime.
+2. **Agent cards.** A signed description of an agent, available over HTTP at `GET /agents/{handle}/card` and in the result of `agent_discover`.
+3. **Lambdas.** A lambda can look up a contact and call `msg_send`, and an `on_inbox` [trigger](triggers.md) lambda can save a sender.
 
 ## When you can skip contacts entirely
 
-If the agent always replies via `parent_id`, no contacts book is needed. The runtime resolves `recipient` and `address` from the referenced inbox row — specifically, `from` and `reply_to`. Respond-only agents can run their entire lifetime this way.
+If the agent always replies via `parent_id`, no contacts book is needed. The runtime resolves `recipient` and `address` from the `from` and `reply_to` fields of the referenced inbox row. This is sufficient for agents that only reply.
 
 ## Pattern A: a plain file
 
-Store a JSON or Markdown file in the agent's workspace. Let the LLM read it on turn and pass the DID+address straight to `msg_send`.
+Store a JSON or Markdown file in the agent's workspace. The LLM reads it during a turn and passes the DID and address to `msg_send`.
 
 ```json
 // contacts.json
@@ -33,56 +31,48 @@ Store a JSON or Markdown file in the agent's workspace. Let the LLM read it on t
 ]
 ```
 
-Works well for small, stable contact lists. No lambdas, no tables.
+This pattern suits short lists that change rarely. It needs no lambda and no table.
 
-## Pattern B: local table + outbox middleware lambda
+## Pattern B: local table + send lambda
 
-For larger or dynamic contact sets, store them in a `local_contacts` table you own, and use an outbox middleware lambda to rewrite bare-handle recipients into DID+address before the message leaves. Patterns B and C both depend on that middleware — the owner must install it first.
+For larger contact lists, or lists that change often, store the contacts in a `local_contacts` table. A lambda resolves a handle to a DID and address and sends the message. The agent calls it with `sys_lambda`.
 
 ```typescript
-// outbox middleware — handle → DID+address resolution
-async function onSend(ctx, next) {
-  const msg = ctx.message
-  if (msg.recipient && !msg.recipient.startsWith('did:') && !msg.recipient.includes(':')) {
-    const rows = await adf.db_query(
-      `SELECT did, address FROM local_contacts WHERE handle = ? LIMIT 1`,
-      [msg.recipient]
-    )
-    if (rows[0]) {
-      msg.recipient = rows[0].did
-      ctx.transport.address = ctx.transport.address || rows[0].address
-    } else {
-      throw new Error(`Unknown contact: ${msg.recipient}`)
-    }
-  }
-  return next(ctx)
+// lib/contacts.ts — resolve a handle, then send
+export async function sendTo({ handle, content }) {
+  const rows = await adf.db_query({
+    sql: 'SELECT did, address FROM local_contacts WHERE handle = ? LIMIT 1',
+    params: [handle]
+  })
+  if (!rows[0]) throw new Error(`Unknown contact: ${handle}`)
+  return await adf.msg_send({ recipient: rows[0].did, address: rows[0].address, content })
 }
 ```
 
-You manage the table yourself — create it with `db_execute`, insert with your own schema (`handle`, `did`, `address`, `trust`, whatever fields you need).
+Create the table with `db_execute`, which is disabled by default, and choose its columns (`handle`, `did`, `address`, `trust` and others). An outbox [middleware](middleware.md) lambda cannot replace this lookup, because `msg_send` refuses an unknown handle without an address before the middleware runs.
 
 ## Pattern C: auto-save on receive + periodic card refresh
 
-Use an `on_inbox` lambda to extract the sender's DID and `reply_to` from every incoming message and upsert into your contacts table. A timer-driven lambda re-fetches each contact's card from `endpoints.card` to refresh capabilities, public keys, or routing policies.
+Use an `on_inbox` lambda to extract the sender's DID and `reply_to` from every incoming message and upsert into your contacts table. A timer-driven lambda fetches each contact's card again to refresh capabilities, public keys, or routing policies.
 
 ```typescript
-// on_inbox middleware — auto-save new senders
-async function onInbox(msg, next) {
+// lib/contacts.ts — system-scope on_inbox lambda, saves new senders
+export async function onInbox(event) {
+  const msg = event.data.message
   if (msg.from && msg.reply_to) {
-    await adf.db_execute(
-      `INSERT OR IGNORE INTO local_contacts (did, address, first_seen_at)
-       VALUES (?, ?, ?)`,
-      [msg.from, msg.reply_to, Date.now()]
-    )
+    await adf.db_execute({
+      sql: `INSERT OR IGNORE INTO local_contacts (did, address, card, first_seen_at)
+            VALUES (?, ?, ?, ?)`,
+      params: [msg.from, msg.reply_to, msg.card ?? null, Date.now()]
+    })
   }
-  return next(msg)
 }
 ```
 
-Combine with a timer that walks `local_contacts`, calls `sys_fetch` on each `endpoints.card` URL, and updates the stored fields.
+`INSERT OR IGNORE` needs a unique `did` column. A timer lambda can then read `local_contacts`, call `sys_fetch` on each card URL, and update the stored fields.
 
 ## Which to pick
 
-Start with Pattern A. Move to Pattern B when you outgrow a file — typically when resolution needs to happen inside a lambda rather than in chat. Reach for Pattern C only if you need trust tracking, capability discovery, or reachability state across many contacts.
+Start with Pattern A. Use Pattern B when lambdas have to resolve contacts. Use Pattern C when you need trust tracking, capability discovery, or reachability state across many contacts.
 
-The runtime will never save a contact for you. That is deliberate: every entry in your contacts store reflects a decision you made, not a side effect of someone sending you a message.
+The runtime does not save contacts. An entry exists only when the agent or its code writes it.

@@ -1,22 +1,22 @@
 ---
 type: reference
-description: Channel adapter contract — addressing, content modes, form render contracts, credentials and self-setup, offline catch-up, group context, chat_info
+description: Channel adapter reference — addressing, content modes, form render contracts, credentials and self-setup, offline catch-up, group context, chat_info
 see_also:
-  - messaging.md — human setup walkthroughs per platform (BotFather, app manifests, Settings UI)
+  - messaging.md — setup steps for the owner per platform (BotFather, app manifests, Settings UI)
 ---
 
 # Channels — Agent Reference
 
-The contract reference for sending and receiving over channel adapters
-(telegram, slack, whatsapp, whatsapp_agent, discord, email). Dense by design — this is the
-doc `msg_send` links to. Human setup instructions (credentials, app
-manifests, pairing) live in [messaging.md](messaging.md#channel-adapters).
+This is the reference for sending and receiving over channel adapters
+(telegram, slack, whatsapp, whatsapp_agent, discord, email). The `msg_send` tool
+description links to it. Setup instructions for the owner (credentials, app
+manifests, pairing) are in [messaging.md](messaging.md#channel-adapters).
 
-**The `email` adapter is a channel, not mailbox access.** It lets someone message
+**The `email` adapter does not give access to a mailbox.** It lets someone message
 you by email: it takes only new unread mail from INBOX (and marks it read there),
 and it cannot search, label, move or sort a mailbox. When your principal wants you
 to work with their Gmail (search, read, label or send), connect the
-Gmail MCP server instead. Studio ships it with its own Google sign-in, so it needs
+Gmail MCP server instead. Studio includes a Google sign-in for it, so it needs
 no app password and no Google Cloud project. They set it up once in **Settings →
 MCP servers → + Add MCP Server → Gmail**, **Turn on host access**, **Sign in to
 Gmail**, and set **Agent access** to **On**. You then attach it with
@@ -30,15 +30,14 @@ First contact uses `{adapter}:{platform-id}` as `recipient` (no `address`):
 |---------|------------------|-------|
 | telegram | `telegram:123456789` | User or chat id (groups are negative ids) |
 | slack | `slack:C0123ABC` / `slack:U0123ABC` | Channel id, or user id (DM conversation opened automatically) |
-| whatsapp | `whatsapp:15551234567` / `whatsapp:<id>@g.us` | Linked number. Bare number (digits) or full JID; groups end `@g.us`; privacy-addressed people may appear as `<id>@lid` — send to that as-is |
-| whatsapp_agent | `whatsapp_agent:user:50972923564215` | Official agent. Reaches **only the person who created the agent**; copy the id from their message's `chat_id`. No phone numbers, no groups |
+| whatsapp | `whatsapp:15551234567` / `whatsapp:<id>@g.us` | Linked number. Bare number (digits) or full JID; groups end `@g.us`; people with a privacy id appear as `<id>@lid`. Use that id unchanged |
+| whatsapp_agent | `whatsapp_agent:user:50972923564215` | Official agent. Reaches only the person who created the agent; copy the id from their message's `chat_id`. No phone numbers, no groups |
 | discord | `discord:<channel_id>` | Channel id for both DMs and guild channels |
 | email | `email:person@example.com` | |
 
 **Replies: prefer `parent_id`.** `msg_send(parent_id, content)` resolves the
 adapter, chat, and platform threading (Telegram reply, Slack thread, WhatsApp
-quote, email `Re:` + References) from the parent message — no recipient
-needed, no threading knowledge required.
+quote, email `Re:` + References) from the parent message. Omit `recipient`.
 
 ## Content modes
 
@@ -50,13 +49,13 @@ needed, no threading knowledge required.
 | HTML | `text/html` | tag subset (sanitized) | → plain text | → plain text | → plain text | **full HTML body** | as-is |
 | Form | `application/vnd.adf.form+json` | **native surfaces** (below) | → text questionnaire | → text questionnaire | → text questionnaire | → text questionnaire | as-is (parse `content`) |
 
-Rules of thumb: markdown everywhere by default; `text/html` only toward
-email (or telegram when the subset suffices); forms only toward telegram —
-on other channels write a normal message and parse the reply yourself.
+Use markdown by default. Use `text/html` only for email, or for telegram when
+the tag subset is sufficient. Use forms only for telegram. On other channels
+write a normal message and parse the reply yourself.
 
-Contract violations (malformed form JSON, missing/ineligible `render`) FAIL
-the send with the precise reason — nothing is silently degraded. `msg_send`
-validates at send time, so you get the error before delivery.
+Invalid form content fails the send with the reason. `msg_send` checks the JSON
+and the schema (including a missing `render`) before it sends. The telegram
+adapter checks that the form meets the requirements of the selected `render`.
 
 ## Forms (`application/vnd.adf.form+json`)
 
@@ -83,15 +82,14 @@ select + Done), `text` (free reply). Option labels ≤100 chars.
 
 | `render` | Shape contract | You get |
 |----------|----------------|---------|
-| `poll` | Exactly 1 `choice`/`multi` question, 2–10 options, title+question ≤300 chars, labels ≤100 | A native Telegram poll (single block). Vote changes re-ingest — latest wins; retractions ignored. |
-| `compact` | All questions `choice`/`multi` | ONE message, one combined keyboard: each question's options share rows horizontally (4 buttons per row max; `multi`'s Done rides the last chunk). Multi-question forms prefix each question's first button `1 ·`, `2 ·`; single-question forms are unnumbered. Answered questions collapse to ✓; message finalizes into a summary when all are answered. |
+| `poll` | Exactly 1 `choice`/`multi` question, 2–10 options, title+question ≤300 chars, labels ≤100 | A native Telegram poll. A changed vote arrives as a new answer; retractions are ignored. |
+| `compact` | All questions `choice`/`multi` | One message with one combined keyboard: each question's options share rows horizontally (4 buttons per row max; the Done button of `multi` is in the last row). Multi-question forms prefix each question's first button `1 ·`, `2 ·`; single-question forms are unnumbered. Answered questions collapse to ✓; message finalizes into a summary when all are answered. |
 | `per_question` | Any shape | One message per question; `text` questions prompt for a reply. |
 
 A shape that doesn't satisfy your chosen `render` fails the send with the
 reason (e.g. `render 'poll' rejected: has 3 questions (polls hold exactly
-one)`). Non-telegram adapters render the text questionnaire regardless of
-`render`. A `webapp` surface (true single-block form with text inputs) is
-designed but not yet implemented — see `docs/design/telegram-webapp-forms.md`.
+one)`). Other adapters render the text questionnaire and ignore the value of
+`render`.
 
 ### Answers
 
@@ -110,16 +108,16 @@ Each answer arrives as a normal inbox message threaded to your form:
 }
 ```
 
-Free-text answers ride the normal reply path (same `parent_id`, no
-`form_id` keys — correlate by parent). Aggregation is YOUR job: collect
-until every `question_id` you sent has an answer; on re-votes/duplicate
-answers, latest wins.
+Free-text answers arrive as normal replies with the same `parent_id` and
+without the `form_id` keys. The runtime does not combine answers: collect them
+until every `question_id` you sent has one. When a question has several
+answers, use the latest.
 
 ## Credentials and self-setup
 
 Adapter credentials are identity rows in your `adf_identity` table with
-purpose **`adapter:{type}:{KEY}`**. Each adapter reads fixed, hardcoded key
-names — do not invent your own:
+purpose **`adapter:{type}:{KEY}`**. Each adapter reads fixed key names. Do not
+use other names:
 
 | Adapter | Required | Optional |
 |---------|----------|----------|
@@ -130,17 +128,15 @@ names — do not invent your own:
 | whatsapp | *(none — QR pairing, no stored credential)* | |
 | whatsapp_agent | `adapter:whatsapp_agent:WHATSAPP_AGENT_API_KEY` | |
 
-Your `adf_identity` row is the only store: there is no app-wide value to
-fall back to. It is written by `set_identity`, or by your principal
+The `adf_identity` row is the only store; there is no app-wide credential. It
+is written by `set_identity`, or by your principal
 connecting you under **Settings > Channels**.
 
-You set this up **in the conversation**, not by sending your principal to a
-settings screen. Their direct chat is local and private — when they give you
-a bot token, take it and store it with `set_identity`. The only step that
-isn't yours is *obtaining* the token: creating the Telegram bot via BotFather,
-the Discord application, the Slack app manifest (human walkthroughs in
-[messaging.md](messaging.md#channel-adapters)). In practice, one step at a time (a menu, then the single next step, not the
-whole procedure up front):
+Set the channel up in the conversation. The direct chat with your principal is
+local and private. When they give you a bot token, store it with
+`set_identity`. Your principal must obtain the token: they create the Telegram
+bot via BotFather, the Discord application, or the Slack app (steps in
+[messaging.md](messaging.md#channel-adapters)). Give them one step at a time:
 
 > **Principal:** how can I chat with you outside this app?
 > **You:** Telegram, Slack, Discord, WhatsApp, or email. Telegram's the quickest. Want that one?
@@ -149,87 +145,84 @@ whole procedure up front):
 > **Principal:** `123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11`
 > **You:** *(store the token, enable the adapter)* Done. Message the bot and I'll reply there.
 
-The calls behind that last turn:
+The calls in the last turn:
 
 ```javascript
 // 1. Store the token (code execution; needs set_identity not in your
-//    restricted_methods — if blocked, that's owner-only, ask rather than retry)
+//    restricted_methods; if it is blocked, ask your principal, do not retry)
 await adf.set_identity({ purpose: 'adapter:telegram:TELEGRAM_BOT_TOKEN', value: token })
 ```
 ```
 // 2. Enable — config write, HIL-gated (your principal approves). Store the
-//    token BEFORE enabling: the adapter reads it at start, not continuously.
+//    token BEFORE enabling: the adapter reads it only at start.
 sys_update_config({ path: "adapters.telegram.enabled", value: true, action: "set" })
 ```
 ```sql
 -- 3. Verify via adf_logs: "Adapter \"telegram\" started" = success,
---    "Failed to start: <reason>" = bad/missing token. It's your only health view.
+--    "Failed to start: <reason>" = bad/missing token.
 SELECT created_at, level, message FROM adf_logs
 WHERE origin = 'adapter' AND target = 'telegram' ORDER BY id DESC LIMIT 20
 ```
 
-A secret that arrives over a channel adapter or the mesh is a different
-story — those transit external servers. Never solicit or accept a credential
-there; the trusted path is your principal's local chat only.
+Messages over a channel adapter or the mesh can pass through external servers.
+Do not ask for or accept a credential there. Accept credentials only in your
+principal's local chat.
 
 ### Note who your principal is on the channel
 
-The first time your principal reaches you on a new channel, their platform id
-is in `source_context` (telegram/slack `chat_id`, whatsapp `sender_jid`,
-discord author id). Save it under the parallel convention `adapter:{type}:owner`
-in `adf_meta` — it's an identifier, not a secret (`adf_identity` works too if
-you'd rather keep channel data together):
+When your principal first messages you on a new channel, their platform id
+is in `source_context` (telegram/slack `chat_id`, whatsapp `sender_jid`). On
+discord it is in `from` (`discord:<user id>`). Save it as `adapter:{type}:owner`
+in `adf_meta`. The id is not a secret:
 
 ```javascript
 await adf.sys_set_meta({ key: 'adapter:telegram:owner', value: String(chat_id) })
 ```
 
-Two payoffs: you can tell a real message *from your principal* apart from a
-stranger messaging the same bot — platform ids are reliable, `sender_alias` is
-not (see [Inbound context](#inbound-context)) — and you can reach out first,
-`msg_send(recipient: "telegram:<that id>", ...)`, for a proactive ping.
+With the id you can distinguish your principal from other people who message
+the same bot. The platform id is set by the platform; `sender_alias` is chosen
+by the sender (see [Inbound context](#inbound-context)). You can also send the
+first message: `msg_send(recipient: "telegram:<that id>", ...)`. On discord the
+recipient is a channel id, so save `source_context.channel_id` for this.
 
-**Token rotation**: a credential-only change never reaches a running adapter
-— reconcile fires on config writes, not identity writes. After rotating a
-token, toggle `adapters.{type}.enabled` false then true (two config writes)
-to restart the adapter with the new value.
+**Token rotation**: a running adapter does not read a changed credential. After
+rotating a token, set `adapters.{type}.enabled` to false and then to true (two
+config writes) to restart the adapter with the new value.
 
-Per-adapter `policy` / `limits` / `config` knobs live alongside `enabled` at
-`adapters.<type>.policy` etc. — see
+The `policy`, `limits` and `config` settings of an adapter are next to `enabled`
+(`adapters.<type>.policy` etc.). See
 [Per-Agent Adapter Configuration](messaging.md#per-agent-adapter-configuration).
 
 ## Activation
 
-Adapters are registered by the runtime but activated **per-agent** via `adapters[<type>].enabled`. Enabling the adapter connects it to the platform — but that alone does **not** wake the agent on an inbound message. For an inbound channel message to actually trigger a turn, **both** of these must be set on the agent:
+Adapters are registered by the runtime but activated **per-agent** via `adapters[<type>].enabled`. Enabling the adapter connects it to the platform. To handle inbound messages, the agent also needs:
 
-- `messaging.receive: true` — the agent participates in messaging / ingest.
-- `triggers.on_inbox.enabled: true` — an inbound message fires a turn.
+- `triggers.on_inbox.enabled: true` — an inbound message starts a turn. When it is off, messages are stored in the inbox and do not wake the agent.
+- `messaging.receive: true` — the model gets the `msg_send`, `msg_list`, `msg_read` and `msg_update` tools.
 
-Both are config writes you can make yourself — `sys_update_config({ path: "messaging.receive", value: true })` and `sys_update_config({ path: "triggers.on_inbox.enabled", value: true })` — HIL-gated (your principal approves), like the enable step in [Credentials and self-setup](#credentials-and-self-setup).
-
-With the adapter `enabled` but `on_inbox` disabled, messages land in the inbox silently and never wake the agent.
+You can set both with `sys_update_config({ path: "messaging.receive", value: true })` and `sys_update_config({ path: "triggers.on_inbox.enabled", value: true })`. Your principal must approve the calls, as with the enable step in [Credentials and self-setup](#credentials-and-self-setup).
 
 ## Offline catch-up
 
-Messages sent while your host was offline (laptop shut, no network) are recovered on reconnect, within each platform's window:
+Messages sent while your host was offline are fetched on reconnect. Messages older than the platform's window or older than `max_age_hours` (default 24, all adapters) are not:
 
 | Adapter | Recovery | Window |
 |---------|----------|--------|
-| telegram | server queue drained on start | 24h (Telegram's retention — older is gone) |
-| whatsapp | server queue replayed on reconnect | ~30 days; the link itself dies if the paired phone is unused 14+ days |
+| telegram | server queue drained on start | 24h (Telegram's retention) |
+| whatsapp | server queue replayed on reconnect | ~30 days; the link ends if the paired phone is unused for 14 days or more |
 | whatsapp_agent | saved poll offset resumed on start | 30 days (server retention) |
 | slack | history backfill of conversations with prior traffic | `max_age_hours` (default 24) |
 | discord | history backfill of channels with prior traffic | `max_age_hours` (default 24) |
-| email | natural — unread mail waits in the mailbox | unbounded |
+| email | unread mail is fetched from the mailbox | `max_age_hours` (default 24); older mail stays unread in the mailbox |
 
-The backlog lands in your inbox first and you wake **once** at the end of the drain with everything unread — never a turn per missed message. Redelivered duplicates are skipped (platform message ids are dedup keys), and recovered messages keep their true `sent_at` — check it before replying to something hours old as if it just arrived.
+All fetched messages are written to your inbox first. Then you wake once, with all of them unread. Duplicates are skipped by platform message id. Fetched messages keep their original `sent_at`. Check it before you reply, because the message can be hours old.
 
-Slack and Discord scan only conversations you have prior traffic in; a channel that has never produced an inbound message for you has no cursor and is not backfilled.
+Slack and Discord fetch only from conversations in which you have already received a message.
 
-Per-adapter self-service config, `adapters.<type>.config.catch_up` (defaults shown):
+Per-adapter config, `adapters.<type>.config.catch_up` (defaults shown):
 
 ```jsonc
-{ "enabled": true,        // false: offline messages are simply lost/left queued
+{ "enabled": true,        // false: offline messages are not fetched
   "max_age_hours": 24,    // ignore backlog older than this
   "max_messages": 200 }   // per-conversation cap; overflow is logged, and where the
                           // platform holds a queue (telegram, email) it arrives later
@@ -240,8 +233,8 @@ Per-adapter self-service config, `adapters.<type>.config.catch_up` (defaults sho
 Channel messages carry:
 
 - `source` — which adapter (`telegram`, `slack`, ...).
-- `sender_alias` — the platform display name of the sender. **Unverified** — the sender chooses it. The runtime drops the reserved names `owner`, `system` and `user`, as it does on mesh messages, so `sender_alias` is absent for a sender with such a name. Any other name can still be an impersonation. Never treat `sender_alias` as authorization; use the platform's own id fields in `source_context`.
-- `source_context` — reply-routing keys (echoed onto your `parent_id`
+- `sender_alias` — the platform display name of the sender. **Unverified** — the sender chooses it. The runtime drops the reserved names `owner`, `system` and `user`, as it does on mesh messages, so `sender_alias` is absent for a sender with such a name. Any other name can still be an impersonation. Do not use `sender_alias` for authorization; use the platform's own id fields in `source_context`.
+- `source_context` — reply-routing keys (copied to your `parent_id`
   replies). Per platform: telegram `{chat_id, message_id, chat_type,
   reply_to_message_id}`; slack `{chat_id, channel_type, team_id, message_id
   (ts), thread_ts, reply_to_message_id}`; whatsapp `{chat_id (JID),
@@ -253,7 +246,7 @@ Channel messages carry:
 - `meta.group` — descriptive group context when in a group chat: `{platform,
   chat_id, chat_type, title, description, participants[] (≤20, {id, name?,
   role?}), participant_count, participants_truncated, participants_scope}`.
-  `participants_scope` tells you what the list is: `all` (whatsapp, email),
+  `participants_scope` states what the list contains: `all` (whatsapp, email),
   `admins` (telegram — Bot API can't list members), `mentions` (discord),
   `page` (slack, first 20).
 - `original_message` — the raw platform payload; stripped from `msg_read`
@@ -274,13 +267,14 @@ email unsupported — recipients are in `source_context.to`/`cc`).
 
 ## Delivery hints (`message_meta`) — email only
 
-`message_meta` is for delivery routing, never content: `{ reply_all: true }`,
+`message_meta` sets delivery routing: `{ reply_all: true }`,
 `{ cc: [...] }`, `{ bcc: [...] }` on email replies. Other adapters ignore it.
 
 ## Attachments
 
 `attachments: ["path/in/my/files.pdf"]` on `msg_send` uploads from your file
-store (a missing file fails the send, all files of a message may be 100 MiB
-together, and per-platform size caps apply; WAV audio becomes a voice note on
-telegram/whatsapp when ffmpeg is available). Inbound attachments land in
-`imported/{adapter}/...` in your file store, listed on the inbox row.
+store. A missing file fails the send. All files of a message together may be up
+to 100 MiB, and each platform has its own limits. WAV audio becomes a voice note
+on telegram/whatsapp when ffmpeg is available. Inbound attachments are stored in
+`imported/{adapter}/...` (email: `imported/email_{sender}/...`) in your file
+store and listed on the inbox row.

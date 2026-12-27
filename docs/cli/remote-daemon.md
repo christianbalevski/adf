@@ -16,10 +16,9 @@ export ADF_DAEMON_URL=<url> ADF_DAEMON_TOKEN=<device-token>
 
 On the host, `adf daemon devices add <label>` prints a device token once.
 `adf daemon token` prints the host's own token, which remote-access listeners refuse;
-it is for local access and explicitly configured local tunnels, not ordinary
-remote pairing. `adf` never starts a daemon for a remote URL or sends your
+it is for local access and explicitly configured local tunnels. `adf` never starts a daemon for a remote URL or sends your
 machine's own token file to another host. In the terminal app,
-`/url <url> --token <token>` switches daemons live.
+`/url <url> --token <token>` switches daemons without a restart.
 
 ## The token is as powerful as your seed phrase
 
@@ -32,8 +31,8 @@ treat the 12 words:
 
 - Give it only to machines you trust with the seed phrase. Never paste it
   into a chat, a ticket, a shared shell history or a CI log.
-- Send it only over an encrypted transport (SSH tunnel, https). Plain http
-  on a network you do not control hands it to that network.
+- Send it only over an encrypted transport (SSH tunnel, https). Over plain
+  http, anyone who can read the network traffic can read the token.
 - If it leaks, rotate it: on the server run `adf daemon stop`, delete the
   `daemon-token` file (`adf daemon status` names the data directory) or set a
   new `ADF_DAEMON_TOKEN`, and start the daemon again. If the daemon held the
@@ -41,12 +40,13 @@ treat the 12 words:
 
 Routes that hand secrets out directly (owner import, stored values, full
 `.adf` exports) additionally need the local proof file, which only the
-server's own user can read; that does not stop the path above.
+server's own user can read. That does not prevent the access through a started
+command described above.
 
 ## Remote access
 
-The simplest way on a home or office network or a tailnet. No environment
-variable, no foreground daemon, no restart (agents keep running).
+Use this on a home or office network or a tailnet. It needs no environment
+variable, foreground daemon or restart (agents keep running).
 
 ```bash
 # on the server (the computer whose agents you want to reach)
@@ -79,8 +79,9 @@ adf pair                      # lists the ADF computers it finds; or: adf pair <
 - This computer's own token (`adf daemon token`) is refused from other
   computers. A device token cannot reach the owner identity, stored
   values, shutdown or remote-access management; it can still run agents
-  and their tools, so it is as powerful as your seed phrase (below).
-- On a LAN the connection is plain http: the token travels unencrypted.
+  and their tools, so
+  [protect it like your seed phrase](#the-token-is-as-powerful-as-your-seed-phrase).
+- On a LAN the connection is plain http: the token is sent unencrypted.
   With Tailscale, pair over the tailnet address (WireGuard encrypts it), or
   run `adf daemon remote serve on` for private Tailscale HTTPS. A new link
   defaults to port 9443. Use `adf daemon remote serve on --https-port 9444`
@@ -121,7 +122,7 @@ master token to paste. Desktop Studio's Share settings are an alternative place 
 open and approve pairing.
 
 `adf web` automatically signs in only on the daemon's own computer. It will
-not launch a remote browser session or silently send local credentials through
+not launch a remote browser session or send local credentials through
 an unrecognized forwarded port. Use the printed browser address and pairing
 for those cases.
 
@@ -165,7 +166,7 @@ adf
   `ADF_DAEMON_PORT`). `adf` treats any other loopback port as a tunnel: it
   never auto-starts a daemon there (a down tunnel gives "Cannot reach…"),
   and never sends your laptop's token file there.
-- So the token is required: `--token` or `ADF_DAEMON_TOKEN`. Without it the
+- The token is required: `--token` or `ADF_DAEMON_TOKEN`. Without it the
   daemon answers `401` and `adf` points you to `adf daemon token`.
 - Through the tunnel the daemon sees a loopback connection, so owner identity
   create / restore / unlock and `adf daemon stop` work as on the server.
@@ -176,8 +177,8 @@ adf
 
 ## Option 2: bind to the network
 
-For a trusted network only (a LAN, a tailnet): the daemon speaks plain HTTP,
-so the token travels unencrypted.
+Use this on a trusted network only (a LAN, a tailnet). The daemon uses plain
+HTTP, so the token is sent unencrypted.
 
 ```bash
 # on the server, in the foreground (or under systemd / a service manager)
@@ -220,10 +221,10 @@ adf.example.com {
   with nginx set `proxy_buffering off` for the daemon location.
 - The daemon sees the proxy's loopback connection. Start it with
   `ADF_DAEMON_BEHIND_PROXY=1` so the routes it keeps to its own machine (owner
-  identity create / restore / unlock / lock, `adf daemon stop`) stay there:
-  they then also need a proof file only this host can read, which `adf` on
-  the server sends by itself. Run those commands on the server, against
-  `127.0.0.1:7385`, not through the proxy. A request that carries proxy
+  identity create / restore / unlock / lock, `adf daemon stop`) are not
+  reachable through the proxy: they then also need a proof file only this host
+  can read, which `adf` on the server sends by itself. Run those commands on the
+  server, against `127.0.0.1:7385`. A request that carries proxy
   headers (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, …) is never treated
   as local, with or without the setting.
 
@@ -313,17 +314,18 @@ Studio and `adf` share `cli-remotes.json` and the keychain. Details and every me
   the server under its name, and Studio adds none of them to the OS recent
   documents.
 - MCP OAuth sign-in: Studio asks before it opens the page, takes the
-  browser's callback on this computer and hands it to the daemon
+  browser's callback on this computer and sends it to the daemon
   (`POST /oauth/relay`). No port needs to be tunnelled.
-- Owner identity and stored credential values stay on the server; Studio says so where you ask for them.
+- Owner identity and stored credential values stay on the server. Studio shows
+  a message where they would be displayed.
 
 ## Sign in to ChatGPT
 
 ChatGPT sign-in redirects the browser to a local callback. Against a remote
 daemon, `adf auth login chatgpt` and the app's `/login chatgpt` receive that
-callback on your machine and hand the code to the daemon (relay mode, the
+callback on your machine and send the code to the daemon (relay mode, the
 default for a non-loopback `--url`). Only the short-lived authorization code
-travels, useless without the verifier the daemon kept. Through an SSH tunnel
+is sent, and it cannot be used without the verifier that the daemon kept. Through an SSH tunnel
 the URL looks local, so the daemon serves the callback on the server's port
 1455: force relay (CLI only), or tunnel that port too (needed for the app's
 `/login chatgpt`):

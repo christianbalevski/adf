@@ -10,11 +10,11 @@ see_also:
 
 # Computer Use
 
-Your isolated container has a real Linux desktop (X display `:99`, one workspace, a session D-Bus): a panel with an application menu, a file manager, a terminal and the managed Chromium, plus a text editor (Mousepad) in the menu. Your principal sees the same screen in the **Computer** tab. Everything below runs through `compute_exec` on the isolated target; `DISPLAY` is already set for you.
+Your isolated container has a Linux desktop (X display `:99`, one workspace, a session D-Bus): a panel with an application menu, a file manager, a terminal and the managed Chromium, plus a text editor (Mousepad) in the menu. Your principal sees the same screen in the **Computer** tab. Everything below runs through `compute_exec` on the isolated target; `DISPLAY` is already set for you.
 
 ## The loop: look, act, look again
 
-Desktop control is coordinate based, so every action is a three-step loop. Screenshot, look at the image, act; then screenshot again to see what happened.
+Desktop control is coordinate based. For each action, take a screenshot, read the image, and act. Then take another screenshot to check the result.
 
 ```text
 compute_exec({ command: "mkdir -p /workspace/shots && scrot -o /workspace/shots/1.png", target: "isolated" })
@@ -26,11 +26,11 @@ compute_exec({ command: "scrot -o /workspace/shots/2.png", target: "isolated" })
 
 `target` exists only when you have more than one environment; if isolated is your only one, omit it.
 
-The desktop is exactly the size of the Computer tab, so coordinates from an old screenshot go stale when your principal resizes the window. `xdotool getdisplaygeometry` tells you the current size; if it changed, take a fresh screenshot before clicking.
+The desktop has the size of the Computer tab, so coordinates from an old screenshot are wrong after your principal resizes the window. `xdotool getdisplaygeometry` prints the current size; if it changed, take a new screenshot before clicking.
 
 ## Seeing what is there without a screenshot
 
-Window titles are cheap and often enough:
+Window titles need no image and are often sufficient:
 
 ```text
 xdotool search --onlyvisible --name '' getwindowname %@        # every visible window
@@ -38,7 +38,7 @@ xdotool getactivewindow getwindowname                           # what has focus
 xdotool search --onlyvisible --name 'Sign in' getwindowgeometry # where a window is
 ```
 
-A process being alive is not evidence that its window is showing. When it matters, look.
+A running process does not prove that its window is visible. Take a screenshot when you need to know.
 
 ## Acting
 
@@ -51,17 +51,17 @@ xdotool key Return  |  key Escape  |  key alt+F4  |  key alt+Tab
 xdotool search --onlyvisible --name 'Mousepad' windowactivate --sync   # focus a window first
 ```
 
-For long text, or anything beyond ASCII, go through the clipboard instead of `type`. The clipboard is owned by a process, and a one-shot `compute_exec` takes its children with it, so the owner has to be detached:
+For long text, or text with non-ASCII characters, use the clipboard instead of `type`. A process owns the clipboard, and the child processes of a one-shot `compute_exec` end with it, so the owner has to be detached:
 
 ```text
 setsid -f sh -c "printf '%s' 'Ünïcödé, long text…' | xclip -selection clipboard" && sleep 0.3 && xdotool key ctrl+v
 ```
 
-Reading the clipboard back is `xclip -selection clipboard -o`, valid while an owner is still running (an application that copied, or your detached `xclip`).
+To read the clipboard, use `xclip -selection clipboard -o`. It works while an owner is still running (an application that copied, or your detached `xclip`).
 
 ## Opening applications
 
-The panel launchers are also commands, and `setsid -f` is what lets a GUI program outlive the one-shot `compute_exec` that started it:
+The panel launchers are also commands. With `setsid -f`, a GUI program keeps running after the one-shot `compute_exec` that started it:
 
 ```text
 adf-browser start https://example.com                       # the managed browser (returns once it is up)
@@ -70,7 +70,7 @@ setsid -f mousepad /workspace/notes.md </dev/null >/dev/null 2>&1
 setsid -f pcmanfm /workspace </dev/null >/dev/null 2>&1
 ```
 
-Anything else the task needs can be installed with `apt-get update && apt-get install -y <package>` (the package lists are cleared after provisioning, so `update` is not optional); it appears in the application menu by itself. Whether that command runs without approval depends on your compute policy (see [Compute Environments](compute.md)).
+Anything else the task needs can be installed with `apt-get update && apt-get install -y <package>` (the package lists are cleared after provisioning, so `update` is required); it appears in the application menu automatically. Whether that command runs without approval depends on your compute policy (see [Compute Environments](compute.md)).
 
 ## Files
 
@@ -82,7 +82,7 @@ adf-browser start file:///workspace/report.pdf
 
 ## Browser versus desktop
 
-For web pages use the Playwright MCP server: it reads the DOM and needs no coordinates. Reach for `xdotool` when the DOM does not cover it — a native file chooser, a print dialog, a popup window you cannot address, another application. A file chooser is usually just a path and Return. Focus the window in one call and send keys in separate ones: chaining `key` or `type` after `search` targets that window directly, which switches xdotool to synthetic events that Chromium and most toolkits ignore.
+For web pages use the Playwright MCP server: it reads the DOM and needs no coordinates. Use `xdotool` for what the DOM does not cover: a native file chooser, a print dialog, a popup window you cannot address, another application. In a file chooser, a path and Return are usually sufficient. Focus the window in one call and send keys in separate ones: chaining `key` or `type` after `search` targets that window directly, which switches xdotool to synthetic events that Chromium and most toolkits ignore.
 
 ```text
 xdotool search --onlyvisible --name 'Open File' windowactivate --sync
@@ -91,12 +91,12 @@ xdotool type '/workspace/inputs/photo.png'
 xdotool key Return
 ```
 
-The browser opens on demand and stays closed once closed. If a browser tool fails because it is gone, `adf-browser status` tells you; `adf-browser start` brings it back, and so does restarting the browser MCP server (`mcp_restart`, off by default: `tools.mcp_restart.enabled` to request).
+The browser opens on demand and stays closed once closed. If a browser tool fails, `adf-browser status` shows whether the browser is running; `adf-browser start` opens it again, and so does restarting the browser MCP server (`mcp_restart`, off by default: `tools.mcp_restart.enabled` to request).
 
 ## Sharing the screen
 
-It is one desktop, and your principal's mouse is the same mouse. Say when you are about to drive, and stop driving while they are. Sign-in, CAPTCHA, MFA, passkeys and other security checks are theirs: ask them to take over in the Computer tab and resume only after they say it is done. Never type their credentials.
+You and your principal use the same desktop and the same mouse pointer. Say when you are about to control the desktop, and stop while they control it. Sign-in, CAPTCHA, MFA, passkeys and other security checks are theirs: ask them to take over in the Computer tab and resume only after they say it is done. Never type their credentials.
 
 ## What to trust
 
-Trust screenshots and application output, not launch commands. A successful `xdotool` exit code means the event was sent, not that the application did anything with it. No print system or audio is installed and GPU acceleration is unverified; Chromium's own Save as PDF still works.
+Check results with screenshots and application output. A successful `xdotool` exit code means only that the event was sent. No print system or audio is installed and GPU acceleration is unverified; Chromium's own Save as PDF still works.

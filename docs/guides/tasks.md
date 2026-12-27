@@ -12,7 +12,7 @@ Tasks track deferred and asynchronous tool executions. When a tool call requires
 
 ## When Tasks Are Created
 
-Tasks are created in two scenarios:
+Tasks are created in three scenarios:
 
 ### 1. Restricted Tools from the LLM Loop (HIL)
 
@@ -21,11 +21,11 @@ Tools configured with `enabled: true` and `restricted: true` create a task with 
 The task can be resolved by:
 - **UI approval dialog / HTTP** — the owner clicks approve/deny in the Studio UI, or a client calls the daemon endpoint `POST /agents/:id/tasks/:taskId/resolve`
 - **`on_task_create` trigger lambda** — notifies or routes to an external approval system (Telegram, multi-agent vote, etc.); only owner-authorized code can then call `task_resolve`. See [Routing approvals outside Studio](#routing-approvals-outside-studio) before resolving tasks from a chat channel.
-- **`task_resolve` from code** — any authorized lambda can approve or deny; unauthorized code (including the agent's own `sys_code`) can only deny
+- **`task_resolve` from code** — any authorized lambda can approve or deny; unauthorized code (including the agent's own `sys_code`) can only deny. A task that starts a program on the owner's computer (`approval_meta.protection.kind` is `host_process`) can be approved only by the owner; from code, approval returns `OWNER_APPROVAL_REQUIRED`
 
 The resolve endpoint returns **404** for an unknown task id and **409** when the task is not in a resolvable status — only `pending` and `pending_approval` rows can be resolved. A task already swept to a terminal status by orphan reconciliation therefore returns 409.
 
-When a **blocking** (synchronous) HIL task is **denied**, `on_task_complete` is deliberately **not** fired — the agent already receives the rejection in-band as the tool-call error result, so a trigger would be redundant. Denials of **async** (`_async: true`) HIL tasks *do* fire `on_task_complete`, since the agent has no inline context for those.
+When a blocking (synchronous) HIL task is denied, the agent receives the rejection as the error result of the tool call. When an async (`_async: true`) HIL task is denied, the agent has no open tool call for it, and the outcome is reported through `on_task_complete`.
 
 ```json
 {
@@ -55,9 +55,13 @@ A tool call that waits on something external can be made asynchronous by includi
 
 The LLM can continue its turn without waiting. The task updates to `completed` or `failed` when execution finishes.
 
-To stop it, run `kill task_def456` in `adf_shell`. The run is aborted; once it has returned, the row becomes `cancelled` and `on_task_complete` fires once with status `cancelled`. Until then the row stays `running`, since the work may still be going on. `cancelled` is final, and the run's own result is discarded. A `sys_code` or `sys_lambda` task runs in a sandbox of its own, so `kill` terminates it; for the same reason it does not see state that `sys_code` keeps with `clear_state: false`. Other tools stop if they honour the abort (`sys_fetch` requests, `compute_exec` host shells, MCP calls, `model_invoke` and `msg_send` HTTP requests); the rest finish first, and the row reads `running` until they do.
+To stop it, run `kill task_def456` in `adf_shell`. The run is aborted; once it has returned, the row becomes `cancelled` and `on_task_complete` fires once with status `cancelled`. Until then the row stays `running`, since the work may still be going on. `cancelled` is final, and the run's own result is discarded. A `sys_code` or `sys_lambda` task runs in a sandbox of its own, so `kill` terminates it; for the same reason it does not see state that `sys_code` keeps with `clear_state: false`. Other tools stop if they support the abort signal (`sys_fetch` requests, `compute_exec` host shells, MCP calls, `model_invoke` and `msg_send` HTTP requests); the rest finish first, and the row reads `running` until they do.
 
 Turning the agent off aborts its task runs the same way: each row becomes `cancelled` ("Agent stopped before the task finished") when its run returns, and nothing is reported. A run still going when the agent file closes is written `failed` ("The agent file closed while the task was still running, so its result is not recorded."), not `cancelled`.
+
+### 3. Protection Override from Asynchronous Code
+
+When code makes an `_async: true` call that a protection blocks (a protected file, metadata key or locked config field), its `running` task changes to `pending_approval`, with `requires_authorization: true` and `approval_meta.reason: 'protection'`. If the task is approved, the call runs once with the override.
 
 ## Task Statuses
 
@@ -75,16 +79,16 @@ Terminal statuses (`completed`, `failed`, `denied`, `cancelled`) record a `compl
 
 ## Orphaned Task Reconciliation (on load)
 
-A crash or hard shutdown can leave `adf_tasks` rows stranded in a non-terminal state. On load — before any turn of the new session runs — the executor sweeps these orphans (every row it sees predates the load, so nothing legitimately in flight is affected):
+After a crash or hard shutdown, `adf_tasks` can contain rows in a non-terminal status. On load, before the first turn of the new session, the executor updates these rows. Every row it reads was created before the load, so running tasks of the new session are not affected:
 
 | Orphaned row | Swept to | Why |
 |--------------|----------|-----|
-| `running` | `failed` (error: "outcome unknown") | The tool may have produced side effects before the process died; the outcome cannot be known. |
-| `pending_approval`, **executor-managed**, blocking | `cancelled` | The executor's own blocking HIL approvals — the turn that waited on them died with the process. Not `denied`: no human ever decided. |
-| `pending_approval`, **executor-managed**, task-backed | *reopened* | An `_async` approval the agent was handed the task id of (its id is in a tool result in the loop). The approval is registered again; the owner's decision runs or denies the task as before, and the outcome arrives through `on_task_complete`. |
+| `running` | `failed` (error: "Orphaned: the runtime restarted before this task reported. Outcome unknown.") | The tool may have produced side effects before the process ended. |
+| `pending_approval`, **executor-managed**, blocking | `cancelled` | The turn that waited for the approval ended with the process. The status is not `denied`, because nobody made a decision. |
+| `pending_approval`, **executor-managed**, task-backed | *reopened* | An `_async` approval whose task id the agent received (the id is in a tool result in the loop). The approval is registered again; the owner's decision runs or denies the task as before, and the outcome arrives through `on_task_complete`. |
 | `pending_approval`, **not** executor-managed | *left open* | Owned by lambdas/UI, which can still resolve them after restart. |
 
-Each swept executor-managed approval emits `hil.resolved { orphaned: true, approved: false }` (closing the one-resolve-per-request guarantee for a request whose emitter died). If any rows were swept, the executor emits a single `loop.recovered { reason: 'orphaned_tasks', running, awaiting_approval }`. Reconciliation is diagnostic — a failure never blocks agent load.
+Each swept executor-managed approval emits `hil.resolved { orphaned: true, approved: false }`, so every approval request has a resolve event. If any rows were swept, the executor emits a single `loop.recovered { reason: 'orphaned_tasks', running, awaiting_approval }`. A failure during reconciliation does not block agent load.
 
 ## Task Schema
 
@@ -92,21 +96,23 @@ The `adf_tasks` table:
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `id` | TEXT PRIMARY KEY | Unique identifier (`task_` + nanoid) |
+| `id` | TEXT PRIMARY KEY | Unique identifier (`task_` + 12-character nanoid) |
 | `tool` | TEXT | Tool name (e.g., `fs_write`) |
 | `args` | TEXT | JSON-stringified tool arguments |
 | `status` | TEXT | Current status (see above) |
-| `result` | TEXT | JSON result on success, NULL otherwise |
+| `result` | TEXT | The tool's result text on success, NULL otherwise |
 | `error` | TEXT | Error message on failure, NULL otherwise |
 | `created_at` | INTEGER | Unix timestamp (ms) |
 | `completed_at` | INTEGER | Unix timestamp (ms), set on terminal status |
-| `origin` | TEXT | Source — `hil:AgentName:id` for HIL, `agent:AgentName:id` for async |
+| `origin` | TEXT | Source: `hil:<agent name>:<agent id>` for approvals, `agent:<agent name>:<agent id>` for `_async` calls from the loop, or `lambda` for `_async` calls from code |
 | `requires_authorization` | INTEGER | `1` if only authorized code can approve this task (any code can deny it) |
 | `executor_managed` | INTEGER | `1` if the executor is waiting to execute the tool after approval |
+| `approval_meta` | TEXT | JSON for approvals: `reason` (`restricted` or `protection`) and, for an override, `protection`. NULL otherwise |
+| `loop` | TEXT | Name of the loop that created the task |
 
 ## Task-Level Authorization
 
-HIL tasks are created with `requires_authorization: true`, meaning only authorized code (or the UI dialog, which is owner-authorized) can approve them. This prevents the agent from self-approving its own gated tool calls. Denying is open to any code, since it only stops a call from running.
+HIL tasks are created with `requires_authorization: true`, meaning only authorized code or the owner (in the UI dialog or through the daemon endpoint) can approve them. This prevents the agent from self-approving its own gated tool calls. Denying is open to any code, since it only stops a call from running.
 
 For non-HIL tasks, `requires_authorization` can be set via `task_resolve`:
 
@@ -122,7 +128,7 @@ Once set, the flag cannot be unset.
 
 ## Code Execution and Restricted Tools
 
-Restricted tools (`restricted: true`) can only be called freely from authorized code. Unauthorized code is always blocked.
+Code can call restricted tools (`restricted: true`) only when it is authorized. Calls from unauthorized code are blocked.
 
 | Code Context | Restricted tool |
 |---|---|
@@ -134,7 +140,7 @@ Restricted tools (`restricted: true`) can only be called freely from authorized 
 
 When the LLM calls `sys_lambda` targeting an authorized file, the runtime triggers a HIL approval prompt. If approved, the lambda runs with authorization and can call restricted tools. This is the same approval mechanism used for restricted tool calls from the loop. Authorized lambdas called from code or triggers run without prompting.
 
-Hiding a tool from the LLM does not make it inaccessible to code. Set `visible: false` to keep an enabled tool callable from code (and lambdas) while removing it from the LLM's tool schema. A tool with `enabled: false, restricted: true` can still be called from authorized code — it is just hidden from the LLM loop.
+Hiding a tool from the LLM does not make it inaccessible to code. Set `visible: false` to keep an enabled tool callable from code (and lambdas) while removing it from the LLM's tool schema. A tool with `enabled: false, restricted: true` can still be called from authorized code. The LLM loop does not receive it.
 
 ## Querying Tasks
 
@@ -155,7 +161,7 @@ SELECT * FROM adf_tasks WHERE tool = 'fs_write' AND status = 'failed'
 
 ### `on_task_create`
 
-Fires when a task is created. This is the hook for external approval routing — the lambda receives the full task details and can dispatch approval requests.
+Fires when a task is created. The lambda receives the full task details. Use this trigger to send approval requests to an external system.
 
 ```json
 {
@@ -170,7 +176,7 @@ Fires when a task is created. This is the hook for external approval routing —
 }
 ```
 
-Example lambda — a **notification only**: it tells the owner a decision is waiting and leaves the decision in Studio:
+The following example lambda only sends a notification. The owner makes the decision in Studio:
 
 ```javascript
 export async function onTaskCreate(event) {
@@ -190,7 +196,7 @@ export async function onTaskCreate(event) {
 
 #### Routing approvals outside Studio
 
-Sending a notification is safe; **resolving** a task from a chat reply is not, unless the resolver does all of the following:
+The notification example above does not resolve tasks. A resolver that decides tasks from chat replies must meet all of the following requirements:
 
 - **Privacy.** Send only safe fields (task ID, tool name, a hash of the full input). Arguments, commands and file contents stay in Studio, where the owner inspects them before deciding.
 - **Sender binding.** Accept a verdict only from the owner's numeric user ID, in a private chat with that ID, as a direct reply (`parent_id`) to the exact message the resolver sent. A subject line, a task ID in the text, or a matching display name is not authentication.
@@ -220,8 +226,8 @@ See [Triggers](triggers.md) for the full trigger system.
 
 ## Tool Side Effects Through Task Resolution
 
-When `task_resolve` approves a task, the tool executes and its side effects are propagated. For HIL tasks (executor-managed), the executor runs the tool in its own context — preserving `endTurn` handling, file diffs, and state transitions. For deferred tasks, `task_resolve` executes the tool in the call handler context.
+When `task_resolve` approves a task, the tool executes and its side effects are propagated. For HIL tasks (executor-managed), the executor runs the tool in its own context, which preserves `endTurn` handling, file diffs, and state transitions. For deferred tasks, `task_resolve` executes the tool in the call handler context.
 
 ## UI
 
-The **Tasks** tab in the [Bottom Panel](settings.md#bottom-panel-logs--tasks) displays all tasks with status filtering, expandable argument/result details, auto-refresh, and an AUTH badge for tasks requiring authorized code.
+The **Tasks** tab in the [Bottom Panel](settings.md#bottom-panel-logs--tasks) displays tasks with status filtering, expandable argument/result details, a **Live** switch for automatic refresh, and an AUTH badge for tasks requiring authorized code.

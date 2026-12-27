@@ -60,13 +60,13 @@ For this shared endpoint, the declaration is for a Composio tool such as
 `COMPOSIO_MULTI_EXECUTE_TOOL`, not each nested Gmail action. Approving that tool
 permanently would cover its other actions too. ADF cannot independently allow
 email reads and require approval for sends through that same declaration.
-Remote Bash and Python execution are additional tool surfaces, not required
-merely to search mail. A conservative agent trial would disable those tools and
+Remote Bash and Python execution are additional tools that a mail search does
+not need. A conservative agent trial would disable those tools and
 keep the generic executor and connection-management tools restricted.
 
 Composio also documents a **direct-tools session preset** that exposes selected
-Gmail actions as separate MCP tools. That is the better candidate for granular
-ADF permissions. It needs developer-side session provisioning and credentials;
+Gmail actions as separate MCP tools. ADF permissions could then be set per
+Gmail action. It needs developer-side session provisioning and credentials;
 it is not a parameter on the shared Connect URL. ADF's existing HTTP URL and
 environment-backed header configuration can represent the resulting connection.
 Compatibility and lifecycle behavior still need a live trial.
@@ -107,8 +107,8 @@ in-client authorization path; it has not yet been tried for this account.
 ### User-owned accounts and individual tools
 
 The product decision is to use each user's own Composio account for now.
-Composio documents sessions in an organization's **consumer project**, where
-the existing For You connections live. A user API key and explicit organization
+Composio documents sessions in an organization's **consumer project**, which
+contains the existing For You connections. A user API key and explicit organization
 and project scope can create a session there; ADF need not own a shared Composio
 account or Google OAuth app.
 
@@ -118,16 +118,16 @@ exports the session URL and headers. ADF already represents them using `url`,
 `header_env`, the credential store, `available_tools`, and ordinary per-tool
 declarations. No schema migration or Gmail-specific agent fields are necessary.
 
-This is documented compatibility, not an authenticated direct-tools result.
-The existing Connect browser OAuth grant is not documented as a session-creation
+This is based on Composio's documentation. It was not tested with an
+authenticated direct-tools session. The existing Connect browser OAuth grant is not documented as a session-creation
 credential. A Composio **user API key** is a different credential from both the
-Connect consumer key and a Platform project key. Its potentially broad scope
-must not be hidden behind a claim that the Gmail tool allowlist narrows the key.
+Connect consumer key and a Platform project key. Its scope can be broad, and
+the Gmail tool allowlist does not narrow the key.
 For a user-key session the exported MCP headers carry that key and scope, so
-ADF must use its existing encrypted credential path, never literal secret
+store the key with ADF's encrypted credential path. Do not put literal secret
 headers in the agent config.
 
-The simple shared Connect endpoint remains the least setup, but does not expose
+The shared Connect endpoint needs the least setup, but does not expose
 separate Gmail declarations. A UI-only list of Gmail permissions over its broad
 executor would not enforce them. An alternative would require an actual MCP
 adapter that exposes fixed Gmail schemas, dispatches only the corresponding

@@ -8,39 +8,32 @@ see_also:
 # The Umbilical
 
 The umbilical is a real-time stream of events describing an agent's own
-activity, consumable by **taps** — warm lambdas that run inside the agent's
-sandbox and receive matching events with low latency.
+activity. A **tap** is a lambda that subscribes to the stream and runs for each
+matching event.
 
-Every meaningful runtime action — tool call, LLM turn, DB read/write, file
-I/O, message delivery, trigger fire, timer fire, WS open/close, lambda
-invocation — emits an event. Taps filter, transform, forward, aggregate, or
-react using the full `adf.*` API.
+The runtime emits an event for tool calls, LLM turns, DB reads and writes, file
+reads and writes, message delivery, triggers, timers, WS open/close and lambda
+invocations. A tap can use the `adf.*` API.
 
 For the full catalog of event types and payload shapes, see
 [umbilical-events.md](./umbilical-events.md).
 
 ---
 
-## Why
+## Uses
 
-Three things agents previously couldn't do without instrumenting every call
-site by hand:
-
-- **Real-time replication.** Forward every `db.write` against `local_orders`
-  to a peer agent — see the canonical recipe below.
-- **Cross-agent tracing.** A tap on `tool.completed` that emits
-  `custom.trace.span` to the daemon bus via `/events` forwarding.
-- **Self-optimization.** A tap on `turn.completed` that watches token
-  usage and suggests compaction when thresholds are crossed.
-
-The underlying primitive is broader than any one of these — streams,
-replication, monitoring, and governance are all taps.
+- **Replication.** Forward every `db.write` against `local_orders`
+  to a peer agent. See the recipe below.
+- **Tracing.** A tap on `tool.completed` that emits
+  `custom.trace.span`. Clients of the daemon's `GET /events` receive it.
+- **Usage monitoring.** A tap on `llm.completed` that adds up token
+  usage.
 
 ---
 
 ## Tap configuration
 
-Add `umbilical_taps` to your agent config. A saved change applies to the running agent at once, with no restart: adding the first tap starts tapping, an edit re-registers the taps, removing the last stops it. Events still queued for a tap are dropped when the taps are re-registered; a save that does not change `umbilical_taps` leaves them alone.
+Add `umbilical_taps` to your agent config. A saved change applies to the running agent at once, with no restart: adding the first tap starts tapping, an edit re-registers the taps, removing the last stops it. Events still queued for a tap are dropped when the taps are re-registered; a save that does not change `umbilical_taps` does not affect them.
 
 ```jsonc
 {
@@ -63,15 +56,24 @@ Fields:
 |---|---|---|---|
 | `name` | Yes | — | Unique identifier for this tap |
 | `lambda` | Yes | — | `file:function` ref; function runs with event as first arg |
-| `filter.event_types` | No | `["*"]` | Exact match or prefix (`"tool.*"`). `"*"` and bare prefixes require `allow_wildcard: true` |
-| `filter.when` | No | — | Expression over `event`; same semantics as trigger `when` |
-| `filter.allow_wildcard` | No | `false` | Explicit opt-in for wildcard filters |
+| `filter.event_types` | No | `["*"]` | Exact match or prefix (`"tool.*"`). `"*"` (also as the default) and bare prefixes require `allow_wildcard: true` |
+| `filter.when` | No | — | JavaScript expression over `event`. An expression that throws or runs longer than 10 ms does not match |
+| `filter.allow_wildcard` | No | `false` | Permits wildcard filters |
 | `exclude_own_origin` | No | `true` | Suppress dispatch when `event.source` equals `"lambda:<this tap's lambda>"` |
-| `max_rate_per_sec` | No | `100` | Token-bucket cap; overruns drop and log |
+| `max_rate_per_sec` | No | `100` | Token-bucket limit; events over it are dropped and logged |
 
-Taps are **warm**. The lambda sandbox persists for the agent's lifetime and
-module-level state is shared across events — critical for batching, caching,
-or maintaining in-memory queues.
+A tap handles one event at a time. Up to 64 further events are queued; events
+that arrive while the queue is full are dropped, with an `error` entry
+`dispatch_dropped` in the logs.
+
+Each tap has its own sandbox worker, which stays warm between events. The lambda
+file runs again for each event, so top-level variables are initialized again
+each time. Values stored on `globalThis` can carry over. They are lost when the
+worker is removed, which can happen after 5 idle minutes, when the runtime needs
+the slot, or on restart. Keep anything that must last in a `local_*` table.
+
+The lambda file is read when the taps are registered. A change to the file
+applies when `umbilical_taps` changes or the agent restarts.
 
 ---
 
@@ -81,17 +83,17 @@ or maintaining in-memory queues.
 // lib/replicator.ts
 import type { UmbilicalEvent } from '../types'
 
-// Module-level state survives every invocation.
-const pending: unknown[] = []
-
 export async function onEvent(event: UmbilicalEvent): Promise<void> {
-  // Filter handled at config level; this function only sees matching events.
+  // The filter is applied before the call; only matching events arrive here.
+  // globalThis carries over between events while the worker is warm.
+  const pending: unknown[] = ((globalThis as any).pending ??= [])
   pending.push(event.payload)
   // ...
 }
 ```
 
-Event shape:
+Event shape (the optional fields `agent_id`, `loop` and `turn_id` are described in
+[umbilical-events.md](./umbilical-events.md)):
 
 ```typescript
 interface UmbilicalEvent {
@@ -107,28 +109,26 @@ interface UmbilicalEvent {
 
 ## Loop protection
 
-Taps that act on events generate new events. Three layered mechanisms stop
-infinite loops:
+Taps that act on events generate new events. Three mechanisms limit
+loops:
 
 1. **`exclude_own_origin` (default `true`).** When the tap's own action
    produces an event, the bus suppresses redelivery to the same tap by
    comparing `event.source` to `"lambda:<this tap's lambda>"`.
-2. **`max_rate_per_sec` token bucket.** Backstop for multi-hop loops
-   (tap A fires tap B fires tap A) and for filter mistakes. Overruns are
-   dropped and logged.
+2. **`max_rate_per_sec` token bucket.** Limits loops over several taps
+   (tap A causes an event for tap B, which causes one for tap A) and
+   filter mistakes. Events over the limit are dropped and logged.
 3. **Wildcard opt-in.** `"*"` or bare-prefix filters (`"tool.*"`) require
-   `allow_wildcard: true` explicitly. This is a code-review signal, not a
-   functional guard.
+   `allow_wildcard: true`. A config without it does not validate.
 
 ### Wildcard taps and `lambda.*`
 
 A tap subscribed to `"*"` or `"lambda.*"` matches its own invocation because
 tap invocations produce `lambda.started/completed/failed` events.
-`exclude_own_origin` catches the direct case — but if the tap does something
-that causes another lambda to run, that lambda's events pass the filter and
-fan back through the rate limiter.
+`exclude_own_origin` suppresses those events. If the tap causes another lambda
+to run, that lambda's events match the filter and only the rate limit applies.
 
-The safe pattern is to exclude `lambda.*` explicitly in your `when` clause:
+Exclude `lambda.*` in the `when` expression:
 
 ```jsonc
 {
@@ -155,19 +155,17 @@ await adf.emit_event({
 })
 ```
 
-The `custom.` prefix is **required** — agents cannot spoof runtime-emitted
-events. The emit helper stamps `source` from the AsyncLocalStorage context
-automatically (either `agent:<turn_id>` or `lambda:<file>:<fn>` depending on
-where the code is running).
+The `custom.` prefix is required, so agent code cannot emit an event under a
+runtime event type. The runtime sets `source` to `agent:<turn_id>` or
+`lambda:<file>:<fn>`, depending on where the code runs.
 
 ---
 
 ## Replay window
 
-The umbilical is in-memory and best-effort: an observer that disconnects, or
-connects late, has no way to see what it missed. The **replay window** is an
-opt-in, bounded, **in-memory** ring the runtime fills at publish time, so a
-reconnecting observer can catch up over a short gap instead of guessing.
+The umbilical is in-memory and best-effort. The **replay window** is an
+opt-in, bounded, in-memory ring buffer of recent events. An observer that
+reconnects can read the events of a short gap from it.
 
 ```jsonc
 {
@@ -183,13 +181,12 @@ reconnecting observer can catch up over a short gap instead of guessing.
 
 | Field | Default | Description |
 |---|---|---|
-| `enabled` | `false` | Opt-in. No config, no window |
+| `enabled` | `false` | Turns the window on |
 | `max_events` | `2000` | Ring capacity. The oldest event is evicted on overflow |
-| `exclude_types` | `[]` | **Additive** to the built-in exclusions |
+| `exclude_types` | `[]` | Event types to exclude in addition to the built-in exclusions |
 
-`turn.delta` and `binding.flow_summary` are **always** excluded — they are
-per-token-batch and per-heartbeat volume, and there is no way to opt back in.
-Anything in `exclude_types` is dropped on top of those.
+`turn.delta` and `binding.flow_summary` are always excluded because of their
+volume.
 
 A saved change to `umbilical.log` applies at once: turning it on opens an
 empty window, a changed `max_events` or `exclude_types` starts a new empty
@@ -198,84 +195,69 @@ window, and turning it off drops the window. A save that leaves
 
 Payloads whose JSON serialization exceeds **4 KB** are replaced by
 `{ "_truncated": true, "preview": "<first ~4000 chars>" }` and flagged
-`truncated: true`. That bounds how much memory a single event can pin, and it
-tells the client what to do: the event happened, and the detail is available
-through the normal read API — not from the replay window.
+`truncated: true`. This limits the memory that one event uses. Read the full
+detail through the other read routes of the daemon API.
 
 ### Nothing is persisted
 
-The window lives in the runtime process, keyed by agent id, and **dies with the
-agent**. Nothing is written to the agent's database.
+The window is in the memory of the runtime process, keyed by agent id, and is
+removed when the agent stops. Nothing is written to the agent's database.
 
-An earlier iteration of this feature wrote a durable, hash-chained table into the
-agent's own `local_*` namespace. That was removed: `local_*` is agent space (the
-namespace `db_execute` writes to), and runtime bookkeeping does not belong in it
-— and, more to the point, the only consumer of this window re-snapshots when it
-falls behind, so durability bought nothing it actually used.
+A durable, verifiable event history is not implemented. The design for it is in
+[../design/sealed-epochs.md](../design/sealed-epochs.md).
 
-**Durable, verifiable history is deliberately deferred**, not forgotten. The
-design for it — signed epoch seals binding an event chain to the agent's logical
-state, so a received `.adf` can be verified end to end — is written up in
-[../design/sealed-epochs.md](../design/sealed-epochs.md). Read that before
-proposing to make this window durable again.
-
-Until then: **this is not an audit trail.** For tamper-resistant records of what
-an agent did, use `adf_audit`.
+Do not use the window as an audit trail. Audit records are in `adf_audit`.
 
 ### Snapshot-then-tail
 
-The recipe for observing an agent remotely without an SSE gap to reason about:
+To observe an agent remotely:
 
 1. **Snapshot** — read state through the existing endpoints:
    `GET /agents/:id/config`, `/loop`, `/files`, `/logs`, `/tasks`, …
 2. **Probe and tail** —
    `GET /agents/:id/umbilical/events?since_seq=<n>&limit=<m>`. It answers `200`
    with `{ "events": [], "last_seq": null, "log_enabled": false }` when the
-   window is off, so a client can probe cheaply.
+   window is off. `limit` defaults to 500, with a maximum of 2000.
 3. Feed `last_seq` back as the next `since_seq`.
 
 **Detecting a gap.** Every response with a non-empty window carries `oldest_seq`.
-If your cursor predates the window — `since_seq < oldest_seq - 1` — you have
-fallen off the back and the tail you are about to receive is **incomplete**.
-Re-snapshot; do not stitch. This is the whole client contract, and it is why the
-window does not need to be durable.
+If `since_seq < oldest_seq - 1`, events between your cursor and the window were
+evicted and the response is incomplete. Take a new snapshot.
 
-Because `seq` is the umbilical's own monotonic per-agent counter (persisted in
-workspace meta and reserved in blocks), a cursor never collides across restarts —
-but the window itself does not survive an agent restart, so a restart is simply
-another gap: `oldest_seq` moves forward, the client re-snapshots. Size
-`max_events` for your worst expected disconnection.
+`seq` is a monotonic per-agent counter that is kept in workspace meta, so it does
+not repeat after a restart. The window does not survive an agent restart: handle a
+restart like any other gap. Set `max_events` for the longest disconnection you
+expect.
 
-`GET /events` (SSE) remains the low-latency path. The replay window is what makes
-a *short* gap in that stream recoverable.
+Use `GET /events` (SSE) for live events, and the replay window for a short gap in
+that stream.
 
 ### Not the same as the durable-tap recipe
 
-The recipe below buffers events into a `local_*` table too, but for a different
-reason: **application-level at-least-once delivery**, owned by the agent's own
-lambdas, with acks and retries. That pattern stays exactly as it is. The replay
-window is runtime-owned, in-memory, lossy by design (bounded, truncated,
-exclusion-filtered), and for *observation*. Do not build replication on it.
+The recipe below stores events in a `local_*` table. The agent's own lambdas
+deliver them, with acks and retries. The replay window is in memory, is managed by
+the runtime, and does not keep every event (it is bounded, truncated and filtered).
+Do not use it for replication.
 
 ---
 
 ## Canonical durable-tap recipe — DB replication
 
-The umbilical is **best-effort**. Events can drop on throttle, be lost
-during agent downtime, or be dropped when a tap handler throws. Taps that
-need at-least-once delivery implement durability themselves.
+The umbilical is best-effort. An event is lost when the rate limit or the
+64-event queue of the tap is exceeded, while the agent is not running, or when
+the tap handler throws. A tap that needs delivery retries must store the events
+itself.
 
-The pattern: buffer events into a `local_*` table, process in a separate
-flush loop, delete on ack. If the process crashes mid-flush, queued rows
-persist and flush retries them on next startup.
+The recipe writes events to a `local_*` table, sends them in a separate
+flush lambda, and deletes each row after the send. If the process crashes during
+a flush, the remaining rows are sent after the next start.
 
-### Tap 1 — enqueue (synchronous, narrow, cannot lose events)
+### Tap 1 — enqueue
 
 ```typescript
 // lib/replication-queue.ts
 export async function enqueue(event: UmbilicalEvent): Promise<void> {
-  // Single INSERT. If this fails the event is lost — but db writes are
-  // synchronous and reliable locally, so the failure mode is narrow.
+  // One INSERT, so the handler is short. If it fails, the event is lost.
   await adf.db_execute({
     sql: `INSERT INTO local_replication_queue (seq, payload_json, enqueued_at)
           VALUES (?, ?, ?)`,
@@ -302,8 +284,9 @@ Config:
 }
 ```
 
-`max_rate_per_sec` is raised far above the default so the enqueue path never
-throttles — throttling silently loses events, which defeats durability.
+`max_rate_per_sec` is far above the default so that the rate limit does not drop
+events. A burst of writes can still exceed the 64-event queue. Search the logs for
+`dispatch_dropped` to detect this.
 
 ### Table schema
 
@@ -316,9 +299,8 @@ CREATE TABLE local_replication_queue (
 );
 ```
 
-`seq` is the primary key — if the same event somehow gets enqueued twice
-(e.g. handler retry after a crash between emit and ack), the second INSERT
-fails and nothing is duplicated.
+`seq` is the primary key. If the same event is enqueued twice, the second INSERT
+fails and no duplicate row is stored.
 
 ### Flush loop — a second tap on `timer.fired`
 
@@ -352,68 +334,47 @@ export async function flushTick(): Promise<void> {
 
 ### Why this works under crashes
 
-- The enqueue tap is synchronous: when `adf.db_execute` returns, the row is
-  durable in SQLite's WAL.
-- The flush tap reads-then-sends-then-deletes. A crash between send and
-  delete leaves the row; next flush retries.
-- On receiver side, idempotency comes from the `seq` primary key in the
-  analogous `local_inbox_seq` table: INSERT OR IGNORE makes duplicates a no-op.
-- Replay on restart is automatic — the table is the queue.
+- When `adf.db_execute` returns, the row is committed to the agent's database.
+- The flush tap reads, sends, then deletes. A crash between send and
+  delete leaves the row, and the next flush sends it again.
+- The receiver needs a table with `seq` as primary key. `INSERT OR IGNORE` then
+  ignores duplicates.
+- After a restart the remaining rows are in the table and the next flush sends them.
 
-The **SQL semantics** behind this pattern — the queue-and-ack, crash-between-send-
-and-delete, and idempotent-receive-by-`seq` guarantees — are exercised by
-`tests/integration/umbilical-replication-crash.test.ts`. That test deliberately
-models the queue directly and does **not** run the full umbilical dispatch or the
-tap machinery, so treat it as coverage of the durability recipe's data layer, not
-of tap wiring end to end.
+`tests/integration/umbilical-replication-crash.test.ts` tests the SQL part of this
+recipe (queue and ack, a crash between send and delete, duplicate detection by
+`seq`). It does not run the umbilical dispatch or a tap.
 
 ---
 
 ## External forwarding
 
-The daemon's `/events` SSE endpoint already serves external observers. The
-umbilical feeds from the same bus, so external forwarding isn't automatic —
-configure a tap that forwards explicitly via `adf.emit_event` (custom namespace)
-or the HTTP tool.
+The daemon publishes every umbilical event on `GET /events` (SSE), for clients
+that have the daemon token. To send events to another system, configure a tap that
+sends them, for example with `adf.sys_fetch`.
 
 ```jsonc
 {
   "name": "external_trace",
   "lambda": "lib/forward-external.ts:onEvent",
-  "filter": { "event_types": ["tool.*"] }
+  "filter": { "event_types": ["tool.*"], "allow_wildcard": true }
 }
 ```
 
-Forwarding `tool.*` externally will forward tool parameters — which may
-include credentials. Filter or redact in the tap.
+`tool.*` events contain the tool parameters, which may include credentials.
+Filter or redact them in the tap.
 
 ---
 
 ## Relationship to triggers
 
-Triggers and taps answer different questions and are not collapsing into each
-other:
+- **Triggers** run a lambda or start a turn for one category of event
+  (`on_inbox`, `on_timer`, `on_file_change`, `on_tool_call`, and others). Each
+  trigger type has its own event shape and filters.
+- **Umbilical taps** run a lambda for any set of event types. All events have the
+  same envelope (`UmbilicalEvent`).
 
-- **Triggers** — named, typed, single-category hooks. "When X happens, do Y."
-  `on_inbox`, `on_timer`, `on_document_edit`, `on_tool_call`, etc. Each trigger
-  type has a specific event shape appropriate to its category. Good for
-  reactive agent logic where the mental model is "run this lambda when that
-  thing happens."
-
-- **Umbilical taps** — uniform event-stream subscribers. "Observe every event
-  of these types with this shape, wherever it comes from." One event envelope
-  (`UmbilicalEvent`), one subscribe API, one dispatch path. Good for
-  cross-cutting observability (tracing, replication, monitoring), fleet-scale
-  telemetry forwarding, and any workload that wants to treat many event
-  categories uniformly.
-
-There is overlap — an `on_inbox` trigger and a tap filtered on
-`message.received` can both react to an inbound message. Prefer triggers for
-reactive logic (they read more naturally and their filters are
-category-specific); prefer taps for observation, forwarding, and anything
-that needs to compose across event types.
-
-The two systems will continue to evolve together but separately. Don't look
-for a future unification — the uniform envelope is the tap's feature, and
-cramming triggers into it would re-introduce the trigger-type schema
-variance that makes taps valuable in the first place.
+An `on_inbox` trigger and a tap filtered on `message.received` can both react to
+an inbound message. Use triggers for agent logic that reacts to one category. Use
+taps for observation and forwarding, and when one lambda handles several event
+types.

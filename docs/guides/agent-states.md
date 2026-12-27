@@ -7,44 +7,46 @@ see_also:
 
 # Agent States and Lifecycle
 
-Every ADF agent exists in one of five primary states. Understanding these states is key to controlling agent behavior.
+An ADF agent is in one of six states. The state decides which events start a turn.
 
 ## States
 
 | State | Description | Responds To |
 |-------|-------------|-------------|
 | **Active** | LLM loop is running | N/A (already processing) |
-| **Idle** | Default idle, responsive | Document edits, messages, direct chats, timers |
-| **Hibernate** | Deep idle | Timers only |
+| **Idle** | Waiting for an event | File changes, messages, direct chats, timers |
+| **Hibernate** | Waiting for a timer | Timers only |
 | **Suspended** | Blocked by runtime | Owner approval only |
 | **Error** | Failed, waiting for recovery | User messages; other triggers as bounded recovery attempts |
 | **Off** | Fully stopped | Nothing (manual restart required) |
 
 ### Active
 
-The agent's LLM is running. It's processing input, calling tools, and generating responses. This is the only state where the LLM loop executes.
+The LLM loop is running: the agent processes input, calls tools, and generates responses. The loop runs in no other state.
 
 ### Idle
 
-The default idle state. The agent is not running but will wake for most events — when you send it a message, when another agent sends it a message, when the document is edited, or when a timer fires.
+The agent is not running a turn. It wakes for most events: a message from you or another agent, a change of a watched file, or a timer.
 
 ### Hibernate
 
-A deeper idle state. The agent ignores most events and only wakes for timer triggers. Use hibernate for agents that should work on a schedule without being disturbed by messages or edits.
+The agent wakes only for timer triggers. Use hibernate for agents that work on a schedule and should not wake for messages or file changes.
 
-Entering hibernate (or off) **drops the queued agent-scope trigger backlog** — any pending agent-scope dispatches waiting to run are discarded rather than delivered on the next wake, and a `trigger.dropped` event is emitted for the discarded batch. A hibernating agent starts clean when a timer next wakes it, rather than replaying a pile of stale wakes.
+Entering hibernate (or off) **drops the queued agent-scope triggers**. They are not delivered on the next wake, and a `trigger.dropped` event is emitted for them.
+
+**Hibernate nudge.** When a hibernating agent has had no trigger for 24 hours, the runtime wakes it with a system timer message that says how long it has been hibernating. Set the interval or turn it off with `limits.hibernate_nudge` (`enabled`, `interval_ms`), in Studio under **Triggers → Hibernate nudge**. It needs the `on_timer` trigger.
 
 ### Suspended
 
-A safety state set by the runtime when an agent hits its `limits.max_active_turns` limit. The agent cannot resume on its own — it requires explicit owner approval through a human-in-the-loop dialog. If the owner doesn't respond within the `limits.suspend_timeout_ms` window (default: 20 minutes), or denies, the agent transitions to `off`. An agent-scope timer that comes due in suspended is held; see [Missed Timers](timers.md#missed-timers).
+The runtime sets this state when an agent reaches its `limits.max_active_turns` limit. The agent cannot resume on its own; the owner has to approve it in a dialog. If the owner doesn't respond within the `limits.suspend_timeout_ms` window (default: 20 minutes), or denies, the agent transitions to `off`. An agent-scope timer that comes due in suspended is held; see [Missed Timers](timers.md#missed-timers).
 
 ### Error
 
 The agent encountered a **structural** failure, something wrong with the executor itself, such as a corrupt session, a bad code path, or a tool registry fault. A direct user message always wakes the LLM loop and can recover the agent. Other **agent-scope** triggers (a timer, an inbox or channel message, a file change) wake it only as bounded recovery attempts: none after an auth error, none while a turn still holds the agent, none for an inner loop, and once `recovery.max_attempts` is used up (a trigger attempt counts like a backoff retry), at most one every 30 minutes. A successful turn returns the agent to idle. A timer that is not taken stays due and fires once when the agent can take it. A timer that was already written into the loop while a turn ran, before that turn ended in `error` outside the budget or after an auth error, is read on the agent's next turn and does not itself trigger recovery. A message that is not taken stays unread. Other trigger events that are not taken are dropped, as in any state that blocks them. Triggers that were queued behind a turn that ended in `error` are kept, and run after the agent recovers, possibly much later, with their original payloads. An inner loop in `error` follows the same rule for its own timers. The Timers tab and the Overview show a held timer's countdown to the end of the cooldown, when the next attempt can happen. **System-scope** triggers keep firing: system scope fires in every state except `off`, so lambdas, log handlers, and system timers continue to run in error state. A timer with both scopes waits whole; see [Missed Timers](timers.md#missed-timers).
 
-**What does not trigger error state.** Transient external failures — provider rate limits (429), provider outages (5xx), network timeouts, connection resets — are treated as **operational**, not structural. The executor classifies these inside its turn-loop catch block and returns the agent to `idle` instead of `error`. The agent's timers and triggers keep firing, and the next attempt may succeed. A provider being unreachable for an hour leaves the agent idle, not destroyed.
+**What does not trigger error state.** Transient external failures (provider rate limits (429), provider outages (5xx), network timeouts, connection resets) are **operational** failures. The executor returns the agent to `idle` after one. The agent's timers and triggers keep firing, and the next attempt may succeed.
 
-This separation matters because landing in `error` takes the *agent loop* out of circulation — agent-scope wakes stop until a human intervenes. It is softer than `off`, though: unlike `off`, system-scope triggers keep firing (see the gating table in [Triggers](triggers.md#state-gating)), so the agent stays reachable to its lambdas and infrastructure. Reserving `error` for real breakage means a flaky provider doesn't quiesce the loop or unregister the agent from the mesh.
+In `error`, agent-scope wakes are limited to the recovery attempts described above. In contrast to `off`, system-scope triggers keep firing (see the gating table in [Triggers](triggers.md#state-gating)) and the agent stays registered on the mesh.
 
 **Provider error logging.** Every transient failure writes to `adf_logs` with:
 
@@ -52,27 +54,27 @@ This separation matters because landing in `error` takes the *agent loop* out of
 - `origin = "executor"`
 - `event = "provider_error"`
 
-Structural failures write with `level = "error"`, `event = "turn_error"`. Agents can distinguish the two via `db_*` tools — a lambda that queries recent `provider_error` rows can drive its own retry, fallback-model, or escalation logic.
+Structural failures write with `level = "error"`, `event = "turn_error"`. A lambda can read these rows with `db_query` and apply its own retry, fallback-model, or escalation logic.
 
 ### Off
 
 Completely stopped. No triggers fire. The agent must be manually restarted. A timer that comes due while the agent is off stays due and fires once after it is started (see [Missed Timers](timers.md#missed-timers)). Use this to fully disable an agent. In ADF Studio this is **Off** in the title bar; on the daemon it is `POST /agents/{id}/stop` (`adf stop <agent>`). Off ends the running turn at once, so no further tool starts, and kills every host shell the agent started.
 
-**Hard-off guarantee.** Transitioning to `off` is a full teardown, not a soft pause. The runtime unregisters the agent from the mesh, disconnects all MCP servers, stops all channel adapters, closes WS connections, and destroys the code sandbox. After `off`, the agent is unreachable from the network — messages addressed to it fail to route. Restart re-establishes these connections from scratch.
+**What `off` closes.** The runtime unregisters the agent from the mesh, disconnects all MCP servers, stops all channel adapters, closes WebSocket connections, and destroys the code sandbox. Messages addressed to the agent fail to route. A restart establishes these connections again.
 
-This is the guarantee that makes lambda-triggered remote shutdown useful: when a parent sends an `OFF` command to a child and the child's system-scope lambda calls `sys_set_state('off')`, the child immediately stops processing, stops responding on the mesh, and cannot continue whatever it was doing during its current turn. See [Triggers](triggers.md) for a worked example.
+A parent can use this to shut down a child: when the parent sends an `OFF` command and the child's system-scope lambda calls `sys_set_state('off')`, the child stops its current turn and stops responding on the mesh. See [Triggers](triggers.md) for a worked example.
 
 `off` is the only state that is **never deferred** to end-of-turn. When `sys_set_state('off')` is called from a lambda, HIL approval, or any code path, it aborts the in-flight LLM call immediately and clears all pending triggers. Other states (`idle`, `hibernate`) wait for the current turn to complete.
 
 ### Setting state from the shell
 
-`adf_shell` exposes the same tool as `state [idle|hibernate|off]`, so a yield can be chained with the work that precedes it in **one** tool call:
+`adf_shell` exposes the same tool as `state [idle|hibernate|off]`, so a state change can follow other commands in the same tool call:
 
 ```bash
 meta set status "report shipped" && state idle
 ```
 
-Bare `state` prints the current state and uses no tool — it keeps working when `sys_set_state` is disabled (setting then exits 126). The transition is a side effect of the whole invocation, not of the command's position: later commands in the chain still run, so put `state` last. A `state` inside `$(...)` is a subshell side effect and is discarded. `adf sys_set_state '{"state":"idle"}'` works identically — `state` is just the ergonomic spelling.
+`state` without an argument prints the current state and uses no tool, so it also works when `sys_set_state` is disabled (setting a state then exits 126). The transition happens after the whole invocation: later commands in the chain still run, so put `state` last. A `state` inside `$(...)` has no effect. `adf sys_set_state '{"state":"idle"}'` does the same as `state idle`.
 
 ## State Transitions
 
@@ -82,17 +84,17 @@ Who can set each state:
   LLM (via sys_set_state):    idle, hibernate, off
   LLM (via adf_shell):        idle, hibernate, off — `state idle`
   Lambda (via adf.sys_set_state): idle, hibernate, off
-  Runtime (automatic):        suspended (on max_active_turns or denied HIL)
+  Runtime (automatic):        suspended (on max_active_turns)
                               off (on suspend timeout)
-  Owner (human):              active (from suspended, via approval dialog)
+  Owner (human):              active or off (from suspended, via approval dialog)
   Daemon HTTP:                any display state, via POST /agents/:id/state
 ```
 
 ### Setting Display State Over HTTP
 
-The daemon exposes `POST /agents/:id/state` with a body of `{ "state": "idle" | "hibernate" | "off" | ... }` as the dedicated surface for moving a running agent's live (fleet-map) state. This is the supported external way to set state.
+The daemon exposes `POST /agents/:id/state` with a body of `{ "state": "idle" | "hibernate" | "off" | ... }` to set the state of a running agent.
 
-Note that editing the config's `state` field through `PUT /agents/:id/config` does **not** move a running agent — config edits carry fleet-map semantics but do not drive the live state machine. Use `POST /agents/:id/state` for that, `sys_set_state` from the agent, or Start and Stop in Studio. This is on purpose: a save carries the whole config, so applying `state` from it could wake or stop the agent from an old copy. Other saved settings apply to the running agent without a restart, except `compute` (read when the compute environment starts), `start_in_state` and `autostart` (read at a start), and the fields that only describe the file (`id`, `metadata`).
+Editing the config's `state` field through `PUT /agents/:id/config` does **not** change the state of a running agent. Use `POST /agents/:id/state`, `sys_set_state` from the agent, or Start and Stop in Studio. A save carries the whole config, so applying `state` from it could wake or stop the agent from an old copy. Other saved settings apply to the running agent without a restart, except `compute` (read when the compute environment starts), `start_in_state` and `autostart` (read at a start), and the fields that only describe the file (`id`, `metadata`).
 
 ### Wake and Return
 
@@ -103,9 +105,9 @@ When a trigger wakes an agent from idle or hibernate:
 3. The LLM loop runs
 4. When the loop ends, the agent returns to its **previous idle state**
 
-This means if an agent is idle and receives a message, it wakes to active, processes the message, and returns to idle. Unless the agent explicitly calls `sys_set_state` to change to a different state.
+For example, an idle agent that receives a message becomes active, processes the message, and returns to idle, unless it calls `sys_set_state` to change to another state.
 
-**Crash recovery notice.** If a turn was interrupted by a crash, reload, or hard shutdown, the next load injects a one-time system notice describing the interruption. That notice now carries **absolute timestamps** — when the interrupted turn started, when it last made progress, and the current time — plus the **elapsed offline time**, so the agent can account for how long it was down before acting on anything time-sensitive. This clock appears **only** in the recovery notice; a normal wake carries no injected timestamp.
+**Crash recovery notice.** If a turn was interrupted by a crash, reload, or hard shutdown, the next load injects a one-time system notice describing the interruption. The notice contains absolute timestamps (when the interrupted turn started, when it last made progress, and the current time) and the elapsed offline time. A normal wake has no injected timestamp.
 
 ### Suspension Flow
 
@@ -116,19 +118,19 @@ When an agent reaches its `max_active_turns` limit:
 3. If the owner approves → back to **active**
 4. If the owner denies or the `suspend_timeout_ms` window elapses (default: 20 minutes) → transitions to **off**
 
-This prevents runaway agents from consuming unlimited resources. If a legitimate workload keeps hitting the cap, raising `limits.max_active_turns` via [`sys_update_config`](tools.md#sys_update_config) is the natural remedy — HIL-gated (your principal approves — or denies).
+The limit is off by default (`max_active_turns: null`). If a workload needs more turns, raise it in the config. The agent can request this with [`sys_update_config`](tools.md#sys_update_config), which needs the owner's approval.
 
 ## Loop Modes
 
-The `loop_mode` setting controls how the LLM loop behaves while the agent is in the active state. There are two modes.
+The `autonomous` setting controls whether the LLM loop continues after a response without a tool call.
 
 ### Interactive Mode (Default)
 
-Designed for conversational agents that work with humans.
+`autonomous` is `false`. Use this mode for agents that work with people in the chat.
 
 | Behavior | Effect |
 |----------|--------|
-| `respond` tool | **Ends the turn** — agent returns to idle |
+| Text without a tool call | **Ends the turn** — agent returns to idle |
 | `say` tool | Turn continues — used for status updates |
 | `ask` tool | **Pauses the loop** — waits for human input, then resumes |
 | `sys_set_state` | Ends loop and changes state |
@@ -141,19 +143,19 @@ Human sends "summarize the data"
   → Agent wakes to active
   → Agent calls say("checking inbox...")
   → Agent calls db_query to fetch results
-  → Agent calls respond("Here's your summary: ...")  ← ENDS turn
+  → Agent writes "Here's your summary: ..." without a tool call  ← ends the turn
   → Agent returns to idle
 ```
 
 ### Autonomous Mode
 
-Designed for agents that work independently without human interaction.
+`autonomous` is `true`. Use this mode for agents that work without a person in the chat.
 
 | Behavior | Effect |
 |----------|--------|
-| `respond` tool | Logs output, turn **continues** |
+| Text without a tool call | Turn **continues**. After four such responses in a row, the runtime sets the agent to idle and logs `narration_loop_break` |
 | `say` tool | Turn continues |
-| `ask` tool | **Pauses the loop** — use only when blocked |
+| `ask` tool | **Pauses the loop** — waits for human input, then resumes |
 | `sys_set_state` | Ends loop and changes state |
 | Hit `max_active_turns` | Agent is suspended |
 
@@ -161,7 +163,7 @@ In autonomous mode, the runtime appends an **Autonomous Mode** section to the sy
 
 #### Messages Sent While the Agent Works
 
-If you send a message while an agent is thinking or running tools (in any mode), nothing is cut off. The runtime delivers your message at the next safe step:
+If you send a message while an agent is thinking or running tools (in any mode), the current step is not interrupted. The runtime delivers your message as follows:
 
 - If the agent is in a tool loop, your message (with its attachments) is added as its own message after the current tool results, and the agent reads it before its next step
 - If the agent is writing its final reply, your message runs as the next turn as soon as that reply is done
@@ -197,7 +199,7 @@ Agent wakes from idle (timer trigger, autonomous mode)
   → Agent calls say("checking inbox, processing requests...")
   → Agent calls msg_read → gets 5 messages
   → Agent calls fs_write → updates report
-  → Agent calls respond("Processed 5 messages, report updated")  ← does NOT end turn
+  → Agent writes "Processed 5 messages, report updated"  ← does not end the turn
   → Agent calls sys_set_state("idle")  ← ends loop, back to idle
 ```
 
@@ -213,11 +215,7 @@ Agent wakes from idle (timer trigger, autonomous mode)
 
 ## Turn Tools
 
-Three tools exist specifically for emitting text during the LLM loop. These replace raw text-only responses.
-
-### respond(message)
-
-Emit text to the conversation. In interactive mode, this ends the turn. In autonomous mode, this logs the message and the turn continues.
+Two tools address the user during the LLM loop.
 
 ### say(message)
 
@@ -225,11 +223,11 @@ Emit text to the conversation without ending the turn. Use for status updates, i
 
 ### ask(questions)
 
-Ask the human one or more questions as a form and block until they submit it. The loop sits in `awaiting_ask`; when they answer, it resumes with Q:/A: pairs. For example, `ask({ questions: [{ question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }] }, { question: "Anything I should avoid?" }] })` comes back as `Q: Which database?\nA: SQLite\n\nQ: Anything I should avoid?\nA: (skipped)`. See [tools](tools.md#ask).
+Ask the human one or more questions as a form and block until they submit it. The loop is in `awaiting_ask` until they answer. Then it resumes with Q:/A: pairs. For example, `ask({ questions: [{ question: "Which database?", options: [{ label: "Postgres" }, { label: "SQLite" }] }, { question: "Anything I should avoid?" }] })` comes back as `Q: Which database?\nA: SQLite\n\nQ: Anything I should avoid?\nA: (skipped)`. See [tools](tools.md#ask).
 
 ### Raw Text (No Tool Call)
 
-If the LLM emits text without calling any tool, it's treated as an implicit `respond()`. The same mode-dependent rules apply.
+Text that the LLM writes without a tool call is shown in the conversation. In interactive mode it ends the turn. In autonomous mode the turn continues.
 
 ## Agent Lifecycle
 
@@ -237,11 +235,11 @@ If the LLM emits text without calling any tool, it's treated as an implicit `res
 
 An agent is created either by a human (through the UI or CLI) or by another agent (via `sys_create_adf`). A parent can give the child credentials through a template, which copies them into the child's `adf_identity` rows. When using template-based creation, the child receives a fresh cryptographic identity (new DID and keypair) while inheriting the template's config, files, and non-signing credentials. The parent's identity (DID or nanoid) is always recorded in the child's `adf_parent_did` metadata for lineage tracking.
 
-If `autostart: true` is set in the agent's config, the agent is started as a background agent immediately on creation (when created by a parent) and on every subsequent runtime boot. Password-protected agents are skipped during autostart — they require human unlock first.
+If `autostart: true` is set in the agent's config, the agent is started immediately on creation (when created by a parent) and at each start of the daemon. Autostart skips agents with a whole-file password and agents that were not reviewed. See [Autostart](creating-agents.md#autostart).
 
 ### Life
 
-The agent processes triggers, communicates with other agents, and maintains its document and memory. It alternates between active and idle states based on events.
+The agent processes triggers, exchanges messages with other agents, and updates its files and memory. Events change its state between active and idle.
 
 ### Identity Provisioning
 

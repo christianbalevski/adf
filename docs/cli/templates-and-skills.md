@@ -62,5 +62,5 @@ first-party registry), a URL or disk:
 /skills sources [add|remove <https-url>]     # shared with Studio
 ```
 
-Skills are instructions, never authority: installing one writes files under
-`skills/<name>/` and grants no tools, files or approvals.
+Installing a skill writes files under `skills/<name>/`. It grants no tools,
+file access or approvals.

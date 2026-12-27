@@ -2,11 +2,11 @@
 
 ADF has one canonical agent assembly path. The daemon and lightweight headless callers select an explicit capability profile and receive an assembled-agent handle. ADF Studio assembles no agents; it is a client of the daemon.
 
-This contract keeps lifecycle behavior consistent while preserving deliberate differences between hosts.
+This contract keeps lifecycle behavior consistent. Differences between hosts are declared in the profiles.
 
 ## Construction and Dispatch
 
-Production code has one `new AgentExecutor(...)` call site in `assemble-agent.ts`. The call site is reusable: one agent may invoke the assembler N times with derived configuration when loop coordination is introduced. The invariant is one construction recipe, not one executor instance.
+Production code constructs `AgentExecutor` in two files. `assemble-agent.ts` constructs the executor of the main loop. `loop-pool.ts` constructs one executor per inner loop (side loop); only the assembler creates a loop pool. `tests/lifecycle/architecture-fence.test.ts` fails if any other production file constructs an executor.
 
 Hosts submit work only through the assembled handle:
 
@@ -17,13 +17,13 @@ dispatch(
 ): Promise<void>
 ```
 
-The argument is always a dispatch object, never a bare message. This boundary is the future loop router's interposition seam: loop selection can happen before executor delivery without changing host APIs. Hosts must not call `executeTurn()` directly.
+The argument is always a dispatch object; a bare message is not accepted. `dispatchTo(loop, dispatch, options?)` submits the dispatch to a named loop. Hosts must not call `executeTurn()` directly.
 
-Dispatch is accepted only while the handle is `running`. Calls made while `created` or `starting` reject; startup work is performed by the assembler's explicit once-only startup sequence, not by an incidental early-work queue. Calls also reject after stopping begins.
+Dispatch is accepted only while the handle is `running`. Calls made while `created` or `starting` reject and are not queued; the assembler performs startup work in an explicit once-only startup sequence. Calls also reject after stopping begins.
 
 ## Profiles Are Exhaustive Data
 
-Capabilities and profiles live as data in one module. `AGENT_CAPABILITIES` defines the complete capability union, and every entry in `AGENT_PROFILES` satisfies `Record<AgentCapability, boolean>`. Adding a capability therefore fails typechecking until every profile takes an explicit position on it.
+Capabilities and profiles live as data in one module. `AGENT_CAPABILITIES` defines the complete capability union, and every entry in `AGENT_PROFILES` satisfies `Record<AgentCapability, boolean>`. Adding a capability therefore fails typechecking until every profile sets a value for it.
 
 The profiles are:
 
@@ -33,7 +33,7 @@ The profiles are:
 
 Profiles enumerate observable subsystems such as timers, code and system scope, compute, MCP and MCP-management tools, adapters, npm tools, shell support, stream bindings, umbilical taps, and mesh/WebSocket integration. `headlessLive` enables timers; `benchmark` disables them explicitly when polling would distort measurements.
 
-The runtime fallback is not a fourth profile or construction path. It is a compatibility adapter that delegates to the same `headlessLive` assembler used by direct headless callers. Its test surface is delegation equivalence, not another lifecycle matrix column.
+The runtime fallback (`RuntimeService.createAgent`) is a compatibility adapter. It delegates to the same `headlessLive` assembler that direct headless callers use and adds no profile. Its tests check that the delegation is equivalent.
 
 ## Handle and Host Attachment
 
@@ -52,7 +52,7 @@ Synchronous `dispose()` is exposed only by sync-safe headless and benchmark type
 There are three stop modes (`AgentStopMode`). `DEFAULT_STOP_GRACE_MS` is `5_000` and is defined beside the type.
 
 - `graceful` (the default) disables timer and trigger intake first, waits for tracked dispatches, and aborts remaining work at the grace deadline.
-- `immediate` aborts without the wait. Daemon shutdown and the emergency stop (`POST /runtime/emergency-stop`) use it.
+- `immediate` aborts without the wait. The owner's stop (`POST /agents/:id/stop`), daemon shutdown and the emergency stop (`POST /runtime/emergency-stop`) use it.
 - `owner-off` aborts without the wait. It is used when the agent's state is set to `off`.
 
 Cleanup runs in reverse startup order and continues after individual teardown errors. `disposeAsync()` is the canonical teardown for full profiles.
@@ -61,15 +61,15 @@ Cleanup runs in reverse startup order and continues after individual teardown er
 
 Core startup failures reject and roll back acquired resources. Optional MCP, adapter, and compute failures retain their degrade-and-log behavior. Configured `on_startup` targets and the default active-state startup turn each execute at most once; the suppression of both when a user message is pending is explicit (`dispatchStartup({ hasUserMessage: true })`).
 
-Checkpoint recovery is a permanent conformance fence, not a temporary test for a known bug. Every construction profile must pass seeded stale-checkpoint recovery, and CI must retain a real child-process crash/reopen test regardless of whether the current implementation is believed to have fixed the underlying issue.
+Checkpoint recovery is a permanent conformance requirement. Every construction profile must pass seeded stale-checkpoint recovery, and CI must retain a child-process crash and reopen test.
 
-Characterization differences are recorded in a ledger and must terminate as either `fixed` or `declaredByProfile`. The completed migration ledger is closed with **6 findings: 4 `fixed`, 2 `declaredByProfile`, and 0 `pending`** (`src/main/runtime/lifecycle-characterization.ts`). Three further `fixed` findings were removed with Studio's own profiles. The production status type intentionally has no `pending` member, and a verbose CI assertion independently verifies those terminal counts. This makes both source-level additions and runtime data drift fail before migration observations can become undocumented behavior.
+Characterization differences are recorded in a ledger and must terminate as either `fixed` or `declaredByProfile`. The completed migration ledger is closed with **6 findings: 4 `fixed`, 2 `declaredByProfile`, and 0 `pending`** (`src/main/runtime/lifecycle-characterization.ts`). Three further `fixed` findings were removed with Studio's own profiles. The production status type has no `pending` member, and a CI assertion verifies those terminal counts. A new pending finding therefore fails typechecking, and a changed count fails the test.
 
 ## Ownership Bridge Removal
 
-The migration used a temporary ownership bridge so legacy Studio aliases could reference assembled resources without owning them. Dispose-counting conformance fakes enforce the bridge's defining rule: teardown through competing entry points, including repeated and concurrent calls, disposes every shared resource exactly once.
+The migration used a temporary ownership bridge so legacy Studio aliases could reference assembled resources without owning them. Conformance fakes that count disposals check the rule that applied to it and still applies: teardown through competing entry points, including repeated and concurrent calls, disposes every shared resource exactly once.
 
-That bridge is no longer production machinery. The final architecture gate scans production source and fails if its named identifiers or raw-adoption helper return. The same gate enforces the single `AgentExecutor` construction call site and the single evaluator-to-`dispatch()` wiring path. This removal check prevents compatibility scaffolding from becoming another permanent lifecycle implementation.
+The bridge has been removed. The architecture test (`tests/lifecycle/architecture-fence.test.ts`) scans production source and fails if its named identifiers or raw-adoption helper return. The same test enforces the two permitted `AgentExecutor` construction files and the single evaluator-to-`dispatch()` wiring path.
 
 ## Conformance Matrix
 

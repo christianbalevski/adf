@@ -1,10 +1,10 @@
 # ADF Studio
 
-ADF Studio is the desktop and browser interface for creating, configuring, and operating ADF agents. It is the visual IDE for the [Agent Document Format](../README.md): you author a localized agent, follow its turns, configure its tools, and run it on the mesh. Each agent is one `.adf` file, its body ([what's inside](../ADF_SPEC_v0.2.md#13-one-file-one-agent)).
+ADF Studio is the desktop and browser interface for creating, configuring, and operating ADF agents. It is the graphical interface for the [Agent Document Format](../README.md): you author a localized agent, follow its turns, configure its tools, and run it on the mesh. Each agent is one `.adf` file, its body ([what's inside](../ADF_SPEC_v0.2.md#13-one-file-one-agent)).
 
 This document covers the **Studio application itself**: its interface, settings, and day-to-day workflows. For the underlying format, runtime, and tool concepts, see the [documentation index](index.md), which links every guide. For the headless runtime, see the [Daemon documentation](daemon/index.md).
 
-> **Looking for a specific concept?** Start at [docs/index.md](index.md). This page is the app tour, not the full reference. It links into the guides rather than duplicating them.
+> For a specific concept, start at [docs/index.md](index.md). This page describes the app and links to the guides for the full reference.
 
 ![The ADF Studio window: the agent quick-orchid in the sidebar, the Loops tab in the center with the user's request, a collapsed Dynamic Instructions block, assistant text, two fs_write tool calls and a sys_update_config call awaiting approval with Approve and Reject buttons, and the Overview tab on the right with the agent's levels and the pending approval under Upcoming.](assets/screenshots/studio-agent-loop-approval-v0.7.8.png)
 
@@ -17,7 +17,7 @@ Before you begin you need:
 1. The **ADF Studio** desktop app (macOS, Windows or Linux), or the [ADF CLI](cli/getting-started.md) and `adf web` to open Browser Studio already signed in. No desktop installation is required for browser use; see [Studio in a browser](guides/studio-web.md) for pairing from another device and native integration differences.
 2. **At least one LLM provider**. Studio supports Anthropic, OpenAI, OpenAI-compatible endpoints, and Claude, ChatGPT and Grok subscriptions. Studio asks for one the first time you send a task from Home; see [Getting Started](getting-started.md).
 
-Settings and compute state live on the runtime's computer. Browser Studio keeps
+Settings and compute state are stored on the runtime's computer. Browser Studio keeps
 agents and provider credentials on the daemon host; file pickers browse that
 host. The data directory depends on the operating system and any configured
 override; see [daemon operations](daemon/operations.md). The interface tour
@@ -35,7 +35,7 @@ An agent needs a provider before it can run. Home opens the provider sheet when 
    - **Subscriptions**: ChatGPT Plus/Pro and SuperGrok/X Premium, via OAuth sign-in (flat-rate, no API key); Claude Pro/Max, signed in through your installed Claude Code (2.1.248 or newer), drawing on the plan's limits.
    - **APIs**: Anthropic, OpenAI, OpenRouter, Gemini, xAI, Mistral, Groq and the other hosted endpoints (API key).
    - **Local**: LM Studio, Ollama, vLLM, llama.cpp and others, with the usual localhost base URL prefilled.
-   - **Other**: any endpoint that speaks the OpenAI API, with a base URL you enter.
+   - **Other**: any endpoint that supports the OpenAI API, with a base URL you enter.
 4. Click a tile. The provider is created and its configure modal opens: enter the key or complete the sign-in, optionally set a default model, and **Save**.
 
 ![The Add a provider catalog: a search field, a Subscriptions group (ChatGPT, Grok) and an APIs group (Anthropic, OpenAI, OpenRouter, Google Gemini, xAI, Mistral, DeepSeek, Groq, Cerebras, Together AI, Fireworks AI, Perplexity), each tile with the service logo and a one-line description.](assets/screenshots/studio-add-provider-v0.7.8.png)
@@ -65,7 +65,7 @@ Left to right, the navigation group lines up with the sidebar:
 | **Home** | Shows Home. Home only navigates: the open agent stays open. |
 | **Mesh** | Opens the [Mesh view](#the-mesh-view). |
 | **Settings** | Opens [Settings](#settings). |
-| **Notifications** (bell) | Every pending approval and question across all agents and loops. A badge counts the pending ones; protection requests carry an **override** badge. An approval can be approved or rejected in place, and each item jumps to its agent. Below them, the history: answered requests, and **finished** rows (the main loop of an agent that is not on screen ended a turn with a reply: another agent or Home is shown, or the window is closed). A dot marks finished rows not yet seen; opening the panel clears it. Settings → Notifications controls system notifications, in-app notices, finished turns and message previews. |
+| **Notifications** (bell) | Every pending approval and question across all agents and loops. A badge counts the pending ones; protection requests carry an **override** badge. An approval can be approved or rejected in place, and each item jumps to its agent. Below them, the history: answered requests, and **finished** rows (the main loop of an agent that is not on screen ended a turn with a reply: another agent or Home is shown, or the window is closed). A dot marks finished rows not yet seen; opening the panel clears it. Settings → Notifications controls system notifications, in-app notices, finished turns and message previews. In Browser Studio it has push alerts, with switches for each device: **Approvals**, **Questions**, **Finished turns** and **Lock screen previews** ([Browser Studio](guides/studio-web.md#install-on-iphone)). |
 | Open agent's avatar | Shown while an agent is open, after a divider. Lit while the agent's views are on screen; from Home, the Mesh view or Settings it returns to the agent. |
 
 The middle shows the open agent's avatar, its name (with `•` while it has unsaved changes), the remote icon when the agent is on another server (tooltip "On *name*"; also in an agent window), its state dot, and what its main loop is doing: the reason of the current tool call while it is active, or the agent's own status text once it settles. With no agent open, or on Home, it shows the ADF wordmark and **Studio**.
@@ -107,7 +107,7 @@ Home is what the center shows with no agent open, or after **Home**. It has:
 - a **Model provider** card while no provider is ready;
 - the composer, pinned at the bottom, with chips for the new agent's name, template, provider and model, and folder.
 
-Every message sent from Home creates a new agent, which opens with its loop in the center. [Getting Started](getting-started.md) walks through it.
+Every message sent from Home creates a new agent, which opens with its loop in the center. [Getting Started](getting-started.md) describes each step.
 
 ![The Home screen: the new agent quick-orchid's avatar with "Hi, I'm quick-orchid.", rows of example requests, and the composer with a typed request and chips for the agent's name, the Standard template, the provider and model, and the my-agents folder.](assets/screenshots/studio-home-v0.7.8.png)
 
@@ -115,7 +115,7 @@ Every message sent from Home creates a new agent, which opens with its loop in t
 
 With an agent open, the center holds its editor tabs: files from the agent's body, and the **Computer** tab for an agent with a desktop. A new agent opens with `README.md`, `mind.md` and `soul.md`, with `README.md` in front. Closing every tab leaves **No file open** with **Open core files**. See [Documents and Files](guides/documents-and-files.md).
 
-The chat can also live here. **Open chat in center stage** in the Loops panel header moves it to a pinned **Loops** tab before the file tabs; its close button, or `Cmd/Ctrl + W` on it, puts the chat back in the dock. An agent made from Home opens this way.
+The chat can also be shown here. **Open chat in center stage** in the Loops panel header moves it to a pinned **Loops** tab before the file tabs; its close button, or `Cmd/Ctrl + W` on it, puts the chat back in the dock. An agent made from Home opens this way.
 
 ### Dock
 
@@ -184,9 +184,9 @@ See [Creating and Configuring Agents](guides/creating-agents.md) for every confi
 1. Open the agent from the sidebar. The **Loops** tab (in the dock, or in the center) holds the chat.
 2. Type in the composer at the bottom and press **Enter**. `Shift + Enter` adds a line.
 
-Sending a message drives the lifecycle:
+When you send a message:
 
-1. The agent transitions from **idle** to **active**.
+1. The agent becomes **active**. An agent that is off is started first.
 2. Its model processes your message alongside its instructions, document, and available tools.
 3. It responds, possibly calling tools along the way. Each call and result is shown inline in the loop.
 4. It returns to **idle**.
@@ -204,7 +204,7 @@ Click an image from the agent’s files in chat, including an `fs_read` preview 
 
 ![The Loops tab: the user's request, a collapsed Dynamic Instructions block, assistant text with timestamps, an expanded step group with two fs_write tool calls and their JSON arguments, and a sys_update_config call awaiting approval with Approve and Reject buttons.](assets/screenshots/studio-agent-loop-approval-v0.7.8.png)
 
-See [Agent States and Lifecycle](guides/agent-states.md) for the full state model (active, idle, hibernate, suspended, off) and [Memory Management](guides/memory-management.md) for how the loop is compacted and archived over time.
+See [Agent States and Lifecycle](guides/agent-states.md) for the full state model (active, idle, hibernate, suspended, error, off) and [Memory Management](guides/memory-management.md) for how the loop is compacted and archived over time.
 
 ---
 
@@ -216,11 +216,11 @@ Open **Agent** → **Config** in the dock. The sticky header names the section i
 |-------|----------|
 | Base | Identity, Model, Instructions, Context |
 | Capabilities | Tools, Loops, Code Execution, Compute, MCP Servers |
-| Communication | Channels, Messaging, Security, Serving, WebSocket Connections, Stream Bindings |
-| Automation | Triggers, Hooks, Umbilical Taps |
+| Communication | Messaging, Messaging Channels, Security, Serving, WebSocket Connections, Stream Bindings |
+| Automation | Triggers, Hooks, Commands, Umbilical Taps |
 | Records | Logging, Metadata, Meta Keys |
 
-Sections that do not apply to the agent are not listed. Each tool row in **Tools** has a lock (**Locked**: the agent cannot change it), **Needs approval** (an agent call waits for you), **Visible** (shown to the model) and an enabled checkbox; see [Tools](guides/tools.md#enabling-and-disabling-tools). **Restricted** marks what only authorized code can call or write, such as restricted code-execution methods and protected tables. `mind.md` and `soul.md` are edited as files in the editor, not here.
+Sections that do not apply to the agent are not listed. Each tool row in **Tools** has a lock (**Locked**: the agent cannot change it), **Needs approval** (an agent call waits for you), **Visible** (shown to the model) and an enabled checkbox; see [Tools](guides/tools.md#enabling-and-disabling-tools). **Restricted** marks what only authorized code can call or write, such as restricted code-execution methods and protected tables. `mind.md` and `soul.md` are edited as files in the editor, not here. **Security → Limited access → Show changes…** applies [limited access](guides/security-and-identity.md#limited-access) to an agent you accepted before; stop the agent first.
 
 ![The Agent → Config panel showing the Identity section (name, description, icon, start-in-state, autostart, autonomous) and the Model section (provider, model ID, temperature, max tokens, and reasoning effort selector).](assets/screenshots/agent-config-model.png)
 
@@ -233,15 +233,15 @@ Every field is documented in [Creating and Configuring Agents](guides/creating-a
 Settings (the gear in the title bar, or `Cmd/Ctrl + ,`) replaces the sidebar with its own navigation: **Back to app**, **Search settings**, then two groups.
 
 - **Studio**, this app on this computer: **Appearance**, **Notifications**, **Updates**, **Privacy**, **About**, **Connections**. In Studio a runtime is an agent server (the ADF daemon). **Connections** has one **Add** at the top, then **Local server** (*name* (Local): its state, **Details**, and **Keep running after Studio quits**), **Remote servers** (the saved connections, each with **Remove** in its **More** menu) and **Devices** (the devices that can access the local server, each with **Revoke**). **Add** offers two cards: **Connect** ("Connect to a remote agent server.": a server found on the network or an address, then a code or a token, all on one form) and **Share** ("Share this server.": the name devices see, consent with one **Allow**, a 6-digit code, the addresses with **Copy**) ([Connections](guides/settings.md#connection)).
-- The runtime's pages: **Prompts**, **Agent templates**, **Providers**, **Packages**, **MCP servers**, **Skills**, **Channels**, **Files**, **Identity**, **Networking**, **Compute**, **Usage**. **Networking** is agent messaging: a status card with **Allow** for the current network, **Sharing** (**Mesh**, **Network**, **Agents**), **Networks**, **Servers** and **Advanced** ([Networking](guides/settings.md#networking)). With the local server only, this group has no heading. With a connection saved in **Connections**, it is headed **Server** with a picker of the server names, and these pages show the server picked there. Each of these pages shows a header strip with "Server" and the picked server's icon and name. Settings opens on the runtime of the open agent (from an agent window: that window's runtime), else the local runtime; the choice is not saved. A picked runtime that is not connected shows "Not connected to *name*." and its controls are disabled. The **Studio** pages do not change with the picker.
+- The runtime's pages: **Prompts**, **Agent templates**, **Providers**, **Packages**, **MCP servers**, **Skills**, **Channels**, **Files**, **Identity**, **Networking**, **Compute**, **Usage**. **Networking** is agent messaging: a status card with **Allow** for the current network, **Sharing** (**Mesh**, **Network**, **Agents**), **Networks**, **Servers** and **Advanced** ([Networking](guides/settings.md#networking)). **MCP servers** lists the agents that wait for your approval to use a server ([MCP access](guides/mcp-integration.md#allowing-an-agent-to-use-a-settings-server)). **Compute → Agents** has the **Network** limit of each agent ([network limits](guides/compute.md#network-limits-for-agents-and-templates)). With the local server only, this group has no heading. With a connection saved in **Connections**, it is headed **Server** with a picker of the server names, and these pages show the server picked there. Each of these pages shows a header strip with "Server" and the picked server's icon and name. Settings opens on the runtime of the open agent (from an agent window: that window's runtime), else the local runtime; the choice is not saved. A picked runtime that is not connected shows "Not connected to *name*." and its controls are disabled. The **Studio** pages do not change with the picker.
 
-Settings save as you change them; **Saved** shows in the page header when a write lands, and a refused write shows **Not saved:** with the reason. The complete reference, including the save rules, is in [Settings](guides/settings.md).
+Settings save as you change them; **Saved** shows in the page header when a write succeeds, and a refused write shows **Not saved:** with the reason. The complete reference, including the save rules, is in [Settings](guides/settings.md).
 
 ---
 
 ## Multimodal
 
-Studio agents can perceive images, audio, and video when the matching modality is enabled in the agent's `model.multimodal` configuration. Media is always a file in `adf_files`: chat attachments, files the agent reads with `fs_read` or `cat`, and MCP tool media. The message or tool result keeps a `file_ref` reference to the file (ADF spec §13.1). Each request loads the referenced files and sends them as native content blocks when the modality is enabled; otherwise it sends a text placeholder. History keeps the reference either way, so turning a modality on later, or switching back to a model that takes it, sends the older media again. See [Media when changing models](cli/models-and-providers.md#media-when-changing-models) for the placeholders, the request media limit and deleted files.
+Studio agents can receive images, audio, and video when the matching modality is enabled in the agent's `model.multimodal` configuration. Media is always a file in `adf_files`: chat attachments, files the agent reads with `fs_read` or `cat`, and MCP tool media. The message or tool result keeps a `file_ref` reference to the file (ADF spec §13.1). Each request loads the referenced files and sends them as native content blocks when the modality is enabled; otherwise it sends a text placeholder. History keeps the reference either way, so turning a modality on later, or switching back to a model that takes it, sends the older media again. See [Media when changing models](cli/models-and-providers.md#media-when-changing-models) for the placeholders, the request media limit and deleted files.
 
 The request media limit is the **Media** field in Config → Context: the most files and MB one request carries (default 20 files, 20 MB). Past either, the oldest files are left out and the chat says how many.
 

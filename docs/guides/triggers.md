@@ -12,7 +12,7 @@ Triggers define which external events activate an ADF agent. They determine when
 
 ## Overview
 
-Triggers are organized by **event type** — what happened — and each trigger has an array of **targets** that define how to respond. Each target specifies an execution scope, optional filters, and an optional timing modifier.
+Triggers are organized by **event type**. Each trigger has an array of **targets** that define how to respond. Each target specifies an execution scope, optional filters, and an optional timing modifier.
 
 There are eleven trigger types and two execution scopes:
 
@@ -36,10 +36,10 @@ There are eleven trigger types and two execution scopes:
 
 | Scope | Description |
 |-------|-------------|
-| `system` | Runs a lambda function (fast, cheap, deterministic). Fires in all states except `off`. Requires a `lambda` field referencing the function to call. |
-| `agent` | Wakes the LLM loop (smart, expensive, probabilistic). Gated by the agent's current state. |
+| `system` | Runs a lambda function or a shell command, without an LLM call. Fires in all states except `off`. Requires a `lambda` or `command` field. |
+| `agent` | Starts a turn in the LLM loop. Gated by the agent's current state. |
 
-**Self-generated file events are suppressed by default.** Writes made by an agent turn or one of its lambdas do not fire `on_file_change` unless that target explicitly sets `filter.include_self: true`. This prevents an agent from waking itself forever by writing a watched file. Studio edits, uploads, imports, transfers, deletes, and renames still fire normally.
+**Self-generated file events are suppressed by default.** Writes made by an agent turn or one of its lambdas do not fire `on_file_change` unless that target explicitly sets `filter.include_self: true`. This prevents an agent from repeatedly waking itself by writing a watched file. Studio edits, uploads, imports, transfers, deletes, and renames still fire normally.
 
 ## Configuration
 
@@ -104,13 +104,12 @@ Each target in a trigger's `targets` array has these fields:
 
 Only **one** timing modifier is allowed per target. `batch_count` is an optional companion to `batch_ms`.
 
-**Target loop.** An agent can run several named loops ([Inner Loops](inner-loops.md)). A target may name which one it wakes with `target.loop`; an absent `loop` means `main`, so every pre-loops trigger config routes exactly as it did. The field is **agent-scope only**: a `system`-scope target runs its lambda or command through the single agent-wide system handler, under `main`'s authority, and wakes no loop — so a `loop` on a system-scope target is **ignored**, rather than handing that loop main's authority through the back door. To run a lambda and also wake a loop, add two targets: one `system`, one `agent` with the `loop`.
+**Target loop.** An agent can run several named loops ([Inner Loops](inner-loops.md)). A target may name which one it wakes with `target.loop`; an absent `loop` means `main`. The field is **agent-scope only**: a `system`-scope target runs its lambda or command through the agent-wide system handler, under `main`'s authority, and wakes no loop. A `loop` on a system-scope target is **ignored**. To run a lambda and also wake a loop, add two targets: one `system`, one `agent` with the `loop`.
 
 ## System scope execution limits
 
-System-scope lambdas run under a timeout and a concurrency cap. Neither is
-configurable — both are derived from the trigger type, because a trigger's
-shape is a property of the trigger, not of the agent that wired it.
+System-scope lambdas run under a timeout and a concurrency cap. Both are
+determined by the trigger type and cannot be configured per target.
 
 | Trigger | Timeout | Concurrent dispatches |
 |---------|---------|-----------------------|
@@ -118,25 +117,24 @@ shape is a property of the trigger, not of the agent that wired it.
 | `on_timer`, `on_startup`, `on_inbox`, `on_outbox`, `on_task_create`, `on_task_complete`, `on_chat` | `limits.execution_timeout_ms` | 4 |
 
 The first group fires once per model call, tool call, log row or file write, so
-a single burst can produce hundreds of dispatches. Those lambdas are short, and
-they are usually accumulators reading and rewriting the same rows — serializing
-them makes that correct and bounds worker count at the same time. The 30 s
-timeout is a hang detector, not a work budget.
+a single burst can produce hundreds of dispatches. These lambdas usually read
+and rewrite the same rows. Running them one at a time prevents lost updates and
+limits the number of workers. The 30 s timeout stops a lambda that hangs.
 
-The second group is work the user asked for and may legitimately run for
-minutes, so it keeps the agent-wide execution budget.
+The second group can run for minutes, so it uses the agent-wide execution limit.
 
 Concurrency is tracked per **trigger type + executable** (the lambda path, or
-the command string). Two different lambdas never throttle each other, and the
-same lambda under two different triggers gets two independent lanes. Several
-timers pointing at the same lambda deliberately share one lane. Beyond the
+the command string). Two different lambdas do not limit each other, and the
+same lambda under two different triggers has two independent lanes. Several
+timers that use the same lambda share one lane. Beyond the
 concurrency cap, up to 64 dispatches wait; past that a dispatch is dropped,
 recorded in `adf_logs` at `error` level, and reported to the host as a failed
-trigger. A timer whose dispatch is dropped is rewound rather than consumed.
+trigger. If the dropped dispatch was the last run of a system-scope timer, the
+timer is restored and fires again. A recurring timer continues with its next
+scheduled run.
 
-Shell targets (`command`, or a `.sh` lambda) are exempt from the timeout — the
-shell runner takes no deadline — but they are lane-limited like any other
-target.
+Shell targets (`command`, or a `.sh` lambda) have no timeout. The concurrency
+cap applies to them as to any other target.
 
 ## Filters
 
@@ -151,7 +149,7 @@ Filters narrow when a target fires. Available filter fields depend on the trigge
 | `on_task_create` | `tools` | Array of tool name glob patterns |
 | `on_task_complete` | `tools`, `status` | Tool name globs and/or task status |
 | `on_logs` | `level`, `origin`, `event` | Level array (e.g., `["error"]`), origin/event glob arrays |
-| `on_llm_call` | `provider`, `source` | `provider` is a string array of provider display names/ids; `source` is a string array of call origins. A row matches when the event value is in the array. |
+| `on_llm_call` | `provider`, `source` | `provider` is an array of provider ids as stored in the settings (e.g., `custom:abc123`), not display names; `source` is an array of call origins (`turn`, `compaction`, `model_invoke`). The event matches when its value is in the array. |
 | `on_chat` | — | No filters available |
 | `on_timer` | — | No filters available |
 | `on_startup` | — | No filters available |
@@ -163,7 +161,7 @@ Filters narrow when a target fires. Available filter fields depend on the trigge
 { "scope": "agent", "filter": { "source": "telegram" } }
 
 // Only fire when a specific sender messages
-{ "scope": "agent", "filter": { "sender": "did:adf:9gvayMZx5m..." } }
+{ "scope": "agent", "filter": { "sender": "did:key:z6Mk..." } }
 
 // Only fire when README.md changes
 { "scope": "agent", "filter": { "watch": "README.md" }, "debounce_ms": 2000 }
@@ -178,10 +176,10 @@ Filters narrow when a target fires. Available filter fields depend on the trigge
 }
 
 // Fire when any filesystem tool is called
-{ "scope": "system", "filter": { "tools": ["fs_*"] } }
+{ "scope": "system", "lambda": "lib/observer.ts:onToolCall", "filter": { "tools": ["fs_*"] } }
 
 // Fire on error logs from serving or lambda origins
-{ "scope": "system", "filter": { "level": ["error"], "origin": ["serving", "lambda*"] } }
+{ "scope": "system", "lambda": "lib/alerter.ts:onError", "filter": { "level": ["error"], "origin": ["serving", "lambda*"] } }
 ```
 
 ## Timing Modifiers
@@ -194,7 +192,7 @@ Fire immediately on each event. This is the default when no timing field is spec
 
 ### Debounce
 
-Reset a timer on each new event. Fire once when no events arrive for the specified duration. Good for "wait until they stop typing" behavior.
+Reset a timer on each new event. Fire once when no events arrive for the specified duration. Use it to wait until a user has stopped editing.
 
 ```json
 { "scope": "agent", "debounce_ms": 2000 }
@@ -224,13 +222,15 @@ Start a timer on the first event. Collect all events during the window. Fire onc
 
 **Example:** Fire after 5 seconds or after 100 events, whichever comes first. If `batch_count` is omitted, the batch fires only when the time window expires.
 
+A system-scope lambda on a batched target runs once per batch. If the batch has two or more events, `event.data` is an array with the `data` object of each event. If it has one event, `event.data` is that event's `data` object.
+
 ## on_file_change Payload
 
 When `on_file_change` fires, the trigger payload includes a **unified diff** between the previous file content and the new content (with 3-line context hunks). This allows targets to see exactly what changed without receiving the full file.
 
 ```
---- README.md
-+++ README.md
+--- a/README.md
++++ b/README.md
 @@ -5,3 +5,4 @@
  Some existing content
  More content here
@@ -238,7 +238,7 @@ When `on_file_change` fires, the trigger payload includes a **unified diff** bet
  Trailing content
 ```
 
-If the file is too large to diff efficiently (> 1M line-product complexity), or the previous content is unavailable, `diff` will be `null`. The diff is available as `event.data.diff` in lambda event objects.
+`diff` is `null` when the previous content is unavailable, when the old and new versions together have more than 10,000 lines, or when the changed region is too large (old lines multiplied by new lines exceeds 1,000,000). The diff is available as `event.data.diff` in lambda event objects.
 
 The event envelope's `source` identifies the mutation origin, such as `agent:<turn-id>`, `lambda:<path>:<function>`, or a host/daemon origin like `system:runtime-api` (or `system:unknown` for an operation without an execution context). Only `agent:*` and `lambda:*` writes count as self-generated and are suppressed unless a target sets `filter.include_self: true`; host/daemon writes (`system:*`, e.g. `system:runtime-api`) are never self-generated and always fire. A system lambda is never re-dispatched for a file change it caused itself, even when `include_self` is enabled. Keep self-watching agent targets narrow and idempotent: an agent-scope target can intentionally react to its own write, then make another write in the resulting turn.
 
@@ -251,9 +251,9 @@ System scope targets execute **lambda functions** from the agent's file store. E
 Key behaviors:
 
 - **Not gated by agent state** — fires in all states except `off`
-- Silently skipped when no lambda or command is specified
-- Fast and cheap — no LLM costs
-- Good for infrastructure tasks: routing, logging, archiving
+- Skipped with a warning in `adf_logs` when no lambda or command is specified
+- No LLM call is made
+- Used for infrastructure tasks: routing, logging, archiving
 - All system-scope executions are logged to `adf_logs`
 
 #### Shell Targets
@@ -267,7 +267,7 @@ Shell targets receive event context as **environment variables** (`$EVENT_TYPE`,
 
 #### Cold vs. Warm Execution
 
-By default, lambdas use **cold execution** — the sandbox worker is created, the lambda runs, and the worker is destroyed. This is safe and isolated but has startup overhead.
+By default, lambdas use **cold execution** — the sandbox worker is created, the lambda runs, and the worker is destroyed. No state is shared between runs. Each run has startup overhead.
 
 Set `warm: true` on a target to use **warm execution** — the worker stays alive between invocations. This is faster for frequently-firing triggers (e.g., timers polling every few seconds) but uses more memory.
 
@@ -281,25 +281,25 @@ Set `warm: true` on a target to use **warm execution** — the worker stays aliv
 
 #### Lambda Event Object
 
-Lambda functions receive an `AdfEvent` — a typed envelope with event-specific `data`. The same shape used internally, no transformation. Event data uses existing row types (same shape as `msg_read`, `sys_list_timers`, etc.).
+Lambda functions receive an `AdfEvent`, a typed envelope with event-specific `data`. Event data uses the row types of the tables that hold inbox messages, timers, tasks and logs.
 
 ##### Envelope Fields
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `id` | string | Unique event ID |
-| `type` | string | Event type: `"inbox"`, `"outbox"`, `"file_change"`, `"chat"`, `"timer"`, `"tool_call"`, `"task_complete"`, `"log_entry"`, `"startup"` |
-| `source` | string | Event origin: `"agent:<turn-id>"`, `"lambda:<path>:<function>"`, `"system:*"`, or `"adapter:<name>"` |
+| `type` | string | Event type: `"inbox"`, `"outbox"`, `"file_change"`, `"chat"`, `"timer"`, `"tool_call"`, `"task_create"`, `"task_complete"`, `"log_entry"`, `"llm_call"`, `"startup"` |
+| `source` | string | Event origin: `"agent:<agent name>"` for most events, `"adapter:<source>"` for inbox events, `"system"` for chat events. File changes use the mutation origin described in [on_file_change Payload](#on_file_change-payload). |
 | `time` | string | ISO 8601 timestamp |
-| `data` | object | Event-specific payload (typed by `type`) |
+| `data` | object | Event-specific payload (typed by `type`; `undefined` for `startup`) |
 
 ##### on_inbox — `event.data.message: InboxMessage`
 
-Same shape as `msg_read` returns. Key fields: `from`, `content`, `id`, `parent_id`, `thread_id`, `source`, `source_context`, `attachments`, `received_at`, `status`.
+Key fields: `from`, `content`, `id`, `parent_id`, `thread_id`, `source`, `source_context`, `attachments`, `received_at`, `status`.
 
 ##### on_outbox — `event.data.message: OutboxMessage`
 
-Same shape as outbox row. Key fields: `from`, `to`, `content`, `created_at`, `status`.
+Fields: `from` (the agent's name), `to`, `content`, `created_at`, `status` (`"pending"`). `id` is an empty string.
 
 ##### on_file_change — `event.data: FileChangeEventData`
 
@@ -309,9 +309,12 @@ Same shape as outbox row. Key fields: `from`, `to`, `content`, `created_at`, `st
 | `operation` | string | `"created"`, `"modified"`, or `"deleted"` |
 | `mime_type` | string \| null | MIME type |
 | `size` | number | File size in bytes |
-| `diff` | string \| null | Unified diff (when available, e.g. with debounce) |
+| `protection` | string | `"none"`, `"no_delete"`, or `"read_only"` |
+| `authorized` | boolean | Whether the file is authorized |
+| `created_at`, `updated_at` | string | File timestamps |
+| `diff` | string \| null | Unified diff, or `null` (see [on_file_change Payload](#on_file_change-payload)) |
 
-No content included — call `adf.fs_read({ path })` if needed.
+The content is not included. Call `adf.fs_read({ path })` if needed.
 
 ##### on_chat — `event.data.message: LoopEntry`
 
@@ -319,7 +322,7 @@ Same shape as loop row. Contains `content_json` array with text blocks.
 
 ##### on_timer — `event.data.timer: Timer`
 
-Same shape as `sys_list_timers` returns. Key fields: `id`, `schedule`, `payload`, `scope`, `run_count`, `created_at`.
+The timer row. Key fields: `id`, `schedule`, `payload`, `scope`, `run_count`, `created_at`.
 
 See [Timers > Timer Lambda Execution](timers.md#timer-lambda-execution) for more on timer events.
 
@@ -327,19 +330,19 @@ See [Timers > Timer Lambda Execution](timers.md#timer-lambda-execution) for more
 
 **Observational hook** — fires AFTER the tool executes (or after HIL denial). Does not block execution or create tasks. Use for logging, metrics, or context injection.
 
-This holds for tools driven through `adf_shell` too: the command runs, then the observer fires. To *block* a tool call, mark the tool `restricted: true` — HIL approval is the gate; `on_tool_call` is the watcher.
+The same order applies to tools called through `adf_shell`: the command runs, then the trigger fires. To require approval before a tool call, mark the tool `restricted: true`.
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `toolName` | string | Name of the tool that was called |
-| `args` | object | Tool arguments (parsed from JSON). For a shell-driven call this is `{ command, intercepted_by }` — the shell builds tool inputs internally, so the command line is what it can report |
-| `origin` | string | Call origin: `"agent"` or `"sys_lambda:lib/something.ts"` |
+| `args` | object | Tool arguments (parsed from JSON). For a shell-driven call this is `{ command, intercepted_by }`, where `command` is the command line |
+| `origin` | string | Call origin: `"agent:<agent name>:<agent id>"` |
 
 ##### on_task_create — `event.data.task: TaskEntry`
 
 Fires when a task is created (HIL approval, async dispatch). Same shape as task row. Key fields: `id`, `tool`, `args`, `status`, `origin`, `requires_authorization`, `approval_meta` (`reason`: `restricted` or `protection`).
 
-Use this for **external approval notification** — tell the owner, a multi-agent vote system or a webhook that a HIL task is waiting. Resolving tasks from a chat channel has extra requirements; see [Tasks: Routing approvals outside Studio](tasks.md#routing-approvals-outside-studio).
+Use this to notify the owner, another agent or a webhook that a HIL task is waiting. Resolving tasks from a chat channel has extra requirements; see [Tasks: Routing approvals outside Studio](tasks.md#routing-approvals-outside-studio).
 
 ##### on_task_complete — `event.data.task: TaskEntry`
 
@@ -351,6 +354,10 @@ Same shape as log row. Key fields: `level`, `origin`, `event`, `target`, `messag
 
 **Anti-recursion:** Entries the runtime writes about an `on_logs` dispatch do not re-fire the trigger. See [Anti-Recursion](logging.md#anti-recursion).
 
+##### on_llm_call — `event.data: LlmCallEventData`
+
+Key fields: `source` (`"turn"`, `"compaction"` or `"model_invoke"`), `provider` (provider id from the settings), `provider_type`, `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `duration_ms`, `stop_reason`, `cost_usd`, `turn_id`. The cache, reasoning, cost and turn fields are optional.
+
 ##### Accessing the adf API
 
 Lambda functions have full access to the [`adf` proxy object](adf-object.md) for calling tools, invoking the model, and running other lambdas. All code runs in the [sandbox environment](code-execution.md).
@@ -361,7 +368,7 @@ export async function onMessage(event) {
   const { from, content, id, source_context } = event.data.message
 
   if (source_context?.intent === 'urgent') {
-    await adf.msg_send({ parent_id: id, payload: `Acknowledged urgent message from ${from}` })
+    await adf.msg_send({ parent_id: id, content: `Acknowledged urgent message from ${from}` })
   } else {
     await adf.db_execute({
       sql: 'INSERT INTO local_inbox_log (sender, message, ts) VALUES (?, ?, ?)',
@@ -382,8 +389,8 @@ Agent scope wakes the LLM loop, transitioning the agent to the active state.
 Key behaviors:
 
 - **Gated by current state** — only fires when the state allows it
-- Expensive — each activation uses LLM tokens
-- Good for reasoning, decision-making, complex tasks
+- Each activation uses LLM tokens
+- Used for tasks that need a model decision
 
 ### State Gating
 
@@ -396,7 +403,7 @@ Key behaviors:
 | **Error** | Fires | Recovery attempts only ([Agent States](agent-states.md#error)) |
 | **Off** | No | No |
 
-System scope fires in every state except `off` — including `error` and `suspended`. Agent scope is the only scope the state gate can hold back.
+System scope fires in every state except `off`, including `error` and `suspended`.
 
 An agent-scope timer that fires while the agent is active is not queued: its payload is written into the loop and read at the next model step ([Timer Lifecycle](timers.md#timer-lifecycle)).
 
@@ -406,8 +413,8 @@ An agent-scope trigger that arrives while a turn is running (a task completing, 
 
 Both scopes operate independently. When both fire for the same event:
 
-1. Whichever timer (from timing modifiers) expires first goes first
-2. Ties go to system scope
+1. Targets with a timing modifier fire when their own delay ends
+2. Targets without a timing modifier fire in the order of the `targets` array
 
 ## on_inbox Behavior
 
@@ -425,16 +432,16 @@ When `on_inbox` fires, the agent receives an **inbox summary** instead of raw me
 }
 ```
 
-The agent then uses `msg_read` to fetch and process individual messages. This prevents large message payloads from flooding the trigger context.
+The agent then uses `msg_read` to fetch and process individual messages. Message content is therefore not part of the trigger context.
 
 ## Timer + Trigger Interaction
 
-For timers to execute, a **dual-check** is required:
+A timer runs only when two conditions are met:
 
 1. The `on_timer` trigger must be enabled
 2. The timer's `scope` field must include a matching scope from the trigger's targets
 
-This dual-check provides a convenient kill switch — disable the `on_timer` trigger to stop all timers without deleting them.
+Disable the `on_timer` trigger to stop all timers from running without deleting them. A timer that comes due while `on_timer` is disabled is settled without running, so a one-shot timer expires.
 
 **Example:** A timer with `scope: ["system", "agent"]` will:
 - Fire in system scope only if `on_timer` has a target with `scope: "system"`
@@ -442,7 +449,7 @@ This dual-check provides a convenient kill switch — disable the `on_timer` tri
 
 ## Hibernate Nudge
 
-While an agent is hibernating, agent-scope triggers are suppressed (only `on_timer` reaches the loop). To keep a hibernating agent from going dark indefinitely, the evaluator runs a periodic **hibernate nudge**, configured under `limits.hibernate_nudge`:
+While an agent is hibernating, agent-scope triggers are suppressed (only `on_timer` reaches the loop). The evaluator wakes a hibernating agent periodically with a **hibernate nudge**, configured under `limits.hibernate_nudge`:
 
 | Field | Default | Description |
 |-------|---------|-------------|
@@ -453,14 +460,14 @@ Requirements for a nudge to fire: the agent is in `hibernate`, `hibernate_nudge.
 
 ## Injecting Events Directly (`POST /agents/:id/trigger`)
 
-The daemon endpoint `POST /agents/:id/trigger` dispatches an event **straight into the loop**, bypassing the trigger evaluator entirely — no `enabled` check, no filter matching, no scope routing, and no state gating. It is a direct injection surface for tools and tests, not a way to exercise your trigger config. To verify that a trigger's `enabled`/`filter`/`scope`/state gating behaves as configured, drive the real source event (write the watched file, send the inbox message, etc.) rather than calling this endpoint.
+The daemon endpoint `POST /agents/:id/trigger` dispatches an event directly to a running agent and bypasses the trigger evaluator: the trigger's `enabled` flag, targets, filters and state gating are not applied. The request itself names the `scope` (default `agent`) and, optionally, `lambda`, `command`, `warm` and `loop`. The endpoint is intended for tools and tests. To verify that a trigger's `enabled`/`filter`/`scope`/state gating behaves as configured, drive the real source event (write the watched file, send the inbox message, etc.) rather than calling this endpoint.
 
 ## Deduplication
 
-The trigger evaluator deduplicates pending events in the queue:
+While a turn is running, agent-scope triggers wait in a queue. For two trigger types the queue keeps only the latest entry:
 
-- **`on_file_change`** — Multiple rapid file change events for the same path are collapsed
-- **`on_inbox`** — Multiple inbox notification events are collapsed (the summary is regenerated at fire time)
+- **`on_file_change`** — A newer file change replaces the queued one, also when the path is different
+- **`on_inbox`** — A newer inbox notification replaces the queued one. Messages from the owner are not replaced. A queued notification is skipped if no unread messages remain when it runs.
 
 ## Common Patterns
 
@@ -505,7 +512,7 @@ Script handles incoming messages without waking the LLM:
   "on_inbox": {
     "enabled": true,
     "targets": [
-      { "scope": "system", "batch_ms": 100 }
+      { "scope": "system", "lambda": "lib/router.ts:onMessage" }
     ]
   }
 }
@@ -601,7 +608,7 @@ Do not resolve tasks from Telegram replies with a handler that matches on the su
 
 ### Error Alerter
 
-System lambda fires on error logs, batched to avoid flooding:
+System lambda fires on error logs, with up to 10 entries per batch:
 
 ```json
 {
@@ -622,7 +629,7 @@ System lambda fires on error logs, batched to avoid flooding:
 
 ### Parent-Controlled Remote Shutdown
 
-System-scope lambdas can call `adf.sys_set_state('off')` to guarantee a hard shutdown — the child aborts any in-flight LLM call, unregisters from the mesh, disconnects MCP servers, and stops channel adapters. Combined with DID-based sender verification and authorized code, this is how a parent agent remotely disables a compromised or misbehaving child.
+System-scope lambdas can call `adf.sys_set_state({ state: 'off' })` to stop the agent immediately. The child aborts any in-flight LLM call, unregisters from the mesh, disconnects MCP servers, and stops channel adapters. With DID-based sender verification, a parent agent can use this to disable a child remotely.
 
 **Child's `on_inbox` trigger:**
 
@@ -651,18 +658,18 @@ export async function handleParentControl(event = {}) {
   if (subject !== 'ADF_CONTROL') return { acted: false, reason: 'subject_mismatch' }
   if (content !== 'OFF') return { acted: false, reason: 'content_mismatch' }
 
-  // Hard off — never deferred. Aborts in-flight LLM call, tears down mesh/MCP/adapters.
-  await adf.sys_set_state({ state: 'off', _reason: 'trusted parent control command' })
+  // Aborts the in-flight LLM call and tears down mesh, MCP and adapters.
+  await adf.sys_set_state({ state: 'off' })
   return { acted: true }
 }
 ```
 
-The `sys_set_state('off')` call:
-- Is **never deferred** — even if the LLM is mid-turn, its HTTP request is aborted and all pending triggers are cleared.
-- Triggers centralized teardown — the child is unreachable on the mesh the moment the transition completes.
-- Works identically whether the child is in the foreground, background, or was just started fresh. One code path, one guarantee.
+The `sys_set_state({ state: 'off' })` call:
+- Takes effect immediately, also during a turn. The LLM request is aborted and all pending triggers are cleared.
+- Tears down the agent. The child is not reachable on the mesh afterwards.
+- Works the same for foreground and background agents.
 
-Because `control.js` is marked authorized, it bypasses file protection on `last-control-event.txt` (useful for writing tamper-evident shutdown logs) and can call protection-bypass methods if needed. See [Authorized Code](authorized-code.md) for the security model.
+Set `protection: 'read_only'` on `control.js` so that the agent cannot change or delete it. Because the file is authorized, it can call restricted methods if needed. See [Authorized Code](authorized-code.md) for the security model.
 
 ## Defaults
 

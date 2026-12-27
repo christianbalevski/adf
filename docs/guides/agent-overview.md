@@ -241,13 +241,13 @@ A timer's interval is `every_ms` for an `interval` schedule. For a `cron` schedu
 
 ### Example
 
-A newly created agent with the default tools, `messaging.receive` true, `localhost` visibility, `proactive` mode, unsigned messages allowed, and the shipped triggers (`on_inbox` with 1 target, `on_timer` with 2):
+A newly created agent with the default tools, `messaging.receive` true, `localhost` visibility, `proactive` mode, unsigned messages allowed, a sealed signing key, and the shipped triggers (`on_inbox`, `on_file_change` and `on_task_complete` with 1 target each, `on_timer` with 2):
 
 | Stat | Factors | Points | Fill | Level |
 |------|---------|--------|------|-------|
-| Access | `fs_read` 0.25, `fs_write` 0.25, `sys_code` 0.5, `sys_lambda` 0.25, `sys_fetch` 0.5 | 1.75 / 19.25 | 0.091 | 1 + round(1.73) = 3 |
+| Access | `fs_read` 0.25, `fs_write` 0.25, `sys_code` 0.5, `sys_lambda` 0.25, `sys_fetch` 0.5, sealed signing key 0.5 (gated) | 2.25 / 19.25 | 0.117 | 1 + round(2.22) = 3 |
 | Reach | localhost 1, sends on its own 1 | 2 / 21.5 | 0.093 | 1 + round(1.77) = 3 |
-| Autonomy | triggers 3 × 0.25 = 0.75, starts conversations 0.5, `sys_update_config` 1 (gated), 1 restricted tool −0.25 | 2 / 15.5 (open 1, gated 1) | 0.129 | 1 + round(2.45) = 3 |
+| Autonomy | triggers 5 × 0.25 = 1.25, starts conversations 0.5, `sys_update_config` 1 (gated), 1 restricted tool −0.25 | 2.5 / 15.5 (open 1.5, gated 1) | 0.161 | 1 + round(3.06) = 4 |
 
 No stat is `high`.
 
@@ -319,7 +319,7 @@ The first read of a file scans the window's `adf_loop` rows once. Its first `seq
 
 ## Contents
 
-The Contents section reads paths, timestamps and sizes from `adf_files` (never content) and counts `local_*` tables. It has one row per group. Memory is what the agent recorded in `mind/` since it was created; skills are loaded artifacts that hint at what it can do. The two are kept apart: there is no shared bar or token total.
+The Contents section reads paths, timestamps and sizes from `adf_files` (never content) and counts `local_*` tables. It has one row per group. Memory is what the agent recorded in `mind/` since it was created; skills are the packages under `skills/`. Each has its own row and token count.
 
 | Row | Shows | Computed as | Opens |
 |-----|-------|-------------|-------|

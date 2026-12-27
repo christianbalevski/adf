@@ -13,11 +13,11 @@ For a task-oriented workflow for visible GUI applications, file transfer, and sc
 
 ## Environments
 
-ADF-managed Podman is the recommended configuration because Studio owns setup, lifecycle, agent assignment, workspaces, and rebuilds. External Docker/Podman targets and direct host access are advanced options: the user owns their availability, lifecycle, and security posture.
+ADF-managed Podman is the recommended configuration because ADF manages setup, lifecycle, agent assignment, workspaces, and rebuilds. External Docker/Podman targets and direct host access are advanced options: the user manages their availability, lifecycle, and security.
 
 ### Shared Container (`adf-mcp`)
 
-The shared container starts on app launch and is always available when Podman is running. **This is the default installation environment for local MCP servers without agent isolation** — the ones an agent installs with `mcp_install` and the ones you add yourself in Settings alike. Host is a deliberate per-server choice in either case (or, for every server, the owner's explicit **MCP servers on the host**; see [below](#mcp-server-execution-location)), and the few curated registry servers that cannot work containerized declare it up front (see the [MCP integration guide](mcp-integration.md#run-location)).
+ADF creates the shared container when an agent first needs it. After that, the container starts with the daemon. **This is the default installation environment for local MCP servers without agent isolation**, both for servers that an agent installs with `mcp_install` and for servers that you add in Settings. In both cases, Host is set per server, or for every server with the owner's setting **MCP servers on the host** (see [below](#mcp-server-execution-location)). The curated registry servers that cannot work in a container declare the host as their location (see the [MCP integration guide](mcp-integration.md#run-location)).
 
 - **Scope:** All agents share one container
 - **Workspace:** `/workspace/{agentId}/` — each agent gets its own directory
@@ -33,17 +33,17 @@ Setting `compute.enabled` to `true` makes a dedicated container available on dem
 - **Workspace:** `/workspace/` — the agent owns the entire workspace
 - **Use case:** Agents that need a clean environment, custom packages, or shouldn't interfere with other agents' MCP servers
 - **Network:** Network-isolated from other agents' containers (new containers only — see [Security Considerations](#security-considerations))
-- **Risk level:** Low — fully isolated from other agents and the host
-- **Lifecycle:** Container persists across agent restarts (stopped, not removed). Rebuild for a clean slate: the container is deleted and a fresh one is provisioned right away. If provisioning fails, the container list keeps a "Setup failed" row with the error; Rebuild retries, Remove clears it.
-- **Not ready yet:** the Computer tab opens in every state and says what the container is doing (setting up, starting, stopped, setup failed) until the desktop is up. The agent's `compute_exec` gets the same state in plain words instead of a shell error; a missing or stopped container is brought back on the next command. A failed setup is retried after the agent is reloaded or when you choose Rebuild.
+- **Risk level:** Low — isolated from other agents and the host
+- **Lifecycle:** Container persists across agent restarts (stopped, not removed). Rebuild deletes the container and provisions a new one immediately. If provisioning fails, the container list keeps a "Setup failed" row with the error; Rebuild retries, Remove clears it.
+- **Not ready yet:** the Computer tab opens in every state and says what the container is doing (setting up, starting, stopped, setup failed) until the desktop is up. The agent's `compute_exec` returns a message with the same state; a missing or stopped container is created or started on the next command. A failed setup is retried after the agent is reloaded or when you choose Rebuild.
 
 ### Scheduling and idle shutdown
 
-Each Studio runtime or daemon schedules its agents together. Two isolated containers can start at once by default. Other starts wait in order. The shared MCP container runs independently and is never stopped by the idle policy. External containers and host commands are unaffected.
+Each daemon schedules its agents together. Two isolated containers can start at once by default. Other starts wait in order. The shared MCP container runs independently and is never stopped by the idle policy. External containers and host commands are unaffected.
 
-After 15 minutes without use, ADF stops an isolated container only if Podman reports just its init and keepalive processes and no other runtime claims it. Commands, transfers, MCP servers, background processes and a running desktop keep the container alive. Uncertain process or ownership information defers shutdown. A stop preserves the writable filesystem. The next request starts the same container. Use `compute.browser: false` for headless workers that should be able to sleep between commands.
+After 15 minutes without use, ADF stops an isolated container only if Podman reports only its init and keepalive processes and no other runtime claims it. Commands, transfers, MCP servers, background processes and a running desktop keep the container running. Uncertain process or ownership information defers shutdown. A stop preserves the writable filesystem. The next request starts the same container. Use `compute.browser: false` for headless workers whose container should stop between commands.
 
-Set these optional environment variables on the runtime process before launch. They apply on macOS, Windows and Linux.
+Set these optional environment variables on the daemon process before it starts. They apply on macOS, Windows and Linux.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -57,9 +57,9 @@ On first creation, ADF builds a local Podman image with the configured system pa
 
 ### Warm pool
 
-Set `ADF_COMPUTE_WARM` to a number from 1 to 8 on the Studio or daemon process to reserve that many **unused** environments. The default is 0. A first isolated start primes the pool in the background. Further starts can claim a matching spare by atomic rename. ADF never recycles an assigned disk, even after an agent is removed. The shared MCP container stays separate. Agents that have already used compute keep their original disks, and starting one leaves the spares for new agents unless the running cap needs the room.
+Set `ADF_COMPUTE_WARM` to a number from 1 to 8 on the daemon process to reserve that many **unused** environments. The default is 0. The first isolated start fills the pool in the background. Further starts can claim a matching spare by atomic rename. ADF never recycles an assigned disk, even after an agent is removed. The shared MCP container stays separate. Agents that have already used compute keep their original disks, and starting one leaves the spares for new agents unless the running cap needs the room.
 
-The same start queue and running cap cover the pool. For example, with a cap of 5 and a pool of 2, three active agents leave room for two spares. Five leave no room. An in-progress spare can still take time to finish. A change of backend, image or package settings can cause a cold start instead. Idle shutdown applies to assigned environments. Unused spares stay warm until consumed or normal runtime shutdown, costing memory, disk and, for desktop containers, a loopback port. Start with one spare and measure the first command on **new** agents.
+The same start queue and running cap cover the pool. For example, with a cap of 5 and a pool of 2, three active agents leave room for two spares. Five leave no room. An in-progress spare can still take time to finish. A change of backend, image or package settings can cause a cold start instead. Idle shutdown applies to assigned environments. Unused spares keep running until an agent claims them or the runtime shuts down normally. They use memory, disk and, for desktop containers, a loopback port. Start with one spare and measure the first command on **new** agents.
 
 Podman labels cannot change after creation. To recover the owner of a renamed spare, ADF stores its random label, assigned name and agent identity under the local runtime lease directory in `compute/`. Keep that directory with the machine. After an abrupt crash, a container still named `adf.spare.<uuid>` is never adopted by another runtime. Once all runtimes are stopped, remove leftover spares by their exact names with `podman rm -f <name>`. A VM spare also leaves a disk, see below. Never remove an assigned environment to empty the pool.
 
@@ -107,7 +107,7 @@ $env:ADF_FIRECRACKER_AGENTS = 'full-agent-id-one,full-agent-id-two'
 $env:ADF_COMPUTE_WARM = '1'
 ```
 
-Launch the runtime from the configured shell. Enable isolated compute on the agent. Leave the browser enabled for the desktop or disable it for headless work. The smoke test uses a new temporary identity, checks repeated stdio MCP requests, binary transfers, Chromium, a screenshot, noVNC HTTP and WebSocket traffic, and disk persistence after a restart. Cold Chromium startup on nested virtualization can take minutes. Warm spares preboot the guest only. The managed browser uses Mesa llvmpipe for software WebGL. The smoke test checks WebGL 1 and 2 pixel readback. Rendering speed depends on the CPU.
+Start the daemon from the configured shell. Enable isolated compute on the agent. Leave the browser enabled for the desktop or disable it for headless work. The smoke test uses a new temporary identity, checks repeated stdio MCP requests, binary transfers, Chromium, a screenshot, noVNC HTTP and WebSocket traffic, and disk persistence after a restart. Cold Chromium startup on nested virtualization can take minutes. Warm spares preboot the guest only. The managed browser uses Mesa llvmpipe for software WebGL. The smoke test checks WebGL 1 and 2 pixel readback. Rendering speed depends on the CPU.
 
 For an optional OAuth test, set `ADF_SMOKE_DEX` to a local directory containing a verified Linux `dex` binary and its `web` assets for the engine architecture. For example, copy `/usr/local/bin/dex` and `/srv/dex/web` from the official `ghcr.io/dexidp/dex:v2.44.0` image. The smoke test runs a local Dex issuer with a disposable test identity, follows the authorization redirect through the MCP tunnel, exchanges the code over TLS and checks that the private token file survives restart. It needs no personal account. Hosted providers still need their own registered redirects and consent.
 
@@ -137,7 +137,7 @@ Removing a VM in Settings also deletes its disk. Removing the container with `po
 
 ### Inventory and assignment
 
-Open **Settings → Compute** on the runtime that owns the agents. **Environments** lists real containers, VM supervisors and registered endpoints. **Agents** lists open, loaded and readable tracked agents, including agents with no workspace yet. For a closed tracked agent use its exact ID. The CLI temporarily holds the document while editing and releases it afterwards. Select an environment from either view. Summary, Activity, Logs, Processes, Workspace, Packages and Inspect remain available for managed environments. External targets have Summary, recent ADF Activity, Inspect and a manual connection test. ADF leaves their lifecycle to the owner.
+Open **Settings → Compute** on the runtime that owns the agents. **Environments** lists real containers, VM supervisors and registered endpoints. **Agents** lists open, loaded and readable tracked agents, including agents with no workspace yet. For a closed tracked agent use its exact ID. The CLI temporarily holds the document while editing and releases it afterwards. Select an environment from either view. Summary, Activity, Logs, Processes, Workspace, Packages and Inspect remain available for managed environments. External targets have Summary, recent ADF Activity, Inspect and a manual connection test. ADF does not start, stop or remove them.
 
 Use **Workspace defaults** to select shared or private workspaces, then the private backend. An agent with no explicit routing and isolation off follows the runtime default. Use **Agent → Config → Compute** to pin Shared Podman or Private, choose command targets and select a default. Advanced settings include exceptions by agent ID, container customization, pool size, host grants and the external registry. Restart the runtime after changing workspace defaults. Existing ADF_FIRECRACKER_* and ADF_COMPUTE_* environment variables take precedence over saved policy. If a saved value is invalid at startup, the runtime logs it and uses a safe value for that field. An invalid workspace value means private. The shared MCP base stays on Podman.
 
@@ -154,7 +154,7 @@ The guest network default controls only the VM. To restrict the whole set of com
 
 The same commands work in the terminal app with /compute in place of adf compute. Use --json with the standalone CLI for structured output. The text output of `adf compute agents` lists each agent’s name followed by the ID that `adf compute agent` takes. `--state` accepts all, running, stopped, failed, absent or unknown.
 
-`adf compute agent` asks for `--yes` whenever a change lets the agent run commands on the host. This includes an agent whose host access previously covered only MCP servers. Changing the workspace to shared or private keeps such a grant limited to MCP servers. `adf compute settings` saves only the keys you name. Use `revoke=SERVER,...` to withdraw host approval from one or more MCP servers. `adf compute approve AGENT_ID SERVER` shows what an agent's own MCP server runs, with a digest of it; repeat the command with that digest and `--yes` to approve exactly that for the host. ADF then restarts the server and says where it runs. If Host access is off or the agent is not running, it says that the approval applies at the next start.
+`adf compute agent` asks for `--yes` whenever a change lets the agent run commands on the host. This includes an agent whose host access previously covered only MCP servers. Changing the workspace to shared or private keeps such a grant limited to MCP servers. `adf compute settings` saves only the keys you name. Use `revoke=SERVER,...` to withdraw host approval from one or more MCP servers. `adf compute approve AGENT_ID SERVER` shows what an agent's own MCP server runs, with a digest of it. Repeat the command with that digest and `--yes` to approve that command for the host. ADF then restarts the server and says where it runs. If Host access is off or the agent is not running, it says that the approval applies at the next start.
 
     adf compute list --state running
     adf compute agents researcher
@@ -181,13 +181,13 @@ An agent has **No limit**, **Allowed sites** or **Offline**. In Studio, open **S
     adf compute network AGENT_ID inherit --yes
     adf compute network --template researcher allowlist example.org --yes
 
-The terminal app takes the same commands as `/compute network`. Without `--yes` a command only says what the agent will be able to do.
+The terminal app takes the same commands as `/compute network`. Without `--yes` a command changes nothing and describes what the agent will be able to do.
 
 **Which limit applies.** A template puts its limit into each new agent's file (`adf/network-policy.json`). A later change of the template does not reach existing agents. A limit that you set for one agent replaces the one in its file, also a stricter or a broken one. **No limit** (`unlimited`) lifts it, and **From the agent file** (`inherit`) goes back to it. Only the owner can do this: a change that the agent tries is refused without asking you. A limit that cannot be read counts as Offline, and Studio says so.
 
 - An agent made with `sys_create_adf` keeps a copy of its parent's limit at that time, narrowed by its template's. Later changes of the parent do not reach it.
 - A clone or a child gets the limit in force, narrowed by the one that you saved since the last restart. Which tables you select for a clone does not matter.
-- On another computer, only the limit in the file applies, and the owner there can lift it. A limit that you set for one agent is saved in this runtime's settings and does not travel with an exported file. Versions of ADF from before network limits ignore both; there, a container or VM made under a limit stays without network, and the disks remain.
+- On another computer, only the limit in the file applies, and the owner there can lift it. A limit that you set for one agent is saved in this runtime's settings and is not part of an exported file. Versions of ADF from before network limits ignore both; there, a container or VM made under a limit stays without network, and the disks remain.
 
 **What a limit does.** Commands and local MCP servers run in the agent's private Podman container or VM, which has no other network. The shared container, the host, external targets, MCP servers at a URL or on this computer, MCP sign-in, host packages and stream bindings are off. `sys_fetch`, WebSocket connections and messages to agents of other runtimes obey the same list. Agents of the same runtime can still message each other. The agent cannot change its own channels, the sign-in of its model providers or the extra parameters of its model requests, and it cannot choose any of these for an agent it makes. The agent's own provider key, provider address or request parameters keep working, and you are told so when you set a limit. Media that a model provider would fetch must be on an allowed site. If the agent asks to be public (`messaging.visibility`), you are asked first. The container or VM is made anew when the limit changes, with the same disk. **Start** and **Rebuild** read the limit from the agent's file when the agent is not loaded; if the file is not found or cannot be read, they are refused for a container or VM that was made under a limit, until you open the agent.
 
@@ -220,12 +220,12 @@ Direct execution on the host operating system. Requires both `compute.host_acces
 - **Workspace:** `workspaces/{agentId}/` inside ADF Studio's app-data folder (default working directory for `compute_exec`). The app-data folder is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds, and the `adf` command on a computer without ADF Studio, use `adf-studio` instead of `ADF Studio`.
 - **Use case:** Agents that need access to host resources, local services, or hardware
 - **Risk level:** **High** — see [Security Considerations](#security-considerations)
-- **Two-level gate:** If either the agent or runtime setting is off, host is unavailable. ADF never silently falls back from an unavailable default.
+- **Two-level gate:** If either the agent or runtime setting is off, host is unavailable. If the default target is unavailable, the command fails and no other target is used.
 
 In **Agent → Config → Compute**, **Host machine** is directly below the workspace selector. Additional targets are under **Advanced**. The panel names the runtime's machine, which may be a
 remote server. Checkboxes control which environments the agent may use. Beside
-each environment, the panel shows only runtime status and blockers, including
-when unchecked. Starting a container or resolving a runtime blocker does not
+each environment, checked or unchecked, the panel shows its runtime status and
+what blocks it. Starting a container or resolving a runtime blocker does not
 check the agent's permission box. A stopped managed container offers **Start**;
 missing Podman, setup failures, and external
 targets link to that runtime's Compute settings. **Review host access** asks before
@@ -233,7 +233,7 @@ enabling the existing runtime host-access setting. It does not grant other agent
 host access. Templates show permissions without live container status.
 
 Status refreshes when the panel opens or the window returns to view, and container
-phase changes update it live. **Refresh status** checks again explicitly. If the
+phase changes update it live. **Refresh status** checks again. If the
 command tool is disabled or hidden, **Enable and show compute_exec** updates its
 existing tool entry while keeping its approval setting. Compute target changes
 are read live by the runtime; no agent restart is needed for command targeting.
@@ -344,19 +344,19 @@ An approval covers one transfer and is used once. ADF asks again, and says why, 
 
 When `compute_exec.target` is omitted, the configured `default_target` is used, or else the first available target. Studio and `adf compute` name the agents and ask before a settings change moves this place, and they refuse to remove a target if that would put an agent on the host. With multiple allowed environments, the agent may explicitly choose another alias. With one allowed environment, the target field is omitted from the tool schema entirely.
 
-If the selected or default target is unavailable, the tool fails closed. It never redirects a command to another container or to the host.
+If the selected or default target is unavailable, the tool returns an error. It does not redirect the command to another container or to the host.
 
 ## MCP Server Execution Location
 
 Each MCP server can be individually assigned to run in a specific environment. In the agent config UI under **Compute > MCP server location**, each server shows where it runs. Click the location to change this agent's choice: Isolated (when the agent has an isolated container), Shared, Host, in turn. The click changes only the agent's config; it never changes the runtime's settings.
 
-The location shown is the effective one: the agent's choice AND the runtime's approval. A server set to Host runs on the host only when **Host access** is on in Settings > Compute > Advanced, and the agent has `compute.host_access` or the server is in **Approved servers** and that approval covers it (see [Host approval](mcp-integration.md#host-approval)). Otherwise it shows (and runs in) its container, with **Allow** beside it. Allow names what is missing in its tooltip, asks first (**Allow host access**), then turns Host access on and, for an agent without `compute.host_access`, approves the server: one from Settings for its package, an agent's own for exactly the command and variables the dialog shows, in this agent.
+The location shown is the effective one: the agent's choice combined with the runtime's approval. A server set to Host runs on the host only when **Host access** is on in Settings > Compute > Advanced, and the agent has `compute.host_access` or the server is in **Approved servers** and that approval covers it (see [Host approval](mcp-integration.md#host-approval)). Otherwise it shows (and runs in) its container, with **Allow** beside it. Allow names what is missing in its tooltip, asks first (**Allow host access**), then turns Host access on and, for an agent without `compute.host_access`, approves the server: one from Settings for its package, an agent's own for exactly the command and variables the dialog shows, in this agent.
 
 This is stored as `run_location` on the MCP server config (`'host'`, `'shared'`, or `undefined` for default) — dot-path form `mcp.servers.<name>.run_location`. Changes require an agent restart to take effect.
 
-`undefined` is what a freshly installed server carries, and it means *containerized*: the agent's isolated container when it has one, the shared container otherwise. `'shared'` is stronger than the default — it **pins** the server to the shared container even for an agent that has its own isolated one.
+A newly installed server has `undefined`. It then runs in the agent's isolated container if there is one, and in the shared container otherwise. `'shared'` pins the server to the shared container even for an agent that has its own isolated one.
 
-**MCP servers on the host:** the owner can skip the container for MCP servers altogether with **MCP servers on the host** in Settings > Compute > Advanced (`compute.mcpOnHost`). Turning it on asks for an explicit acceptance (a checkbox, then **Run on the host**) and turns on **Host access** with it; it applies only while Host access is on. Then every server runs on the host, including servers agents install, except a server pinned to `'shared'`, and every server of an agent with its own isolated container (`compute.enabled`): those keep the usual rules, even if the agent sets a server to `'host'` itself. It is recorded in the file's effective-runtime snapshot (`adf_meta['adf_effective_runtime']`) as `compute.mcp_on_host`. Agents cannot turn it on: it is the owner's setting, not the agent's config.
+**MCP servers on the host:** the owner can run MCP servers without a container with **MCP servers on the host** in Settings > Compute > Advanced (`compute.mcpOnHost`). Turning it on asks for an explicit acceptance (a checkbox, then **Run on the host**) and turns on **Host access** with it; it applies only while Host access is on. Then every server runs on the host, including servers agents install, except a server pinned to `'shared'`, and every server of an agent with its own isolated container (`compute.enabled`): those keep the usual rules, even if the agent sets a server to `'host'` itself. It is recorded in the file's effective-runtime snapshot (`adf_meta['adf_effective_runtime']`) as `compute.mcp_on_host`. Agents cannot turn it on: it is the owner's setting, not the agent's config.
 
 Agents whose servers of your settings move to the host this way need [your approval](mcp-integration.md#allowing-an-agent-to-use-a-settings-server) again.
 
@@ -366,7 +366,7 @@ Agents whose servers of your settings move to the host this way need [your appro
 
 ## Approval Policies
 
-`compute_exec` has `restricted: true` by default. When the tool is also `enabled`, LLM loop calls get automatic HIL. Authorized code can call it freely. Three ways to handle approvals:
+`compute_exec` has `restricted: true` by default. When the tool is also `enabled`, LLM loop calls get automatic HIL. Authorized code can call it without approval. There are three ways to handle approvals:
 
 ### 1. Manual (UI Dialog)
 
@@ -405,13 +405,13 @@ async function reviewComputeExec({ task }) {
 
 ### 3. Authorized Code
 
-Code running from an authorized file can call `compute_exec` directly without HIL, since `restricted` tools are freely available to authorized code. See [Authorized Code Execution](authorized-code.md).
+Code running from an authorized file can call `compute_exec` directly without HIL, since `restricted` tools need no approval in authorized code. See [Authorized Code Execution](authorized-code.md).
 
 ## Security Considerations
 
 ### Shared Container
 
-- **Cross-agent visibility:** All agents share `/workspace/`. Agent A can read/write Agent B's files at `/workspace/{agentB-id}/`. This is by design — agents are assumed to be under the same operator's control. If isolation is needed, use isolated containers.
+- **Cross-agent visibility:** All agents share `/workspace/`. Agent A can read/write Agent B's files at `/workspace/{agentB-id}/`. All agents that share the container are assumed to have the same operator. If isolation is needed, use isolated containers.
 - **MCP interference:** A command in the shared container can affect running MCP server processes. Agents cannot kill each other's MCP servers directly (PIDs are managed by the runtime), but resource exhaustion is possible.
 - **No host access:** The container has no mounted host volumes and cannot reach the host filesystem.
 - **Network isolation from other containers:** A new shared container is firewalled from other agents' containers on the bridge — see [Network isolation between containers](#network-isolation-between-containers).
@@ -421,20 +421,20 @@ Code running from an authorized file can call `compute_exec` directly without HI
 - **Full isolation from other agents.** No shared filesystem, no shared processes.
 - **Network isolation from other containers:** A new isolated container is firewalled from other agents' containers on the bridge — see [Network isolation between containers](#network-isolation-between-containers).
 - **Pre-installed packages** (`compute.packages`) run inside the container with no host access.
-- **Container persistence:** Containers are stopped (not removed) on agent stop. State persists across restarts. Use the container rebuild action in the UI for a clean slate.
+- **Container persistence:** Containers are stopped (not removed) on agent stop. State persists across restarts. To start from an empty container, use **Rebuild**.
 
-### Host Access — Critical Security Implications
+### Host Access
 
-**An agent with host access and either `compute_exec` or `mcp_install` should be treated as having full, unrestricted access to the machine.** Specifically:
+**An agent with host access and either `compute_exec` or `mcp_install` should be treated as having unrestricted access to the machine.**
 
-- **Config self-modification:** The agent can read and modify its own `.adf` file directly on the host filesystem, bypassing all config locks, tool restrictions, and policy controls. `locked_fields`, `restricted` flags, and disabled tools are only enforced by the runtime — direct file access circumvents them entirely.
+- **Config self-modification:** The agent can read and modify its own `.adf` file directly on the host filesystem, bypassing all config locks, tool restrictions, and policy controls. `locked_fields`, `restricted` flags, and disabled tools are enforced only by the runtime and do not apply to direct file access.
 - **Cross-agent access:** The agent can read and modify any other `.adf` file on disk, injecting tools, triggers, or instructions into other agents.
 - **Credential access:** The agent can read the settings files in ADF Studio's app-data folder (see [Host Machine](#host-machine)), potentially accessing stored API keys and MCP credentials.
 - **System access:** Full OS-level access with the user's privileges — filesystem, network, processes, installed software.
-- **MCP escape hatch:** Even without `compute_exec`, an agent with `mcp_install` and host access can install a bash/shell MCP server and achieve the same level of access.
+- **Access through MCP:** Even without `compute_exec`, an agent with `mcp_install` and host access can install a bash/shell MCP server and achieve the same level of access.
 
 **Recommendations:**
-- Only enable `host_access` for agents you fully trust
+- Enable `host_access` only for agents you trust with your user account
 - Keep `restricted: true` on `compute_exec` (the default) to get HIL review on host commands from the LLM loop
 - Consider using `on_task_create` trigger lambdas to enforce command policies
 - Prefer isolated or shared containers when host access isn't strictly necessary
@@ -442,11 +442,11 @@ Code running from an authorized file can call `compute_exec` directly without HI
 
 ### Network isolation between containers
 
-All managed containers — the shared container and every isolated container — share Podman's default bridge. On the macOS Podman machine a per-container network has no outbound route, so the shared bridge is what gives each container reliable outbound internet. Previously that also meant any container could reach any other container by its bridge IP.
+All managed containers — the shared container and every isolated container — share Podman's default bridge. On the macOS Podman machine a per-container network has no outbound route, so the containers use the shared bridge for outbound internet.
 
-New containers close that path. Each managed container brings up an nftables rule set at startup (via a `NET_ADMIN` capability) that drops **new inbound** connections arriving from sibling containers on the bridge, while allowing loopback, established and return traffic, and the host-loopback port-forward that publishes the noVNC viewer. Because each container enforces this on its own inbound path, one agent cannot reach another agent's container, and a misbehaving agent can at most re-expose *itself* — never a peer. Outbound internet and the Computer-tab viewer are unaffected.
+Each managed container loads an nftables rule set at startup (via a `NET_ADMIN` capability) that drops **new inbound** connections arriving from sibling containers on the bridge, while allowing loopback, established and return traffic, and the host-loopback port-forward that publishes the noVNC viewer. Because each container enforces this on its own inbound path, one agent cannot reach another agent's container. An agent that removes the rules exposes its own container and no other. Outbound internet and the Computer-tab viewer are unaffected.
 
-This is peer isolation on a shared bridge, not separate networks, and it does not change the host boundary. It applies only to containers **created after** this change. A container created earlier keeps the old behavior — reachable by sibling containers — until it is rebuilt. Rebuilding erases the container's workspace files, installed packages, and browser session/profile, so gaining the isolation on an existing container is the user's deliberate choice, not automatic.
+The containers remain on one shared bridge, and the rules do not change the boundary to the host. A container created by an ADF version without these rules can be reached by sibling containers until it is rebuilt. Rebuilding erases the container's workspace files, installed packages, and browser session/profile. ADF does not rebuild existing containers automatically.
 
 ### Defense Layers by Environment
 
@@ -462,7 +462,7 @@ This is peer isolation on a shared bridge, not separate networks, and it does no
 
 ## Inter-Agent File Sharing
 
-The shared container's filesystem provides a natural channel for agents to exchange large files without encoding them into messages:
+Agents can exchange large files through the shared container's filesystem without encoding them into messages:
 
 1. Agent A copies the file to its own folder in the shared container: `fs_transfer({ from: "vfs", to: "shared", path: "report.pdf" })`
 2. Agent A sends Agent B the full path with `msg_send`: `/workspace/{agentA-id}/report.pdf`. An agent's ID is the `id` field in `sys_get_config`.

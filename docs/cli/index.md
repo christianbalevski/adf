@@ -5,10 +5,10 @@ executable, `adf`, provides these entry points:
 
 | You type | You get |
 |---|---|
-| `adf` | The **terminal app**: your whole fleet in one screen. Chat with any agent or any of its loops, approve tool calls, edit files, schedule work, watch live events. |
+| `adf` | The **terminal app**: lists all agents. Chat with an agent or one of its loops, approve tool calls, edit files, schedule work, view live events. |
 | `adf web` | Opens **Browser Studio** already signed in to this computer’s daemon. No desktop app required. |
 | `adf <command>` | One-shot commands for scripts and quick checks: `adf agents`, `adf chat agent-1 "hi"`, `adf identity`, `adf new`. `adf help` lists them. |
-| `adf daemon …` | The **daemon**, the background process that actually runs the agents. `adf` starts it for you; `adf daemon status \| stop \| restart \| logs \| token` manage it. |
+| `adf daemon …` | The **daemon**, the background process that runs the agents. `adf` starts it for you; `adf daemon status \| stop \| restart \| logs \| token` manage it. |
 
 The terminal app, Browser Studio and one-shot commands are clients of the
 daemon. Quitting a client leaves the agents running.
@@ -67,7 +67,7 @@ Earlier releases, and every 23.x and 25.x, ship a Brotli decoder with an
 out-of-bounds write ([CVE-2026-111497](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases)),
 and the daemon decodes Brotli it did not produce: web responses agents fetch
 (`Content-Encoding: br`) and audit history inside `.adf` files you import.
-On such a release every `adf` command stops at once with
+On such a release every `adf` command exits with
 `ADF refuses to run on Node.js …` and changes nothing. There is no override.
 Node.js 27 and later are refused the same way until ADF is tested on them.
 
@@ -126,7 +126,8 @@ update Studio or quit it first. See
 - [Channels](channels.md): Telegram, Discord, Slack, email, WhatsApp
 - [MCP servers](mcp.md)
 - [Use an agent in another app](connect.md): Claude Code, Codex, Cursor
-- [Agent settings](agent-settings.md): instructions, tools, compaction, model, config
+- [Agent settings](agent-settings.md): instructions, tools, compaction, media limit, model, config
+- [Compute](../guides/compute.md): containers, VMs, external servers and network limits (`adf compute`, `/compute`)
 - [Templates and skills](templates-and-skills.md)
 - [Files](files.md): the agent's document, mind and files
 - [Context](context.md): what fills a loop's context window

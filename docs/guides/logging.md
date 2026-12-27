@@ -2,7 +2,7 @@
 type: reference
 description: adf_logs reference — entry schema, what gets logged, filter/retention config, ring buffer, on_logs trigger, querying
 see_also:
-  - umbilical-events.md — token and cost data live on llm.* events, not in logs
+  - umbilical-events.md — token and cost data on llm.* events
   - memory-management.md — adf_audit behavioral snapshots vs runtime log lines
 ---
 
@@ -22,6 +22,7 @@ ADF Studio writes structured log entries to the `adf_logs` table for runtime eve
 | `message` | TEXT | Human-readable log message |
 | `data` | TEXT | Optional JSON payload with additional context |
 | `created_at` | INTEGER | Unix timestamp (ms) |
+| `loop` | TEXT | The loop that wrote the entry (`main` for the main loop and agent-level entries); `NULL` on rows from before this column existed |
 
 ## What Gets Logged
 
@@ -55,7 +56,8 @@ Shell tool executions log:
 Tool-level logging includes:
 - **sys_code** — Execution results and errors with duration
 - **sys_fetch** — Middleware rejections, fetch errors, and timeouts
-- **adf_call** — Sandbox-to-tool call routing with error categories (`EXCLUDED_TOOL`, `NOT_FOUND`, `DISABLED`, `REQUIRES_APPROVAL`, etc.)
+- **adf_call** — Sandbox-to-tool call routing with error categories (`EXCLUDED_TOOL`, `NOT_FOUND`, `DISABLED`, `REQUIRES_AUTHORIZED_CODE`, etc.)
+- **model_invoke** — One `llm_call` entry per `adf.model_invoke` call, with the model and token counts in `data`
 
 ### Mesh Delivery
 
@@ -68,19 +70,19 @@ Mesh message delivery logs:
 
 Code running in the sandbox (via `sys_code`, `sys_lambda`, or lambdas) can write to logs using `console.log`, `console.warn`, and `console.error`. These appear as log entries with the appropriate level.
 
-### Not here: token and cost data
+### Token and cost data
 
-Token counts and model cost do **not** live in `adf_logs`. The usage/cost channel is the `llm.completed` umbilical event, which carries `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost_usd`, and `call_source` for every completed model call (turns, compaction, and `adf.model_invoke`). See [`llm.*` in the umbilical event catalog](umbilical-events.md#llm--stable).
+`adf_logs` has token counts for `adf.model_invoke` calls only (`origin = 'model_invoke'`), and no cost. The usage and cost of every call are in the `llm.completed` umbilical event, which carries `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost_usd`, and `call_source` for every completed model call (turns, compaction, and `adf.model_invoke`). See [`llm.*` in the umbilical event catalog](umbilical-events.md#llm--stable).
 
-For **turn calls only**, the same usage is also persisted as JSON on the `adf_loop.tokens` column of the loop row that the turn produced — that is what `GET /agents/:id/usage` rolls up. `model_invoke` and compaction calls do not create loop rows, so their usage is on the `llm.completed` event but not in `adf_loop`.
+The usage of a turn call is also stored as JSON in the `adf_loop.tokens` column of the loop row that the call produced, and the usage of a compaction call in the `[Loop Compacted]` row. `GET /agents/:id/usage` adds up these rows. `model_invoke` calls do not create loop rows.
 
 ### Behavioral history: `adf_audit`
 
-`adf_audit` is a separate table from `adf_logs` — compressed JSON snapshots of cleared history, not runtime log lines. Its `source` column is one of `loop:<name>` (a cleared segment of that loop's transcript — the host stream is `loop:main`; `start_seq`/`end_seq` record its seq range), `inbox_message`/`outbox_message` (a single message; `ref` = message id), or `file` (a deleted file; `ref` = path). A bare `loop` source is legacy (pre-v29, single unnamed stream), so match the family with `source = 'loop' OR source LIKE 'loop:%'`. Batch `inbox`/`outbox` sources and NULL seq/ref columns appear only on legacy rows.
+`adf_audit` is a separate table with compressed JSON snapshots of cleared history. Its `source` column is one of `loop:<name>` (a cleared segment of that loop's transcript — the host stream is `loop:main`; `start_seq`/`end_seq` record its seq range), `inbox_message`/`outbox_message` (a single message; `ref` = message id), or `file` (a deleted file; `ref` = path). A bare `loop` source is legacy (pre-v29, single unnamed stream), so match the family with `source = 'loop' OR source LIKE 'loop:%'`. Batch `inbox`/`outbox` sources and NULL seq/ref columns appear only on legacy rows.
 
 ## Logging Configuration
 
-The `logging` section in the agent config controls log filtering and retention. All filtering happens **before** the SQLite INSERT, so filtered entries incur zero I/O cost.
+The `logging` section in the agent config controls log filtering and retention. Filtering happens before the SQLite INSERT, so filtered entries are not written.
 
 ```json
 {
@@ -116,7 +118,7 @@ Rules are evaluated in order — the **first match wins**. If no rule matches, `
 
 The `adf_logs` table acts as a ring buffer. When `max_rows` is set, old entries are automatically trimmed. The trim runs every 100 inserts (amortized) to avoid per-insert overhead.
 
-For high-throughput agents (e.g., relay ADFs handling 1k+ requests/second), set a restrictive `default_level` and/or lower `max_rows` to prevent the log table from becoming a bottleneck. Set `max_rows: null` for unlimited retention — useful when a custom lambda handles cleanup via the `on_logs` trigger.
+For high-throughput agents (e.g., relay ADFs handling 1k+ requests/second), set a restrictive `default_level` and/or lower `max_rows` to reduce log writes. Set `max_rows: null` for unlimited retention.
 
 ### Configuring at Runtime
 
@@ -137,7 +139,7 @@ Use `sys_update_config` to modify logging settings:
 
 ## on_logs Trigger
 
-The `on_logs` [trigger](triggers.md) fires when a matching log entry is written. This enables reactive patterns — alerting, log forwarding, anomaly detection — without polling.
+The `on_logs` [trigger](triggers.md) fires when a matching log entry is written. Use it for alerts or log forwarding without polling.
 
 ```json
 {
@@ -182,18 +184,7 @@ The entries the runtime writes about an `on_logs` dispatch (its lambda or comman
 
 ### Lambda Event Object
 
-When `on_logs` fires in system scope, the lambda receives:
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `type` | string | `"log_entry"` |
-| `scope` | string | `"system"` |
-| `timestamp` | number | Event timestamp (epoch ms) |
-| `content` | string | Log message |
-| `logLevel` | string | Log level (`debug`, `info`, `warn`, `error`) |
-| `logOrigin` | string \| null | Log origin |
-| `logEvent` | string \| null | Log event |
-| `logTarget` | string \| null | Log target |
+When `on_logs` fires in system scope, the lambda receives an [`AdfEvent`](triggers.md#lambda-event-object) with `type: "log_entry"`. The log row is in `event.data.entry`, with the fields `level`, `origin`, `event`, `target`, `message` and `created_at`. `id` is 0 and `data` is `null` in the event; read them from `adf_logs` when needed.
 
 ## Querying Logs
 
@@ -226,7 +217,8 @@ CREATE TABLE adf_logs (
   target TEXT,
   message TEXT NOT NULL,
   data TEXT,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  loop TEXT
 );
 CREATE INDEX idx_adf_logs_level ON adf_logs(level);
 CREATE INDEX idx_adf_logs_origin ON adf_logs(origin);

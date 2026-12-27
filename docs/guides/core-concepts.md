@@ -35,8 +35,8 @@ ADF has these layers:
 
 | Layer | Component | Description |
 |-------|-----------|-------------|
-| **UI** | ADF Studio | Visual IDE for editing and observing agents |
-| **CLI** | `adf` | Headless interface for running and managing agents |
+| **UI** | ADF Studio | Shared desktop and browser interface for editing and observing agents |
+| **CLI** | `adf` | Terminal app, runtime management and local browser launcher (`adf web`) |
 | **Network** | ADF Mesh | Discovery and transport layer (LAN + Internet) |
 | **Transport** | ALF | Message format and addressing ([ALF spec](../../ALF_SPEC_v0.1.md)) |
 | **Logic** | ADF runtime | Runs agents from their files and enforces the spec |
@@ -67,4 +67,4 @@ Sharing the file shares the agent ([what's inside](../../ADF_SPEC_v0.2.md#13-one
 
 Cloning an agent in Studio copies the tables you select and gives the copy a new config `id`. Unless you keep the identity table, the copy also gets new signing keys and a new DID. The clone records the source's DID as its parent.
 
-Agents can also create children from templates programmatically using `sys_create_adf` with the `template` parameter. Template `.adf` files stored in the parent's file store serve as base configs — the child gets fresh identity keys while inheriting the template's config, files, and non-signing credentials. Template authors can use `locked_fields` and `locked: true` flags to fix values the creating agent cannot change; the child keeps the locks.
+Agents can also create children from templates programmatically using `sys_create_adf` with the `template` parameter. Template `.adf` files stored in the parent's file store serve as base configs. The child gets new identity keys and inherits the template's config, files, and non-signing credentials. Template authors can use `locked_fields` and `locked: true` flags to fix values the creating agent cannot change; the child keeps the locks.

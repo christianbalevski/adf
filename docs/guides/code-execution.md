@@ -8,7 +8,7 @@ see_also:
 
 # Code Execution Environment
 
-All code in ADF — whether run by `sys_code`, `sys_lambda`, trigger lambdas, timer lambdas, or API route handlers — executes inside a sandboxed environment built on Node.js Worker Threads and V8 VM Contexts. `sys_code` and `sys_lambda` are themselves ordinary `tools[]` entries, toggled like any other tool (`tools.sys_code.enabled`).
+All JavaScript and TypeScript code in ADF (`sys_code`, `sys_lambda`, trigger lambdas, timer lambdas, API route handlers) executes inside a sandboxed environment built on Node.js Worker Threads and V8 VM Contexts. `sys_code` and `sys_lambda` are `tools[]` entries and are enabled or disabled like other tools (`tools.sys_code.enabled`).
 
 ## Execution Contexts
 
@@ -19,11 +19,11 @@ All code in ADF — whether run by `sys_code`, `sys_lambda`, trigger lambdas, ti
 | Trigger lambda | System scope trigger fires | No — fresh VM context per call (unless `warm: true`) | Based on file's `authorized` flag | `event` object ([details](triggers.md#lambda-event-object)) |
 | Timer lambda | `on_timer` system scope fires | No — fresh VM context per call (unless `warm: true`) | Based on file's `authorized` flag (an agent's timer on an authorized file needs HIL approval when it is set) | `event` object ([details](timers.md#timer-lambda-execution)) |
 | API route handler | HTTP request matches a route | No — fresh VM context per call (unless `warm: true`) | Based on file's `authorized` flag | `request` object ([details](serving.md#lambda-functions)) |
-| Middleware lambda | Pipeline integration point fires | No — fresh VM context per call | Based on file's `authorized` flag | `input` object ([details](middleware.md#input)) |
+| Middleware lambda | Pipeline integration point fires | Per integration point — the sandbox is reused, and the file is re-run on every call | Based on file's `authorized` flag | `input` object ([details](middleware.md#input)) |
 
 All contexts have access to the [`adf` proxy object](adf-object.md) for calling tools, invoking the model (including multimodal content blocks — `image_url`, `input_audio`, `video_url` — for capable models; see [model_invoke](adf-object.md#model_invoke)), and running lambdas.
 
-The **Authorization** column indicates whether the execution context can call [restricted tools and methods](authorized-code.md). `sys_code` always runs unauthorized — inline code has no provenance. When the LLM calls `sys_lambda` targeting an authorized file, the runtime triggers a HIL approval prompt; if approved, the lambda runs with authorization. Unauthorized targets run without authorization, no prompt needed. System-initiated contexts (triggers, timers, middleware) inherit authorization from the source file's `authorized` flag. See [Authorized Code Execution](authorized-code.md) for the full security model.
+The **Authorization** column indicates whether the execution context can call [restricted tools and methods](authorized-code.md). `sys_code` always runs unauthorized, because inline code has no source file that the owner can authorize. When the LLM calls `sys_lambda` targeting an authorized file, the runtime triggers a HIL approval prompt; if approved, the lambda runs with authorization. Unauthorized targets run without authorization, no prompt needed. System-initiated contexts (triggers, timers, middleware) inherit authorization from the source file's `authorized` flag. See [Authorized Code Execution](authorized-code.md) for the full security model.
 
 ## Security Model
 
@@ -39,11 +39,11 @@ codeGeneration: { strings: true, wasm: true }
 
 WebAssembly is enabled for standard library packages that use it (e.g., sql.js, mupdf).
 
-Native `fetch` and related globals (`Request`, `Response`, `Headers`) are deleted from the worker scope on startup. All network access must go through `adf.sys_fetch()`, which routes through the agent's security middleware pipeline. The `code_execution.network` flag (default `false`) is what changes this — when enabled, the sandbox keeps direct network access.
+Native `fetch` and related globals (`Request`, `Response`, `Headers`, `WebSocket`, `EventSource`) are deleted from the worker scope on startup. All network access must go through `adf.sys_fetch()`, which routes through the agent's security middleware pipeline.
 
 ## Available Globals
 
-The sandbox exposes a curated set of standard JavaScript globals:
+The sandbox exposes these standard JavaScript globals:
 
 **Core types:** `Array`, `Object`, `Map`, `Set`, `WeakMap`, `WeakSet`, `String`, `Number`, `Boolean`, `Symbol`, `BigInt`, `RegExp`
 
@@ -53,7 +53,7 @@ The sandbox exposes a curated set of standard JavaScript globals:
 
 **Binary data:** `ArrayBuffer`, `SharedArrayBuffer`, `DataView`, `Uint8Array`, `Uint16Array`, `Uint32Array`, `Uint8ClampedArray`, `Int8Array`, `Int16Array`, `Int32Array`, `Float32Array`, `Float64Array`, `BigInt64Array`, `BigUint64Array`, `Buffer`
 
-`Buffer` lives outside the sandbox, so every `buf[i]` crosses the boundary: a loop over a 20 MB file takes seconds. Let one call do the scan instead — `buf.indexOf(10, from)` to find newlines, `buf.subarray(a, b)` / `buf.toString('utf-8', a, b)` for slices, `crypto.createHash('sha256').update(buf)` for checksums.
+`Buffer` objects are held outside the VM context, so every `buf[i]` crosses the context boundary: a loop over a 20 MB file takes seconds. Use one call for the scan instead: `buf.indexOf(10, from)` to find newlines, `buf.subarray(a, b)` / `buf.toString('utf-8', a, b)` for slices, `crypto.createHash('sha256').update(buf)` for checksums.
 
 **Async and timing:** `Promise`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `queueMicrotask`
 
@@ -67,7 +67,7 @@ The sandbox exposes a curated set of standard JavaScript globals:
 |--------|--------|-------------|
 | `fetch` | Deleted on worker startup — no direct network access | `adf.sys_fetch()` |
 | `require` / `import` | No arbitrary module loading | `import` from allowed modules and standard library (see below) |
-| `process` | No access to host process | N/A |
+| `process` | No access to host process. A `process` object with an empty `env` and basic fields (`platform`, `arch`, `version`) exists for package compatibility | N/A |
 | `__dirname` / `__filename` | No filesystem path context | N/A |
 
 **Note:** `console` is available in **every** execution context. Lambda contexts (`sys_lambda`, triggers, timers, API routes) have `console.log`, `console.warn`, `console.error`, and `console.info` — output is captured and logged to `adf_logs`. The `sys_code` context also gets a `console` injected per execution; its output is returned as `stdout` in the tool result.
@@ -90,7 +90,6 @@ You can use standard `import` syntax to load these built-in Node.js modules:
 | `events` | EventEmitter pattern |
 | `stream` | Stream processing |
 | `zlib` | Compression (gzip, deflate, brotli) |
-| `os` | OS information (platform, arch, cpus) |
 
 ```javascript
 import { createHash } from 'crypto'
@@ -102,12 +101,12 @@ const filePath = join('lib', 'utils.ts')
 
 Importing any module not in this list (and not in the standard library or [custom packages](#custom-packages)) throws an error:
 ```
-Module "fs" is not available in the sandbox. Available modules: crypto, buffer, url, ..., xlsx, pdf-lib, ...
+Module "fs" is not available in the sandbox. ... Available modules: crypto, buffer, url, ..., xlsx, pdf-lib, ...
 ```
 
 ## Standard Library Packages
 
-In addition to Node.js built-in modules, the sandbox provides a curated set of npm packages for document processing, data manipulation, and image handling. These are always available — no configuration needed.
+In addition to Node.js built-in modules, the sandbox provides npm packages for document processing, data manipulation, and image handling. They need no configuration.
 
 | Package | Version | Use Case |
 |---------|---------|----------|
@@ -229,11 +228,11 @@ await adf.fs_write({ mode: 'write', path: 'chart.png', content: Buffer.from(png)
 | **Runtime packages** | All agents on this instance | User via Settings > Packages |
 | **Agent packages** | Single agent | Agent via `npm_install` / agent config UI |
 
-Module resolution follows this order: Node built-ins → stdlib → runtime packages → agent packages. If a package isn't in the agent's config or the runtime config, the import throws `MODULE_NOT_FOUND` even if the package is installed on disk.
+Module resolution follows this order: Node built-ins → stdlib → runtime packages → agent packages. If a package isn't in the agent's config or the runtime config, the import throws the `is not available in the sandbox` error, also when the package is installed on disk.
 
 ### Runtime Packages
 
-Runtime packages are configured in **Settings > Packages** and are available to every agent. Use this for packages you want globally available (e.g., charting libraries, data processing tools). A package an agent installed can be made a runtime package with **Promote** under **Installed by agents** on the same page. Both surfaces are owner-only — instance-scoped, not agent config; ask your principal.
+Runtime packages are configured in **Settings > Packages** and are available to every agent. A package that an agent installed can be made a runtime package with **Promote** under **Installed by agents** on the same page. Only the owner can change these settings.
 
 ### Limits
 
@@ -255,7 +254,7 @@ When opening an agent that declares packages in `code_execution.packages`, Studi
 
 Before execution, the sandbox transforms modern JavaScript syntax:
 
-**Imports** are converted to `await __require()` calls:
+**Imports** are converted to `await __require()` calls (simplified here; the generated code uses intermediate variables):
 ```javascript
 // Written as:
 import { createHash } from 'crypto'
@@ -268,7 +267,7 @@ const path = await __require('path')
 const util = await __require('util')
 ```
 
-The `await` is required for standard library packages that use ESM with top-level await (e.g., mupdf). For Node.js built-in modules, `__require()` resolves synchronously but the `await` is harmless.
+The `await` is required for standard library packages that use ESM with top-level await (e.g., mupdf). For Node.js built-in modules, `__require()` resolves synchronously and the `await` has no effect.
 
 **Exports** are stripped so functions/constants become context-accessible:
 ```javascript
@@ -281,17 +280,17 @@ function process(data) { ... }
 const VERSION = '1.0'
 ```
 
-This means you can write standard TypeScript/JavaScript modules and they work in the sandbox.
+Standard TypeScript/JavaScript module syntax therefore works in the sandbox.
 
 ## The adf Object
 
 Every execution context has access to the global `adf` proxy object. It provides an async RPC bridge to all enabled agent tools, the LLM model, the lambda execution engine, and the identity store. In addition to regular tools, the following **special methods** are available only from code execution (controlled via the Code Execution config): `model_invoke`, `sys_lambda`, `task_resolve`, `loop_inject`, `identity_status`, `get_identity`, `set_identity`, `emit_event`, `attestation_list`, `attestation_add`, and `attestation_issue`. `identity_status` reports only envelope state, never a secret or key. `attestation_issue` (signing certs about other DIDs with this agent's key) is restricted to authorized code by default via `code_execution.restricted_methods`. Additional methods are available exclusively from [authorized code](authorized-code.md): `set_meta_protection`, `set_file_protection` (and `sys_set_meta`/`sys_delete_meta` bypass protection checks when authorized).
 
-Each special method is gated by a boolean at `code_execution.<method>` (e.g. `code_execution.set_identity`), agent-writable via [`sys_update_config`](tools.md#sys_update_config) (HIL-gated: your principal approves). The exception is `code_execution.restricted_methods`, which is owner-only — agent writes are hard-denied.
+Each special method is gated by a boolean at `code_execution.<method>` (e.g. `code_execution.set_identity`), agent-writable via [`sys_update_config`](tools.md#sys_update_config) (HIL-gated: the owner approves). The exception is `code_execution.restricted_methods`, which is owner-only — agent writes are hard-denied.
 
 ### Discovering Tool Schemas
 
-Never guess the input shape of an `adf.<tool>({...})` call — fetch the exact schema first:
+To get the exact input schema of an `adf.<tool>({...})` call, read the tool list:
 
 ```javascript
 const tools = await adf.sys_get_config({ section: 'tools' })
@@ -330,7 +329,7 @@ Console behavior varies by context:
 | Timer lambdas | Yes | Logged to `adf_logs` |
 | API route handlers | Yes | Logged to `adf_logs` with the `api_response` entry |
 
-All console methods (`log`, `warn`, `error`, `info`) are captured. `warn` and `error` prefix output with `[warn]` and `[error]` respectively.
+All console methods (`log`, `warn`, `error`, `info`, `debug`, `trace`) are captured. `warn`, `error`, and `trace` prefix output with `[warn]`, `[error]`, and `[trace]`.
 
 ## Timeouts
 
@@ -338,16 +337,16 @@ Code execution timeout is governed by the agent's `limits.execution_timeout_ms`:
 
 | Setting | Value |
 |---------|-------|
-| Effective default | `limits.execution_timeout_ms` (default **60000 ms / 60 s**) |
-| Ceiling | `min(limits.execution_timeout_ms, 300000)` — a hard 300 s (5 minutes) sandbox cap |
+| Default | `limits.execution_timeout_ms` (**60000 ms / 60 s** unless changed) |
+| Maximum | `limits.execution_timeout_ms` |
 
-The `sys_code` tool accepts an optional `timeout` parameter (in milliseconds). When omitted it defaults to `limits.execution_timeout_ms`; any value is clamped to the 300-second sandbox ceiling. If execution exceeds the timeout, the operation fails with a `TIMEOUT` error code.
+The `sys_code` and `sys_lambda` tools accept an optional `timeout` parameter (in milliseconds). When omitted it defaults to `limits.execution_timeout_ms`, which is also the maximum. Lambdas of `on_llm_call`, `on_tool_call`, `on_logs`, and `on_file_change` triggers have a lower maximum of 30 seconds ([details](triggers.md#system-scope-execution-limits)). If execution exceeds the timeout, the operation fails with a `TIMEOUT` error code.
 
 The worker itself has an additional 2-second buffer beyond the configured timeout to allow pending RPC round-trips to complete before the worker is forcibly terminated.
 
 ## State Persistence
 
-**`sys_code`** uses a sandbox per agent (each side loop has its own). With `clear_state: false`, the call's top-level `const`, `let`, `var`, `function`, `class` and `import` declarations stay defined for the next `sys_code` call that also passes `clear_state: false`:
+**`sys_code`** uses a sandbox per agent (each [inner loop](inner-loops.md) has its own). With `clear_state: false`, the call's top-level `const`, `let`, `var`, `function`, `class` and `import` declarations stay defined for the next `sys_code` call that also passes `clear_state: false`:
 
 ```javascript
 // First call: sys_code({ code, clear_state: false })
@@ -367,11 +366,11 @@ What carries over and what does not:
 - A name that is already a sandbox global (`URL`, `JSON`, `setTimeout`, `adf`, …) is never overwritten. Its declaration stays local to the call.
 - The default, `clear_state: true`, starts the call in a new, empty sandbox.
 
-Saved state lives in memory, so it is also lost when the sandbox restarts: after a few idle minutes, when the runtime needs the slot for other code, after a synchronous timeout, and when the agent or app restarts. A `clear_state: false` call that runs in a new sandbox starts its result with `Note: this call ran in a new sandbox, …`. Keep data that must last in a file or a local table.
+Saved state is kept in memory, so it is also lost when the sandbox restarts: after 5 idle minutes, when the runtime needs the slot for other code, after a synchronous timeout, and when the agent or app restarts. A `clear_state: false` call that runs in a new sandbox starts its result with `Note: this call ran in a new sandbox, …`. Keep data that must last in a file or a local table.
 
 **`sys_lambda`** keeps one sandbox per file (`{agentId}:fn:{file}`) and re-runs the whole file on every call. **Trigger lambdas**, **timer lambdas**, and **API route handlers** use a new sandbox per invocation by default.
 
-**Warm mode:** Trigger targets, timers, and API routes can set `warm: true` to keep the sandbox worker alive between invocations. This trades isolation for performance — useful for frequently-firing triggers or high-traffic API endpoints. The sandbox IDs are:
+**Warm mode:** Trigger targets, timers, and API routes can set `warm: true` to keep the sandbox worker alive between invocations. Warm calls start faster and share one sandbox, which suits triggers that fire often and API endpoints with many requests. The sandbox IDs in warm mode are:
 - Trigger/timer lambdas: `{agentId}:lambda:{file}`
 - API routes: `{agentId}:api`
 
@@ -382,18 +381,18 @@ All `adf.*` calls can throw errors. Use `try`/`catch` to handle them:
 ```javascript
 try {
   const data = await adf.fs_read({ path: 'config.json' })
-  const config = JSON.parse(data)
+  const config = JSON.parse(data.content)
 } catch (err) {
   // err.code contains the error code (e.g., 'NOT_FOUND', 'TOOL_ERROR')
   // err.message contains a human-readable description
-  await adf.fs_write({ path: 'errors.log', content: `Error: ${err.message}\n` })
+  await adf.fs_write({ mode: 'append', path: 'errors.log', content: `Error: ${err.message}\n` })
 }
 ```
 
 The sandbox also fast-fails for certain conditions without making an RPC round-trip:
 
 - **Disabled/unknown tools** — If the tool isn't in the agent's enabled set (and not `restricted`), throws immediately with code `NOT_FOUND`
-- **Restricted tools** — Tools with `restricted: true` cannot be called from unauthorized code, throws with code `REQUIRES_AUTHORIZED_CODE`. Authorized code can call restricted tools directly (bypassing HIL).
+- **Restricted tools** — Tools with `restricted: true` cannot be called from unauthorized code, throws with code `REQUIRES_AUTHORIZED_CODE`. Authorized code can call restricted tools directly, without HIL approval.
 
 See the [adf object error codes](adf-object.md#error-handling) for the complete list.
 

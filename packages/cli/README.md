@@ -5,9 +5,9 @@ no desktop app. An ADF agent is a single `.adf` file: config, memory, files
 and history in one portable document. For the desktop app, ADF Studio, see
 the [releases](https://github.com/christianbalevski/adf/releases).
 
-- `adf`: the **terminal app**. Your fleet of agents in one screen: chat with
+- `adf`: the **terminal app**. It lists your agents. In it you chat with
   any agent or any of its loops, approve tool calls, edit files, schedule
-  inner loops (side loops), watch live events.
+  inner loops (side loops) and watch live events.
 - `adf web`: **Browser Studio**, using the shared desktop renderer.
 - `adf connect <file.adf>`: use an agent in Claude Code, Codex, Cursor or another
   app that supports MCP.

@@ -107,8 +107,8 @@ file that may belong to another owner.
 
 ## ADF Studio
 
-The daemon stores the secrets of the agents it runs. Studio stores none of its
-own any more, but its `adf-settings.json` can still hold copies from a Studio
+The daemon stores the owner's secrets. Studio stores no new ones, but its
+`adf-settings.json` can still hold copies from a Studio
 that ran agents itself (0.7.x, and Inside Studio in 0.8.x): the owner seed
 phrase (`ownerMnemonic`), copies of previous owners' phrases
 (`ownerMnemonicSuperseded:<owner DID>`), its runtime signing and encryption
@@ -130,7 +130,7 @@ choice, it asks at launch, before it moves anything to the daemon:
   nothing is written; Studio asks again at the next launch.
 - **Keep Unencrypted…**: a warning names the settings file and what plain
   text means. Tick "I understand these secrets will not be encrypted" and
-  confirm. Studio saves `secretStoragePolicy: "plaintext"`. Secrets that are
+  click **Store Unencrypted**. Studio saves `secretStoragePolicy: "plaintext"`. Secrets that are
   already encrypted stay encrypted.
 - **Quit**: nothing is written. Studio asks again at the next launch.
 
@@ -157,9 +157,9 @@ the same: values are moved, never generated. The switch:
    check runs again before every rename attempt, including retries. If
    another program, such as the daemon, wrote the file meanwhile, the switch
    starts again from the new content, so that write is kept. After five
-   tries it gives up and says so. There is no operating-system file lock, so
-   a write that lands in the instant between the last check and the rename
-   itself can still be replaced.
+   tries it stops and reports the failure. There is no operating-system file
+   lock, so a write between the last check and the rename can still be
+   replaced.
 
 The settings file is never overwritten in place. When the rename keeps
 failing (on Windows, while another program holds the file open), the
@@ -174,16 +174,12 @@ copies that have not moved to the daemon stay in Studio's file until the
 keychain works again.
 
 On Linux with no keyring, Electron selects the `basic_text` backend, which only
-obfuscates with a fixed key. Studio never counts it as a keychain and does not
-call `safeStorage.setUsePlainTextEncryption`. In the Electron
-release Studio is built with (40.10.6, `package-lock.json`),
-`isEncryptionAvailable()` on Linux returns true only when Chromium has a key
-from a real keyring, or when plain-text encryption was turned on with
-`basic_text` ([`electron_api_safe_storage.cc` at v40.10.6](https://github.com/electron/electron/blob/v40.10.6/shell/browser/api/electron_api_safe_storage.cc);
-Chromium 144 [`os_crypt_linux.cc`](https://github.com/chromium/chromium/blob/144.0.7559.236/components/os_crypt/sync/os_crypt_linux.cc)).
-Studio also checks the selected backend. Installing a keyring package does not
-fix every case: the keyring must also be running and unlocked in the D-Bus
-session Studio runs in ([Linux desktop](#linux-desktop-secret-service)).
+obfuscates with a fixed key. Studio does not count it as a keychain and does not
+call `safeStorage.setUsePlainTextEncryption`. A keychain counts as usable only
+when `isEncryptionAvailable()` returns true and, on Linux, the selected backend
+is not `basic_text`. Installing a keyring package is not always sufficient: the
+keyring must also be running and unlocked in the D-Bus session Studio runs in
+([Linux desktop](#linux-desktop-secret-service)).
 
 Sources: `src/main/services/secret-storage-policy.ts` (the policy, the secret
 keys, the switch back), `src/main/services/secret-storage-launch.ts` (the
@@ -191,7 +187,7 @@ launch question), `src/main/utils/studio-safe-storage.ts`.
 
 Studio has no passphrase file of its own. Studio starts the daemon with its
 own settings file (`ADF_DAEMON_SETTINGS` set to Studio's
-`adf-settings.json`), so the daemon's `owner-secrets.json` sits in Studio's
+`adf-settings.json`), so the daemon's `owner-secrets.json` is in Studio's
 user data folder. Studio has no prompt for that file's passphrase. Unlock it
 with `adf identity unlock` in a terminal on the same machine. A daemon that
 Studio starts inherits Studio's environment, so `ADF_OWNER_PASSPHRASE_FILE`
@@ -271,7 +267,7 @@ unlocking of KWallet (`pam_kwallet`) is configured per distribution.
 
 ## The passphrase file
 
-`owner-secrets.json` sits next to the daemon's settings file. It is one JSON
+`owner-secrets.json` is next to the daemon's settings file. It is one JSON
 record with mode 0600 (`FileSecretBackend` in
 `src/main/services/owner-secret-store.ts`):
 
@@ -304,8 +300,8 @@ Source: `readBootPassphrase` and the `DaemonIdentity` constructor in
   none (`openFileBackend`: `passphrase || bootPassphrase`). The CLI always
   asks for a passphrase on a fresh file-storage daemon and sends what you
   type. The file is sealed with what you typed, even if the daemon also
-  has `ADF_OWNER_PASSPHRASE_FILE`. If the two differ, nothing complains until
-  the next restart. The log then says
+  has `ADF_OWNER_PASSPHRASE_FILE`. If the two differ, there is no error
+  message until the next restart. The log then says
   `Owner identity stays locked: wrong passphrase in ADF_OWNER_PASSPHRASE`
   (the same wording for `_FILE`), and `adf identity` shows `locked`.
 - A failed boot unlock does not stop the daemon. A locked owner does not
@@ -324,8 +320,7 @@ Source: `readBootPassphrase` and the `DaemonIdentity` constructor in
 
 The daemon removes `ADF_DAEMON_TOKEN` and every `ADF_OWNER_PASSPHRASE*`
 variable from the environment of MCP server processes and their sign-in
-preflights (`src/main/utils/child-env.ts`). That is the only place the code
-strips them. The passphrase file itself stays readable by the daemon's OS
+preflights (`src/main/utils/child-env.ts`). The passphrase file itself stays readable by the daemon's OS
 user, as does `owner-secrets.json`.
 
 ### What the passphrase protects
@@ -798,9 +793,9 @@ there is one.
 - Consider a separate owner for an unattended server (recommended, not
   required). A server whose secrets unlock unattended exposes its owner
   phrase to whoever compromises it. With a separate owner, that exposure
-  stays limited to the server's agents. The cost: the server's agents and
-  your desktop's agents have different owners. Opening one owner's agent
+  stays limited to the server's agents. The server's agents and
+  your desktop's agents then have different owners. Opening one owner's agent
   under another goes through review.
 - Prefer `adf identity unlock` after each restart where someone is
-  available to do it. Boot unlock trades that step for a passphrase stored on
-  the host.
+  available to do it. Boot unlock removes that step and requires a passphrase
+  stored on the host.

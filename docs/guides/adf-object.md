@@ -22,13 +22,13 @@ Every `adf.*` call follows three rules:
 // Correct
 const result = await adf.fs_read({ path: 'config.json' })
 const text = result.content
-await adf.fs_write({ path: 'output.txt', content: 'hello' })
+await adf.fs_write({ mode: 'write', path: 'output.txt', content: 'hello' })
 
-// Wrong — multiple arguments
+// Wrong — the argument is not an object
 const data = await adf.fs_read('config.json')
 
-// Wrong — not awaited (fires and forgets, errors silently lost)
-adf.fs_write({ path: 'output.txt', content: 'hello' })
+// Wrong — not awaited (the code does not wait for the call and does not receive its error)
+adf.fs_write({ mode: 'write', path: 'output.txt', content: 'hello' })
 ```
 
 Tool results are automatically parsed from JSON. If the result is a JSON string, it's parsed into an object. If parsing fails, the raw string is returned.
@@ -45,12 +45,12 @@ Read a file from the virtual filesystem. Returns an object with the full file re
 | `start_line` | number | No | Start line (1-based) for text files |
 | `end_line` | number | No | End line (inclusive) for text files |
 
-**Return shape:** `{ path, content, mime_type, size, protection, created_at, updated_at }`
+**Return shape:** `{ path, content, mime_type, size, protection, authorized, created_at, updated_at }`
 
 - Text files: `content` is the raw text string
 - Binary files: `content` is a base64-encoded string
 - Media files (images, audio, video): `content` is base64-encoded. When the model calls `fs_read` (not code), the tool result is followed by a `file_ref` reference to the file, and each request sends the file as a native content block (`image_url`, `input_audio`, or `video_url`) when the corresponding `model.multimodal` modality is enabled. See [Multimodal](../ADF_STUDIO_DOCS.md#multimodal) for details.
-- `README.md` / `mind.md`: synthesized record with `protection: 'no_delete'`
+- `README.md` / `mind.md`: synthesized record with `protection: 'no_delete'`; `created_at` and `updated_at` are `null`
 
 From code execution, `fs_read` always returns full content with no truncation. When called from the LLM, the executor applies context-window guards (token limit, large file preview).
 
@@ -75,10 +75,10 @@ Create, overwrite, edit, or append to a file. `mode` is **required** — one of 
 | `path` | string | Yes | File path |
 | `content` | string or Buffer | Yes | File content (Buffer for binary, string for text) |
 | `protection` | string | No | `"read_only"`, `"no_delete"`, or `"none"` |
-| `encoding` | string | No | `"base64"` when content is a base64-encoded string |
+| `encoding` | string | No | `"utf8"` or `"base64"`. Set `"base64"` when `content` is a base64-encoded string |
 | `mime_type` | string | No | MIME type for binary files |
 
-When `content` is a `Buffer` (e.g. from `sys_fetch`), the file is written as binary automatically — no `encoding` or `mime_type` parameters needed.
+When `content` is a `Buffer` (e.g. from `sys_fetch`), the file is written as binary without an `encoding` parameter. The MIME type is `application/octet-stream` unless you set `mime_type`.
 
 **Edit mode** (`mode: "edit"`) — provide `old_text` + `new_text`, or a batch `edits[]`:
 
@@ -133,7 +133,7 @@ await adf.fs_write({
 
 ### fs_list
 
-List files in the virtual filesystem.
+List files in the virtual filesystem. The result is capped at 500 files; [`_full: true`](#full-output-_full) removes the cap.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -160,13 +160,13 @@ await adf.fs_delete({ path: 'temp/scratch.txt' })
 
 ### msg_send
 
-Send a message to another agent. Two modes:
+Send a message to another agent. For an agent on the same runtime, `recipient` can be its handle, without an `address`. Other sends use one of two modes:
 
 **Direct send** — provide `recipient` (DID) + `address` (delivery URL):
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `recipient` | string | Yes* | Recipient DID (e.g., `"did:adf:..."`) or adapter address (e.g., `"telegram:123"`) |
+| `recipient` | string | Yes* | Recipient DID (e.g., `"did:key:..."`) or adapter address (e.g., `"telegram:123"`) |
 | `address` | string | Yes* | Delivery URL (validated). Not needed for adapter recipients, or when replying via `parent_id`. |
 | `content` | string | Yes | Message content |
 | `content_type` | string | No | MIME type of content when not plain text — e.g. `"application/vnd.adf.form+json"` for [interactive forms](messaging.md#interactive-forms-content_type-applicationvndadfformjson), rendered natively where the platform supports it (currently Telegram); other adapters send a plain-text questionnaire. Validated at send time for known types. |
@@ -174,26 +174,28 @@ Send a message to another agent. Two modes:
 | `thread_id` | string | No | Conversation thread id (inherited from `parent_id` if omitted) |
 | `parent_id` | string | No | Parent message ID (reply); resolves recipient/address/thread from the parent |
 | `attachments` | string[] | No | File paths to attach |
-| `meta` | object | No | Envelope metadata |
-| `message_meta` | object | No | Payload metadata (trust/verification keys are stripped on send) |
+| `meta` | object | No | Payload metadata. Encrypted together with the content |
+| `message_meta` | object | No | Metadata on the outer message. Always cleartext |
+
+Trust and verification keys are removed from `meta` and `message_meta` on send.
 
 *Not required when `parent_id` is provided — the runtime resolves recipient and address from the referenced inbox message.
 
-**Reply via parent_id** — provide `parent_id` + `payload`:
+**Reply via parent_id** — provide `parent_id` + `content`:
 
 ```javascript
 // Direct send
 await adf.msg_send({
-  recipient: 'did:adf:9gvayMZx5m...',
+  recipient: 'did:key:z6Mk...',
   address: 'http://127.0.0.1:7295/agents/monitor/inbox',
-  payload: 'Health check passed'
+  content: 'Health check passed'
 })
 
 // Reply to an inbox message (runtime resolves recipient + address)
-await adf.msg_send({ parent_id: 'inbox-abc123', payload: 'Acknowledged' })
+await adf.msg_send({ parent_id: 'inbox-abc123', content: 'Acknowledged' })
 
 // Adapter send (no address needed)
-await adf.msg_send({ recipient: 'telegram:123456', payload: 'Hello from ADF' })
+await adf.msg_send({ recipient: 'telegram:123456', content: 'Hello from ADF' })
 ```
 
 ### msg_read
@@ -202,9 +204,11 @@ Read messages from the inbox.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `limit` | number | No | Max messages to return |
-| `status` | string | No | Filter: `"unread"`, `"read"`, `"archived"` |
+| `limit` | number | No | Max messages to return (default: all) |
+| `status` | string | No | Filter: `"unread"` (default), `"read"`, `"archived"` |
 | `include_original` | boolean | No | Include the raw platform message (`original_message`) for channel-adapter messages — the full Telegram update, Slack event, parsed email, etc. Large; request only when the normalized fields aren't enough. Default: `false` |
+
+Reading `"unread"` messages marks them as read. The result is an array of messages, or the text `No unread messages in inbox.` when nothing matches.
 
 ```javascript
 const unread = await adf.msg_read({ status: 'unread', limit: 10 })
@@ -216,20 +220,16 @@ Update message status.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `ids` | string[] | Yes | Message IDs to update |
-| `status` | string | Yes | New status: `"read"` or `"archived"` |
+| `message_ids` | string or string[] | Yes | Message ID, or array of message IDs, to update |
+| `status` | string | Yes | New status: `"read"`, `"archived"`, or `"delete"` (archived messages only) |
 
 ```javascript
-await adf.msg_update({ ids: ['msg_abc123'], status: 'archived' })
+await adf.msg_update({ message_ids: ['msg_abc123'], status: 'archived' })
 ```
 
 ### msg_list
 
-Get inbox message counts by status.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `status` | string | No | Filter by status |
+Get inbox message counts by status, as text. No parameters.
 
 ```javascript
 const counts = await adf.msg_list({})
@@ -241,7 +241,11 @@ Discover agents on the mesh.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `include_subdirectories` | boolean | No | Include agents in subdirectories |
+| `scope` | string | No | `"local"` (default): agents on this runtime. `"all"`: also remote peers found by mDNS, tailnet sweep, or manual peer entries |
+| `visibility` | string[] | No | Return only agents with one of these visibility tiers |
+| `handle` | string | No | Case-insensitive substring match on the handle |
+| `description` | string | No | Case-insensitive substring match on the description |
+| `include_subdirectories` | boolean | No | Include agents in subdirectories (default: `true`) |
 
 ```javascript
 const agents = await adf.agent_discover({})
@@ -249,7 +253,7 @@ const agents = await adf.agent_discover({})
 
 ### chat_info
 
-Read-only chat/channel metadata lookup through a connected channel adapter: title, description, participant roster (truncated), counts. This is a code-path capability — it ships `enabled: true, visible: false`, so it's callable here without occupying a slot in the LLM tool schema (flip `visible` in the agent's tool config to expose it as a visible tool).
+Read-only chat/channel metadata lookup through a connected channel adapter: title, description, participant roster (truncated), counts. The default tool declaration is `enabled: true, visible: false`: code can call it, and it is not in the LLM tool schema. Set `visible: true` in the agent's tool config to add it to the schema.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -286,14 +290,14 @@ await adf.msg_delete({ source: 'inbox', filter: { status: 'archived' } })
 
 ### db_query
 
-Execute a read-only SELECT statement.
+Execute a read-only SELECT, WITH, or EXPLAIN statement.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `sql` | string | Yes | SELECT statement |
+| `sql` | string | Yes | SQL statement |
 | `params` | array | No | Bound parameters |
 
-Can query `local_*` tables and most `adf_*` tables. Cannot query `adf_meta`, `adf_config`, or `adf_identity`. Results are capped at 500 rows by default — use `LIMIT` or [`_full: true`](#full-output-_full) from code to get more.
+Can query `local_*` tables and most `adf_*` tables. Cannot query `adf_meta`, `adf_config`, or `adf_identity`. Results are capped at 500 rows by default; use [`_full: true`](#full-output-_full) from code to get more. A query is stopped after `limits.execution_timeout_ms`.
 
 ```javascript
 const rows = await adf.db_query({ sql: 'SELECT * FROM local_metrics WHERE ts > ?', params: [Date.now() - 3600000] })
@@ -302,7 +306,7 @@ const allRows = await adf.db_query({ sql: 'SELECT * FROM local_events', _full: t
 
 ### db_execute
 
-Execute INSERT, UPDATE, DELETE, or CREATE TABLE on `local_*` tables.
+Execute INSERT, UPDATE, DELETE, CREATE TABLE, CREATE VIRTUAL TABLE, or DROP TABLE on `local_*` tables. Virtual tables can use the modules `fts3`, `fts4`, `fts5`, `vec0`, and `rtree`. A statement is stopped after `limits.execution_timeout_ms`.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -357,8 +361,10 @@ Make an HTTP request.
 | `url` | string | Yes | URL to fetch |
 | `method` | string | No | HTTP method (default: `"GET"`) |
 | `headers` | object | No | Request headers |
-| `body` | string | No | Request body |
+| `body` | string or Buffer | No | Request body |
 | `timeout_ms` | number | No | Timeout in ms (default: 30000, max: 60000) |
+
+The runtime follows at most 5 redirects and removes credential headers when a redirect goes to another origin.
 
 Response bodies are capped at 25 MB. The `body` field type depends on the response `Content-Type`:
 
@@ -385,16 +391,21 @@ Transition the agent to a new state.
 
 **Behavior from a lambda:**
 - `"idle"` and `"hibernate"` apply immediately if the executor is idle, or at end-of-turn if a turn is in progress.
-- `"off"` is **never deferred**. It aborts any in-flight LLM call, clears pending triggers, and fires the centralized hard-off teardown (mesh unregister, MCP disconnect, adapters stopped, code sandbox destroyed). Use this when implementing remote shutdown — a compromised child cannot keep running for the remainder of its turn.
+- `"off"` applies immediately, also during a turn. It aborts any in-flight LLM call, clears pending triggers, and stops the agent (mesh unregister, MCP disconnect, adapters stopped, code sandbox destroyed). A remote shutdown that uses `"off"` does not wait for the end of the current turn.
 
 See [Agent States](agent-states.md) for the full lifecycle and [Triggers](triggers.md) for system-scope lambda examples including parent-controlled shutdown.
 
 ### sys_get_config
 
-Returns the full agent configuration (no parameters needed).
+Returns the agent configuration. Secret values are returned as `__redacted__`.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `section` | string | No | `"config"` (default), `"card"`, `"provider_status"`, `"tools"`, or `"limits"` |
 
 ```javascript
 const config = await adf.sys_get_config({})
+const card = await adf.sys_get_config({ section: 'card' })
 ```
 
 ### sys_update_config
@@ -424,15 +435,17 @@ await adf.sys_create_adf({
 
 ### sys_set_timer
 
-Create a timer. Requires a `schedule` object with a `type` discriminator and a `scope` array.
+Create a timer. Requires a `schedule` object with a `type` discriminator.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `schedule` | object | Yes | Schedule config — see `schedule.type` values below |
-| `scope` | string[] | Yes | `["system"]`, `["agent"]`, or `["system", "agent"]` |
+| `scope` | string[] | No | `["system"]` (default), `["agent"]`, or `["system", "agent"]` |
 | `payload` | string | No | String passed to handler on fire |
-| `lambda` | string | No | System scope: script entry point |
+| `lambda` | string | No | System scope: script entry point (`"path/file.ts:functionName"`) or shell script (`"path/file.sh"`) |
 | `warm` | boolean | No | System scope: keep worker alive |
+| `locked` | boolean | No | Agents cannot change or delete the timer |
+| `loop` | string | No | Agent scope: name of the [inner loop](inner-loops.md) to wake (default: `main`) |
 
 **`schedule.type` values:**
 
@@ -441,7 +454,7 @@ Create a timer. Requires a `schedule` object with a `type` discriminator and a `
 | `"once"` | `at` (Unix ms) | — |
 | `"delay"` | `delay_ms` (ms) | — |
 | `"interval"` | `every_ms` (ms) | `start_at`, `end_at`, `max_runs` |
-| `"cron"` | `cron` (5-field expr) | `end_at`, `max_runs` |
+| `"cron"` | `cron` (5-field expr, in the host's local time zone) | `end_at`, `max_runs` |
 
 ```javascript
 await adf.sys_set_timer({
@@ -455,7 +468,7 @@ await adf.sys_set_timer({
 
 ### sys_list_timers
 
-List all active timers (no parameters needed).
+List all active timers, as text. Pass `include_expired: true` to list expired timers too.
 
 ```javascript
 const timers = await adf.sys_list_timers({})
@@ -463,36 +476,36 @@ const timers = await adf.sys_list_timers({})
 
 ### sys_delete_timer
 
-Delete a timer.
+Delete a timer. Locked timers cannot be deleted.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `id` | string | Yes | Timer ID |
+| `id` | number | Yes | Timer ID |
 
 ```javascript
-await adf.sys_delete_timer({ id: 'timer_abc123' })
+await adf.sys_delete_timer({ id: 12 })
 ```
 
 ## Loop Management
 
 ### loop_compact / loop_clear — not callable from code
 
-Both are refused here (`EXCLUDED_TOOL`), and equally through `adf loop_compact`
-in adf_shell. They are only half a tool: the runtime finishes the reset in turn
-post-processing by matching the **top-level tool name** of the model's turn, so
-a nested call never triggers it.
+Both are refused here (`EXCLUDED_TOOL`), and through `adf loop_compact` in
+adf_shell. The runtime completes the reset after the turn by matching the
+**top-level tool name** of the model's turn. A nested call does not match, so
+the runtime would not complete the reset:
 
 ```javascript
 await adf.loop_compact({})
 // → Error: loop_compact only works as a direct tool call ...
 ```
 
-Skipping that branch fails quietly, which is why the call is refused outright:
+The effect of a nested call would be:
 
-- `loop_compact` — the tool only signals intent; the summarize/clear/re-seed
-  pass lives entirely in the executor, so nothing would be compacted.
-- `loop_clear` — the rows would be deleted, but the in-memory session would keep
-  holding (and sending) those turns, desyncing the DB from the live loop.
+- `loop_compact` — the tool only records the request. The executor writes the
+  summary and removes the old entries, so nothing would be compacted.
+- `loop_clear` — the rows would be deleted from the database, but the in-memory
+  session would keep those turns and send them to the model.
 
 Call them as direct tool calls instead. `loop_compact` takes an optional
 `instructions` string to steer what the summary preserves; `loop_clear` takes
@@ -500,7 +513,7 @@ Python-style `start`/`end` slice indices (both support negatives).
 
 ## Special Methods
 
-These methods are available in code execution (`sys_code`/`sys_lambda`) via the `adf` proxy. They are not regular tools — they don't appear in the LLM's tool list or the Tools config section. Instead, they are controlled independently via the **Code Execution** config section in the agent panel. All are enabled by default.
+These methods are available in code execution (`sys_code`/`sys_lambda`) via the `adf` proxy. They do not appear in the LLM's tool list or the Tools config section. The **Code Execution** config section in the agent panel controls them. All are enabled by default.
 
 ### model_invoke
 
@@ -515,6 +528,7 @@ Make a direct LLM call using a messages array (chat completion format). No tools
 | `max_tokens` | number | No | Max response tokens (default: from agent config, else the model's own limit) |
 | `temperature` | number | No | Sampling temperature (default: from agent config; unset: not sent) |
 | `top_p` | number | No | Top-p sampling (default: from agent config) |
+| `provider_params` | object | No | Provider-specific request parameters (default: from agent config) |
 
 Each message object has:
 
@@ -527,6 +541,8 @@ Each content block in the array can be:
 
 - `{ type: "text", text: "..." }` — a text block
 - `{ type: "image_url", image_url: { url: "data:<mime>;base64,<data>" } }` — an inline image (requires a vision-capable model)
+- `{ type: "input_audio", input_audio: { data: "<base64>", format: "..." } }` — audio (requires a model that accepts audio)
+- `{ type: "video_url", video_url: { url: "..." } }` — video (requires a model that accepts video)
 
 System messages must appear at the start of the array, before any user/assistant messages.
 
@@ -577,7 +593,7 @@ Approve, deny, or escalate a task. For HIL tasks (`executor_managed: true`), app
 | `action` | string | Yes | `"approve"`, `"deny"`, or `"pending_approval"` |
 | `reason` | string | No | Reason for denial |
 | `modified_args` | object | No | Modified tool arguments (for approve) |
-| `requires_authorization` | boolean | No | Set to `true` to require [authorized code](authorized-code.md) for future approve/deny (one-way, cannot be unset) |
+| `requires_authorization` | boolean | No | Set to `true` to require [authorized code](authorized-code.md) for future approvals (one-way, cannot be unset) |
 
 ```javascript
 await adf.task_resolve({ task_id: 'task_abc123', action: 'approve' })
@@ -585,7 +601,7 @@ await adf.task_resolve({ task_id: 'task_def456', action: 'deny', reason: 'Rate l
 await adf.task_resolve({ task_id: 'task_ghi789', action: 'pending_approval', requires_authorization: true })
 ```
 
-When `requires_authorization` is set, only authorized code can subsequently approve or deny the task. Setting to `pending_approval` is always allowed from any code. Tool side effects (e.g., `sys_set_state` state transitions) are propagated when the task is approved.
+When `requires_authorization` is set, only authorized code can approve the task. Any code can deny it or set it to `pending_approval`. A task that starts a program on the owner's computer can be approved only by the owner; approval from code returns `OWNER_APPROVAL_REQUIRED`. Tool side effects (e.g., `sys_set_state` state transitions) are propagated when the task is approved.
 
 ### sys_lambda
 
@@ -593,11 +609,11 @@ Available as a special method even when the `sys_lambda` tool is not in the agen
 
 ### loop_inject
 
-Queue code-authored **user context** for the next safe model boundary. Only available from code execution — not exposed as an LLM tool. ADF persists the context to `adf_loop` immediately for audit, then adds it to the active conversation only after any preceding tool batch has its complete results. It therefore never splits a `tool_use` / `tool_result` exchange.
+Queue code-authored **user context** for the next safe model boundary. Only available from code execution — not exposed as an LLM tool. ADF writes the context to `adf_loop` immediately, and adds it to the active conversation after any preceding tool batch has its complete results. A `tool_use` / `tool_result` exchange is not split.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `content` | string | Yes | Text context to deliver. Subject to the configured tool-result-size limit. |
+| `content` | string | Yes | Text context to deliver. Maximum length in characters: 3 × `limits.max_tool_result_tokens` (48,000 by default). |
 | `role` | `"user"` | No | Optional explicit role. Only user context is supported. |
 | `category` | string | No | Lowercase provenance category, default `loop_inject`. |
 | `key` | string | No | Replaces an earlier **pending** injection with the same key; every version remains auditable and only the latest keyed value rehydrates after restart. |
@@ -612,6 +628,19 @@ await adf.loop_inject({
   category: 'skills_registry',
   key: 'skills_registry'
 })
+```
+
+### emit_event
+
+Emit an event on the [umbilical](umbilical.md). `event_type` must start with `custom.`; other values return `INVALID_EVENT_TYPE`.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `event_type` | string | Yes | Event name, e.g. `custom.report_ready` |
+| `payload` | object | No | Event payload (default: `{}`) |
+
+```javascript
+await adf.emit_event({ event_type: 'custom.report_ready', payload: { path: 'data/report.json' } })
 ```
 
 ### identity_status
@@ -640,9 +669,9 @@ Read a value from the agent's `adf_identity` table. Only available from code exe
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `purpose` | string | Yes | The identity key to look up |
+| `purpose` | string | No | The identity key to look up |
 
-Returns the raw value as a string. Returns an error if the key doesn't exist or `code_access` is disabled for that key.
+Without `purpose`, returns the stored keys as `[{ purpose, encrypted }]`, without values. With `purpose`, returns the raw value as a string. Returns an error if the key doesn't exist or `code_access` is disabled for that key.
 
 **Security boundary:** `get_identity` only reads from `adf_identity` — it never falls back to app-level settings. Runtime/app-level provider keys (used by `model_invoke` via server-side injection) are never exposed to agent code. If the agent needs raw API access (e.g. for audio APIs), the user must store a key in the agent's identity store with `code_access` enabled.
 
@@ -668,7 +697,9 @@ Store a value in the agent's `adf_identity` table. Only available from code exec
 | `purpose` | string | Yes | The identity key (e.g. `mcp:garmin:GARMIN_EMAIL`) |
 | `value` | string | Yes | The value to store |
 
-Keys created with `set_identity` get `code_access` enabled, so the agent can read them back later with `get_identity`. Overwriting an existing key updates only its value — the key's current `code_access` flag is preserved, so a key the user has hidden from code stays hidden even after code overwrites it.
+Keys created with `set_identity` get `code_access` enabled, so the agent can read them back later with `get_identity`. Overwriting an existing key updates only its value — the key's current `code_access` flag is preserved, so a key the user has hidden from code stays hidden after code overwrites it.
+
+`set_identity` refuses `crypto:*` purposes (`IDENTITY_FORBIDDEN`) and the MCP identities that the runtime manages, unless the owner grants access to them (`IDENTITY_LOCKED`).
 
 ```javascript
 // Store a credential from code...
@@ -680,7 +711,7 @@ const email = await adf.get_identity({ purpose: 'mcp:garmin:GARMIN_EMAIL' })
 
 ### attestation_list
 
-List this agent's attestations — signed certificates other identities have issued about it (ownership, group membership, roles). No parameters. Attestations are public by design; anyone with the file can read them.
+List this agent's attestations — signed certificates other identities have issued about it (ownership, group membership, roles). No parameters. Attestations are public; anyone with the file can read them.
 
 ```javascript
 const certs = await adf.attestation_list()
@@ -689,17 +720,17 @@ const certs = await adf.attestation_list()
 
 ### attestation_add
 
-Store an attestation another agent issued about this agent — the receiving half of a trust exchange (e.g. a group leader granting membership).
+Store an attestation that another agent issued about this agent (e.g. a group membership issued by the group leader).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `attestation` | object | Yes | The signed attestation exactly as received |
 
-The runtime validates at the boundary: the signature must verify against the issuer DID, the `subject` must be **this agent's DID**, reserved roles (`owner`, `operator`, `runtime`, `clone`, `rotation`) are rejected, and adding the same certificate twice is a harmless no-op. An agent keeps at most 64 peer certificates, 64 KB in all; past that, `attestation_add` refuses.
+The signature must verify against the issuer DID, and the `subject` must be **this agent's DID**. Reserved roles (`owner`, `operator`, `runtime`, `clone`, `rotation`) are rejected. Adding the same certificate again has no effect. An agent keeps at most 64 peer certificates, 64 KB in all; past that, `attestation_add` refuses.
 
 ### attestation_issue
 
-Sign an attestation about **another** DID with this agent's key — the granting half of a trust exchange. In the default `restricted_methods` list, so it requires [authorized code](authorized-code.md): signing certificates is a deliberate trust act.
+Sign an attestation about **another** DID with this agent's key. The method is in the default `restricted_methods` list, so it requires [authorized code](authorized-code.md).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -709,19 +740,19 @@ Sign an attestation about **another** DID with this agent's key — the granting
 | `expires_at` | string | No | ISO 8601 expiry |
 | `claims` | object | No | Any JSON you sign with it, up to 4 KB (canonical JSON) and 8 levels deep. Namespace the keys (`acme.grant`, `org.example/membership`) |
 
-Certificates are issued as version 2 (`v: 2`): the signature covers every field except `signature`, `claims` included, so nothing can be added to or changed in a certificate without breaking it. The runtime checks the signature and the limits and passes `claims` on; what they mean is up to whoever reads them.
+Certificates are issued as version 2 (`v: 2`): the signature covers every field except `signature`, `claims` included, so any change to a certificate makes its signature invalid. The runtime checks the signature and the limits. It does not interpret `claims`.
 
-The signed certificate is **returned, not stored** — attestations live with their subject. Send it to the subject, who stores it with `attestation_add`.
+The signed certificate is returned to the caller and is not stored. Send it to the subject, who stores it with `attestation_add`.
 
 ```javascript
 // Group leader: sign a membership cert and send it to the requester
 const cert = await adf.attestation_issue({ subject: requesterDid, role: 'member', scope: 'group:research' })
-await adf.msg_send({ to: requesterDid, content: JSON.stringify({ type: 'membership_granted', cert }) })
+await adf.msg_send({ parent_id: requestMessageId, content: JSON.stringify({ type: 'membership_granted', cert }) })
 
 // Requester (on receipt): store it
 await adf.attestation_add({ attestation: cert })
 
-// Claims: any JSON the issuer signs, read and judged by whoever receives it
+// Claims: any JSON that the issuer signs
 const grant = await adf.attestation_issue({
   subject: requesterDid,
   role: 'member',
@@ -768,7 +799,7 @@ await adf.set_file_protection({ path: 'config/production.json', protection: 'rea
 
 // Temporarily unlock for patching
 await adf.set_file_protection({ path: 'lib/handler.ts', protection: 'none' })
-await adf.fs_write({ path: 'lib/handler.ts', content: updatedCode })
+await adf.fs_write({ mode: 'write', path: 'lib/handler.ts', content: updatedCode })
 await adf.set_file_protection({ path: 'lib/handler.ts', protection: 'read_only' })
 ```
 
@@ -795,13 +826,13 @@ await adf.sys_set_meta({ key: 'adf_name', value: 'Renamed Agent' })
 
 ## Async Execution (`_async`)
 
-Any tool call can be made asynchronous by adding `_async: true` to the arguments. The tool executes in the background and returns immediately with a task reference. For restricted tools, the task is created with `pending_approval` status — the caller continues without blocking while approval is pending.
+A tool call can be made asynchronous by adding `_async: true` to the arguments. The tool executes in the background and the call returns immediately with a task reference. [Special methods](#special-methods) and the [excluded tools](#excluded-tools) other than `sys_code` do not support `_async`. A restricted tool called from unauthorized code is refused with `REQUIRES_AUTHORIZED_CODE`, and no task is created. If a protected file, key, or table blocks the call, the task changes to `pending_approval` until the owner decides.
 
 ```javascript
 const task = await adf.msg_send({
-  recipient: 'did:adf:9gvayMZx5m...',
+  recipient: 'did:key:z6Mk...',
   address: 'http://127.0.0.1:7295/agents/monitor/inbox',
-  payload: 'Large dataset ready',
+  content: 'Large dataset ready',
   _async: true
 })
 // task = { task_id: "task_xxxxxxxxxxxx", status: "running", tool: "msg_send" }
@@ -827,8 +858,9 @@ Unlike `_async`, `_full` is **only available from code execution** — the runti
 | Tool | Default Limit | With `_full: true` |
 |------|---------------|---------------------|
 | `db_query` | 500 row cap | Returns all rows |
+| `fs_list` | 500 file cap | Returns all files |
 
-Note: `fs_read` no longer needs `_full` — it always returns full content from code execution. Truncation is applied by the executor only when results go to the LLM context.
+`fs_read` does not need `_full`: it always returns full content from code execution. The executor truncates results only when they go to the LLM context.
 
 ```javascript
 // Read a large file — fs_read always returns full content from code
@@ -845,18 +877,18 @@ for (const row of rows) {
 }
 ```
 
-This is safe because the result goes to your code, not the LLM context. Use it when you need to programmatically process data that exceeds the agent's token limits.
+The result goes to your code and does not enter the LLM context. Use `_full` to process data that exceeds the agent's token limits.
 
 ## Error Handling
 
-When a tool call fails, the `adf` proxy throws an error with a `code` property. Catch errors to handle them gracefully:
+When a tool call fails, the `adf` proxy throws an error with a `code` property:
 
 ```javascript
 try {
   await adf.fs_read({ path: 'missing.txt' })
 } catch (err) {
   console.error(err.code)    // 'TOOL_ERROR'
-  console.error(err.message) // 'File not found: missing.txt'
+  console.error(err.message) // 'File not found: "missing.txt"'
 }
 ```
 
@@ -864,12 +896,15 @@ try {
 
 | Code | Description |
 |------|-------------|
-| `NOT_FOUND` | Tool does not exist or is not declared in agent config |
-| `DISABLED` | Tool exists but is disabled in agent config |
-| `REQUIRES_AUTHORIZED_CODE` | Tool is `restricted` — cannot be called from unauthorized code |
+| `NOT_FOUND` | Tool does not exist, or is not declared and enabled in agent config |
+| `DISABLED` | Tool or method was disabled in agent config |
+| `REQUIRES_AUTHORIZED_CODE` | Tool or method is restricted — cannot be called from unauthorized code |
+| `REQUIRES_AUTHORIZED_CALLER` | Unauthorized code named an authorized file (e.g. as a `sys_lambda` target) |
+| `OWNER_APPROVAL_REQUIRED` | `task_resolve`: only the owner can approve this task |
+| `PROTECTION_DENIED` | The target is protected and the override was rejected |
 | `TOOL_ERROR` | Tool executed but returned an error |
 | `CIRCULAR_CALL` | `sys_lambda` A called B which called A |
-| `EXCLUDED_TOOL` | Tool cannot be called from code (`say`, `ask`) |
+| `EXCLUDED_TOOL` | Tool cannot be called from code (see [Excluded Tools](#excluded-tools)) |
 | `FN_ERROR` | `sys_lambda` execution failed |
 | `INVALID_INPUT` | Missing or invalid parameters |
 | `INVALID_STATE` | Task is not in a resolvable state |
@@ -877,12 +912,19 @@ try {
 | `MODEL_REFUSED` | `model_invoke` returned empty content |
 | `INTERNAL_ERROR` | Unexpected runtime error |
 | `WRITE_ERROR` | Database write failed (e.g., `set_meta_protection`, `set_file_protection`) |
-| `MESH_NOT_ENABLED` | Mesh tools (`msg_send`, `agent_discover`) require the mesh to be enabled |
+| `READ_ERROR` | Reading identity state or attestations failed |
+| `INVALID_EVENT_TYPE` | `emit_event` type does not start with `custom.` |
+| `IDENTITY_FORBIDDEN` | `set_identity` cannot write `crypto:*` entries |
+| `IDENTITY_LOCKED` | The identity entry is locked by owner policy or by the agent's network limit |
+| `NOT_CONFIGURED` | Identity storage or the signing key is not available |
+| `MESH_TOOL_UNAVAILABLE` | Mesh tools (`msg_send`, `agent_discover`, `ws_*`) require the mesh to be enabled and the agent to be registered with it |
 | `TIMEOUT` | Execution exceeded the timeout |
 
 ## Excluded Tools
 
 The following tools **cannot** be called from code:
 
-- `say` — Turn tool, only meaningful in the LLM loop
+- `say` — Turn tool, only works in the LLM loop
 - `ask` — Requires human interaction, only works in the LLM loop
+- `loop_compact`, `loop_clear` — Only work as direct tool calls ([details](#loop_compact--loop_clear--not-callable-from-code))
+- `sys_code` — Only runs from code as a task (`_async: true`)

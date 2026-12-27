@@ -1,7 +1,7 @@
 # Getting started
 
-From nothing to an agent you can chat with, in the terminal app. Every step
-also has a one-shot command, shown after it.
+This page sets up an agent that you can chat with in the terminal app. Most
+steps also have a one-shot command, shown after them.
 
 ## Browser option
 
@@ -36,9 +36,9 @@ are, and a checklist.
    ○ Give it tasks          chat with it, or schedule a loop  /loop new
 ```
 
-Steps tick themselves as the daemon reports them done. `Enter` runs the
-selected step, `Esc` closes the welcome, `d` hides it for good, `/welcome`
-brings it back.
+A step is marked as done when the daemon reports it done. `Enter` runs the
+selected step, `Esc` closes the welcome, `d` hides it permanently, `/welcome`
+shows it again.
 
 ## 2. Owner identity
 
@@ -47,8 +47,8 @@ it. It is a 12-word seed phrase, the **same words as in ADF Studio**: the
 same phrase is the same owner, on any machine.
 
 - **New to ADF:** `/identity create`. The app shows the 12 words once. Write
-  them down, then type `saved` and `Enter`. They are never shown again, never
-  put in a toast, log or the clipboard.
+  them down, then type `saved` and `Enter`. The daemon does not show them
+  again. They are not written to a toast, a log or the clipboard.
 - **You already use Studio or another machine:** `/identity restore` and
   paste or type the 12 words (numbering, line breaks and case are ignored).
 - **Studio on this machine already has it:** nothing to do. Studio and the
@@ -70,7 +70,8 @@ One-shot: `adf identity new`, `adf identity restore`, `adf identity`.
   session.
 - **Hosted API** (Anthropic, OpenAI, OpenRouter, Gemini, or an
   OpenAI-compatible URL): `/provider add`, pick the provider and paste its
-  API key. It goes to the daemon's secret store, never the settings file.
+  API key. The key is kept in the daemon's secret store. It is not written to
+  the settings file.
 - **Local server** (Ollama, LM Studio, or any OpenAI-compatible chat server):
   start the server and load a model, then use `/provider add` with its API
   base URL and model ID. Both the server and model need tool calling for
@@ -133,8 +134,8 @@ See [Channels](channels.md).
 ## 7. Give it work on a schedule
 
 An agent can run **inner loops** (side loops): parallel threads with their
-own goal and history, next to `main`, which talks to you. The classic one is
-a memory consolidator that tidies the agent's memory every night:
+own goal and history, in addition to `main`, which talks to you. One example is
+a memory consolidator that reorganizes the agent's memory every night:
 
 ```text
 /loop new consolidator
@@ -146,8 +147,8 @@ The wizard comes prefilled with a goal, tools and a daily 03:00 timer;
 ## Next
 
 - Run `adf web` to use the same daemon from Browser Studio.
-- `?` or `/help` in the app lists every key and command; `Ctrl+K` searches
-  everything.
+- `?` or `/help` in the app lists every key and command; `Ctrl+K` opens the
+  command palette.
 - Already have `.adf` files? `f` on the Fleet view tracks a folder of agents
   (they load now and at every daemon start); `o` loads one file.
 - [Troubleshooting](troubleshooting.md) if something does not start.

@@ -7,7 +7,7 @@ and watches it work, first with the ADF CLI, then over HTTP.
 ## Install from npm
 
 The [`@agentdocumentformat/cli`](https://www.npmjs.com/package/@agentdocumentformat/cli)
-package ships the daemon and the ADF CLI, terminal app included, as one `adf`
+package contains the daemon and the ADF CLI, terminal app included, as one `adf`
 command. It requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1`
 ([Node.js versions](../cli/index.md#nodejs-versions)).
 The package needs no Electron or compiler: native
@@ -52,13 +52,16 @@ console window on Windows) and keeps a pid file next to its settings
 run `adf daemon` from your service manager (systemd user unit, launchd agent,
 or a Windows scheduled task).
 
-**ADF Studio.** Studio and the daemon would run the same agents from the same
-files, so `adf` does not start a daemon while Studio runs on the same settings
-(it looks for Studio's process and for a mesh server answering with this
-install's runtime id) and says so. Quit Studio first, or keep using Studio.
-`adf daemon start --force` skips the check. By default the daemon reads the
-same settings file and OS-keychain owner identity as Studio on the same
-machine; set `ADF_DAEMON_SETTINGS` or `ADF_USER_DATA_DIR` to keep it separate.
+**ADF Studio.** Studio is a client of the daemon and runs no agents itself.
+Studio and `adf` use the same daemon on one machine. By default the daemon
+reads the same settings file and OS-keychain owner identity as Studio; set
+`ADF_DAEMON_SETTINGS` or `ADF_USER_DATA_DIR` to keep it separate.
+
+An older Studio (0.7.x, or 0.8.x set to Inside Studio) runs agents itself.
+While one runs on the same settings, `adf` does not start a daemon and prints
+the reason. Quit that Studio and update it. `adf daemon start --force` skips
+the check. See
+[Studio at the same time](../cli/troubleshooting.md#studio-at-the-same-time).
 
 ## Set up your owner identity
 
@@ -143,7 +146,7 @@ export ADF=http://127.0.0.1:7385
 export TOKEN=$(adf daemon token 2>/dev/null)
 H="Authorization: Bearer $TOKEN"
 
-curl -s $ADF/health                                    # {"ok":true}, no token needed
+curl -s $ADF/health                                    # {"ok":true,"pid":…}, no token needed
 curl -s -H "$H" $ADF/identity                          # owner identity status
 curl -s -H "$H" $ADF/agents                            # loaded agents
 curl -s -H "$H" $ADF/tracked-dirs/agents/all           # every agent in tracked folders, loaded or not
@@ -165,8 +168,7 @@ lists every endpoint.
 
 ## Agent websites
 
-The daemon runs the same mesh server as Studio, on `http://127.0.0.1:7295`
-(`meshPort`). It is on by default and starts once a loaded agent is reachable
+The daemon runs the mesh server on `http://127.0.0.1:7295` (`meshPort`). It is on by default and starts once a loaded agent is reachable
 over the mesh; `adf network server stop` turns it off and keeps it off
 (`meshServerEnabled: false`). Agents with a handle serve their public files,
 shared files and API routes at:
@@ -175,15 +177,14 @@ shared files and API routes at:
 http://127.0.0.1:7295/agents/{handle}/
 ```
 
-See [HTTP Serving](../guides/serving.md) for the serving configuration, the
-same in Studio and the daemon.
+See [HTTP Serving](../guides/serving.md) for the serving configuration.
 
 ## From a source checkout
 
 In a clone of the repository, after `npm install`:
 
 ```bash
-npm run daemon             # the daemon in the foreground (rebuilds better-sqlite3 for Node first)
+npm run daemon             # the daemon in the foreground
 npm run adf -- agents      # the CLI; `npm run adf` alone opens the terminal app
 ```
 
@@ -200,7 +201,7 @@ unless `ADF_DAEMON_PIDFILE` is set; `adf daemon status` still finds it through
 | `ADF_USER_DATA_DIR` | platform default | User data directory when `ADF_DAEMON_SETTINGS` is not set |
 | `ADF_DAEMON_PIDFILE` | set by `adf daemon` | Pid file path |
 | `ADF_DAEMON_TOKEN` | the `daemon-token` file | Access token override |
-| `ADF_DAEMON_ALLOWED_HOSTS` | none | Extra `Host` names for a non-loopback bind |
+| `ADF_DAEMON_ALLOWED_HOSTS` | none | Extra `Host` names that requests may use, for any bind address |
 | `ADF_DAEMON_BEHIND_PROXY` | off | `1`: a reverse proxy on this host forwards to the daemon; identity secrets and shutdown then need the local proof file |
 | `ADF_OWNER_PASSPHRASE`, `ADF_OWNER_PASSPHRASE_FILE` | none | Unlock a passphrase-file owner identity at boot |
 | `MESH_HOST`, `MESH_PORT` | from settings | Mesh server bind override |
@@ -211,8 +212,8 @@ settings) or `adf-studio`, under `~/Library/Application Support` on macOS,
 
 ## How the daemon runs agents
 
-The daemon builds every agent with the same canonical assembler Studio uses,
-under the exhaustive `daemon` capability profile. `RuntimeService` routes chat,
+The daemon builds every agent with the canonical assembler, under the
+exhaustive `daemon` capability profile. `RuntimeService` routes chat,
 startup and trigger requests through the assembled handle's dispatch API. See
 [Runtime Architecture](runtime-architecture.md) and the
 [Lifecycle Assembly Contract](lifecycle-assembly.md).

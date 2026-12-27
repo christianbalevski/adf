@@ -1,19 +1,19 @@
 ---
 type: guide
-description: First run — type a message to make your first agent, connect a provider when it first runs, learn the interface, send the file on
+description: First run — type a message to make your first agent, connect a provider when it first runs, learn the interface, share the file
 see_also:
-  - core-concepts.md — the ideas behind what you just built
+  - core-concepts.md — what an agent and its file are
   - creating-agents.md — the full per-agent configuration surface
 ---
 
 # Getting Started
 
-This guide walks you through your first agent: making one from a message, running it, and sending it somewhere.
+This guide covers your first agent: creating it from a message, running it, and sharing it.
 
 ## Prerequisites
 
 1. The **ADF Studio** desktop app, or the [ADF CLI](../cli/getting-started.md) and `adf web` to open Studio in your browser already signed in. A desktop installation is optional. For another device, follow [browser pairing](studio-web.md#access-from-another-device).
-2. Either an LLM API key (Anthropic, OpenAI, OpenRouter, or any OpenAI-compatible endpoint) or a ChatGPT / Grok subscription to sign in with, or a Claude Pro/Max plan with [Claude Code](https://code.claude.com/docs/en/setup) installed. You are asked for it the first time you run an agent, not before.
+2. An LLM API key (Anthropic, OpenAI, OpenRouter, or any OpenAI-compatible endpoint), a ChatGPT or Grok subscription to sign in with, a Claude Pro/Max plan with [Claude Code](https://code.claude.com/docs/en/setup) installed, or a local model server. Studio asks for it the first time you run an agent.
 
 ## First run
 
@@ -33,7 +33,7 @@ The home screen is a message box. Type what you want an agent to do and press En
 
 Every message sent from the home screen makes a new agent. To continue with one you already have, open it from the sidebar.
 
-The chips under the message box set up the agent before it exists. The leaf chip is its name: click the name to type one, or the shuffle icon for another rolled one. Any name that works as a file name is accepted. The **Start from** chip is the template the agent is built from, **Standard** until you pick another or make a different one the default; see [Agent Templates](agent-templates.md). The provider chip is the model provider and model it starts on, listing the ones you have connected with each one's models underneath, and **Add provider…** to connect another in place. Picking a template pre-fills the provider chip with that template's provider and model when you have that provider connected, and what the chips show when you send is what the agent starts on. The folder chip is where its file goes. With no provider ready yet, a **Model provider** card sits in the middle of the screen; it and the chip's **Connect a provider** both open the provider sheet. A suggestion chip fills an empty box; with text typed, it is added on a new line below it.
+The chips under the message box set up the agent before it exists. The leaf chip is its name: click the name to type one, or the shuffle icon for another generated name. Any name that works as a file name is accepted. The template chip shows the template the agent is built from, **Standard** until you pick another or make a different one the default; see [Agent Templates](agent-templates.md). The provider chip is the model provider and model it starts on, listing the ones you have connected with each one's models underneath, and **Add provider…** to connect another in place. Picking a template pre-fills the provider chip with that template's provider and model when you have that provider connected, and what the chips show when you send is what the agent starts on. The folder chip is where its file goes. With no provider ready yet, a **Model provider** card is in the middle of the screen; it and the chip's **Connect a provider** both open the provider sheet. A suggestion chip fills an empty box; with text typed, it is added on a new line below it.
 
 Once agents exist, a status line at the top shows how many there are, how many are running, tokens used today, and a **Mesh** button that opens the Mesh view. Each part is a link: the agent count opens the Mesh view, **running** (and **failing**, when it appears) unfolds a list of those agents with a **Stop** on each row, tokens opens usage in Settings, and a failing provider opens Settings → Providers.
 
@@ -59,7 +59,7 @@ Providers can also be managed ahead of time, or changed later, in Settings.
 2. Choose a file name and folder in the save dialog (e.g., `assistant.adf`)
 3. A new `.adf` file is created from the default template, with the runtime's default provider, and opens
 
-Your agent is now created and in the **idle** state by default.
+The new agent is **off**. It starts when you click **Start** or send it a message.
 
 ## Anatomy of the Interface
 
@@ -80,9 +80,9 @@ Your agent is now created and in the **idle** state by default.
 3. Type a message in the composer at the bottom
 4. Press Enter to send
 
-When you send a message, several things happen:
+When you send a message:
 
-1. The agent transitions from **idle** to **active**
+1. The agent becomes **active** (an agent that is off is started first)
 2. The agent's LLM processes your message along with its instructions, document, and available tools
 3. The agent responds (and may use tools along the way)
 4. The agent returns to **idle**
@@ -123,7 +123,7 @@ Read [Before you send an agent](security-and-identity.md#before-you-send-an-agen
 
 ## What's Next?
 
-- Learn about [Core Concepts](core-concepts.md) to understand the ADF philosophy
-- Explore [Agent States](agent-states.md) to understand idle, hibernate, and autonomous mode
-- Set up [Triggers](triggers.md) to make your agent respond to events automatically
-- Enable [Messaging](messaging.md) to let multiple agents collaborate
+- [Core Concepts](core-concepts.md): what an agent and its file are
+- [Agent States](agent-states.md): idle, hibernate, and autonomous mode
+- [Triggers](triggers.md): how an agent responds to events
+- [Messaging](messaging.md): how agents send messages to each other

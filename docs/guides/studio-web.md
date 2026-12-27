@@ -83,9 +83,9 @@ separate from the desktop app's normal daemon.
   and streaming events.
 - `src/main/backend/daemon-mode/` supplies the same handlers, document sessions
   and event translation to desktop and browser Studio. Add ordinary daemon
-  features there once, rather than writing a second browser API mapping.
+  features there once. The browser client needs no API mapping of its own.
 - `src/main/daemon/web/` owns authentication, tab lifecycle and static serving.
-  Platform adapters handle browser-only and desktop-only behavior at the edge.
+  Platform adapters handle browser-only and desktop-only behavior.
 
 Keep native operations behind the injected desktop platform. Browser tabs use
 the existing remote folder picker for paths on the daemon and browser file
@@ -138,9 +138,9 @@ the Tailscale Serve command. The tailnet must allow HTTPS certificates and
 connections to the selected port.
 
 Studio reuses an existing private HTTPS origin dedicated to the daemon.
-For a new link it defaults to port 9443 and leaves other routes alone. The link
+For a new link it defaults to port 9443 and does not change other routes. The link
 looks like `https://machine.tailnet.ts.net:9443/studio/`. **Copy link**
-copies just that address. **Pair phone** shows a QR code for the same link.
+copies that address. **Pair phone** shows a QR code for the same link.
 Open it on your phone, install Studio, then select **Show pairing code** on
 the computer. Enter the code in the app and approve the named device.
 
@@ -171,7 +171,7 @@ or `/studio/?icon=light` on the same host before using **Add to Home Screen**.
 iOS may keep the original icon until you add Studio again. Check pairing and
 notifications in the new copy before removing the old one.
 
-The installed app leaves agent banners to the phone. The bell still shows
+The installed app shows no in-app notices; iOS shows the alerts. The bell shows
 pending requests and notification history. The **In-app notices** preference
 continues to apply in regular browser tabs and desktop Studio.
 
@@ -185,8 +185,8 @@ on delivery and when the app connects.
 While push is on, each device has its own switches:
 
 - **Approvals**, **Questions** and **Finished turns** choose which alerts it gets.
-- **Lock screen previews** adds agent names and message or tool previews. They
-  stay hidden until you turn it on.
+- **Lock screen previews** adds agent names and message or tool previews. It is
+  off by default.
 
 A finished turn sends no alert while that agent is on screen in Studio or the
 terminal app, on this device or another. The switches keep their position when you turn push off and
@@ -226,8 +226,8 @@ bell for notifications. On Home, **Agent options** contains the template,
 provider, model and destination folder. On Mesh, **Map info** shows fleet
 activity and the map legend. Select an agent and tap **More** for commands.
 
-Chat fills the workspace. These choices leave desktop layout preferences
-intact. Inputs follow the visible viewport as the keyboard opens. Pinch zoom
+Chat fills the workspace. These choices do not change desktop layout
+preferences. Inputs follow the visible viewport as the keyboard opens. Pinch zoom
 remains available. Return inserts a new line in chat. Tap Send to submit.
 
 Markdown files open in reading mode. On narrow screens, wide tables with
@@ -276,7 +276,7 @@ integration:
   Studio on the host; existing daemon credentials remain usable. Grok provides
   its manual device-code flow.
 - Native menus, app updates, OS keychain prompts and owner-identity import are
-  native facilities outside the browser client; [CLI identity commands](../cli/identity-and-security.md)
+  available only in the desktop app; [CLI identity commands](../cli/identity-and-security.md)
   can set up the host owner without desktop Studio. Native file dragging and adding host files to templates
   are unavailable. Agent windows open as browser tabs.
 - Uploads use browser file selection, with a 24 MiB limit per file. Internal
@@ -293,14 +293,15 @@ session automatically while its 30-day credential remains valid. After that
 credential expires, is revoked, or is cleared by signing out, repeat pairing
 and host approval. Local launch links do not create remembered credentials:
 run `adf web` or use **Open in browser** again to renew a local sign-in.
-Browser appearance and other client preferences live
-in that session: they survive page reloads but reset with a new session, and
-they do not update desktop Studio's preferences. Daemon settings and saved agent
+Browser appearance and other client preferences are stored
+in that session: they are kept across page reloads, reset with a new session, and
+do not update desktop Studio's preferences. The daemon keeps the notification
+choices of a paired device across sessions. Daemon settings and saved agent
 files remain persistent. Browser recovery copies of unsaved text are stored
 separately in that browser's local storage, under the signed-in identity. They
 remain available after signing in again with the same identity. Queued messages
-and tab records belong to one sign-in session and are never automatically
-carried into another. Before an open tab renews its session or signs out, it
+and tab records belong to one sign-in session and are not copied to another
+automatically. Before an open tab renews its session or signs out, it
 keeps pending message text and attachments as `queued-messages.json` recovery
 copies. Use **Download copies** in the recovery notice to review them and send
 any still-needed messages manually; check the conversation first because an
@@ -326,7 +327,8 @@ iPad or browser device.
 - **Another device cannot connect:** use the address printed by
   `adf daemon pair`, not `localhost` or `127.0.0.1`, which refer to the device
   running the browser. Check `adf daemon remote status` for the listening
-  address and allowed network. The daemon does not configure HTTPS for you.
+  address and allowed network. For an HTTPS address, see
+  [Tailscale](#get-a-private-https-link-with-tailscale) or use a reverse proxy.
 - **Pairing is waiting or expired:** keep the host's `adf daemon pair` terminal
   open and approve the named request there. Start a new pairing window for a
   fresh two-minute code. Browser sign-in does not accept a daemon access token.

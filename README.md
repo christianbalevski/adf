@@ -45,7 +45,7 @@ This repository contains the spec, the runtime daemon, the CLI, and ADF Studio f
 - **macOS:** the universal `.dmg` for Intel and Apple Silicon, or the arm64 `.dmg` for Apple Silicon.
 - **Linux (x86_64/amd64):** the `.deb` package or `.AppImage`.
 
-The [Quick start](#quick-start) below is for developers running ADF from source; use the release downloads above if you just want the desktop application.
+The [Quick start](#quick-start) below is for developers running ADF from source; use the release downloads above if you only want the desktop application.
 
 ## Install the ADF CLI from npm
 
@@ -56,7 +56,7 @@ npm i -g @agentdocumentformat/cli
 adf
 ```
 
-`adf` opens the terminal app and starts the daemon in the background when it is not running yet (it keeps running after you quit; `adf daemon stop` stops it). A welcome checklist walks you through the owner identity (`/identity`, the same 12 words as Studio), a model (`/login chatgpt` or `/provider add`) and your first agent (`/new`). `adf agents` and the other one-shot commands (`adf help`) start the daemon the same way.
+`adf` opens the terminal app and starts the daemon in the background when it is not running yet (it keeps running after you quit; `adf daemon stop` stops it). A welcome checklist covers the owner identity (`/identity`, the same 12 words as Studio), a model (`/login chatgpt` or `/provider add`) and your first agent (`/new`). `adf agents` and the other one-shot commands (`adf help`) start the daemon the same way.
 
 Studio and the CLI share the same settings file and owner identity (OS keychain) on one machine. Studio runs its agents in the ADF daemon on this computer, so Studio and `adf` show the same agents at the same time. An install whose agents ran inside Studio (0.7.x, or 0.8.x set to Inside Studio) moves to the daemon at its first launch, and Studio says what it moved ([Studio backend](docs/guides/studio-backend.md#upgrading-from-07x)). `adf` does not start a daemon while such an older Studio runs on the same settings. After an upgrade run `adf daemon restart`. See the [ADF CLI docs](docs/cli/index.md): [getting started](docs/cli/getting-started.md), [terminal app](docs/cli/terminal-app.md), [reference](docs/cli/reference.md).
 
@@ -65,16 +65,19 @@ Studio and the CLI share the same settings file and owner identity (OS keychain)
 - **One file per agent.** Copy or move the file to copy or move the agent ([what's inside](ADF_SPEC_v0.2.md#13-one-file-one-agent)).
 - **ADF Studio:** a shared desktop and browser interface for agents. Author them, follow their turns, configure their tools and approve restricted tool calls.
 - **Use an agent in other apps:** `adf connect` opens it in Claude Code, Codex, Cursor and other MCP apps, with the same instructions, memory and files ([guide](docs/cli/connect.md)).
-- **Mesh view:** an RTS-style command surface. Every agent is a tile on a hex map; select, message, hold and command whole groups with hotkeys.
+- **Browser Studio:** the same interface in a browser, on this computer or on a paired device. Each device chooses its own push alerts for approvals, questions and finished turns ([guide](docs/guides/studio-web.md)).
+- **Mesh view:** every agent is a tile on a hex map. Select groups of agents, send them messages and change their state, also with hotkeys.
 - **Model providers:** Anthropic, OpenAI, OpenRouter, any OpenAI-compatible endpoint (Ollama, LM Studio and others), a ChatGPT or Grok subscription via OAuth, or a Claude Pro/Max plan through your installed Claude Code. Local servers and their selected models need tool calling for agent tools; vision is needed only when the model must understand images or screenshots. See [local model requirements](docs/cli/models-and-providers.md#local-model-requirements).
-- **Built-in tools and services:** sandboxed code execution, lambdas, timers, triggers, skills, MCP servers, container-backed compute, HTTP serving and WebSockets.
-- **Code path:** lambdas run on a trigger, a timer or a message, and middleware sits on the inbox, outbox, routes and fetches. A model turn runs only when a trigger, timer or message starts one.
+- **Built-in tools and services:** sandboxed code execution, lambdas, timers, triggers, skills, MCP servers, HTTP serving and WebSockets. An MCP server from Settings that runs on the host or holds your credentials starts for an agent only after you allow it for that agent ([guide](docs/guides/mcp-integration.md#allowing-an-agent-to-use-a-settings-server)).
+- **Compute:** a shared or isolated container, a private VM, or your own Docker and Podman containers and SSH servers. Each agent or template can have a network limit: no limit, allowed sites, or offline ([guide](docs/guides/compute.md)).
+- **Code path:** lambdas run on a trigger, a timer or a message, and middleware runs on the inbox, outbox, routes and fetches. A model turn runs only when a trigger, timer or message starts one.
 - **Inner loops:** up to 16 inner loops (side loops) next to the main loop, each with its own transcript, goal and tool subset, all stored in the agent's file.
-- **Computer use:** a visible Linux desktop and a managed Chromium an agent can drive, with screen handoff when a login needs you.
+- **Computer use:** a visible Linux desktop and a managed Chromium that an agent can control. The agent hands the screen to you when a login needs you.
 - **Agent mesh:** agents discover and message each other across runtimes over the ALF protocol (LAN, tailnet or direct address), with DIDs, signatures and optional end-to-end encryption.
 - **Channels:** connect agents to Telegram, Discord, Slack, WhatsApp and email.
 - **Visible context:** everything injected into an agent's context is stored in the file and viewable in the UI.
-- **Human in the loop:** restricted tools pause for your approval, inline in the Mesh view or in a full-context modal.
+- **Human in the loop:** restricted tools pause for your approval, inline in the Mesh view or in a dialog that shows the full arguments.
+- **Review and limited access:** an agent file from someone else is reviewed before it runs. You can accept it with limited access: approval for tools that reach outside, no host access and no authorized code ([guide](docs/guides/security-and-identity.md#limited-access)).
 
 ## Screenshots
 
@@ -115,8 +118,8 @@ npm run dev        # launches ADF Studio
 Then, in Studio:
 
 1. **Connect a provider.** Settings → Providers → **Add provider**, pick a service from the catalog, paste an API key (or sign in, for the Claude, ChatGPT and Grok subscription tiles; Claude needs [Claude Code](https://code.claude.com/docs/en/setup) installed).
-2. **Create an agent.** Click **New .adf** in the sidebar and name it.
-3. **Send a message.** Open the Loop tab and send a message.
+2. **Create an agent.** Click **New agent** (`+`) in the sidebar and name it.
+3. **Send a message.** Open the **Loops** tab and send a message.
 
 The `.adf` file it creates is the agent: configuration, memory, files, loops and runtime state. See [Getting Started](docs/getting-started.md) for the full walkthrough.
 
@@ -165,7 +168,7 @@ npm run adf -- events example-agent
 
 The CLI is a client for the running daemon; the daemon API defaults to `http://127.0.0.1:7385` (override with `ADF_DAEMON_URL` or `--url`). Protected REST routes require a bearer credential; `adf` reads the local daemon token automatically. Browser Studio uses its own cookie session after local launch or approved pairing. Public discovery, pairing and static browser routes have separate guards; see [API authentication](docs/daemon/api-guide.md#base-url-and-authentication). See the [daemon quick start](docs/daemon/getting-started.md).
 
-Run `npm run adf` with no command for the terminal app: the whole fleet in one screen, chat with any agent or any of its loops (an agent's separate chat sessions, such as an inner loop that consolidates memory every night), approvals, files, schedules and live events. See the [terminal app guide](docs/cli/terminal-app.md); `npm run tui:mock` tries it without a daemon.
+Run `npm run adf` with no command for the terminal app. It lists all agents and has chat with any agent or any of its loops (an agent's separate chat sessions, such as an inner loop that consolidates memory every night), approvals, files, schedules and live events. See the [terminal app guide](docs/cli/terminal-app.md); `npm run tui:mock` tries it without a daemon.
 
 
 ### Build and test
@@ -228,8 +231,8 @@ inevitable.
 ## Documentation
 
 [What ADF Studio can do](docs/CAPABILITIES.md) is the full
-capability catalogue: plain terms first, mechanisms and internals further
-down.
+capability catalogue. Part 1 describes the features; Part 2 describes the
+mechanisms.
 
 | Start here | Reference |
 |---|---|
@@ -240,23 +243,30 @@ down.
 | [Creating agents](docs/guides/creating-agents.md) | [Tools catalog](docs/guides/tools.md) |
 | [Browser Studio](docs/guides/studio-web.md) | [Shared Studio backend](docs/guides/studio-backend.md) |
 | [Daemon quick start](docs/daemon/getting-started.md) | [Security architecture](docs/guides/security-architecture.md) |
+| [Use an agent in other apps](docs/cli/connect.md) | [Compute and network limits](docs/guides/compute.md) |
 
-The full guide index lives in [`docs/`](docs/index.md): messaging, code execution, MCP integration, compute, serving, timers, triggers, memory management, and more. Every guide is also fetchable as raw markdown, so agents can read their own documentation.
+The full guide index is in [`docs/`](docs/index.md): messaging, code execution, MCP integration, compute, serving, timers, triggers, memory management, and more. Every guide is also fetchable as raw markdown, so agents can read their own documentation.
 
 ## Repository layout
 
 - **`ADF_SPEC_v0.2.md`**: the file format specification.
 - **`ALF_SPEC_v0.1.md`**: the agent communication protocol specification.
 - **`src/main/`**: the runtime, daemon, CLI, providers, tools, mesh, and IPC.
-- **`src/renderer/`**: the Electron Studio UI.
+- **`src/renderer/`**: the Studio UI, shared by the desktop app and Browser Studio.
+- **`src/preload/`** and **`src/web/`**: the desktop and browser transports for that UI.
+- **`src/shared/`**: types, constants and utilities used by all of the above.
+- **`packages/cli/`**: README and metadata of the npm package.
+- **`registry/`**: the agent files bundled with the app ([registry](registry/README.md)).
+- **`skills/`**: the skill catalog.
+- **`scripts/`**: build, release, documentation and performance scripts.
 - **`docs/`**: guides for using ADF Studio and building agents.
 - **`tests/`**: test suite.
 
 ## Status
 
 This is an early public release. The format and APIs may change. The
-runtime, daemon, CLI, and Studio are all in active development under one
-roof; expect ongoing structural changes as the codebase matures.
+runtime, daemon, CLI, and Studio are all in active development in this
+repository. Its structure may also change.
 
 ## Contributing
 

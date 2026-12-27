@@ -7,7 +7,7 @@ see_also:
 
 # Security and Identity
 
-ADF's security model gives every agent a cryptographic identity from birth, seals its secrets so `.adf` files can move between machines without leaking keys, and lets agents build verifiable trust relationships with each other. This guide covers the whole stack: who the identities are, where everything is stored, how secrets are protected, and how sharing and trust work.
+Every agent has a cryptographic identity from its creation. Its secrets are sealed, so an `.adf` file can move between machines without exposing keys. Agents can issue signed certificates about each other. This guide describes the identities, where identity data is stored, how secrets are protected, and how sharing and trust work.
 
 ## The Three Identities
 
@@ -21,25 +21,25 @@ ADF's security model gives every agent a cryptographic identity from birth, seal
 
 Your user identity, derived from a **12-word BIP-39 seed phrase** generated on first launch (SLIP-0010 hardened Ed25519 at `m/44'/0'/0'`, DID format `did:key:z...`). The same phrase always derives the same owner DID, on any machine:
 
-- **Backup:** Settings → Identity → **Back up seed phrase**. Until confirmed, the tab shows a "Seed not backed up" badge. Anyone with the phrase can act as you; without it, a lost machine means a lost identity *and* the loss of the owner-side recovery path for envelope-sealed secrets (below).
-- **Multi-machine:** **Import identity** on a second Studio with the same phrase — its owner DID converges to yours, local files stamped with its old owner DID are restamped, and envelope-sealed agents unlock via the owner recovery slot on first open.
+- **Backup:** Settings → Identity → **Back up seed phrase**. Until confirmed, the seed phrase row shows a **Not backed up** badge. Anyone with the phrase can act as you. If you lose the machine and have no copy of the phrase, the owner identity is lost, and so is the owner-side recovery of envelope-sealed secrets (below).
+- **Multi-machine:** Use **Import identity** on a second Studio with the same phrase. Its owner DID becomes yours, local files stamped with its old owner DID are restamped, and envelope-sealed agents unlock via the owner recovery slot on first open.
 - **Storage:** the daemon keeps the phrase in the OS keychain, or in a passphrase-encrypted file where there is none. Studio's settings file can still hold copies of its own secrets (phrase, runtime keys, MCP sign-ins) from a release that ran agents inside Studio. If some of them are stored as plain text, Studio asks at launch: encrypt them with the keychain, or explicitly keep them unencrypted on this computer. While that choice is saved, Settings → Identity → Secret storage shows a warning and offers **Encrypt with Keychain** once a keychain works. On Linux a keychain means a Secret Service keyring (GNOME Keyring, KWallet) that is running and unlocked. Where Studio and the daemon keep each secret: [Owner secret storage](../daemon/owner-secret-storage.md).
 
-The owner identity also derives a separate **X25519 encryption key** (at the sibling path `m/44'/0'/1'`) used for envelope keyslots — signing and encryption keys are deliberately distinct. Only the *public* half is kept in settings; wrapping secrets to the owner never touches the seed.
+The owner identity also derives a separate **X25519 encryption key** (at the sibling path `m/44'/0'/1'`) used for envelope keyslots. Signing and encryption keys are separate. Only the *public* half is kept in settings, and wrapping secrets to the owner does not use the seed.
 
 ### Runtime DID — this install
 
-Each computer's runtime generates its own Ed25519 runtime keypair — deliberately *not* derived from the seed, so the seed stays cold after setup. Two machines never share a runtime DID, even with the same owner. The owner key signs a **runtime delegation certificate** proving the runtime acts on the owner's behalf; its validity is shown in Settings → Identity. The runtime also holds its own X25519 encryption key for day-to-day envelope unlocking.
+Each computer's runtime generates its own Ed25519 runtime keypair. It is not derived from the seed, so the seed is not needed for daily operation. Two machines never share a runtime DID, also not with the same owner. The owner key signs a **runtime delegation certificate** proving the runtime acts on the owner's behalf; its validity is shown in Settings → Identity. The runtime also holds its own X25519 encryption key for day-to-day envelope unlocking.
 
-Nothing should ever anchor trust or allow-lists on a runtime DID — it is operational metadata ("which install is operating this file"). The owner attestation is the trust root. Reinstalls mint a new runtime DID; recovery goes through the seed phrase, after which files re-wrap and restamp automatically.
+Do not base trust or allow lists on a runtime DID. It is operational metadata that names the install operating the file. Use the owner attestation for trust. A reinstall creates a new runtime DID. After you import the seed phrase, files are wrapped to the new key and restamped automatically.
 
 ### Agent DID — one per file
 
-Every agent gets an Ed25519 keypair and a `did:key` DID **at creation** — identity is no longer opt-in. The DID is the agent's identity for lineage, addressing, attestations, and the mesh. Files created by older versions are provisioned automatically on upgrade (existing DIDs are kept; only the at-rest protection changes).
+Every agent gets an Ed25519 keypair and a `did:key` DID **at creation**. The DID is the agent's identity for lineage, addressing, attestations, and the mesh. Files created by older versions are provisioned automatically on upgrade (existing DIDs are kept; only the at-rest protection changes).
 
-The agent's `config.id` (a 12-character nanoid) still exists but is a **local runtime handle**, not an identity: it stays stable across re-keying and is used for audit labels and log continuity. Everything identity-shaped speaks DID.
+The agent's `config.id` (a 12-character nanoid) is a **local runtime handle**. It does not change when the agent is re-keyed, and it is used in audit labels and logs. Identity features use the DID.
 
-**Rotation and history.** Claiming or re-keying an agent mints a new DID. The old one is never lost: it is appended to `adf_did_history`, so anything that referenced the agent by its old DID — most importantly child agents' parent references — still resolves. Lineage resolution is read-time (current DID → DID history → legacy `config.id`); child files are never rewritten when a parent rotates.
+**Rotation and history.** Claiming or re-keying an agent creates a new DID. The old one is appended to `adf_did_history`, so references to the old DID, such as the parent references of child agents, still resolve. Lineage resolution is read-time (current DID → DID history → legacy `config.id`); child files are never rewritten when a parent rotates.
 
 ## Browser access and identity
 
@@ -47,7 +47,7 @@ Browser sign-in authorizes access to a daemon; it does not create another owner
 or runtime identity or import the owner’s seed phrase into the browser. The
 connected daemon holds the runtime keys and opens agent envelopes. Browser
 operations retain remote-client restrictions, including from a browser on the
-same computer; local-only identity operations still belong on the host.
+same computer; perform local-only identity operations on the host.
 
 `adf web` and desktop **Open in browser** use a short-lived, one-use ticket
 issued with the host’s master token and local proof. Other devices enter a
@@ -64,33 +64,33 @@ remain accessible to someone with that profile. Remote transport encryption
 requires configuration; the daemon does not automatically enable TLS. See
 [Studio in a browser](studio-web.md) and [Security Architecture](security-architecture.md).
 
-## Where Identity Data Lives — Three Layers
+## Where Identity Data Is Stored
 
-Identity-adjacent data lands in one of three stores by rule:
+Identity data is stored in one of three tables:
 
 | Layer | Store | Semantics |
 |-------|-------|-----------|
 | **Key material** | `adf_identity` | Secrets. Envelope-sealed at rest; unreadable when locked or foreign. |
-| **Runtime-asserted facts** | `adf_meta` | Public, unsigned, single-valued claims by the runtime: `adf_did`, `adf_owner_did`, `adf_runtime_did`, `adf_parent_did`, `adf_did_history`. Readable without unlocking anything, protected `readonly` against agent tampering. Trustworthy locally (your runtime watched them happen), but not proof to a remote peer. |
+| **Runtime-asserted facts** | `adf_meta` | Public, unsigned, single-valued claims by the runtime: `adf_did`, `adf_owner_did`, `adf_runtime_did`, `adf_parent_did`, `adf_did_history`. Readable without unlocking anything, protected `readonly` against agent tampering. Your own runtime wrote them, so they can be trusted locally. They are no proof to a remote peer. |
 | **Signed proofs** | `adf_attestations` | Statements one identity signs about another, verifiable by anyone against the issuer's DID. |
 
-The recurring pattern is a **fact + proof pair**: `adf_owner_did` in meta is the fast fact; the `owner` attestation is the verifiable proof of the same statement. When you wonder "where does X belong," pick the layer whose semantics match — single-valued hot-path facts go in meta, evidence goes in attestations, secrets go in the keystore.
+Some statements are stored twice: `adf_owner_did` in `adf_meta` is the unsigned value, and the `owner` attestation is the verifiable proof of the same statement.
 
 ## Envelope Protection
 
-Agent secrets are sealed with **dual-envelope keyslot encryption**. A random data-encryption key (DEK) encrypts each envelope's rows; the DEK is wrapped once per *keyslot*, and any slot opens the envelope — the same pattern as LUKS disk encryption or `age` multi-recipient files.
+Agent secrets are sealed with **dual-envelope keyslot encryption**. A random data-encryption key (DEK) encrypts each envelope's rows; the DEK is wrapped once per *keyslot*, and any slot opens the envelope. LUKS disk encryption and `age` multi-recipient files use the same pattern.
 
 | Envelope | Protects | Slots |
 |----------|----------|-------|
 | **Identity** | The agent's signing private key | Owner + runtime. **Never** a password slot — identity is not transferable by file copy. |
 | **Credentials** | Everything else: `set_identity` values, MCP credentials, provider API keys | Owner + runtime + an optional **share password** slot. |
 
-What this buys you:
+Effects:
 
-- **A leaked or copied `.adf` cannot impersonate the agent or expose its API keys.** The file's readable parts (config, README, loop history) remain readable — envelopes are key-leak damage control, not whole-file privacy.
-- **Day-to-day operation never touches your seed.** The runtime slot unlocks everything silently when an agent opens or starts. You will never see a password prompt for envelope-sealed files.
-- **Same-owner machines just work.** On a machine where you've imported your seed, the owner slot unlocks the file once, and a runtime slot for that install is added automatically ("re-wrap") — the seed is needed at most once per file per machine.
-- **Foreign files stay sealed.** On someone else's machine, neither slot opens. Their Studio offers the claim flow instead (below).
+- **A leaked or copied `.adf` cannot impersonate the agent or expose its API keys.** The config, README and loop history remain readable: envelopes protect keys and credentials only.
+- **Daily operation does not use your seed.** The runtime slot unlocks the envelopes when an agent opens or starts, without a password prompt.
+- **Other machines of the same owner.** On a machine where you've imported your seed, the owner slot unlocks the file once, and a runtime slot for that install is added automatically ("re-wrap"). The seed is needed at most once per file per machine.
+- **Foreign files stay sealed.** On someone else's machine, neither slot opens. Their Studio offers the claim flow (below).
 
 Migration is automatic: a boot sweep provisions envelopes for existing files (with a lazy fallback on open), keeping DIDs intact and sealing previously-plain secrets in place. Password-protected files are left untouched until unlocked. The sweep decides read-only and does not open a file that needs a schema upgrade or has not been reviewed; such a file is upgraded and provisioned when you open it ([An agent file uses schema v2](../cli/troubleshooting.md#an-agent-file-uses-schema-v2)).
 
@@ -98,7 +98,7 @@ Migration is automatic: a boot sweep provisions envelopes for existing files (wi
 
 | State | Meaning |
 |-------|---------|
-| **Protected** (unlocked) | Normal operation — secrets open transparently. |
+| **Protected** (unlocked) | Normal operation. The secrets are sealed in the file and open in this runtime. |
 | **Password locked** | A share password slot exists; enter the password to unlock. |
 | **Foreign** | Sealed to another owner — claim the agent, or unlock credentials with a share password if one was set. |
 | **Not protected** | Pre-envelope file, not yet migrated. |
@@ -107,7 +107,7 @@ The Agent → Identity panel shows both envelopes' states.
 
 ### Headless daemons and the credentials envelope
 
-The daemon's envelope key is always a file, whether or not it uses the OS keychain for the owner phrase: on first boot it writes an X25519 keypair to `runtime-enc-key` (0600) next to its settings file, prints the public half (also saved as `runtime-enc-key.pub`), and never replaces it — a corrupt key file is an error to fix, not a reason to mint a new key that would orphan existing slots.
+The daemon's envelope key is always a file, whether or not it uses the OS keychain for the owner phrase: on first boot it writes an X25519 keypair to `runtime-enc-key` (0600) next to its settings file, prints the public half (also saved as `runtime-enc-key.pub`), and does not replace it at a start. A corrupt key file is reported as an error, because a new key could not open the existing slots.
 
 To let a daemon that does not use the OS keychain unlock agents that were made in Studio:
 
@@ -120,7 +120,7 @@ An agent that was never opened this way stays locked while the owner identity is
 
 **Revoking a daemon**: `adf identity untrust-daemon` (`POST /identity/untrust-daemon`, run on the daemon's machine) removes the daemon's key from `trustedDaemonEncKeys`, replaces `runtime-enc-key` with a new key, and records the old key's label in `runtime-enc-key.revoked` (`untrustDaemon` in `src/main/daemon/daemon-identity.ts`). The route then removes the revoked slot from the agents the daemon has loaded at once, and from the agents in the tracked folders in a background sweep (`sweepRevokedSlots`; `src/main/daemon/routes/identity-trust-routes.ts`). The sweep skips files this daemon holds open, files another runtime runs (their lease), and files it cannot open. Those, and copies outside the tracked folders (backups, files on other machines), keep the slot until the daemon opens them. Only the `daemon:<fingerprint>` slot is removed; owner, runtime and password slots are not touched. Because the key is new, an agent whose runtime slot was wrapped to the old key needs the owner identity once more; the daemon then wraps the slot to the new key. The daemon no longer holds the old key, but anyone with a copy of the old key file can open the slot in a file that still has it. For a compromised daemon key, also rotate the upstream credentials the envelope guards.
 
-![The Agent → Identity panel: the agent's DID with a copy button, Identity keys and Credentials envelopes both marked Protected, a Set share password link, two attestations (owner and operator) with issuing DIDs and dates, the password section reading Unprotected, and the identity entries list with locked crypto keys.](../assets/screenshots/agent-identity-panel.png)
+![The Agent → Identity panel: the agent's DID with a copy button, Identity keys and Credentials envelopes both marked Protected, a Set share password link, two attestations (owner and operator) with issuing DIDs and dates, and the identity entries list with locked crypto keys.](../assets/screenshots/agent-identity-panel.png)
 
 ## Sharing an Agent
 
@@ -162,13 +162,13 @@ A share password gives the recipient access to the credentials included in the f
 To hand a configured agent to another person, including any credentials you intend to give them:
 
 1. **Sender:** Agent → Identity → **Set share password…** This adds a password slot to the *credentials* envelope only. Use a strong passphrase; anyone with the file and that password can unlock its included credentials.
-2. Make a copy with **Share**, send it however you like, and tell them the password out of band.
-3. **Recipient:** opening the file shows the arrival dialog — a capability review (tools, triggers, network, compute) followed by a claim step. Entering the password unlocks the credentials; claiming then wraps access to their own owner/runtime keys. The share password remains valid until explicitly changed or removed in the Identity panel. They can also skip the password and enter it later in that panel.
+2. Make a copy with **Share**, send it, and tell them the password over a different channel.
+3. **Recipient:** opening the file shows the review: the agent's capabilities (tools, triggers, network, compute), then a claim step. Entering the password unlocks the credentials; claiming then wraps access to their own owner/runtime keys. The share password remains valid until explicitly changed or removed in the Identity panel. They can also skip the password and enter it later in that panel.
 4. **Claim & Open** completes the handover: the agent gets a fresh DID under their ownership, with `clone` attestations recording where it came from, unless **Lineage** was off. Your signing identity does not transfer. The agent runs under their ownership with the credentials they unlocked from the file; claiming does not replace those credentials with their own API keys. They can replace the included credentials with their own API keys before running it.
 
 ## Claiming a Foreign Agent
 
-Opening an unreviewed file classifies its identity into one of four scenarios, which drive the arrival dialog:
+Opening an unreviewed file classifies its identity into one of four scenarios, which decide the steps of the review:
 
 | Scenario | Meaning | Flow |
 |----------|---------|------|
@@ -177,9 +177,9 @@ Opening an unreviewed file classifies its identity into one of four scenarios, w
 | **From another owner** | Verified owner attestation (or owner meta) names someone else | Review → Claim & Open |
 | **No identity** | No signing keys at all | Review → Claim & Open |
 
-An identity-less file is **not** treated as trustworthy: anyone can strip a file's identity before sharing it, and `adf_owner_did` meta alone is forgeable (the attestation that would prove ownership can't exist without an agent DID as its subject). It gets the same review-and-claim treatment as a foreign file. Until a file is reviewed and accepted, the runtime never mutates it — no ownership stamp, no envelope provisioning — so rejecting a suspicious file leaves it exactly as it arrived. A file whose database structure was edited in a way that SQLite or ADF never does, or whose built-in `adf_*` tables have rules that ADF never adds, such as a foreign key, is not opened at all.
+A file without an identity is not trusted: anyone can strip a file's identity before sharing it, and `adf_owner_did` meta alone is forgeable (the attestation that would prove ownership can't exist without an agent DID as its subject). It gets the same review-and-claim treatment as a foreign file. Until a file is reviewed and accepted, the runtime does not change it (no ownership stamp, no envelope provisioning), so rejecting a file leaves it as it arrived. A file whose database structure was edited in a way that SQLite or ADF never does, or whose built-in `adf_*` tables have rules that ADF never adds, such as a foreign key, is not opened at all.
 
-Claiming (whether from the arrival dialog or Config → Security):
+Claiming:
 
 - deletes the old signing keys and the previous owner's identity envelope,
 - mints fresh keys sealed under *your* envelopes, with a new DID,
@@ -219,7 +219,7 @@ These are ordinary settings of the agent, changed once. You can change each of t
 What limited access does not change:
 
 - An MCP server at a URL is still contacted at each start of the agent, with the address and headers in the file, also when the address is in your local network. The review names each one. To stop it, remove the server from the agent, or give the agent a [network limit](compute.md#network-limits-for-agents-and-templates).
-- A local MCP server of the file still starts with the agent. Its command runs in the container.
+- A local MCP server of the file still starts with the agent. Its command runs in the container. A server registered in your Settings that runs on the host or holds a credential of yours starts only after you [allow it for this agent](mcp-integration.md#allowing-an-agent-to-use-a-settings-server), with or without limited access.
 - The agent uses the model provider that the file names or that you chose in the review.
 - Tools that are off are marked for approval too. If you turn one on later, it asks. Code that you authorize later can call it without asking, also while it is off.
 - With a network limit, local MCP servers run in the agent's own container. If you lift the limit, **Settings > Compute** decides where they run.
@@ -228,11 +228,11 @@ Limited access does not turn off the agent's own web pages and API routes, or it
 
 For an agent you accepted before, stop it and choose **Config → Security → Limited access → Show changes…**, run `/limit-access` in the terminal app, or run `adf limit-access <agent>`. Each shows the changes first. The terminal app and the CLI cannot loosen every one of these settings again; for the others, use Studio or `PUT /agents/:id/config`.
 
-Claiming is always explicit and user-confirmed. An agent arriving on the wrong machine should never silently become someone else's.
+An agent is claimed only when you confirm it.
 
 ## Attestations
 
-An attestation is a signed certificate: an issuer identity signs a statement about a subject DID. They live in the `adf_attestations` table — public by design, stored plain (readable even under password lock), and covered by the card signature when published.
+An attestation is a signed certificate: an issuer identity signs a statement about a subject DID. Attestations are stored in the `adf_attestations` table in plain form, so they are readable while the file is locked. When published, they are covered by the card signature.
 
 ### Runtime-issued (reserved) roles
 
@@ -242,23 +242,23 @@ An attestation is a signed certificate: an issuer identity signs a statement abo
 | `operator` | Runtime DID | "This runtime operates this agent" | Replaced on re-key |
 | `clone` | Owner DID | "This identity was claimed over a prior one" (`scope` = old DID) | Append-only, permanent |
 
-Reserved roles (`owner`, `operator`, `runtime`, `clone`, `rotation`) can only be written by the runtime — agents can never forge ownership certs. The signature covers every field including the subject, so a certificate cannot be replayed onto a different agent.
+Reserved roles (`owner`, `operator`, `runtime`, `clone`, `rotation`) can only be written by the runtime, so an agent cannot create an ownership certificate. The signature covers every field including the subject, so a certificate cannot be replayed onto a different agent.
 
-**Publishing is opt-in per agent.** By default attestations stay private — the agent card omits them, so peers cannot link an agent to you by card inspection. Enable **Publish owner attestation** in Config → Security (or the On card / Private badge in the Identity panel). The config path is `card.publish_attestations` — agent-writable via [`sys_update_config`](tools.md#sys_update_config), HIL-gated (your principal approves). Peers discovering a publishing agent see `card_verified` / `owner_attested` flags after verifying the chain.
+**Publishing is opt-in per agent.** By default the agent card omits attestations, so peers cannot link an agent to you by card inspection. Enable **Publish owner attestation on agent card** in Config → Security (or the On card / Private badge in the Identity panel). The config path is `card.publish_attestations` — agent-writable via [`sys_update_config`](tools.md#sys_update_config), HIL-gated (your principal approves). Peers discovering a publishing agent see `card_verified` / `owner_attested` flags after verifying the chain.
 
 ### Peer attestations — agent-negotiated trust
 
 Agents can negotiate their own certificates: group membership, roles, capabilities. Three code-execution methods (documented in the [adf object guide](adf-object.md)):
 
 - `attestation_list` — read your own certs.
-- `attestation_add` — store a cert someone issued about you. Validated at the boundary: verifying signature, subject must be your own DID, reserved roles rejected, duplicates idempotent.
-- `attestation_issue` — sign a cert about **another** DID with your agent key. Returned, not stored — attestations live with their subject. In the default `restricted_methods` list, so it requires [authorized code](authorized-code.md): signing certificates is a deliberate trust act.
+- `attestation_add` — store a cert someone issued about you. The signature must verify, the subject must be your own DID, and reserved roles are rejected. Adding the same cert again has no effect.
+- `attestation_issue` — sign a cert about **another** DID with your agent key. The cert is returned and not stored, because attestations are stored in the subject's file. The method is in the default `restricted_methods` list, so it requires [authorized code](authorized-code.md).
 
 A cert can carry `claims`: any JSON object the issuer signs (up to 4 KB, 8 levels deep), such as a grant, a membership tier or the issuer's name. The runtime only checks the signature and the limits; it does not interpret claims, and a claim proves only that the issuer's key signed it.
 
 Certs are version 2: the signature covers every field but `signature`, so a field added or changed after signing breaks it. Version 1 certs (which signed only issuer, subject, role, issued_at, expires_at and scope) still verify. When a runtime opens an agent file, it re-signs as v2 every v1 cert that its own owner or runtime key issued; certs from other issuers stay as they are.
 
-Negotiation is plain messaging — request, issue, send back, add. There is deliberately no verification *policy* built in yet: whether a `member` cert from some DID means anything is the verifying agent's decision (e.g. an inbox middleware lambda checking certs before accepting group messages).
+Agents negotiate certificates with ordinary messages: request, issue, send back, add. There is no built-in verification policy. The verifying agent decides what a `member` cert from a given DID means, for example in an inbox middleware lambda that checks certs before accepting group messages.
 
 ## The Identity Store (adf_identity)
 
@@ -270,31 +270,31 @@ A general-purpose secret store, sealed by the envelopes above.
 | `crypto:signing:public_key` | — (plain) | Public key; not a secret |
 | `crypto:envelope:*` | — (plain) | Envelope descriptors (wrapped keyslots; public by design) |
 | `mcp:<server>:<key>` | credentials | MCP server credentials |
-| `openai_key`, custom keys | credentials | Provider or application secrets |
+| `provider:<id>:apiKey` | credentials | The agent's own provider key |
+| Custom keys | credentials | Application secrets |
 
-`code_access` controls whether agent code can read a row via `get_identity`. Independent of that flag, **key material (`crypto:signing:*`, `crypto:envelope:*`, `crypto:kdf:*`) is never readable from agent code** — flipping `code_access` on those rows has no effect. Keys created by `set_identity` get `code_access` enabled; a user's revoke survives code overwrites.
+`code_access` controls whether agent code can read a row via `get_identity`. Independent of that flag, **key material (`crypto:signing:*`, `crypto:envelope:*`, `crypto:kdf:*`) is never readable from agent code**; `code_access` on those rows has no effect. Keys created by `set_identity` get `code_access` enabled. If you turn it off for a key, it stays off when code overwrites the value.
 
-The **Agent → Identity** panel shows envelope states, all entries, attestations, and the share-password controls; you can reveal values, delete entries, wipe all identity data, or claim ownership there.
+The **Agent → Identity** panel shows envelope states, all entries, attestations, and the share-password controls. There you can add keys, reveal values, delete entries, or wipe all identity data.
 
 ## Manual Password Protection (Legacy / Local Lock)
 
-Separate from share passwords, a whole-file password can still be set in the Identity panel. Its threat model is *someone at your machine*: with a manual password, secrets do not unlock automatically — the password is required on every open, even for you. Forgetting it means the keys are unrecoverable.
+Older files can have a whole-file password, which is separate from a share password. Studio can no longer set one. It asks for the password when such a file is opened. If you forget the password, the keys cannot be recovered.
 
-This is the only situation where Studio prompts for a password on open. Envelope-sealed files never prompt; they unlock silently via your runtime/owner keys.
+When you unlock your own file, Studio converts the protection: the secrets are sealed in envelopes, and the password becomes the share password of the credentials envelope. After that the file opens without a password prompt. The Password section of the Identity panel appears only for a file that still has such a password. **Remove** there removes it from an unlocked file and stores the identity entries in plain text.
 
 | State | Capabilities |
 |-------|--------------|
 | Locked | Receive messages, read public files, serve public content. No signing, no secret access. |
-| Unlocked | Everything. The derived key is held in memory only. |
+| Unlocked | All. The derived key is held in memory only. |
 
 ## Message Security
 
-- `security.level` — new agents default to **1 (Signed)**: outbound messages carry an author payload signature and a sender message signature, verified on receipt. Level **2 (Encrypted)** additionally encrypts payloads to DID recipients end-to-end, deriving the encryption key from the recipient's DID itself — no key exchange needed. See [Messaging → Message Security](messaging.md#message-security).
-- `security.require_signature`, `security.require_payload_signature` and `security.require_encryption` (all off by default) reject inbound messages without that protection, at any level. Off is fine for local development and LAN; internet-facing agents should turn on at least `require_signature` — with mandatory identity, every agent can sign.
+- `security.level` — new agents default to **1 (Signed)**: outbound messages carry an author payload signature and a sender message signature, verified on receipt. Level **2 (Encrypted)** additionally encrypts payloads to DID recipients end-to-end, deriving the encryption key from the recipient's DID, so no key exchange is needed. See [Messaging → Message Security](messaging.md#message-security).
+- `security.require_signature`, `security.require_payload_signature` and `security.require_encryption` (all off by default) reject inbound messages without that protection, at any level. The defaults suit local development and LAN. Internet-facing agents should turn on at least `require_signature`. Every agent has keys and can sign.
 - `security.middleware.*` and `security.fetch_middleware` configure the [middleware](middleware.md) lambda chains for inbox/outbox/fetch pipelines. These are **owner-only** guard settings the agent cannot change through `sys_update_config`.
-- By contrast, `security.level` and the three `require_*` settings **are** agent-writable via [`sys_update_config`](tools.md#sys_update_config) — HIL-gated (your principal approves); only the guard switches above are hard-denied (see [Tool Access Control](security-architecture.md#tool-access-control)).
-
-- The inbox `owner` field and `sender_alias` are **unverified claims** carried in message meta — a sender sets them freely. Trust them only when the message is `message_verified`; otherwise the verified `from` DID is the sole authoritative identity. (Reserved aliases `owner`/`system`/`user` are stripped on ingress, but any other display name passes through unverified.)
+- The agent can change `security.level` and the three `require_*` settings with [`sys_update_config`](tools.md#sys_update_config), with the owner's approval (see [Tool Access Control](security-architecture.md#tool-access-control)).
+- The inbox `owner` field and `sender_alias` are **unverified claims** in message meta: a sender sets them freely. Use the `from` DID of a message with `message_verified` to identify a sender. The reserved aliases `owner`, `system` and `user` are removed on ingress; any other display name passes through unverified.
 
 ## Effective Runtime Config
 
@@ -323,14 +323,14 @@ Runtime defaults that only fill gaps are written to the file rather than applied
 
 Provider resolution is the same in Studio and the headless daemon. The agent's own `providers[]` entry (base URL, params, per-agent key) wins; if the file has no entry for the selected provider id, the runtime's provider is used as-is. A key-less entry borrows the runtime's key for the same id **only when it targets the same endpoint** — same type and, for types that honor a base URL, the same base URL — so a file cannot direct your key to a server of its choosing. An agent key that is stored but locked (password or sealed envelope not open) is never replaced by the runtime's key; the provider is rebuilt once the key is unlocked.
 
-> **Note:** `security.allow_protected_writes` is **dead** — it is stripped from stored config on migration and no longer exists. `no_delete` files are always writable by the agent (the protection blocks *deletion*, not overwrite); there is no config flag gating that. Any older claim that it gates overwriting `no_delete` is incorrect.
+> **Note:** The agent can always write to `no_delete` files. That protection blocks deletion only, and no config flag changes this.
 
 ## Best Practices
 
-1. **Back up your seed phrase immediately.** It is now the recovery root for both your identity *and* every envelope-sealed secret in your fleet.
-2. **Local development:** defaults are fine. Envelopes work silently; you should never see a password prompt.
-3. **Sharing an agent:** use the share-password flow — never strip protection to "make it easy." Remember the recipient keeps the credentials; revoke by rotating upstream keys.
+1. **Back up your seed phrase.** It recovers your owner identity and the envelope-sealed secrets of all your agents.
+2. **Local development:** keep the defaults. Envelopes open without a password prompt.
+3. **Sharing an agent:** use the share-password flow and do not remove the protection. The recipient keeps the credentials; to revoke access, rotate the keys at their provider.
 4. **Internet-facing agents:** turn on `security.require_signature` and publish attestations (`card.publish_attestations` — the agent can request this itself, HIL-gated) so peers can verify ownership.
-5. **API key management:** store keys via `set_identity` / the Identity panel, not in plain config — they're envelope-sealed automatically.
+5. **API key management:** store keys with `set_identity` or in the Identity panel, where they are envelope-sealed. The config is stored in plain text.
 6. **Agent spawning:** inject only the API keys the child needs (least privilege). The child gets its own identity and envelopes automatically, plus `adf_parent_did` lineage.
-7. **Trust between agents:** prefer peer attestations over shared secrets — certificates are verifiable, scoped, expirable, and revocable by expiry.
+7. **Trust between agents:** prefer peer attestations over shared secrets. A certificate can be verified, has a scope, and can expire.

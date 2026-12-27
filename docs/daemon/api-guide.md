@@ -7,11 +7,9 @@ the flows. Every endpoint, parameter and response field is in the generated
 [`openapi.json`](openapi.json) (also served by the daemon at
 `GET /openapi.json`).
 
-The ADF CLI, the terminal app and ADF Studio are clients of
-exactly this API
+The ADF CLI, the terminal app and ADF Studio are clients of this API
 ([`src/shared/daemon-client/client.ts`](../../src/shared/daemon-client/client.ts)
-is a complete typed client, shared by the terminal app and Studio), so
-anything they do, your client can do.
+is a complete typed client, shared by the terminal app and Studio).
 
 - [Quick start](#quick-start)
 - [Base URL and authentication](#base-url-and-authentication)
@@ -84,7 +82,7 @@ export async function adf<T = any>(method: string, path: string, body?: unknown)
 ## Base URL and authentication
 
 The daemon listens on `http://127.0.0.1:7385` by default (`ADF_DAEMON_HOST`,
-`ADF_DAEMON_PORT`, or `adf daemon --host/--port`). It speaks plain HTTP.
+`ADF_DAEMON_PORT`, or `adf daemon --host/--port`). It uses plain HTTP.
 
 ### The access token
 
@@ -125,7 +123,7 @@ requests and DNS rebinding:
 
 | Check | Refused with |
 |-------|--------------|
-| `Host` must be `127.0.0.1`, `localhost` or `[::1]` (any port, so SSH tunnels work), or the bind address with the bound port. A non-loopback bind also accepts any IP literal on the bound port and the names in `ADF_DAEMON_ALLOWED_HOSTS` (comma/space separated; `name` = any port, `name:port`) | `403 host_not_allowed` |
+| `Host` must be `127.0.0.1`, `localhost` or `[::1]` (any port, so SSH tunnels work), the bind address with the bound port, or a name in `ADF_DAEMON_ALLOWED_HOSTS` (comma/space separated; `name` = any port, `name:port`). A non-loopback bind also accepts any IP literal on the bound port | `403 host_not_allowed` |
 | An `Origin` header that is not one of those hosts (`Origin: null` included) | `403 cross_origin` |
 | `Sec-Fetch-Site: cross-site` or `same-site` | `403 cross_origin` except for navigation to Studio's public HTML entry |
 
@@ -150,78 +148,92 @@ Browser sessions use HttpOnly, SameSite=Strict cookies, with a remembered
 device credential for approved browsers. Host revocation invalidates that
 credential. Public assets and sign-in endpoints do not grant agent access.
 See [browser authentication](http-api.md#browser-studio) and the
-[Browser Studio guide](../guides/studio-web.md). The daemon still speaks HTTP;
+[Browser Studio guide](../guides/studio-web.md). The daemon uses HTTP;
 configure TLS or another encrypted transport for remote use.
 
 ### Loopback-only routes
 
 These answer only callers on the daemon's own machine (`403 loopback_only`
-otherwise), on top of the token:
+otherwise), on top of the token. A device token is refused with `403
+device_token_refused`.
 
 - `POST /identity/create`, `/identity/restore`, `/identity/unlock`,
   `/identity/lock`, `/identity/confirm-backup` (they move the seed phrase or
   passphrase, or change identity state)
-- `POST /web/launch`: master token and local proof in every mode, with no
-  Origin or proxy headers; used by the local browser launch command
 - `POST /daemon/shutdown`
-- `POST /client/sessions/:id/quit` with `stopDaemon` and
+- `POST /client/sessions/:id/quit` with `stopDaemon`,
+  `POST /client/sessions` with `exitDaemonWhenClosed: true`,
+  `PUT /client/sessions/:id/exit-when-closed` and
   `POST /client/reload-credentials` (Studio's quit, and the re-read of credentials Studio changed)
-- `POST /identity/import`, `POST /agents/:id/identity/reveal` and
-  `POST /files/agent/identity/reveal`: these also require the local proof
-  (below) in every mode, so a token forwarded to the loopback port
-  (`ssh -L`, socat, a container port map) is not enough
 
-"Local" means the TCP connection comes from loopback **and** the request
+These also require the local proof (below) in every mode, so a token forwarded
+to the loopback port (`ssh -L`, socat, a container port map) is refused:
+
+- `POST /identity/import`, `/identity/trust-daemon` and
+  `/identity/untrust-daemon`
+- `POST /agents/:id/identity/reveal`, `POST /files/agent/identity/reveal` and
+  `POST /settings/providers/keys/reveal`
+- `GET /agents/:id/export` and `GET /files/snapshot?mode=export` (full exports
+  of an agent file)
+- `/remote-access` and its sub-routes, and `GET /network/peers`
+- `POST /web/launch`: master token, with no Origin or proxy headers; used by
+  the local browser launch command
+
+"Local" means the TCP connection comes from loopback and the request
 carries no proxy header (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`,
-`X-Forwarded-Proto`, `X-Real-IP`, `Via`). Forwarded headers can only take
-"local" away, never grant it: a spoofed `X-Forwarded-For: 127.0.0.1` from a
-remote peer changes nothing.
+`X-Forwarded-Proto`, `X-Real-IP`, `Via`, `CF-Connecting-IP`). A request with
+such a header is never local. A spoofed `X-Forwarded-For: 127.0.0.1` from a
+remote peer has no effect.
 
 Not every proxy adds those headers (nginx does not by default), so a daemon
 behind a same-host reverse proxy should run with `ADF_DAEMON_BEHIND_PROXY=1`.
-Then these routes additionally require `X-ADF-Local-Proof`: a random secret
+Then all of these routes require `X-ADF-Local-Proof`: a random secret
 the daemon writes at every start to `<settings dir>/daemon-local-proof` (`daemon-local-proof-<port>` off the default port)
 (0600). The `adf` CLI and terminal app on the daemon host read it and send it,
 for these routes only, to their own daemon; a caller behind the proxy cannot.
-Run `adf identity unlock`, `adf daemon stop` and friends **on the daemon host,
-against its loopback port**, never through the proxy.
+Run `adf identity unlock`, `adf daemon stop` and similar commands on the daemon
+host, against its loopback port. They do not work through the proxy.
 
 ### Remote access
 
-Pick one:
+For `adf daemon remote`, pairing and device tokens, see
+[Remote daemon](../cli/remote-daemon.md). Other ways to reach the API from
+another machine:
 
-- **SSH tunnel** (simplest, encrypted, nothing exposed):
+- **SSH tunnel** (encrypted; the daemon opens no port to the network):
   `ssh -N -L 7386:127.0.0.1:7385 user@daemon-host`, then
   `adf --url http://127.0.0.1:7386 --token $(ssh user@daemon-host adf daemon
   token)` (or `ADF_DAEMON_TOKEN`). Loopback `Host` names are accepted on any
   port, so the local port is free. `adf` treats a loopback port other than
   its own daemon's (7385 / `ADF_DAEMON_PORT`) as a tunnel: no auto-start, no
   local token, so `--token` is required. Loopback-only routes work through
-  the tunnel, since sshd connects from the host itself.
+  the tunnel, since sshd connects from the host itself, except the ones that
+  require the local proof.
 - **TLS reverse proxy** on the daemon host (nginx, Caddy), daemon still on
   `127.0.0.1`. The proxy must send `Host: 127.0.0.1:7385` upstream (nginx's
   default `proxy_pass http://127.0.0.1:7385` does; Caddy needs `header_up Host
-  127.0.0.1:7385`) and must not buffer `/events` (the daemon sends
+  127.0.0.1:7385`), or its public host name must be listed in
+  `ADF_DAEMON_ALLOWED_HOSTS`. It must not buffer `/events` (the daemon sends
   `X-Accel-Buffering: no`). Every proxied request arrives from loopback: start
   the daemon with `ADF_DAEMON_BEHIND_PROXY=1` so loopback-only routes stay
   host-only (see [above](#loopback-only-routes)), and have the proxy send
-  `X-Forwarded-For` too (a second, header-based line of defence).
+  `X-Forwarded-For` too, which also marks the request as not local.
 - **Direct bind** off loopback: `ADF_DAEMON_HOST=0.0.0.0` requires
   `ADF_DAEMON_TOKEN` (the daemon refuses to start without it); list the host
   names clients use in `ADF_DAEMON_ALLOWED_HOSTS`. Traffic, token included, is
-  plain HTTP: only on a network you trust.
+  plain HTTP. Use it only on a network you trust.
 
 | Variable | Where | Meaning |
 |----------|-------|---------|
 | `ADF_DAEMON_HOST`, `ADF_DAEMON_PORT` | daemon | Bind address (default `127.0.0.1:7385`) |
 | `ADF_DAEMON_TOKEN` | daemon, clients | Token, overriding `<settings dir>/daemon-token`; required for a non-loopback bind |
-| `ADF_DAEMON_ALLOWED_HOSTS` | daemon | Extra `Host` names for a non-loopback bind |
+| `ADF_DAEMON_ALLOWED_HOSTS` | daemon | Extra `Host` names that requests may use, for any bind address |
 | `ADF_DAEMON_BEHIND_PROXY` | daemon | `1`: a reverse proxy on this host forwards to the daemon; loopback-only routes then also need the local proof file |
 | `ADF_DAEMON_URL` | `adf` clients | Daemon URL (default `http://127.0.0.1:7385`) |
 
 ## Conventions
 
-- **JSON in, JSON out.** Send `Content-Type: application/json` only with a body.
+- **JSON bodies.** Send `Content-Type: application/json` only with a body.
   A `POST` with that header and an empty body is rejected (`400`) by the HTTP
   framework; send no header (or `{}`) for body-less `POST`s like
   `/agents/:id/interrupt`.
@@ -231,8 +243,8 @@ Pick one:
 - **Loops.** Loop-scoped routes take `loop` (query or body); absent means
   `main`. See [Loops](#loops).
 - **Asynchronous work.** `POST /agents/:id/chat` and `/trigger` answer `202`
-  once the work is queued, not when it finishes. Watch [events](#the-event-stream).
-- **Secrets never come back.** Credential and API-key reads return metadata;
+  once the work is queued. To learn when it finishes, watch [events](#the-event-stream).
+- **Secrets in reads.** Credential and API-key reads return metadata;
   provider keys in `GET /settings` read `"__redacted__"` (writing that
   placeholder back keeps the stored key). Not covered: `GET /settings` returns
   the `env` values and `headers` of `mcpServers` entries and the `params` of
@@ -258,10 +270,11 @@ has passed review on this machine.
 | Track / untrack a folder | `POST /tracked-dirs {path}` (loads its autostart agents at once; unreviewed ones come back in `needsReview`), `DELETE /tracked-dirs?path=…&unload=true` |
 | Load a file | `POST /agents/load {filePath}` (an unreviewed one is refused with 403, unless `requireReview: false`) |
 | Start | `POST /agents/:id/start`: loads the agent if needed (by id, handle or name found in tracked folders, or an `.adf` path), then fires its startup turn when `start_in_state` is `active`. Returns `{loaded, startupTriggered, agent}` |
-| Stop | `POST /agents/:id/stop` (alias `/unload`): unloads, with a five-second grace for in-flight work |
+| Stop | `POST /agents/:id/stop` (alias `/unload`): aborts a running turn at once and unloads the agent |
 | End a turn, keep working | `POST /agents/:id/interrupt[?loop=]`: the loop goes `idle` and keeps taking chats, timers and triggers. Use this for "Esc" |
 | Hard stop a turn | `POST /agents/:id/abort[?loop=]`: that loop's executor stays `stopped` until the agent is reloaded |
-| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath, digest, claim}` (`digest`: the `summary.digest` of the review you showed, else 409 `review_changed`: show the new review; `claim: true` when the summary's `identity.needsClaim` is set, else 409 `claim_required`) |
+| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath, digest, claim}` (`digest`: the `summary.digest` of the review you showed, else 409 `review_changed`: show the new review; `claim: true` when the summary's `identity.needsClaim` is set, else 409 `claim_required`). Optional: `limitAccess: true` accepts the agent with limited access, `model {provider, model_id}` sets its model |
+| Limit an accepted agent | `POST /agents/limit-access {filePath}`: the agent must be stopped (409 `agent_running` otherwise) |
 
 Agents a folder scan skips are listed in the autostart report (`skipped` with
 a `reason`, `failed` with an `error`), and `GET /tracked-dirs/agents/all` keeps
@@ -325,7 +338,7 @@ never dropped. They queue in arrival order:
   `turn.completed` lists them in `absorbed_turn_ids`.
 - If the loop is waiting on the owner (approval, ask, suspend), the first
   message ends the wait and restarts the turn; a burst costs one interrupt.
-  `POST /agents/{id}/interrupt` is the hard stop.
+  `POST /agents/{id}/interrupt` ends a running turn at once.
 - Otherwise the oldest queued message runs as the next turn, under its own
   `turnId`. Every other queued message joins that turn as a consecutive user
   row, in order, before its first model call. A `chat.delivered` event (with
@@ -359,8 +372,8 @@ To get the answer:
    (`{seq, role, content_json, model, tokens, created_at}`, paginated, last page
    by default).
 
-Match on `turn_id`, not on the loop: another client chatting to the same loop
-gets its own `turnId`, so its turns never look like yours.
+Match on `turn_id`. The loop alone does not identify your turn: another client chatting to the same loop
+gets its own `turnId`, so its turns have other ids.
 
 ```ts
 import { adf } from './adf'
@@ -392,7 +405,7 @@ export async function chat(agent: string, text: string, loop = 'main'): Promise<
 `POST /agents/:id/trigger` injects any other ADF event (`inbox`, `timer`,
 `startup`, …) straight into the executor. It skips trigger evaluation entirely
 and may not claim the owner's voice (`data.message.source: "user"` is `400`):
-use `/chat` to speak as the owner. See
+use `/chat` to send a message as the owner. See
 [the reference](api-reference.md) before using it.
 
 ## The event stream
@@ -643,7 +656,7 @@ even if it differs from the boot passphrase. `storage` (`keychain` or
   `Cache-Control: no-store`, and never again. Show it, have the user write it
   down, then `POST /identity/confirm-backup`.
 - `POST /identity/lock` (file storage) forgets the decrypted secrets.
-- All five `POST /identity/*` routes are [loopback-only](#loopback-only-routes).
+- All `POST /identity/*` routes are [loopback-only](#loopback-only-routes).
   A remote client can read `GET /identity` and tell the user to run `adf
   identity` on the daemon host.
 - Errors carry a `code`: `identity_exists`, `invalid_mnemonic`,
@@ -664,9 +677,9 @@ and each emits `agent.credentials.unlocked`.
 
 ## Credentials
 
-Channel tokens, MCP server keys and per-agent provider keys live in the agent's
-own file, **sealed** (envelope-encrypted) under the owner identity. They go
-in; they never come out. Every read returns metadata only:
+Channel tokens, MCP server keys and per-agent provider keys are stored in the
+agent's own file, **sealed** (envelope-encrypted) under the owner identity. The
+routes below return metadata only:
 
 ```json
 { "purpose": "adapter:telegram:TELEGRAM_BOT_TOKEN", "present": true, "storage": "sealed",
@@ -713,12 +726,23 @@ Attaching or changing a channel starts or reconfigures it at once;
 messages wake the agent through its `on_inbox` trigger.
 
 **MCP servers** are per agent too: `POST /agents/:id/mcp/servers {server:
-{name, transport: "stdio"|"http", …}}` adds the declaration, but the server
-connects only at the next agent start, or now with
-`POST /agents/:id/mcp/servers/:name/restart` (also the retry for a failed
-server; the reply has `toolsDiscovered` or the `error`). Managed packages
+{name, transport: "stdio"|"http", …}}` adds or changes the declaration. A
+running agent connects the server when the declaration is saved; an agent that
+is not running connects it at its next start.
+`POST /agents/:id/mcp/servers/:name/restart` starts a server anew, also after a
+failure (the reply has `toolsDiscovered` or the `error`). Managed packages
 install with `POST /admin/mcp/packages/npm|python`. Live state: `GET
 /agents/:id/mcp`.
+
+A server of the daemon's settings can need the owner's approval before an agent
+may use it. Until then its status is `needs_approval`. `GET /mcp-access?agent=`
+lists each agent's servers of the settings with a `state` (`not_needed`,
+`allowed`, `off`, `changed`, `revoked`) and a `revision`. `PUT /mcp-access
+{agentId, filePath, serverName, allowed, revision}` allows or revokes one;
+`revision` is required to allow. `409 access_changed` means that the entry
+changed since it was read, `409 not_checkable` that it cannot be checked now.
+`GET|PUT /host-bindings` does the same for the agent's
+[host bindings](../guides/tools.md#host-bindings).
 
 **Providers.** Daemon-wide API-key providers: `POST /runtime/providers {type,
 name?, apiKey, defaultModel?, baseUrl?, preset?}` with `type` `anthropic`,
@@ -773,9 +797,10 @@ curl -s -H "$H" -X POST $ADF/agents/create -H 'Content-Type: application/json' \
 ```
 
 All fields are optional (`name`, `directory` absolute and existing, `template`,
-`provider` a configured provider id, `model`, `start`). Both routes answer
+`provider` a configured provider id, `model`, `start`). Creation answers
 `409 identity_not_ready` (with the `identity` status) until the owner identity
-is ready; offer create, restore or unlock then. Other codes: `name_taken`
+is ready; offer create, restore or unlock then. Listing templates works without
+it. Other codes: `name_taken`
 (`409`), `template_missing` / `template_unreviewed` (`422`), `load_failed`
 (`422`: the file exists, reviewed and tracked, but did not load, e.g. no
 provider; fix it and `POST /agents/load`).
@@ -846,7 +871,8 @@ restart. Keys and file format: [Runtime Settings](runtime-settings.md).
 Errors are JSON with a human-readable `error` and a machine `code`. Every error
 body has a `code`: a specific one where the route defines it, otherwise the
 status default (`bad_request`, `forbidden`, `not_found`, `not_supported`,
-`conflict`, `internal_error`, `upstream_error`, `unavailable`):
+`conflict`, `payload_too_large`, `unsupported_media_type`, `internal_error`,
+`upstream_error`, `unavailable`):
 
 ```json
 { "error": "The credentials envelope of this agent is locked on this daemon — …", "code": "credentials_locked" }
@@ -860,12 +886,12 @@ from Fastify as `{statusCode, code, error, message}`.
 
 | Status | Means | Common `code`s |
 |--------|-------|----------------|
-| `400` | Bad request body or query | `bad_request`, `invalid_mnemonic`, `passphrase_required`, `subscription_type`, `bad_type`, `api_key_required`, `password_required`, `media_unsupported` |
-| `401` | Missing or wrong token | `unauthorized` |
-| `403` | Refused by a guard or policy | `host_not_allowed`, `cross_origin`, `loopback_only`, `setting_not_writable`, `wrong_passphrase`, `wrong_password`, `AGENT_REVIEW_REQUIRED` |
+| `400` | Bad request body or query | `bad_request`, `invalid_setting`, `invalid_answers`, `invalid_mnemonic`, `passphrase_required`, `subscription_type`, `bad_type`, `api_key_required`, `password_required`, `media_unsupported` |
+| `401` | Missing or wrong token | `unauthorized`, `device_revoked`, `remote_access_off`, `master_token_remote` (the install token on a remote listener) |
+| `403` | Refused by a guard or policy | `host_not_allowed`, `cross_origin`, `loopback_only`, `device_token_refused`, `setting_not_writable`, `wrong_passphrase`, `wrong_password`, `AGENT_REVIEW_REQUIRED` |
 | `404` | Unknown agent (or not loaded), loop, task, file, template, ask | `not_found`, `ask_not_found`, `template_missing` |
 | `405` | Read-only settings store, operation not available | `read_only`, `not_supported` |
-| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `nothing_to_unlock`, `agent_leased` (another runtime on this machine runs the file), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, `owner_locked` (the agent waits for the owner identity: unlock it), `review_changed` (the file is not the one whose review was shown), `file_damaged` (no review of a damaged file), and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
+| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `keychain_unavailable`, `nothing_to_unlock`, `claim_required`, `agent_running`, `access_changed`, `binding_changed`, `not_checkable`, `agent_leased` (another runtime on this machine runs the file), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, `owner_locked` (the agent waits for the owner identity: unlock it), `review_changed` (the file is not the one whose review was shown), `file_damaged` (no review of a damaged file), and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
 | `422` | Accepted input, but the result could not be produced | `schema_altered` (an agent file whose database structure is not one that ADF makes), `config_unreadable` (an agent file whose config is not a JSON object, is nested too deep, or has an id or a name that is not text), `template_unreviewed`, `load_failed`, `saved_not_in_effect` (a config save, also by adding or removing an agent's provider: saved, but the provider of its new model can't be built, so requests still go to the old model; see [Saved models that are not in effect](#saved-models-that-are-not-in-effect)) |
 | `502` | An upstream model call failed | (compaction) |
 | `503` | That service is not configured on this daemon | `unavailable` |
@@ -875,7 +901,7 @@ from Fastify as `{statusCode, code, error, message}`.
 
 The daemon is shared by the terminal app, ADF Studio, scripts and the agents
 themselves (an agent can change its own config with `sys_update_config` and
-its loops with `loop_manage`). So:
+its loops with `loop_manage`). Therefore:
 
 - Prefer the targeted routes (loops, timers, channels, MCP servers, providers,
   credentials, state, files, meta). Each changes one thing, server-side, in one
@@ -883,8 +909,8 @@ its loops with `loop_manage`). So:
 - `PUT /agents/:id/config` replaces the whole config. Owner writes are not
   checked against the agent's own locks (`locked`, `locked_fields`); apply
   those rules in your UI if you show them.
-- After a `202` or a write, re-read what you display (or follow events) rather
-  than assuming your local copy is current.
+- After a `202` or a write, re-read what you display (or follow events); your
+  local copy may be out of date.
 - `PATCH /settings` and `PUT /settings/:key` replace each named key's whole
   value. Change lists that have their own routes (tracked folders, providers)
   through those routes.
@@ -933,7 +959,7 @@ version of the internal client-session routes), `settingsPath`, `dataDir`,
 `pid` and `startedBy` (`studio`, `cli` or `service`). `GET /openapi.json` is
 the contract of the running daemon.
 
-The routes tagged `Client (internal)` (`/client/*`, the two identity reveal
+The routes tagged `Client (internal)` (`/client/*` and the reveal
 routes) carry `x-adf-stability: internal`: they serve ADF Studio and the
 terminal app, may change in any release, and a client of them MUST check
 `clientApiVersion` first.

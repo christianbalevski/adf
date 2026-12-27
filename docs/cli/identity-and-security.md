@@ -3,7 +3,7 @@
 ## Owner identity
 
 Your owner identity proves the agents are yours. New agents are sealed under
-it (their keys, owner and runtime attestations), exactly as in ADF Studio. It
+it (their keys, owner and runtime attestations), as in ADF Studio. It
 is derived from a **12-word seed phrase**: the same phrase in Studio and in
 the CLI is the same owner, so agents made in either open in both.
 
@@ -16,13 +16,16 @@ the CLI is the same owner, so agents made in either open in both.
 
 - **Create** shows the 12 words **once**. Write them down; confirm with `yes`
   (CLI) or `saved` (terminal app). Anyone with the phrase can act as you;
-  without it the identity cannot be recovered. The daemon never shows it
-  again (desktop Studio on the same machine can: Settings → Back up seed phrase).
+  without it the identity cannot be recovered. The daemon does not show it
+  again (desktop Studio on the same machine can: Settings → Identity → Back up
+  seed phrase).
 - **Restore** reads the phrase at a hidden prompt (CLI) or a masked field
-  (app): never argv, shell history, logs or the clipboard. Piping it on stdin
-  works for automation.
+  (app). The phrase is not accepted as an argument and is not written to logs or
+  the clipboard. For automation, pipe it on stdin.
+- **Import** (`adf identity import`) replaces this machine's owner with the
+  owner of another phrase. It asks first and needs the old phrase backed up.
 - Create, restore and unlock only work on the daemon's own machine
-  (loopback, never through a reverse proxy). Against a remote daemon, run
+  (loopback, not through a reverse proxy). Against a remote daemon, run
   them there (or over an [SSH tunnel](remote-daemon.md)); behind a proxy,
   on the server against its loopback port.
 
@@ -59,7 +62,8 @@ daemon, `adf identity new` and `restore` still ask for a passphrase and seal
 the file with what you type: type the same passphrase as in
 `ADF_OWNER_PASSPHRASE_FILE`, or the next restart stays `locked`.
 
-The passphrase protects the file at rest, not a running host. There is no
+The passphrase protects the file at rest. While the file is unlocked, the
+phrase is in the daemon's memory. There is no
 variable or file for the seed phrase itself. Servers, systemd credentials,
 containers, WSL, and what each secret file holds:
 [Owner secret storage](../daemon/owner-secret-storage.md).
@@ -85,8 +89,7 @@ does not ask for a token.
   with `adf daemon devices add <label>` instead.
 - `ADF_DAEMON_TOKEN` set for the daemon replaces the file; it is required
   when the daemon binds a non-loopback `--host`.
-- The local token file is only ever sent to a loopback URL, never to another
-  host.
+- The local token file is sent only to a loopback URL.
 - The daemon also refuses requests whose `Host` is not its own (DNS
   rebinding) and any cross-site browser request.
 
@@ -119,8 +122,7 @@ credential in a remembered-device cookie.
 
 Signing out clears remembered browser access. `adf daemon devices revoke
 <id-or-label>` invalidates that paired device; `adf daemon remote off` blocks
-remote device access. None of these is a substitute for stopping agents you
-want to stop. Browser login is separate from your owner identity and model
+remote device access. None of these stops running agents. Browser login is separate from your owner identity and model
 provider sign-ins: initialize those with the host CLI when needed.
 
 See [remote browser setup](remote-daemon.md#browser-studio-on-another-device)
@@ -130,12 +132,12 @@ recovery storage and the features that require desktop Studio.
 ## Credentials
 
 Channel tokens and MCP server keys are sealed in the agent's own identity
-store, under your owner identity, never in its config. Provider API keys are
-in the daemon's secret store. None of them is ever sent back: the CLI and the
-app only see metadata (set or not, sealed, locked, length). `adf identities
+store, under your owner identity. They are not stored in its config. Provider API keys are
+in the daemon's secret store. The daemon does not send these values to the CLI
+or the app, which receive metadata only (set or not, sealed, locked, length). `adf identities
 <agent>` lists an agent's identity entries the same way. Forms show
 `set • (hidden)`, `set • locked` or `not set`, and can replace a value but
-never reveal it.
+do not reveal it.
 
 ### Locked credentials
 
@@ -155,7 +157,7 @@ Nothing is replaced without that explicit choice.
 
 Agents you create here are reviewed and trusted automatically. An `.adf` from
 someone else shows `needs review`: its review lists what it can do (owner,
-compute, powerful tools, authorized code, MCP servers, channels) before you
+compute, notable tools, authorized code, MCP servers, channels) before you
 accept and load it. Templates from someone else are reviewed the same way. See
 [Terminal app › Stopped agents](terminal-app.md#stopped-agents).
 
@@ -171,8 +173,9 @@ limited access, `--as-is` without. The exit code is 1 until the file is
 accepted. An agent in a tracked folder can also be named by its name or id. A
 long list of authorized files is shortened; `adf --json review` has all of it.
 
-For an agent you accepted before, stop it and use `/limit-access` in the
-terminal app, or:
+For an agent you accepted before, use `/limit-access` in the terminal app. It
+shows the changes, asks, and stops the agent first when it is running. From the
+shell, stop the agent, then:
 
 ```bash
 adf limit-access agent-1
@@ -180,3 +183,9 @@ adf limit-access agent-1 --yes
 ```
 
 The first command shows the changes, the second makes them.
+
+Two uses of an accepted agent need a separate approval: an MCP server of your
+settings that runs on the host or holds your credentials
+([`adf mcp-access`](mcp.md#allow-an-agent-to-use-a-settings-server)), and a
+stream binding that runs a program on the host
+([`adf host-bindings`](../guides/tools.md#host-bindings)).
