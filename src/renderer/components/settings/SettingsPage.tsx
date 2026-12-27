@@ -79,9 +79,9 @@ export function setupLogTone(log: string): string {
 /**
  * Where the global prompts go (agent-executor.ts buildSystemPrompt): Full puts
  * the system prompt and the tool instructions before the agent's own
- * instructions; No base prompt and Bare leave both out.
+ * instructions; No base prompt and Agent Instructions only leave both out.
  */
-export const PROMPTS_COMPOSITION = 'Every agent gets the system prompt and tool instructions before its own instructions, unless its System prompt setting is No base prompt or Bare.'
+export const PROMPTS_COMPOSITION = 'Every agent gets the system prompt and tool instructions before its own instructions, unless its System prompt setting is No base prompt or Agent Instructions only.'
 
 const SETTINGS_NAV_ITEMS = [...STUDIO_NAV_ITEMS, ...RUNTIME_NAV_ITEMS]
 
@@ -1746,7 +1746,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
             <SettingsRow
               label="Automatic checks"
               description="Ask GitHub Releases for a newer version after launch and every hour."
-              help="Off: Studio never contacts GitHub for updates; nothing downloads until you click the update badge."
+              help="Off: Studio does not contact GitHub for updates. An update downloads only when you choose Download and restart in its release notes, which the Update badge opens."
             >
               <Switch label="Automatic checks" checked={updateChecks} onChange={(next) => void persist({ updateChecksEnabled: next }, setUpdateChecks, next, updateChecks)} />
             </SettingsRow>
@@ -2268,7 +2268,7 @@ export function ComputeTab({
         <ComputeFleet rows={rows} agents={inventory.agents ?? []} unreadable={inventory.unreadableAgents} active={computeEnvStatus.activeAgents}
           refresh={refreshAll} inspect={setSelectedContainer} destroy={setDestroyRequest} advisory={OUTDATED_CONTAINER_ADVISORY} busyName={busyContainer} />
         {inventoryError && <p role="alert" className="mt-2 break-words text-xs text-[var(--adf-ui-danger)]">{inventoryError}</p>}
-        {(computeEnvStatus.leftRunning ?? []).map(kept => <p key={kept.name} className="mt-2 text-xs">{kept.name} was left running because {kept.reason}.</p>)}
+        {(computeEnvStatus.leftRunning ?? []).map(kept => <p key={kept.name} className="mt-2 text-xs">{kept.name} was left running: {kept.reason}.</p>)}
 
       {/* Status messages — for post-setup container operations (Rebuild etc).
           During setup, the wizard shows its own status block, so avoid duplication. */}

@@ -2915,10 +2915,9 @@ export class RuntimeService extends EventEmitter {
     const target = this.requireTarget(agentId)
     const previousContent = target.workspace.readDocument()
     this.assertBaseRevision('document', documentRevision(target.workspace), opts.baseRevision, Buffer.byteLength(previousContent, 'utf-8'))
+    // The write itself fires on_file_change for a running agent.
     target.workspace.writeDocument(content)
     const revision = documentRevision(target.workspace, currentResourceWriter()).revision
-    // Only a running agent has triggers to fire (an open document runs none).
-    target.managed?.agent.triggerEvaluator?.onDocumentEdit(content, previousContent)
     return { agentId: target.id, success: true, revision }
   }
 

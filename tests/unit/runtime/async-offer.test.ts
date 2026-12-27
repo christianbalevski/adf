@@ -78,7 +78,7 @@ function newAgentFile(): string {
   return filePath
 }
 
-async function open(filePath: string, provider: LLMProvider, opts: { restricted?: string[]; sandbox?: boolean; enable?: string[] } = {}) {
+async function open(filePath: string, provider: LLMProvider, opts: { restricted?: string[]; sandbox?: boolean; enable?: string[]; restrictedMethods?: string[] } = {}) {
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   // Enable the turn-bound tools so their schemas and refusals are exercised.
@@ -88,6 +88,7 @@ async function open(filePath: string, provider: LLMProvider, opts: { restricted?
     ...config.tools.filter(t => !turnBound.includes(t.name)),
     ...turnBound.map(name => ({ name, enabled: true, visible: true }) as never),
   ].map(t => (restricted.has(t.name) ? { ...t, enabled: true, restricted: true } : t))
+  if (opts.restrictedMethods) config.code_execution = { ...config.code_execution!, restricted_methods: opts.restrictedMethods }
   workspace.setAgentConfig(config)
   let codeSandboxService: CodeSandboxService | undefined
   if (opts.sandbox) {
@@ -232,9 +233,9 @@ describe('task-backed approvals (_async on a restricted tool)', () => {
     }
   })
 
-  it("lets the agent's own (unauthorized) code deny it, reporting the outcome once", async () => {
+  it("lets the agent's own (unauthorized) code deny it when restricted_methods omits task_resolve, reporting the outcome once", async () => {
     const provider = new ScriptedProvider('fs_write', { path: 'out.md', content: 'x', _async: true })
-    const { workspace, agent } = await open(newAgentFile(), provider, { restricted: ['fs_write'], sandbox: true })
+    const { workspace, agent } = await open(newAgentFile(), provider, { restricted: ['fs_write'], sandbox: true, restrictedMethods: ['attestation_issue'] })
     const completions: string[] = []
     const count = <T extends unknown[]>(fn: ((...a: T) => void) | undefined) => (...a: T) => {
       completions.push(String(a[0]))

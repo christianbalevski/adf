@@ -1,4 +1,4 @@
-const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/
+const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/
 
 /** Longest path an agent file may have. */
 export const VFS_PATH_MAX_LENGTH = 1024
@@ -6,8 +6,8 @@ export const VFS_PATH_MAX_LENGTH = 1024
 /**
  * Why `path` is not a usable agent file path, or `null` when it is. Rules:
  * non-empty, at most VFS_PATH_MAX_LENGTH characters, relative (no leading
- * `/`), forward slashes only, no control characters, and no empty, `.` or
- * `..` segments.
+ * `/`), forward slashes only, no control characters or line separators, and no
+ * empty, `.` or `..` segments.
  */
 export function vfsPathProblem(path: string): string | null {
   if (!path) return 'Path is required.'

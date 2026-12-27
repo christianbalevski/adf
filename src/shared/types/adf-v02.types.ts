@@ -188,7 +188,8 @@ export type TableProtectionLevel = (typeof TABLE_PROTECTION_LEVELS)[number]
 export interface SecurityConfig {
   /**
    * Security level controlling egress middleware behavior.
-   * 0 = open (no signing/encryption), 1 = signed, 2 = signed+encrypted, 3 = advanced (custom middleware).
+   * 0 = open (no signing/encryption), 1 = signed, 2 = signed+encrypted.
+   * 3 = advanced; this runtime treats it as 2. Custom middleware runs at every level.
    * New agents default to 1 (every agent has identity keys per D1); files
    * created before the flip keep their stored level.
    */
@@ -324,7 +325,7 @@ export interface CodeExecutionConfig {
   attestation_add: boolean
   /** Allow code to sign attestations about other DIDs with this agent's key. Default true, but restricted to authorized code by default (restricted_methods). */
   attestation_issue: boolean
-  /** Opt-in: sandbox gets real fetch/http/https. Default false. */
+  /** Accepted in files. This runtime ignores it: sandbox code has no direct network access and uses adf.sys_fetch. */
   network?: boolean
   /** npm packages available to this agent's sandbox. Managed by npm_install/npm_uninstall tools. */
   packages?: CodeExecutionPackage[]
@@ -357,9 +358,10 @@ export const CODE_EXECUTION_DEFAULTS: CodeExecutionConfig = {
   attestation_add: true,
   attestation_issue: true,
   network: false,
-  // Signing certs about other agents is a deliberate trust act — authorized
-  // code only, unless the owner overrides restricted_methods explicitly.
-  restricted_methods: ['attestation_issue']
+  // Answering a held tool call, and signing certs about other agents, are
+  // decisions of the owner — authorized code only, unless the owner overrides
+  // restricted_methods explicitly.
+  restricted_methods: ['task_resolve', 'attestation_issue']
 }
 
 // =============================================================================

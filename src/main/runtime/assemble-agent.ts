@@ -18,6 +18,7 @@ import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
 import type { McpClientManager } from '../services/mcp-client-manager'
 import type { ChannelAdapterManager, ChannelAdapterManagerEvents } from '../services/channel-adapter-manager'
 import type { CodeSandboxService } from './code-sandbox'
+import { configIdOwner } from './sandbox-id'
 import type { TapManager } from './tap-manager'
 import type { SystemScopeHandler } from './system-scope-handler'
 import type { AdfCallHandler } from './adf-call-handler'
@@ -329,8 +330,8 @@ export function assembleAgent<P extends AgentProfileName>(
   // Its presence still never exposes sys_lambda in provider schemas.
   // The agent's own npm packages, visible only to sandboxes it owns, read from
   // its live config at each execution (so npm_install needs no refresh step).
-  // Keyed by both ids hosts own sandboxes under: file path and config id.
-  const packageKeys = [workspace.getFilePath(), config.id].filter((key): key is string => !!key)
+  // Under both owner keys of its sandboxes: file path and config id.
+  const packageKeys = [workspace.getFilePath(), configIdOwner(config.id)].filter((key): key is string => !!key)
   const readAgentPackages = (): string[] =>
     (workspace.getAgentConfig().code_execution?.packages ?? []).map((pkg) => pkg.name)
   codeSandboxService?.setAgentPackageSource(packageKeys, readAgentPackages)

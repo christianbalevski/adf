@@ -22,7 +22,7 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { mkdir, open, readFile, rm, stat } from 'node:fs/promises'
 import { uptime as osUptime } from 'node:os'
-import { dirname, resolve } from 'node:path'
+import { dirname } from 'node:path'
 import {
   DEFAULT_DAEMON_PORT,
   daemonPaths,
@@ -32,6 +32,7 @@ import {
   type DaemonPaths,
 } from '../cli/daemon-control'
 import { daemonTokenPath } from '../daemon/daemon-token'
+import { sameSettingsFile } from '../daemon/studio-runtime-entry'
 import { rotateLogFile } from '../utils/log-rotation'
 import type { ClientQuitResult } from '../daemon/routes/client-lifecycle-routes'
 import { isLocalOnlyRoute, LOCAL_PROOF_HEADER, readLocalProof } from '../daemon/local-access'
@@ -185,18 +186,10 @@ export function buildDaemonEnv(base: NodeJS.ProcessEnv, opts: {
   return env
 }
 
-function samePath(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    const r = resolve(p)
-    return process.platform === 'win32' || process.platform === 'darwin' ? r.toLowerCase() : r
-  }
-  return norm(a) === norm(b)
-}
-
 /** §8.2 steps 2-4: attach only to a daemon on Studio's settings file that speaks Studio's client API. */
 export function decideAttach(info: DaemonVersionInfo, expected: { settingsPath: string; clientApiVersion?: number }): AttachDecision {
   const clientApiVersion = expected.clientApiVersion ?? CLIENT_API_VERSION
-  if (!info.settingsPath || !samePath(info.settingsPath, expected.settingsPath)) {
+  if (!info.settingsPath || !sameSettingsFile(info.settingsPath, expected.settingsPath)) {
     return {
       kind: 'settings-mismatch',
       daemonSettingsPath: info.settingsPath,

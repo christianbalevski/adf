@@ -172,6 +172,22 @@ describe('msg_send to a peer connected over a WebSocket', () => {
     await vi.waitFor(() => expect(peerLog.flat()).toContainEqual(expect.stringMatching(/^Refused a message from did:key:.*: Blocked$/)))
   })
 
+  it("is not sent when the sender's block list holds the DID of the peer", async () => {
+    const { local, send, outbox, received, did } = await connectedPeer()
+    const { url } = await listen((_req, res) => { res.writeHead(500); res.end() })
+    const setBlockList = (list: string[]) => { local.mesh.getServableAgent('agent-1')!.config.messaging!.block_list = list }
+    // The connection is in use once the first message went over it.
+    await vi.waitFor(async () => expect((await send(url, 'open')).success).toBe(true))
+    await vi.waitFor(() => expect(received).toEqual(['open']))
+    const before = outbox()
+    setBlockList([did])
+    expect(await send(url, 'blocked')).toEqual({ success: false, error: "Recipient is blocked by sender's allow/block list" })
+    expect(outbox()).toEqual(before)
+    setBlockList([])
+    expect((await send(url, 'open again')).success).toBe(true)
+    await vi.waitFor(() => expect(received).toEqual(['open', 'open again']))
+  })
+
   it('sends an attachment up to the attachment limit, and nothing with a larger one', async () => {
     const { local, send, outbox, received, did } = await connectedPeer()
     const attach = (size: number) => {

@@ -622,7 +622,7 @@ describe('owner-supplied OAuth client (authorization server without dynamic regi
     const opened: string[] = []
     const io: McpHttpOAuthIO = { openUrl: async (u: string) => { opened.push(u) }, log: () => {} }
     expect(await runMcpHttpOAuthFlow(as.origin, store, io, { clientFile: 'client.json' }))
-      .toEqual({ authorized: false, error: 'client.json is not stored. Choose it again in ADF Studio Settings → MCP Servers.' })
+      .toEqual({ authorized: false, error: 'client.json is not stored. Choose it again in ADF Studio Settings → MCP servers.' })
     expect(opened).toEqual([])
     expect(as.hits.token).toBe(1)
   })
@@ -639,7 +639,7 @@ describe('owner-supplied OAuth client (authorization server without dynamic regi
 
     // The refresh gets invalid_client; the SDK clears the client and retries.
     expect(await runMcpHttpOAuthFlow(as.origin, store, io, { clientFile: 'client.json' }))
-      .toEqual({ authorized: false, error: 'The authorization server rejected the OAuth client in client.json. Choose a current client file in ADF Studio Settings → MCP Servers.' })
+      .toEqual({ authorized: false, error: 'The authorization server rejected the OAuth client in client.json. Choose a current client file in ADF Studio Settings → MCP servers.' })
     expect(as.hits.grants).toEqual(['refresh_token'])
     expect(opened).toEqual([])
   })
@@ -649,7 +649,7 @@ describe('owner-supplied OAuth client (authorization server without dynamic regi
     toClose.push(as)
     const provider = buildOAuthProviderFactory(() => makeStore(), { openUrl: () => {}, log: () => {} }, () => ({ clientFile: 'client.json' }))(
       { name: 'srv', transport: 'http', url: as.origin, oauth: true } as never)!
-    await expect(auth(provider, { serverUrl: as.origin })).rejects.toThrow('client.json is not stored. Choose it again in ADF Studio Settings → MCP Servers.')
+    await expect(auth(provider, { serverUrl: as.origin })).rejects.toThrow('client.json is not stored. Choose it again in ADF Studio Settings → MCP servers.')
     expect(as.hits.token).toBe(0)
   })
 
@@ -682,7 +682,7 @@ describe('owner-supplied OAuth client (authorization server without dynamic regi
     expect(mgr.attempts).toBe(1)
     expect(mgr.getServerState('srv')).toMatchObject({
       status: 'error',
-      error: 'The authorization server rejected the OAuth client in client.json. Choose a current client file in ADF Studio Settings → MCP Servers.',
+      error: 'The authorization server rejected the OAuth client in client.json. Choose a current client file in ADF Studio Settings → MCP servers.',
     })
   })
 
@@ -694,7 +694,7 @@ describe('owner-supplied OAuth client (authorization server without dynamic regi
 
     expect(await mgr.connect({ name: 'srv', transport: 'http', url: as.origin, oauth: true } as never)).toBeNull()
     expect(mgr.attempts).toBe(1)
-    expect(mgr.getServerState('srv')).toMatchObject({ status: 'error', error: 'client.json is not stored. Choose it again in ADF Studio Settings → MCP Servers.' })
+    expect(mgr.getServerState('srv')).toMatchObject({ status: 'error', error: 'client.json is not stored. Choose it again in ADF Studio Settings → MCP servers.' })
     expect(as.hits.token).toBe(0)
   })
 

@@ -21,7 +21,7 @@ Tools configured with `enabled: true` and `restricted: true` create a task with 
 The task can be resolved by:
 - **UI approval dialog / HTTP** — the owner clicks approve/deny in the Studio UI, or a client calls the daemon endpoint `POST /agents/:id/tasks/:taskId/resolve`
 - **`on_task_create` trigger lambda** — notifies or routes to an external approval system (Telegram, multi-agent vote, etc.); only owner-authorized code can then call `task_resolve`. See [Routing approvals outside Studio](#routing-approvals-outside-studio) before resolving tasks from a chat channel.
-- **`task_resolve` from code** — any authorized lambda can approve or deny; unauthorized code (including the agent's own `sys_code`) can only deny. A task that starts a program on the owner's computer (`approval_meta.protection.kind` is `host_process`) can be approved only by the owner; from code, approval returns `OWNER_APPROVAL_REQUIRED`
+- **`task_resolve` from code** — any authorized lambda can approve or deny; unauthorized code (including the agent's own `sys_code`) cannot call it by default. A task that starts a program on the owner's computer (`approval_meta.protection.kind` is `host_process`) can be approved only by the owner; from code, approval returns `OWNER_APPROVAL_REQUIRED`
 
 The resolve endpoint returns **404** for an unknown task id and **409** when the task is not in a resolvable status — only `pending` and `pending_approval` rows can be resolved. A task already swept to a terminal status by orphan reconciliation therefore returns 409.
 
@@ -43,7 +43,7 @@ When a blocking (synchronous) HIL task is denied, the agent receives the rejecti
 { "task_id": "task_abc123", "status": "pending_approval", "tool": "fs_write" }
 ```
 
-The approval stays open beside the turn: a later chat or Stop does not end it, and the agent shows `awaiting_approval` while idle. If the agent no longer wants the call, its own code can withdraw it with `task_resolve({ task_id, action: "deny" })`. Denying does not need authorized code, because it only narrows what runs; approving does.
+The approval stays open beside the turn: a later chat or Stop does not end it, and the agent shows `awaiting_approval` while idle. If the agent no longer needs the call, the owner or authorized code can deny it.
 
 ### 2. Async Execution (`_async: true`)
 
@@ -105,16 +105,16 @@ The `adf_tasks` table:
 | `created_at` | INTEGER | Unix timestamp (ms) |
 | `completed_at` | INTEGER | Unix timestamp (ms), set on terminal status |
 | `origin` | TEXT | Source: `hil:<agent name>:<agent id>` for approvals, `agent:<agent name>:<agent id>` for `_async` calls from the loop, or `lambda` for `_async` calls from code |
-| `requires_authorization` | INTEGER | `1` if only authorized code can approve this task (any code can deny it) |
+| `requires_authorization` | INTEGER | `1` if only the owner or authorized code can approve this task |
 | `executor_managed` | INTEGER | `1` if the executor is waiting to execute the tool after approval |
 | `approval_meta` | TEXT | JSON for approvals: `reason` (`restricted` or `protection`) and, for an override, `protection`. NULL otherwise |
 | `loop` | TEXT | Name of the loop that created the task |
 
 ## Task-Level Authorization
 
-HIL tasks are created with `requires_authorization: true`, meaning only authorized code or the owner (in the UI dialog or through the daemon endpoint) can approve them. This prevents the agent from self-approving its own gated tool calls. Denying is open to any code, since it only stops a call from running.
+HIL tasks are created with `requires_authorization: true`, meaning only authorized code or the owner (in the UI dialog or through the daemon endpoint) can approve them. This prevents the agent from self-approving its own gated tool calls. By default, code must be authorized for every `task_resolve` call, including a denial ([restricted methods](authorized-code.md#restricting-methods)).
 
-For non-HIL tasks, `requires_authorization` can be set via `task_resolve`:
+For non-HIL tasks, authorized code can set `requires_authorization` with `task_resolve`:
 
 ```javascript
 await adf.task_resolve({

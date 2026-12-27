@@ -367,7 +367,7 @@ No setting raises these limits: split the files over several messages, or send a
 3. The attachment's `transfer` field is changed from `"inline"` to `"imported"` and the `path` field points to the local file
 4. The base64 `data` is removed from the stored message — only metadata and local path are kept
 
-An inline attachment from another runtime is not written when its data is not valid base64, when the decoded size differs from `size_bytes`, or when it decodes to more than 25 MiB. The message is still delivered; the attachment keeps its record with `skipped: true` and a `reason`, and the recipient's log gets a `mesh` / `attachment_rejected` warning.
+An inline attachment is not written when its data is not valid base64, when the decoded size differs from `size_bytes`, or when it decodes to more than 25 MiB. The message is still delivered; the attachment keeps its record with `skipped: true` and a `reason`, and the recipient's log gets a `mesh` / `attachment_rejected` warning.
 
 A message and its files are stored together. When one of them cannot be written, nothing is kept and the delivery fails, so the sender can send it again.
 
@@ -375,7 +375,7 @@ A message and its files are stored together. When one of them cannot be written,
 
 For HTTP and WebSocket transport (another runtime), the file bytes are base64-encoded in the attachment's `data` field before the message is signed, so the signature covers them. The HTTP inbox (`POST /agents/{handle}/inbox`) accepts request bodies up to 34 MiB, which fits 25 MiB of attachments after base64 encoding. A WebSocket connection carries messages up to 64 MiB. A message over the limit, text included, is not sent, and `msg_send` returns its size and the limit.
 
-Over a WebSocket connection the protocol has no answer to a message, so "delivered" means that it was handed to the connection. The size is checked before sending; when the recipient refuses the message for another reason, only its own log says so. Same-runtime delivery copies the file directly and does not put the bytes in the message.
+Over a WebSocket connection the protocol has no answer to a message, so "delivered" means that it was handed to the connection. The size is checked before sending; when the recipient refuses the message for another reason, only its own log says so. Same-runtime delivery copies the file directly and does not put the bytes in the message, unless the sender has outbox middleware. The middleware always gets the message with the bytes; see [Attachments in Middleware](middleware.md#attachments-in-middleware).
 
 ### Per-Message Audit
 
@@ -399,10 +399,12 @@ Turn the mesh on in **Settings → Networking → Mesh**; the status bar shows *
 
 - **Receive messages** (`messaging.receive`) — Whether the agent participates in the mesh
 - **Inbox mode** (`messaging.inbox_mode`) — Adds the unread count to the agent's context
-- **Allow list** (`messaging.allow_list`) — Accept messages only from these agent DIDs. When it has entries, the block list is not used
-- **Block list** (`messaging.block_list`) — Refuse messages from these agent DIDs
+- **Allow list** (`messaging.allow_list`) — Exchange messages only with these agent DIDs. When it has entries, the block list is not used
+- **Block list** (`messaging.block_list`) — Refuse messages from and to these agent DIDs
 
-When the agent sends a message, the lists are checked only if the recipient is on the same runtime. A message to an agent on another runtime is not checked.
+The lists apply to messages exchanged with other agents, on the same runtime and on other runtimes. When either list has entries, a message is refused if the DID of the other agent is not known. The lists do not apply to channel recipients such as `telegram:`.
+
+For an agent on another runtime, the list checks the DID that the sender of the message names as recipient, not who answers at the address. For messages received from other runtimes, the lists are reliable only when `security.require_signature` is on, because an unsigned message can name any sender.
 
 An agent can change the setting itself with `sys_update_config({ path: "messaging.receive", value: true })`. The owner must approve the call; see [`sys_update_config`](tools.md#sys_update_config).
 
@@ -433,7 +435,7 @@ Set a key to `false` to turn off that text. The config path is `context.dynamic_
 | 0 | Open | Nothing. Messages are sent as plain JSON |
 | 1 | Signed | The payload is signed by the author (the signature is kept when the message is forwarded) and the whole message is signed by the sender. Receivers verify both and stamp `message_verified` / `payload_verified` into `meta` |
 | 2 | Encrypted | Everything level 1 does, plus payloads to DID recipients are encrypted end-to-end |
-| 3 | Advanced | The same as level 2. Config → Security shows this label but has no button for it |
+| 3 | Advanced | The same as level 2. Config → Security shows it as Encrypted |
 
 New agents default to **Signed**. The level sets what the agent sends. What it accepts is set separately, at any level, by three checkboxes: **Require message signature** (`security.require_signature`), **Require payload signature** (`security.require_payload_signature`) and **Require encryption** (`security.require_encryption`). Each rejects inbound messages without that protection with a 403; all are off by default. An agent can change the level and the three requirements with [`sys_update_config`](tools.md#sys_update_config) after the owner approves the call.
 

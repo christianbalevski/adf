@@ -191,14 +191,14 @@ Additionally, these tools are **excluded from code execution** entirely:
 The following methods are gated by `code_execution` config flags:
 - `model_invoke` — direct LLM calls
 - `sys_lambda` — execute lambda functions
-- `task_resolve` — approve/deny intercepted tasks
+- `task_resolve` — approve/deny intercepted tasks (authorized code by default)
 - `loop_inject` — inject context into conversation loop
 - `identity_status` — read only envelope protection state, never identity values or keys
 - `get_identity` / `set_identity` — read/write identity secrets
 - `emit_event` — emit a `custom.*` umbilical event
 - `attestation_list` / `attestation_add` / `attestation_issue` — read, store, and sign attestations
 
-Code execution methods can also be individually restricted via `code_execution.restricted_methods`. Methods in this list can only be called from code that originates from an authorized file. This prevents agents from self-approving tasks, accessing credentials, or calling other sensitive methods from agent-written code. The list defaults to `['attestation_issue']`, so signing a certificate about another DID requires authorized code. An explicit list replaces that default and does not merge with it.
+Code execution methods can also be individually restricted via `code_execution.restricted_methods`. Methods in this list can only be called from code that originates from an authorized file. This prevents agents from self-approving tasks, accessing credentials, or calling other sensitive methods from agent-written code. The list defaults to `['task_resolve', 'attestation_issue']`, so resolving a task and signing a certificate about another DID require authorized code. An explicit list replaces that default and does not merge with it.
 
 See [Authorized Code Execution](authorized-code.md) for the full security model, authorization flow, governance patterns, and threat analysis.
 

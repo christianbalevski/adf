@@ -91,8 +91,6 @@ export interface FileOperationResult {
   error?: string
   agentWasRunning?: boolean
   needsPassword?: boolean
-  ownerMismatch?: boolean
-  fileOwnerDid?: string
   /** Rename accepted but the file is in use by a running agent — the physical
    *  rename happens when the agent stops. */
   renameDeferred?: boolean
@@ -255,6 +253,8 @@ export interface AppSettings {
   templatesMigratedAt?: number
   /** The shipped templates' stored 0.7 (the old default temperature) was removed, once. */
   shippedTemplatesTemperatureCleared?: boolean
+  /** The shipped templates whose stored old default `restricted_methods` was replaced, once each. */
+  shippedTemplatesRestrictedMethodsUpdated?: string[]
   /** The settings tab showed the one-time migration notice. */
   templatesMigrationSeen?: boolean
   theme?: 'light' | 'dark' | 'system'

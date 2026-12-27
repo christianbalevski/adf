@@ -18,7 +18,7 @@ const summary: AgentConfigSummary = {
   network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
 }
 const COMMON = '../../../src/renderer/components/common'
-const NAMES = ['AgentReviewDialog', 'OwnerMismatchDialog', 'ProviderSetupDialog', 'ShareAgentDialog'] as const
+const NAMES = ['AgentReviewDialog', 'ProviderSetupDialog', 'ShareAgentDialog'] as const
 const settle = () => new Promise((r) => setTimeout(r, 20))
 let asked: string[]
 let calls: string[]
@@ -124,21 +124,16 @@ it('accepts and starts nothing when the review cannot load', async () => {
   expect(calls).toEqual([])
 }, 30_000)
 
-it('an owner question and a provider request that cannot load end as a cancel', async () => {
+it('a provider request that cannot load ends as a cancel', async () => {
   const { app, fail } = await page()
   fail()
-  app.getState().setOwnerMismatchDialogOpen(true, 'did:key:other')
+  const provider = app.getState().connectProvider('no_provider', null)
   await vi.waitFor(() => expect(ui.text()).toContain('could not load'))
   close(dialogs()[0])
+  // The element's close event after the store closed it.
   close(dialogs()[0])
-  await vi.waitFor(() => expect(calls).toEqual(['close']))
-  expect(app.getState().ownerMismatchDialogOpen).toBe(false)
-
-  const provider = app.getState().connectProvider('no_provider', null)
-  await vi.waitFor(() => expect(dialogs()).toHaveLength(2))
-  close(dialogs()[1])
   expect(await provider).toBeNull()
-  expect(calls).toEqual(['close'])
+  expect(calls).toEqual([])
 }, 30_000)
 
 it('a review that could not load loads on Retry, and only then can be accepted', async () => {

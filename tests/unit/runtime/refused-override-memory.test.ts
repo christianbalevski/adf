@@ -173,6 +173,8 @@ describe('the owner writes', () => {
     workspace.setFileProtection('locked.md', 'read_only')
     const config = workspace.getAgentConfig()
     config.tools = [...config.tools.filter((t) => !['fs_write', 'ask'].includes(t.name)), ...['fs_write', 'ask'].map((name) => ({ name, enabled: true, visible: true }))]
+    // Without task_resolve, so that the agent's own code can deny.
+    config.code_execution = { ...config.code_execution!, restricted_methods: ['attestation_issue'] }
     workspace.setAgentConfig(config)
     const provider = new Scripted()
     const registry = new ToolRegistry()

@@ -6,6 +6,7 @@ import { parseLambdaRef, splitArgv } from '../../shared/utils/agent-commands'
 import { formatOwnerCommandRow } from '../../shared/utils/owner-command-row'
 import { MAIN_LOOP } from './loop-pool'
 import { loadLambdaSource } from './ts-transpiler'
+import { configIdOwner, sandboxIdFor } from './sandbox-id'
 import { withAuthorization } from './authorization-context'
 import { withSource, withLoop } from './execution-context'
 import { emitUmbilicalEvent } from './emit-umbilical'
@@ -47,19 +48,19 @@ export async function runOwnerCommand(host: OwnerCommandHost, req: OwnerCommandR
     const ref = parseLambdaRef(lambda)
     if ('error' in ref) throw new Error(ref.error)
     const { file, fn } = ref
-    const source = await loadLambdaSource(p => workspace.readFile(p), file)
+    const source = await loadLambdaSource(workspace, file)
     if (source === null) throw new Error(`Lambda file "${file}" not found. Fix commands[].lambda for /${req.name} or create the file.`)
-    authorized = req.authorize === true || workspace.isFileAuthorized(file)
+    authorized = req.authorize === true || source.authorized
     const args = splitArgv(req.args).join(' ')
     const invocation: AgentCommandInvocation = { command: req.name, args, argv: splitArgv(args), invoker: 'owner', loop, authorized, id }
     const missing = `Function "${fn}" not found in "${file}". Declare it at the top level, or fix commands[].lambda for /${req.name}.`
     const payload = { lambda_path: file, function_name: fn, kind: 'owner_command', command: req.name, loop, authorized }
     emitUmbilicalEvent({ event_type: 'lambda.started', agentId: config.id, source: `lambda:${file}:${fn}`, payload })
     try {
-      const run = () => sandbox.executeIsolated(`${config.id}:cmd:${file}:${id}`, source, config.limits.execution_timeout_ms,
+      const run = () => sandbox.executeIsolated(sandboxIdFor(config.id, 'cmd', file, id), source.code, config.limits.execution_timeout_ms,
         (method, callArgs) => withAuthorization(authorized, () => handler.handleCall(method, callArgs)),
         { enabledTools: handler.getEnabledToolNames(), hilTools: handler.getHilToolNames(), isAuthorized: authorized },
-        { handlerAuthorized: authorized, agent: config.id, ephemeral: true, call: { fn, arg: invocation, missing } })
+        { handlerAuthorized: authorized, agent: configIdOwner(config.id), ephemeral: true, call: { fn, arg: invocation, missing } })
       const result = await withSource(`lambda:${file}:${fn}`, config.id, () => withLoop(loop, run))
       status = result.error ? (['REQUIRES_AUTHORIZED_CODE', 'REQUIRES_AUTHORIZED_CALLER', 'PROTECTION_DENIED'].includes(result.errorCode ?? '') ? 'denied' : 'error') : 'ok'
       body = result.error ?? result.result ?? '(no return value)'

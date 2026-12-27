@@ -95,7 +95,7 @@ These guards do not apply in code execution — `adf.fs_read()` always returns f
 
 Unified write/edit tool. `mode` is required and selects the operation:
 
-- **`write`** (`content`): Create or overwrite a file. Content size is limited by `limits.max_file_write_bytes` (default: 5 MB) for non-core files. The optional `protection` parameter sets the file's protection level (`read_only`, `no_delete`, or `none`).
+- **`write`** (`content`): Create or overwrite a file. Content size is limited by `limits.max_file_write_bytes` (default: 5 MB) for non-core files; base64 content counts by its decoded size. The optional `protection` parameter sets the file's protection level (`read_only`, `no_delete`, or `none`).
 - **`append`** (`content`): Append `content` to the end of the file (creating it if absent). Subject to the same write-size limit.
 - **`edit`** (`old_text` + `new_text`): Find and replace text in-place. `old_text` must match exactly once unless `replace_all: true` is set (which replaces every occurrence).
   - **Batch edits** — pass `edits: [{ old_text, new_text, replace_all? }]` instead of a single `old_text`/`new_text`. Edits are applied in order and **atomically**: if any edit fails (text not found, ambiguous match, or a no-op where `old_text === new_text`), the whole batch aborts and the file is left unchanged.
@@ -786,7 +786,7 @@ A string segment on an array is resolved by matching the element whose `name` eq
 - `{ "path": "triggers.on_inbox.targets.2.filter.status", "value": "approved" }` — update field on 3rd target
 - `{ "path": "serving.api.0.warm", "value": true }` — update field on 1st route
 
-**Locking:** A write against fields in `locked_fields` or items with `locked: true` (triggers, targets, routes, tools) is denied and creates a protection request that your principal can approve as a one-time override. **Always approve** is not available for it. Approved overrides are audited and the result is marked ⚠.
+**Locking:** `audit` and `context.audit` are the same setting, and a lock on either covers both. A write against fields in `locked_fields` or items with `locked: true` (triggers, targets, routes, tools) is denied and creates a protection request that your principal can approve as a one-time override. **Always approve** is not available for it. Approved overrides are audited and the result is marked ⚠.
 
 **Restriction protection:** Agents cannot modify `restricted` or `restricted_methods` fields — these are owner-only security boundaries. A write of a whole object or array element that omits one of them keeps the current value; one that would clear it, or drop the restricted entry, is refused. `mcp_install` and `mcp_uninstall` follow the same rule. It also holds for authorized code, which may only remove a restricted entry as a whole.
 
@@ -807,6 +807,8 @@ Two settings that widen access are **locked by default** for every agent: `secur
 ### sys_create_adf
 
 **Parameters:** `name`, `location?`, `template?`, `files?`, `description?`, `instructions?`, `icon?`, `handle?`, `autonomous?`, `autostart?`, `start_in_state?`, `model?`, `context?`, `tools?`, `triggers?`, `security?`, `limits?`, `messaging?`, `audit?`, `code_execution?`, `logging?`, `mcp?`, `adapters?`, `serving?`, `providers?`, `ws_connections?`, `locked_fields?`, `card?`, `metadata?`
+
+`audit` sets `context.audit` of the new agent. If the call also gives `context.audit`, that value applies.
 
 Create a new `.adf` file. Requires approval by default. Only `name` is required — all other parameters override defaults. The parameter schema has full parity with `AgentConfig`.
 
@@ -847,7 +849,7 @@ Use `files` to copy files from the parent agent's file store into the new agent.
 
 #### Parent Lineage
 
-When an agent creates a child via `sys_create_adf`, the parent's identity is recorded in the child's `adf_meta` table under the `adf_parent_did` key. If the parent has a cryptographic identity (DID), that is used; otherwise the parent's nanoid config ID is stored. This lineage is always set regardless of whether a template is used.
+When an agent creates a child via `sys_create_adf`, the parent's identity is recorded in the child's `adf_meta` table under the `adf_parent_did` key. The value is the parent's DID. It is empty if the parent has no DID. A template does not change this.
 
 ### sys_get_meta
 
@@ -965,7 +967,7 @@ Set `visible: false` on an enabled tool to remove it from the LLM's advertised s
 
 Any tool can have `restricted: true`. Studio labels this flag **Needs approval**; its **Restricted** label is for things only authorized code can call or write, such as restricted methods and protected tables. When a tool is restricted:
 
-- **LLM loop calls** — if also `enabled`, the runtime creates a task in `adf_tasks` with `pending_approval` status and shows a confirmation dialog (HIL). The task can be approved via the UI dialog or externally via `task_resolve` (e.g., from an `on_task_create` trigger lambda).
+- **LLM loop calls** — if also `enabled`, the runtime creates a task in `adf_tasks` with `pending_approval` status and shows a confirmation dialog (HIL). The task can be approved via the UI dialog or externally via `task_resolve` (e.g., from an authorized `on_task_create` trigger lambda).
 - **Authorized code** — can call the tool directly without approval, regardless of `enabled`.
 - **Unauthorized code** — always blocked.
 
@@ -996,7 +998,7 @@ Key implications:
 
 Code execution methods can be individually restricted via `code_execution.restricted_methods`. This works the same way: restricted methods can only be called from authorized code. From the LLM loop, calls to restricted methods get HIL automatically.
 
-**Default:** `restricted_methods` defaults to `['attestation_issue']`: only authorized code can sign attestations about other DIDs. An explicit `restricted_methods` list **replaces** the default, so a list that omits `attestation_issue` removes the restriction from it, without a warning. To restrict additional methods while keeping the default, include `attestation_issue` in your list.
+**Default:** `restricted_methods` defaults to `['task_resolve', 'attestation_issue']`: only authorized code can resolve tasks and sign attestations about other DIDs. An explicit `restricted_methods` list **replaces** the default, so a method that the list omits is no longer restricted, and there is no warning. To restrict additional methods while keeping the default, include both names in your list.
 
 #### MCP Servers
 

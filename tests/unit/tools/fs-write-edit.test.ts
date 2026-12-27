@@ -137,3 +137,34 @@ describe('#3 concurrency lock', () => {
     expect(lines).toEqual(Array.from({ length: 20 }, (_, i) => i)) // none lost
   })
 })
+
+describe('limits.max_file_write_bytes', () => {
+  const LIMIT = 3 * 1024
+  const limited = () => {
+    const made = makeWorkspace()
+    made.ws.getAgentConfig = () => ({ limits: { max_file_write_bytes: LIMIT } })
+    return made
+  }
+  const write = (path: string, bytes: number, encoding: 'utf8' | 'base64', wrap = false) => {
+    const data = Buffer.alloc(bytes, 'a')
+    const text = data.toString(encoding)
+    return { mode: 'write', path, encoding, content: wrap ? text.replace(/(.{76})/g, '$1\n') : text }
+  }
+
+  it('counts the decoded bytes of a base64 write, with the error of a text write', async () => {
+    const { ws, files } = limited()
+    const binary = await tool.execute(write('f.bin', LIMIT + 1024, 'base64'), ws)
+    const text = await tool.execute(write('f.txt', LIMIT + 1024, 'utf8'), ws)
+    expect(binary).toMatchObject({ isError: true, content: 'Write rejected: result is 4.0 KB but max_file_write_bytes is 3.0 KB.' })
+    expect(binary.content).toBe(text.content)
+    expect(files).toEqual({})
+  })
+
+  it('accepts a base64 write of exactly the limit, whose text is longer, also with line breaks', async () => {
+    const { ws, files } = limited()
+    expect((await tool.execute(write('a.bin', LIMIT, 'base64'), ws)).isError).toBe(false)
+    expect((await tool.execute(write('b.bin', LIMIT, 'base64', true), ws)).isError).toBe(false)
+    expect((await tool.execute(write('c.bin', LIMIT + 1, 'base64'), ws)).isError).toBe(true)
+    expect(Object.keys(files)).toEqual(['a.bin', 'b.bin'])
+  })
+})

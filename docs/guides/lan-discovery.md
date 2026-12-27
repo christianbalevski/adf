@@ -111,11 +111,11 @@ The runtime picks a LAN interface for mDNS automatically, skipping virtual adapt
 
 It also rejects CGNAT (`100.64.0.0/10`, Tailscale) and non-RFC1918 addresses. When multiple candidates remain, NICs named like a physical adapter (`en0`, `eth0`, `Wi-Fi`, `Ethernet`) are preferred.
 
-This selection applies while the runtime only browses. While it announces, it uses the address of an allowed network, and `ADF_MDNS_INTERFACE` has no effect.
+This selection applies while the runtime only browses. While it announces, it uses the address of an allowed network. `ADF_MDNS_INTERFACE` then selects among these addresses. If its address does not belong to an allowed network, the runtime ignores it and logs a warning. With `MESH_HOST=0.0.0.0`, it can select any IPv4 address of this computer except loopback.
 
 **Symptom**: your runtime lists no peers, and its log shows `[mdns] browsing ...` but no `[mdns] announcing ...`. A virtual adapter on one host can drop outbound multicast while inbound multicast still arrives on the physical NIC.
 
-If the log shows `[mdns] announcing ...`, the variable has no effect. Check in Settings → Networking which networks are allowed.
+If the log shows `[mdns] announcing ...`, the variable has an effect only when its address belongs to an allowed network. Check in Settings → Networking which networks are allowed.
 
 **Fix**: set the `ADF_MDNS_INTERFACE` environment variable to the IPv4 address of the adapter that routes to your LAN. The daemon inherits the environment of the Studio that starts it, so stop a running daemon first (`adf daemon stop`), then start Studio:
 

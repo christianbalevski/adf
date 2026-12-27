@@ -28,6 +28,7 @@ import type {
 } from '../../shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { CodeSandboxService } from '../runtime/code-sandbox'
+import { sandboxIdFor } from '../runtime/sandbox-id'
 import type { AdfCallHandler } from '../runtime/adf-call-handler'
 import { MAX_AUTH_FRAME_BYTES, MAX_BUFFERED_BYTES, MAX_PENDING_BYTES, MAX_PENDING_MESSAGES, MAX_WS_PAYLOAD_BYTES, mib } from './mesh-limits'
 import {
@@ -42,7 +43,7 @@ import {
 import { withSource } from '../runtime/execution-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { withAuthorization } from '../runtime/authorization-context'
-import { loadLambdaSource } from '../runtime/ts-transpiler'
+import { loadLambdaSource, type LambdaSource } from '../runtime/ts-transpiler'
 import { liveExecutionTimeout } from '../runtime/live-execution-timeout'
 import { addressCheck, daemonGuardPort, guardedLookup } from '../utils/guarded-fetch'
 import { checkLiteralConnectTarget, type FetchGuardOptions } from '../utils/ssrf-guard'
@@ -212,7 +213,7 @@ export class WsConnectionManager {
   private reconnectStops = new Map<string, number>()
   private stopCount = 0
   /** key = `${agentFilePath}\u0000${lambdaFilePath}` → transpiled source + expiry. */
-  private lambdaSourceCache = new Map<string, { code: string; expiresAt: number }>()
+  private lambdaSourceCache = new Map<string, { source: LambdaSource; expiresAt: number }>()
   /** `${agentFilePath}\u0000${did}` of peers that last used version 1 of the handshake, oldest first. */
   private olderPeers = new Set<string>()
   private delegate: WsManagerDelegate
@@ -345,7 +346,7 @@ export class WsConnectionManager {
     // Destroy warm sandbox
     const sandbox = this.delegate.getCodeSandbox(agentFilePath)
     if (sandbox) {
-      sandbox.destroy(`${agentFilePath}:ws`)
+      sandbox.destroy(sandboxIdFor(agentFilePath, 'ws'))
     }
   }
 
@@ -1392,26 +1393,26 @@ export class WsConnectionManager {
       return
     }
 
-    let code: string
+    let lambda: LambdaSource
     try {
       const loaded = await this.loadLambdaCode(conn.agentFilePath, workspace, filePath)
       if (loaded === null) {
         this.log(conn.agentFilePath, 'error', 'ws_lambda', conn.lambdaRef, `Lambda file not found: ${filePath}`)
         return
       }
-      code = loaded
+      lambda = loaded
     } catch (err) {
       this.log(conn.agentFilePath, 'error', 'ws_lambda', conn.lambdaRef,
         `TypeScript transpile failed for ${filePath}: ${err}`)
       return
     }
 
-    const sandboxId = `${conn.agentFilePath}:ws`
+    const sandboxId = sandboxIdFor(conn.agentFilePath, 'ws')
     // Bind authorization to the WS lambda's own source file — otherwise
     // handleCall falls back to the sticky isAuthorized field and the lambda
     // inherits whatever auth flag another entry point last left on the shared
     // handler, silently bypassing protection. (Same fix as tap-manager.)
-    const fileAuthorized = workspace.isFileAuthorized(filePath)
+    const { code, authorized: fileAuthorized } = lambda
     const onAdfCall = (method: string, args: unknown) =>
       withAuthorization(fileAuthorized, () => callHandler.handleCall(method, args))
 
@@ -1478,21 +1479,24 @@ export class WsConnectionManager {
    * a content-hash transpile cache underneath, so a TTL miss on an unchanged
    * file costs only the read.
    *
+   * A changed authorization ends the entry early: a version the owner authorized
+   * runs at once, and a version that lost its authorization is not run with it.
+   *
    * Returns null when the file does not exist; throws on transpile failure.
    */
-  private async loadLambdaCode(agentFilePath: string, workspace: AdfWorkspace, filePath: string): Promise<string | null> {
+  private async loadLambdaCode(agentFilePath: string, workspace: AdfWorkspace, filePath: string): Promise<LambdaSource | null> {
     const key = `${agentFilePath}\u0000${filePath}`
     const now = Date.now()
     const cached = this.lambdaSourceCache.get(key)
-    if (cached && cached.expiresAt > now) return cached.code
+    if (cached && cached.expiresAt > now && cached.source.authorized === workspace.isFileAuthorized(filePath)) return cached.source
 
-    const code = await loadLambdaSource((p) => workspace.readFile(p), filePath)
-    if (code === null) {
+    const source = await loadLambdaSource(workspace, filePath)
+    if (source === null) {
       this.lambdaSourceCache.delete(key)
       return null
     }
-    this.lambdaSourceCache.set(key, { code, expiresAt: now + LAMBDA_SOURCE_TTL_MS })
-    return code
+    this.lambdaSourceCache.set(key, { source, expiresAt: now + LAMBDA_SOURCE_TTL_MS })
+    return source
   }
 
   // ===========================================================================

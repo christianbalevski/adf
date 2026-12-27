@@ -20,7 +20,7 @@ import { LOCAL_PROOF_HEADER } from '../local-access'
 import { DEVICE_TOKEN_REFUSED_MESSAGE, getRequestAuth } from '../remote-access/request-auth'
 import { tokensEqual } from '../daemon-token'
 import { leaseHolderElsewhere } from '../file-ops'
-import { canonicalSettingsPath } from '../studio-runtime-entry'
+import { sameSettingsFile } from '../studio-runtime-entry'
 import { listRuntimeHosts, processAgentLeases, type LiveRuntimeHost } from '../../runtime/agent-lease'
 import type { DaemonRouteContext } from './index'
 
@@ -182,10 +182,9 @@ export function requireLocalProof(request: FastifyRequest, reply: FastifyReply, 
 
 /** A live older Studio that runs agents itself (runtime host registry) on `settingsPath`. */
 async function embeddedStudioOn(settingsPath: string): Promise<LiveRuntimeHost | null> {
-  const target = canonicalSettingsPath(settingsPath)
   try {
     const hosts = await listRuntimeHosts()
-    return hosts.find((h) => h.alive && h.kind === 'studio-embedded' && h.pid !== process.pid && !!h.settingsPath && canonicalSettingsPath(h.settingsPath) === target) ?? null
+    return hosts.find((h) => h.alive && h.kind === 'studio-embedded' && h.pid !== process.pid && !!h.settingsPath && sameSettingsFile(h.settingsPath, settingsPath)) ?? null
   } catch (err) {
     console.warn('[ADF Daemon] Owner import: could not read the runtime host registry:', err instanceof Error ? err.message : err)
     return null

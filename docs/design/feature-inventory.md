@@ -123,9 +123,9 @@ Grouped by area, then category.
 - **Ingress trust re-stamping** — `message_verified`/`payload_verified`/`identity_verified` are stripped from wire input and re-stamped only by what the receiving transport itself verified.
 - **Attestation model** — signed certificates (`owner`, `operator`, `clone`, `rotation`, peer roles) in `adf_attestations`, current-state vs. append-only-fact lifecycle classes.
 - **Peer-negotiated trust primitives** — `attestation_list`/`attestation_add`/`attestation_issue` code methods let agents exchange verifiable certs without protocol machinery; issuing reserved roles is always rejected.
-- **`restricted_methods` default** — `attestation_issue` requires authorized code by default since signing certs about others is a deliberate trust act.
+- **`restricted_methods` default** — `task_resolve` and `attestation_issue` require authorized code by default: approving a task and signing certs about others are deliberate trust acts.
 - **Authorized-code file trust model** — `authorized=1` files may call restricted tools/methods without HIL; any write deauthorizes; unauthorized code cannot invoke authorized targets.
-- **Guard-system vs. agent-writable security fields** — `allow_unsigned`, middleware chains, and `allow_local_fetch` are owner-only (one-time-overridable HIL, not agent `sys_update_config` writes); `security.level` and signature-requirement flags are agent-writable HIL-gated.
+- **Guard-system vs. agent-writable security fields** — middleware authorization and middleware chains are owner-only (no override); `allow_local_fetch` is locked by default (one-time-overridable HIL); `security.level` and signature-requirement flags are agent-writable HIL-gated.
 - **SSRF-hardened `sys_fetch`** — blocks loopback-daemon-control, link-local, and (unless `allow_local_fetch`) LAN/CGNAT addresses, checked across DNS resolution and every redirect hop.
 - **Headless-daemon credential envelopes** — a daemon gets its own X25519 keypair on a file (`runtime-enc-key`), trusted per-agent via a Studio-side `trustedDaemonEncKeys` allowlist and revocable per agent.
 - **Card signature scope exclusion** — the agent card's signature covers identity/policy fields but explicitly excludes `endpoints`/`resolution.endpoint`, which are observer-dependent.
@@ -209,7 +209,7 @@ Grouped by area, then category.
 - **Target loop routing** — An agent-scope target can name which inner loop it wakes via `target.loop` (default `main`); system-scope targets always strip the stamp.
 - **Firing order** — When both scopes fire for one event, the earlier-expiring timing modifier goes first; ties go to system scope.
 - **Direct trigger injection** — `POST /agents/:id/trigger` dispatches an event straight into the loop, bypassing enabled/filter/scope/state gating entirely.
-- **Trigger deduplication** — Pending `on_file_change` and `on_inbox` events for the same path/summary are collapsed in the evaluator queue.
+- **Trigger deduplication** — File changes that wait during a turn are delivered in one turn with the newest change of each path (at most 64 paths). A newer `on_inbox` notification replaces a waiting one.
 - **Hibernate nudge** — A synthetic `on_timer` event (`timer.id=-1`) wakes a hibernating agent after `limits.hibernate_nudge.interval_ms` (default 24h) with no other activity.
 - **Self-generated file suppression** — Writes made by an agent turn or its own lambda don't fire `on_file_change` unless `filter.include_self: true` is set.
 - **System dispatch concurrency lanes** — Per trigger-type + executable lane caps concurrent dispatches (1 for high-frequency triggers, 4 for work-shaped ones), 64-deep queue, drop-and-log beyond that.
@@ -239,7 +239,7 @@ Grouped by area, then category.
 - **Timer management tools** — `sys_set_timer`/`sys_list_timers`/`sys_delete_timer`, all disabled by default and HIL-gated to enable via `sys_update_config`.
 - **Timer schedule storage shape** — Persisted `schedule_json` uses discriminator key `mode` (not `type`) and `cron` (not `expr`); `delay` is never stored, only its resolved `once`.
 - **Timer creation UI** — The Agent > Timers tab's Add Timer modal covers schedule mode, scope toggle, lambda entry point, warm flag, and payload without tool calls.
-- **Warm timer shared sandbox** — All warm timer/trigger lambdas for one agent share the sandbox id `{agentId}:lambda`.
+- **Warm timer sandbox per file** — Warm timer/trigger lambdas of one source file share the sandbox id `{agentId}:lambda:{file}`. Authorized and unauthorized code of one sandbox id run in separate workers.
 
 ### Tasks & Human-in-the-Loop (HIL)
 - **Restricted-tool HIL task** — A tool with `enabled:true, restricted:true` called from the LLM loop creates a blocking `pending_approval` task with `requires_authorization:true`.
@@ -250,7 +250,7 @@ Grouped by area, then category.
 - **Blocking-denial no-fire rule** — A denied synchronous HIL task deliberately does not fire `on_task_complete` since the agent already gets the rejection in-band.
 - **Async-denial fire rule** — A denied async (`_async:true`) HIL task does fire `on_task_complete`, since the agent has no inline context otherwise.
 - **Orphaned task reconciliation** — On load, `running` tasks sweep to `failed` (outcome unknown), blocking executor-managed `pending_approval` sweep to `cancelled`, task-backed (`_async`) approvals whose id the loop holds are reopened; non-executor-managed rows stay open.
-- **Task-level authorization flag** — `requires_authorization` (settable once via `task_resolve`) restricts who may approve a task to authorized code or the owner-authorized UI; any code may deny it.
+- **Task-level authorization flag** — `requires_authorization` (settable once via `task_resolve`) restricts who may approve a task to authorized code or the owner. `task_resolve` itself needs authorized code by default; unauthorized code may deny a task only when `restricted_methods` omits it.
 - **Restricted-tool code-context matrix** — Blocked from `sys_code`/unauthorized `sys_lambda`; HIL-gated from an authorized `sys_lambda` target; freely allowed from authorized files, triggers, and timers.
 - **visible:false tool hiding** — Keeps an enabled tool callable from code/lambdas while removing it from the LLM's tool schema, independent of `restricted`.
 - **Approval Hub global registry** — Central map of every pending HIL approval/ask across all agents and loops, surfaced as a title-bar bell badge, decoupled from executor-only state.
@@ -340,7 +340,7 @@ Grouped by area, then category.
 - **Template-based child creation** — Copies a template's config, plaintext credentials, and files (with protection levels) to the child while generating fresh identity keys.
 - **Locked-field enforcement on templates** — A create call that targets a template's `locked_fields` or `locked:true` items fails outright rather than stripping the lock.
 - **Parent-to-child file injection** — `files: [{parent_path, child_path}]` copies parent workspace files into the new child, refusing to overwrite `read_only` targets.
-- **Parent lineage tracking** — The parent's DID (or nanoid) is always recorded in the child's `adf_meta.adf_parent_did`, template or not.
+- **Parent lineage tracking** — The parent's DID, when it has one, is recorded in the child's `adf_meta.adf_parent_did`, template or not.
 - **Child autostart-on-create** — `autostart:true` on `sys_create_adf` starts the child as a background agent immediately, before the parent's turn ends.
 - **Spawned-child trust** — A child created via `sys_create_adf` is trusted by construction (HIL gates the tool call, not the child); review/accept applies only to foreign ADFs.
 - ~~Parent-controlled remote shutdown~~ — CORRECTED: unverified. `sys_set_state` is self-only; no code grants a parent DID shutdown authority over a child.
@@ -507,7 +507,7 @@ Grouped by area, then category.
 - **Execution contexts** — `sys_code` (persistent worker, unauthorized), `sys_lambda`/trigger/timer/API-route/middleware lambdas (fresh VM context unless `warm: true`).
 - **Import/export transform** — Rewrites `import` to `await __require()` and strips `export` keywords pre-execution.
 - **TS transpilation** — `ts-transpiler.ts`: Node `stripTypeScriptTypes` (mode `transform`) primary, sucrase fallback; SHA-256 content-hash cached.
-- **Network isolation** — Native `fetch`/`Request`/`Response`/`Headers` deleted from worker scope; all egress via `adf.sys_fetch()` unless `code_execution.network: true`.
+- **Network isolation** — Native `fetch`/`Request`/`Response`/`Headers` deleted from worker scope; all egress via `adf.sys_fetch()`. The runtime ignores `code_execution.network`.
 - **Allowed Node built-ins** — `crypto`, `buffer`, `url`, `querystring`, `path`, `util`, `string_decoder`, `punycode`, `assert`, `events`, `stream`, `zlib`, `os`.
 - **Timeouts** — `limits.execution_timeout_ms` default 60s, hard ceiling 300s; worker gets +2s RPC drain buffer.
 - **State persistence** — `sys_code` worker persists variables across calls per agent; lambdas/triggers/timers/routes reset unless `warm: true`.
@@ -546,7 +546,7 @@ Grouped by area, then category.
 ### Authorized Code / Trust Boundary
 - **File-level authorization flag** — `authorized` boolean on `adf_files`; gates restricted `adf.*` methods.
 - **Write deauthorization** — Any `fs_write` to an authorized file unconditionally sets `authorized = false`.
-- **Restricted methods** — `code_execution.restricted_methods` (default `['attestation_issue']`); authorized-code-only.
+- **Restricted methods** — `code_execution.restricted_methods` (default `['task_resolve', 'attestation_issue']`); authorized-code-only.
 - **Gateway pattern** — `authorize_file` method lets already-authorized code authorize other files for remote-approval workflows.
 - **Call-chain enforcement** — Unauthorized code calling `adf.sys_lambda()` on an authorized file throws `REQUIRES_AUTHORIZED_CALLER`.
 - **Task-level authorization** — `task_resolve` honors `requires_authorization` flag on `adf_tasks`, set by HIL-escalating trigger lambdas.
@@ -800,7 +800,7 @@ Grouped by area, then category.
 - **Trust decoration on merge** — `card_verified`, `owner_attested`, `attested_owner_did` computed per remote card.
 - **Discovered-runtime UI** — Settings → Networking list with hostname, agent count, live `lan_peer_discovered`/`expired` IPC events.
 - **Goodbye/TTL expiry** — clean shutdown sends TTL=0 goodbyes; crash entries expire after ~120s.
-- **Interface auto-picker with override** — skips virtual adapters by name; `ADF_MDNS_INTERFACE` env var forces a specific IP.
+- **Interface auto-picker with override** — skips virtual adapters by name; `ADF_MDNS_INTERFACE` env var selects a specific IP. While the runtime announces, the address must belong to an allowed network.
 - **Firewall auto-repair** — Settings button creates/repairs Windows/macOS/Linux inbound rules for UDP 5353 + mesh TCP port.
 - **mdns-probe scripts** — `scripts/mdns-probe.mjs`/`mdns-probe-raw.mjs` CLI utilities for diagnosing LAN visibility.
 
@@ -1179,7 +1179,7 @@ Grouped by area, then category.
 - **Serving panel** — HTTP public folder, shared files, API routes, WebSocket endpoints.
 - **Timers tab** — Add Timer modal (delay/at-time/interval/cron modes, system/agent scope, lambda entry point, warm flag, payload); list and delete timers.
 - **Raw Config tab** — direct JSON view/edit of the agent config.
-- **Security sub-section** — per-agent guard toggles (allow_unsigned, require_middleware_authorization, allow_local_fetch, stream_bind) with owner-only override.
+- **Security sub-section** — per-agent toggles (require_signature, require_payload_signature, require_encryption, require_middleware_authorization, allow_local_fetch, stream_bind) with owner-only override.
 - **Docs links & info hints** — inline ⓘ tooltips and "Docs ↗" links throughout config sections.
 - **Agent icon/status header** — first-grapheme emoji rendering, state dot, quick state-change buttons.
 - **Identity tab (per-agent)** — DID, keystore entries, code-access toggle, attestation list/reissue.
@@ -1556,7 +1556,7 @@ Grouped by area, then category.
 
 - **Renderer-to-main isolation** — `contextIsolation`, `sandbox`, `nodeIntegration:false`, strict CSP (`script-src 'self'`, `connect-src` localhost-only, `frame-src` for the Computer tab's display page only, `object-src 'none'`), DOMPurify on LLM/message markdown, `will-navigate` blocked, `shell.openExternal` protocol allowlist.
 - **Sandbox-to-main (code execution)** — Worker Thread + V8 VM context; realm membrane, frozen built-in prototypes, deleted `fetch`/`Request`/etc. (only reachable via `adf.sys_fetch`), module allowlist, execution timeout (default 60s, ceiling `min(configured,300s)`, 10s bare fallback), RPC-bridge tool-call validation.
-- **Network boundary** — mesh server binds `127.0.0.1` by default (`meshLan` opt-in), Ed25519 envelope/payload signature verification, configurable `allow_unsigned`, DID allow/block lists, inbox middleware pipeline.
+- **Network boundary** — mesh server binds `127.0.0.1` by default (`meshLan` opt-in), Ed25519 envelope/payload signature verification, configurable `require_signature`, DID allow/block lists, inbox middleware pipeline.
 - **External process boundary (MCP/packages)** — blocked env vars (`ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`, `LD_PRELOAD`, etc.), health-check auto-restart (60s/10s), 120s connect timeout, native-addon-install blocking (`binding.gyp`/`node-gyp`/`gypfile` scan), per-package 50MB / total 200MB size limits.
 - **Settings-install vs agent-install trust split** — a user-initiated Settings MCP install defaults to host with a persistent host badge; an agent-initiated `mcp_install` defaults to container and needs the two-tier host gate.
 - **Storage boundary (`.adf` files)** — dangerous tools (`adf_shell`, `ws_*`) off by default, `sys_fetch` on but egress-guarded, `restricted` tools auto-HIL and blocked from unauthorized code, AES-256-GCM identity encryption (PBKDF2 100k/SHA-512), `code_access` per-key gate, file protection levels (`read_only`, `no_delete`).
@@ -1566,15 +1566,15 @@ Grouped by area, then category.
 - **Three-flag tool access model** — `enabled` gates execution, `visible` gates only LLM schema advertisement, `restricted` triggers HIL from the loop and blocks unauthorized code entirely.
 - **`locked` fields** — prevent agent self-modification of a tool's config via `sys_update_config`.
 - **Self-modification protection** — agents can toggle `enabled` on unlocked tools but can never modify `restricted`, `restricted_methods`, or `locked`.
-- **Hard-denied guard-system config** — `security.allow_unsigned`, `security.require_middleware_authorization`, `security.middleware.*`, `security.fetch_middleware`, and wholesale `security` replacement are unreachable via `sys_update_config` (plain error, no HIL, no override).
+- **Hard-denied guard-system config** — `security.require_middleware_authorization`, `security.middleware.*`, `security.fetch_middleware`, and wholesale `security` replacement are unreachable via `sys_update_config` (plain error, no HIL, no override).
 - **Locked-by-default dangerous capabilities** — `security.allow_local_fetch` and `stream_bind` gates are locked for every agent, requiring a deliberate owner override.
 - **Excluded-from-code tools** — `say` and `ask` cannot be called from `sys_code`/`sys_lambda` at all.
-- **Gate-able code-execution methods** — `model_invoke`, `sys_lambda`, `task_resolve`, `loop_inject`, `identity_status`, `get_identity`, `set_identity`, `emit_event`, `attestation_list/add/issue`; restrictable via `code_execution.restricted_methods` (default `['attestation_issue']`, replaces not merges).
+- **Gate-able code-execution methods** — `model_invoke`, `sys_lambda`, `task_resolve`, `loop_inject`, `identity_status`, `get_identity`, `set_identity`, `emit_event`, `attestation_list/add/issue`; restrictable via `code_execution.restricted_methods` (default `['task_resolve', 'attestation_issue']`; an explicit list replaces the default).
 - **SQL access control matrix** — system tables read-only/blocked by table pattern, `local_*` full access, identity/config/meta blocked entirely, PRAGMA table-valued functions blocked, comment/literal stripping before validation.
 - **Shell command AST pre-flight** — tokenizes/parses before execution, checks each resolved tool (including redirects) against tool declarations, disabled→126, restricted→HIL/130, `execFile` array args (no shell injection).
 - **sys_fetch/ws_connect SSRF egress guard** — default-denies RFC1918/CGNAT/unspecified/link-local; loopback allowed except the daemon control API (hard-blocked always); DNS-resolved-address and per-redirect-hop rechecking; `security.allow_local_fetch` overrides only the overridable tier.
 - **Verification-meta stamping** — `identity_verified`/`payload_encrypted`/`message_verified`/`ws_remote_did` stripped from wire input and stamped only by the ingress pipeline post-verification; `source:'user'` rejected on `POST /trigger`.
-- **Default security posture** — autonomous mode off, messaging receive off, mesh loopback-only, dangerous tools off, `allow_unsigned:true`, identity encryption opt-in.
+- **Default security posture** — autonomous mode off, messaging receive off, mesh loopback-only, dangerous tools off, unsigned inbound messages accepted, identity encryption opt-in.
 
 ### Identity & Attestation
 

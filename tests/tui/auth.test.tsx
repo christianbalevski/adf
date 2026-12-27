@@ -201,7 +201,7 @@ describe('provider sign-in', () => {
     await tui.waitFor('agent-1')
     await slash(tui, '/auth')
     let frame = await tui.waitFor(f => f.includes('Provider sign-in') && f.includes('signed in as owner@example.test'))
-    expect(frame).toContain('separate from ADF Studio')
+    expect(frame).toContain('ADF Studio uses the same sign-in')
     expect(frame).toMatch(/Grok\s+. not signed in/)
     await tui.press('o')
     await tui.waitFor('Sign the daemon out of ChatGPT?')

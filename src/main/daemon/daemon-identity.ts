@@ -1066,7 +1066,7 @@ export class DaemonIdentity {
             : '') +
           ` Without a written copy, ${previousOwnerDid} and every envelope only its owner key opens (agents copied to other ` +
           'machines, backups) may be lost for good. Back it up first ' +
-          '(Settings → Back Up Seed Phrase in ADF Studio), or confirm you have it (previousOwnerBackupConfirmed: true, ' +
+          '(Settings → Identity → Back up seed phrase in ADF Studio), or confirm you have it (previousOwnerBackupConfirmed: true, ' +
           'adf identity import --i-have-a-backup).',
         409,
       )

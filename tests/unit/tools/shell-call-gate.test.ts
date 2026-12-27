@@ -35,6 +35,7 @@ function harness(o: {
   const workspace = {
     insertLog: () => {},
     listFiles: () => Object.keys(vfs).map(path => ({ path, mime_type: 'text/plain' })),
+    readFile: (p: string) => vfs[p] ?? null,
     isFileAuthorized: (p: string) => !!o.authorized?.includes(p),
     getFileProtection: () => 'none',
     getIdentityForCode: (p: string) => o.identity?.[p] ?? null,

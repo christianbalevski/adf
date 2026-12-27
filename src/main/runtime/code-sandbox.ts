@@ -6,6 +6,7 @@ import { clampTimerDelay } from '../utils/timer-delay'
 import { moduleLoaderPath } from '../utils/tracked-paths'
 import { withToolSignal } from '../tools/tool-registry'
 import { lambdaCallCode, transformCode, type LambdaCall } from './code-transform'
+import { sandboxIdFor } from './sandbox-id'
 
 export interface CodeResult {
   result?: string
@@ -39,31 +40,24 @@ const UNFINISHED = new Set(['TIMEOUT', 'ABORTED', 'SANDBOX_TERMINATED'])
  *  can dispatch to it and so worker death can settle it. */
 interface PendingExec {
   onAdfCall?: OnAdfCallFn
-  /** Authorization the handler was built with — travels with the owner so an
-   *  orphaned call can never be answered at a level its owner didn't have. */
-  isAuthorized: boolean
   /** Resolves the execute() promise. Idempotent — first settle wins. */
   settle: (result: CodeResult) => void
 }
 
 /** A finished execution's handler, kept briefly. Sandboxes are persistent, so a
  *  helper stored by execution 1 and called during execution 2 still holds
- *  execution 1's `adf` proxy — its calls must reach its own handler, at its own
- *  authorization, rather than borrow whichever execution happens to be live. */
+ *  execution 1's `adf` proxy — its calls must reach its own handler rather than
+ *  borrow whichever execution happens to be live. */
 interface RetiredExec {
   onAdfCall?: OnAdfCallFn
-  isAuthorized: boolean
 }
 
 /** How many finished executions keep their handler per worker. Bounded because
  *  each retained record pins the closures its handler captured. */
 const RETAINED_EXECS = 12
 
-const ORPHANED_CALL_ERROR =
-  'This adf call came from a closure stored by an execution that has already finished, ' +
-  'and this sandbox has run code at more than one authorization level — answering it ' +
-  'could hand the call the wrong authorization. Call adf.* from the running execution ' +
-  '(or re-create the helper inside it) instead of from a stored closure.'
+/** The workers a sandbox id can have: one for unauthorized code, one for authorized code. */
+const workerIds = (sandboxId: string): string[] => [`u:${sandboxId}`, `a:${sandboxId}`]
 
 interface WorkerEntry {
   worker: RemoteWorker
@@ -78,9 +72,6 @@ interface WorkerEntry {
   pending: Map<string, PendingExec>
   /** Recently finished executions by execId, oldest first (bounded) */
   retired: Map<string, RetiredExec>
-  /** Every authorization level this worker has executed code at. One level
-   *  means an unattributable call cannot be upgraded by answering it. */
-  authLevels: Set<boolean>
   /** Per-invocation sandbox (cold lambda): counted against the churn cap and
    *  never kept resident. Persistent sandboxes are counted as warm residents. */
   ephemeral: boolean
@@ -104,18 +95,19 @@ class SandboxUnavailableError extends Error {
  *  is shipped into the worker and these are main-thread-only concerns. */
 export interface ExecuteOptions {
   /**
-   * Authorization the `onAdfCall` handler is actually bound to. This is NOT
+   * Authorization the `onAdfCall` handler is actually bound to; it selects the
+   * worker, so authorized and unauthorized code share no context. This is NOT
    * `toolConfig.isAuthorized`: every call site derives that from
    * `getAuthorizationContext()`, which prefers the caller's AsyncLocalStorage
    * value, so a handler hard-bound to `withAuthorization(false)` still reported
-   * `true` when invoked from inside an authorized lambda — permanently poisoning
-   * the worker's authLevels. Defaults to `toolConfig.isAuthorized`.
+   * `true` when invoked from inside an authorized lambda. Defaults to
+   * `toolConfig.isAuthorized`.
    */
   handlerAuthorized?: boolean
   /**
    * Agent that owns this sandbox, so destroyForAgent() can reap derived ids
-   * from an explicit registry instead of matching string prefixes. Defaults to
-   * the sandbox id.
+   * from an explicit registry instead of matching string prefixes: its file
+   * path, or configIdOwner(config.id). Defaults to the sandbox id.
    */
   agent?: string
   /** True for per-invocation sandboxes torn down right after (cold lambdas). */
@@ -226,19 +218,24 @@ export type OnAdfCallFn = (method: string, args: unknown) => Promise<AdfCallResu
  * variables and functions defined in one call carry over to the next call *on
  * the same sandbox id*.
  *
- * What shares a context is decided by the caller's id, not by the agent:
+ * What shares a context is decided by the caller's id (sandboxIdFor), not by the agent:
  *   `<agentId>`                       sys_code — one persistent sandbox per agent
  *   `<agentId>:loop:<name>`           sys_code in a side loop, one per loop
  *   `<agentId>:lambda:<file>`         warm trigger lambdas, per source file
  *   `<agentId>:lambda:<file>:<uuid>`  cold trigger lambdas, one per invocation
  *   `<agentId>:fn:<file>`             sys_lambda, per source file
+ *   `<agentId>:hook_fn:<file>`        sys_lambda called by the pre-LLM hook, per source file
  *   `<agentId>:task:<id>:<uuid>`      sys_code / sys_lambda run as a task (executeIsolated)
  *   `<agentId>:cmd:<file>:<id>:<uuid>`  owner commands, one per invocation (executeIsolated)
  *   `<agentId>:pre_llm_hook:<uuid>`   pre-LLM hook, one per request (executeIsolated)
- *   `<agentId>:mw` / `:api` / `:ws` / `:tap:<n>`   middleware, routes, taps
+ *   `<agentId>:mw:<point>` / `:api` / `:ws` / `:tap:<name>:<file>`   middleware, routes, taps
  * Warm lambdas and sys_lambda both partition per *file* so the two paths agree
- * about granularity: everything in one file shares module state, and a file is
- * also the unit of authorization, so no context ever mixes auth levels.
+ * about granularity: everything in one file shares module state.
+ *
+ * Authorized and unauthorized code never share a context: an id has a separate
+ * worker for each (see workerIds). Otherwise code that runs unauthorized, such
+ * as a file before the owner authorizes it, could replace a global that
+ * authorized code uses, or call a function that authorized code stored.
  *
  * Supports an RPC bridge for adf_call requests from sandbox code to the main thread,
  * enabling tools, model_invoke, and sys_lambda from within executed code.
@@ -267,13 +264,13 @@ export class CodeSandboxService {
   /** Per-agent package lists, keyed by owning agent (see setAgentPackageSource). */
   private agentPackageSources: Map<string, () => string[]> = new Map()
 
-  /** Sandbox ids each agent has created, so destroyForAgent() reaps exactly
-   *  those. Prefix matching used to do this, but sandbox ids are absolute
+  /** The workers each agent has created, so destroyForAgent() reaps exactly
+   *  those. Prefix matching used to do this, but the ids start with absolute
    *  Windows paths — an agent whose `.adf` declares `id: "C"` made
    *  destroyForAgent('C') match the prefix `C:` and reap every path-keyed
    *  sandbox in the process. */
-  private agentSandboxes: Map<string, Set<string>> = new Map()
-  private sandboxOwners: Map<string, Set<string>> = new Map()
+  private agentWorkers: Map<string, Set<string>> = new Map()
+  private workerOwners: Map<string, Set<string>> = new Map()
 
   // --- Global admission control ---
   private maxColdWorkers = defaultMaxColdWorkers()
@@ -318,7 +315,7 @@ export class CodeSandboxService {
   private recycleForAllowlist(): void {
     const key = this.readPaths().join('\n')
     for (const [id, entry] of Array.from(this.workers)) {
-      if (entry.readKey !== key) this.destroy(id)
+      if (entry.readKey !== key) this.detachWorker(id)
     }
   }
 
@@ -331,9 +328,8 @@ export class CodeSandboxService {
    * The packages one agent installed (its code_execution.packages), importable
    * only by sandboxes that agent owns. `read` runs at each execution, so a
    * package the agent just installed is importable on its next run with no
-   * refresh step. `keys` are every id the agent's sandboxes are owned under —
-   * the `agent` execute option, which is the file path for most callers and
-   * the config id for some (mesh routes, middleware).
+   * refresh step. `keys` are every owner key of the agent's sandboxes, see the
+   * `agent` execute option.
    */
   setAgentPackageSource(keys: string[], read: () => string[]): void {
     for (const key of keys) this.agentPackageSources.set(key, read)
@@ -391,7 +387,7 @@ export class CodeSandboxService {
    * @param options - Handler authorization, owning agent, cold/warm hint.
    */
   async execute(
-    agentId: string,
+    sandboxId: string,
     code: string,
     timeout?: number,
     onAdfCall?: OnAdfCallFn,
@@ -416,11 +412,13 @@ export class CodeSandboxService {
 
     const transformedCode = options?.call ? lambdaCallCode(code, options.call) : transformCode(code, options?.persist)
 
-    if (options?.agent) this.registerSandbox(options.agent, agentId)
+    const [unauthorizedId, authorizedId] = workerIds(sandboxId)
+    const workerId = (options?.handlerAuthorized ?? toolConfig?.isAuthorized) ? authorizedId : unauthorizedId
+    if (options?.agent) this.registerWorker(options.agent, workerId)
 
     let entry: WorkerEntry
     try {
-      entry = await this.getOrCreateWorker(agentId, ephemeral, effectiveTimeout, options?.signal)
+      entry = await this.getOrCreateWorker(workerId, ephemeral, effectiveTimeout, options?.signal)
     } catch (err) {
       if (options?.signal?.aborted) {
         return { stdout: '', error: 'Execution cancelled', errorCode: 'ABORTED' }
@@ -444,15 +442,11 @@ export class CodeSandboxService {
         userPkgBasePath: this.userPkgBasePath,
         // Per execution: a worker serves one owner, but the list must follow
         // that agent's installs and the runtime list as they change.
-        userPkgModules: this.getUserPackageModules(options?.agent ?? agentId)
+        userPkgModules: this.getUserPackageModules(options?.agent ?? sandboxId)
       })
     }
 
     const execId = `exec_${++this.execCounter}`
-    // The authorization the handler is bound to, NOT toolConfig.isAuthorized —
-    // see ExecuteOptions.handlerAuthorized for why those differ.
-    const isAuthorized = options?.handlerAuthorized ?? toolConfig?.isAuthorized ?? false
-    entry.authLevels.add(isAuthorized)
 
     const result = await new Promise<CodeResult>((resolve) => {
       let timer: NodeJS.Timeout
@@ -460,7 +454,7 @@ export class CodeSandboxService {
       const onAbort = (): void => {
         if (settled) return
         settle({ stdout: '', error: 'Execution cancelled', errorCode: 'ABORTED' })
-        if (options?.terminateOnAbort) this.destroyEntry(agentId, entry)
+        if (options?.terminateOnAbort) this.destroyEntry(workerId, entry)
       }
       const settle = (r: CodeResult): void => {
         if (settled) return
@@ -468,7 +462,7 @@ export class CodeSandboxService {
         entry.pending.delete(execId)
         // Keep the handler reachable for calls this execution's stored closures
         // make later — see RetiredExec.
-        this.retire(entry, execId, { onAdfCall, isAuthorized })
+        this.retire(entry, execId, { onAdfCall })
         clearTimeout(timer)
         options?.signal?.removeEventListener('abort', onAbort)
         if (r.errorCode && UNFINISHED.has(r.errorCode)) unfinished.abort()
@@ -486,13 +480,13 @@ export class CodeSandboxService {
       // Worker-level timeout guard. Settle first, then terminate — otherwise the
       // exit handler would relabel this execution as SANDBOX_TERMINATED.
       timer = setTimeout(() => {
-        console.warn(`[CodeSandbox] Worker timeout for agent ${agentId}, terminating worker`)
+        console.warn(`[CodeSandbox] Worker timeout in sandbox ${sandboxId}, terminating worker`)
         settle({
           stdout: '',
           error: `Execution timed out after ${effectiveTimeout}ms; the sandbox was restarted, so anything earlier calls saved in it is gone`,
           errorCode: 'TIMEOUT'
         })
-        this.destroyEntry(agentId, entry)
+        this.destroyEntry(workerId, entry)
       }, effectiveTimeout + WORKER_GUARD_BUFFER_MS) // Extra buffer for async RPC round-trips
 
       // The worker can die while we await its creation — registering on a dead
@@ -505,7 +499,7 @@ export class CodeSandboxService {
 
       // The worker's message router (installed once in createWorker) dispatches
       // adf_call and result messages here by execId.
-      entry.pending.set(execId, { onAdfCall, isAuthorized, settle })
+      entry.pending.set(execId, { onAdfCall, settle })
 
       entry.worker.postMessage({
         type: 'execute',
@@ -522,7 +516,7 @@ export class CodeSandboxService {
     // destroyEntry, not destroyWorker: a detached entry is no longer registered
     // under this id, and must not take its replacement down with it.
     if (entry.pendingDestroy && entry.inflight <= 0) {
-      this.destroyEntry(agentId, entry)
+      this.destroyEntry(workerId, entry)
     } else if (entry.inflight === 0 && !entry.ephemeral && this.waiters.length > 0) {
       this.pumpWaiters()
     }
@@ -556,12 +550,16 @@ export class CodeSandboxService {
   }
 
   /**
-   * Terminate a specific agent's worker. Called on agent stop.
+   * Terminate the workers of a sandbox id. Called on agent stop.
    * A worker with executions in flight is detached now (the next execute() on
    * this id gets a new worker) and terminated once those executions finish.
    */
-  destroy(agentId: string): void {
-    const creation = this.creating.get(agentId)
+  destroy(sandboxId: string): void {
+    for (const id of workerIds(sandboxId)) this.detachWorker(id)
+  }
+
+  private detachWorker(workerId: string): void {
+    const creation = this.creating.get(workerId)
     if (creation) {
       // These executions were accepted but their shared worker is still
       // starting. Detach it like a busy ready worker: they finish on it, it is
@@ -569,30 +567,30 @@ export class CodeSandboxService {
       // instead of joining it (clear_state: true must not inherit a doomed
       // worker, and a clear_state: false call after it must not lose its state).
       creation.detached = true
-      this.creating.delete(agentId)
-      this.unregisterSandbox(agentId)
+      this.creating.delete(workerId)
+      this.unregisterWorker(workerId)
       const entry = creation.entry
-      if (entry && this.workers.get(agentId) === entry) {
+      if (entry && this.workers.get(workerId) === entry) {
         entry.pendingDestroy = true
-        this.workers.delete(agentId)
-        this.detached.set(entry, agentId)
+        this.workers.delete(workerId)
+        this.detached.set(entry, workerId)
       }
       return
     }
-    const entry = this.workers.get(agentId)
+    const entry = this.workers.get(workerId)
     if (entry && entry.inflight > 0) {
       entry.pendingDestroy = true
-      this.workers.delete(agentId)
-      this.unregisterSandbox(agentId)
-      this.detached.set(entry, agentId)
+      this.workers.delete(workerId)
+      this.unregisterWorker(workerId)
+      this.detached.set(entry, workerId)
       return
     }
-    this.destroyWorker(agentId)
+    this.destroyWorker(workerId)
   }
 
   /** Whether a live worker exists for this sandbox id. */
   has(sandboxId: string): boolean {
-    return this.workers.has(sandboxId)
+    return workerIds(sandboxId).some(id => this.workers.has(id))
   }
 
   /**
@@ -604,15 +602,13 @@ export class CodeSandboxService {
    * an agent declaring `id: "C"` could aim at every `C:\...` sandbox.
    */
   destroyForAgent(agentId: string): void {
-    const derived = this.agentSandboxes.get(agentId)
+    const derived = this.agentWorkers.get(agentId)
     const error = new SandboxUnavailableError('Sandbox worker terminated', 'SANDBOX_TERMINATED')
-    const ids = new Set(derived)
-    ids.add(agentId)
-    for (const id of ids) {
+    for (const id of new Set([...(derived ?? []), ...workerIds(sandboxIdFor(agentId))])) {
       this.cancelCreation(id, error)
-      this.destroy(id)
+      this.detachWorker(id)
     }
-    this.agentSandboxes.delete(agentId)
+    this.agentWorkers.delete(agentId)
   }
 
   /**
@@ -623,39 +619,39 @@ export class CodeSandboxService {
     // would otherwise sit there until its own timeout for a worker that is
     // never coming.
     const error = new SandboxUnavailableError('Sandbox service shut down while waiting for a worker', 'SANDBOX_TERMINATED')
-    for (const agentId of this.creating.keys()) this.cancelCreation(agentId, error)
-    for (const agentId of Array.from(this.workers.keys())) {
-      this.destroyWorker(agentId)
+    for (const workerId of this.creating.keys()) this.cancelCreation(workerId, error)
+    for (const workerId of Array.from(this.workers.keys())) {
+      this.destroyWorker(workerId)
     }
-    for (const [entry, agentId] of Array.from(this.detached)) this.destroyEntry(agentId, entry)
+    for (const [entry, workerId] of Array.from(this.detached)) this.destroyEntry(workerId, entry)
   }
 
-  /** Record that `agent` owns sandbox id `sandboxId`. */
-  private registerSandbox(agent: string, sandboxId: string): void {
-    let set = this.agentSandboxes.get(agent)
+  /** Record that `agent` owns worker `workerId`. */
+  private registerWorker(agent: string, workerId: string): void {
+    let set = this.agentWorkers.get(agent)
     if (!set) {
       set = new Set()
-      this.agentSandboxes.set(agent, set)
+      this.agentWorkers.set(agent, set)
     }
-    set.add(sandboxId)
-    let owners = this.sandboxOwners.get(sandboxId)
+    set.add(workerId)
+    let owners = this.workerOwners.get(workerId)
     if (!owners) {
       owners = new Set()
-      this.sandboxOwners.set(sandboxId, owners)
+      this.workerOwners.set(workerId, owners)
     }
     owners.add(agent)
   }
 
   /** Drop a destroyed sandbox from its owners' registries. */
-  private unregisterSandbox(sandboxId: string): void {
-    const owners = this.sandboxOwners.get(sandboxId)
+  private unregisterWorker(workerId: string): void {
+    const owners = this.workerOwners.get(workerId)
     if (!owners) return
-    this.sandboxOwners.delete(sandboxId)
+    this.workerOwners.delete(workerId)
     for (const agent of owners) {
-      const set = this.agentSandboxes.get(agent)
+      const set = this.agentWorkers.get(agent)
       if (!set) continue
-      set.delete(sandboxId)
-      if (set.size === 0) this.agentSandboxes.delete(agent)
+      set.delete(workerId)
+      if (set.size === 0) this.agentWorkers.delete(agent)
     }
   }
 
@@ -807,14 +803,14 @@ export class CodeSandboxService {
    * `workers`, its permit never handed back.
    */
   private getOrCreateWorker(
-    agentId: string,
+    workerId: string,
     ephemeral: boolean,
     timeoutMs: number,
     signal?: AbortSignal
   ): Promise<WorkerEntry> {
-    let creation = this.creating.get(agentId)
+    let creation = this.creating.get(workerId)
     if (!creation) {
-      const existing = this.workers.get(agentId)
+      const existing = this.workers.get(workerId)
       if (existing) {
         existing.inflight++
         return Promise.resolve(existing)
@@ -828,15 +824,15 @@ export class CodeSandboxService {
             this.returnPermit(ephemeral)
             throw controller.signal.reason
           }
-          return this.createWorker(agentId, ephemeral, creation!)
+          return this.createWorker(workerId, ephemeral, creation!)
         })
       creation = { promise, controller, callers: 0 }
-      this.creating.set(agentId, creation)
+      this.creating.set(workerId, creation)
     }
-    return this.joinCreation(agentId, creation, signal)
+    return this.joinCreation(workerId, creation, signal)
   }
 
-  private joinCreation(agentId: string, creation: WorkerCreation, signal?: AbortSignal): Promise<WorkerEntry> {
+  private joinCreation(workerId: string, creation: WorkerCreation, signal?: AbortSignal): Promise<WorkerEntry> {
     creation.callers++
     return new Promise((resolve, reject) => {
       let waiting = true
@@ -848,21 +844,21 @@ export class CodeSandboxService {
         return true
       }
       const cleanup = () => {
-        if (creation.callers !== 0 || this.creating.get(agentId) !== creation) return
-        this.creating.delete(agentId)
-        if (!this.workers.has(agentId)) this.unregisterSandbox(agentId)
+        if (creation.callers !== 0 || this.creating.get(workerId) !== creation) return
+        this.creating.delete(workerId)
+        if (!this.workers.has(workerId)) this.unregisterWorker(workerId)
       }
       const onAbort = () => {
         if (!leave()) return
         const error = new SandboxUnavailableError('Execution cancelled', 'ABORTED')
-        if (creation.callers === 0 && this.creating.get(agentId) === creation) {
-          this.cancelCreation(agentId, error)
-          const entry = this.workers.get(agentId)
-          if (entry?.inflight === 0) this.destroyWorker(agentId)
+        if (creation.callers === 0 && this.creating.get(workerId) === creation) {
+          this.cancelCreation(workerId, error)
+          const entry = this.workers.get(workerId)
+          if (entry?.inflight === 0) this.destroyWorker(workerId)
         } else if (creation.callers === 0 && creation.detached) {
           // Nobody is left to finish on the detached worker: stop it now.
           creation.controller.abort(error)
-          if (creation.entry?.inflight === 0) this.destroyEntry(agentId, creation.entry)
+          if (creation.entry?.inflight === 0) this.destroyEntry(workerId, creation.entry)
         }
         reject(error)
       }
@@ -884,15 +880,15 @@ export class CodeSandboxService {
     })
   }
 
-  private cancelCreation(agentId: string, error: SandboxUnavailableError): void {
-    const creation = this.creating.get(agentId)
+  private cancelCreation(workerId: string, error: SandboxUnavailableError): void {
+    const creation = this.creating.get(workerId)
     if (!creation) return
-    this.creating.delete(agentId)
-    if (!this.workers.has(agentId)) this.unregisterSandbox(agentId)
+    this.creating.delete(workerId)
+    if (!this.workers.has(workerId)) this.unregisterWorker(workerId)
     creation.controller.abort(error)
   }
 
-  private async createWorker(agentId: string, ephemeral: boolean, creation: WorkerCreation): Promise<WorkerEntry> {
+  private async createWorker(workerId: string, ephemeral: boolean, creation: WorkerCreation): Promise<WorkerEntry> {
     let readPaths: string[]
     let worker: RemoteWorker
     try {
@@ -914,7 +910,6 @@ export class CodeSandboxService {
       pendingDestroy: false,
       pending: new Map(),
       retired: new Map(),
-      authLevels: new Set(),
       ephemeral,
       lastUsed: Date.now(),
       released: false
@@ -922,9 +917,9 @@ export class CodeSandboxService {
     creation.entry = entry
     if (creation.detached) {
       entry.pendingDestroy = true
-      this.detached.set(entry, agentId)
+      this.detached.set(entry, workerId)
     } else {
-      this.workers.set(agentId, entry)
+      this.workers.set(workerId, entry)
     }
 
     // One router per worker, not one listener per execute() — N listeners both
@@ -945,7 +940,7 @@ export class CodeSandboxService {
     worker.on('exit', () => {
       // Only evict our own entry: a dying old worker must not remove the newer
       // replacement already registered under the same id.
-      if (this.workers.get(agentId) === entry) this.workers.delete(agentId)
+      if (this.workers.get(workerId) === entry) this.workers.delete(workerId)
       this.detached.delete(entry)
       this.release(entry)
       this.settleWorkerPending(entry, 'Sandbox worker terminated')
@@ -956,7 +951,7 @@ export class CodeSandboxService {
     })
 
     worker.on('error', (err: Error) => {
-      if (this.workers.get(agentId) === entry) this.workers.delete(agentId)
+      if (this.workers.get(workerId) === entry) this.workers.delete(workerId)
       this.release(entry)
       this.settleWorkerPending(entry, `Worker error: ${err.message}`)
       finishBoot(new SandboxUnavailableError(
@@ -983,7 +978,7 @@ export class CodeSandboxService {
           resolve()
           return
         }
-        if (this.workers.get(agentId) === entry) this.workers.delete(agentId)
+        if (this.workers.get(workerId) === entry) this.workers.delete(workerId)
         this.release(entry)
         void worker.terminate()
         reject(err)
@@ -1035,31 +1030,19 @@ export class CodeSandboxService {
       const adfMsg = msg as AdfCallMessage
       // Calls whose owner already finished (stored closures, sys_lambda bodies
       // running in their own context) are answered by the owner's own retained
-      // handler, so the call keeps its own authorization.
-      const owner = adfMsg.execId
+      // handler. When retention evicted the owner, or the call came through the
+      // context-global proxy, the newest live handler answers: every execution
+      // on a worker has the same authorization, so it cannot upgrade the call.
+      const target = (adfMsg.execId
         ? entry.pending.get(adfMsg.execId) ?? entry.retired.get(adfMsg.execId)
-        : undefined
-      // Owner unrecoverable (retention evicted it, or it is the context-global
-      // proxy). Borrowing the newest live handler is safe exactly when it cannot
-      // upgrade the call: either the worker has only ever run one authorization
-      // level, or the handler we would borrow is itself unauthorized — answering
-      // through it can only downgrade. Deciding on authLevels alone refused
-      // legitimate warm helpers in that second case.
-      let target = owner
-      if (!target) {
-        const newest = this.newestPending(entry)
-        if (newest && (entry.authLevels.size <= 1 || !newest.isAuthorized)) target = newest
-      }
+        : undefined) ?? this.newestPending(entry)
       const onAdfCall = target?.onAdfCall
       if (!onAdfCall) {
-        const ambiguous = !owner && entry.authLevels.size > 1 && entry.pending.size > 0
         worker.postMessage({
           type: 'adf_result',
           callId: adfMsg.callId,
-          error: ambiguous
-            ? ORPHANED_CALL_ERROR
-            : 'No adf handler configured — tools are not available in this sandbox',
-          errorCode: ambiguous ? 'ORPHANED_CALL' : 'NOT_FOUND'
+          error: 'No adf handler configured — tools are not available in this sandbox',
+          errorCode: 'NOT_FOUND'
         })
         return
       }
@@ -1109,18 +1092,18 @@ export class CodeSandboxService {
     return last
   }
 
-  private destroyWorker(agentId: string, pump = true): void {
-    const entry = this.workers.get(agentId)
-    if (entry) this.destroyEntry(agentId, entry, pump)
+  private destroyWorker(workerId: string, pump = true): void {
+    const entry = this.workers.get(workerId)
+    if (entry) this.destroyEntry(workerId, entry, pump)
   }
 
   /** Terminate one worker. Keyed by entry, not id: a detached worker must not
    *  remove the replacement registered under the same id since. */
-  private destroyEntry(agentId: string, entry: WorkerEntry, pump = true): void {
+  private destroyEntry(workerId: string, entry: WorkerEntry, pump = true): void {
     this.detached.delete(entry)
-    if (this.workers.get(agentId) === entry) {
-      this.workers.delete(agentId)
-      this.unregisterSandbox(agentId)
+    if (this.workers.get(workerId) === entry) {
+      this.workers.delete(workerId)
+      this.unregisterWorker(workerId)
     }
     // A released permit means the worker is already gone (exit, boot failure
     // or an earlier teardown).

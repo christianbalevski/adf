@@ -8,9 +8,9 @@ see_also:
 
 # Authorized Code Execution
 
-ADF agents can write and execute code. Code written by the agent and code written by the owner run in the same sandbox and call the same `adf.*` methods. The runtime therefore needs a way to tell which code may call sensitive methods, such as the one that approves a human-in-the-loop (HIL) request.
+ADF agents can write and execute code. Code written by the agent and code written by the owner call the same `adf.*` methods. The runtime therefore needs a way to tell which code may call sensitive methods, such as the one that approves a human-in-the-loop (HIL) request.
 
-Authorized code is that file-level trust boundary. The owner marks specific files as **authorized**, and the runtime lets only authorized code call restricted methods. For `task_resolve`, authorization is enforced at the task level: approval tasks that the runtime creates have `requires_authorization: true`, a trigger lambda can set the flag on other tasks, and an approve call checks it. Any code can deny a task.
+Authorized code is that file-level trust boundary. The owner marks specific files as **authorized**, and the runtime lets only authorized code call restricted methods. By default `task_resolve` is one of them. In addition, approval tasks that the runtime creates have `requires_authorization: true`, authorized code can set the flag on other tasks, and an approve call checks it.
 
 ## Core Concepts
 
@@ -21,9 +21,9 @@ Without the `authorized` flag, the runtime could not distinguish these two scena
 1. **Owner writes** `lib/hil/vote-counter.ts` that calls `task_resolve` after verifying a 3/5 quorum from council agents
 2. **Agent writes** `lib/hack.ts` that calls `task_resolve({ task_id: "...", action: "approve" })` to approve its own pending task
 
-Both files are stored in `adf_files`, execute in the same sandbox and have access to the same `adf.*` methods.
+Both files are stored in `adf_files` and call the same `adf.*` methods.
 
-For `task_resolve`, the flag `requires_authorization` on the task makes the distinction. The runtime sets it on every approval task it creates, so only the owner or authorized code can approve the call. A trigger lambda that intercepts other tasks sets it when it escalates one. Interceptions without a security purpose (rate limiting, batching, logging) can leave the flag off, so any code can resolve them.
+`task_resolve` is in the default `restricted_methods` list, so only authorized code can call it. A second check applies to each task: the runtime sets the flag `requires_authorization` on every approval task it creates, and only the owner or authorized code can approve such a task, even if the agent's list omits `task_resolve`. Trigger lambdas that resolve tasks for other purposes (rate limiting, batching) must also be authorized, unless the list omits `task_resolve`.
 
 ### The Solution
 
@@ -83,7 +83,7 @@ Configure which `adf.*` methods require authorized code in the agent's code exec
 ```jsonc
 {
   "code_execution": {
-    "restricted_methods": ["get_identity"]
+    "restricted_methods": ["task_resolve", "attestation_issue", "get_identity"]
   },
   "security": {
     "require_middleware_authorization": true
@@ -93,7 +93,7 @@ Configure which `adf.*` methods require authorized code in the agent's code exec
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `code_execution.restricted_methods` | `string[]` | `['attestation_issue']` | Methods that can only be called from authorized code |
+| `code_execution.restricted_methods` | `string[]` | `['task_resolve', 'attestation_issue']` | Methods that can only be called from authorized code |
 | `security.require_middleware_authorization` | `boolean` | `true` | Whether middleware lambdas must be from authorized files. **Owner-only** — the agent cannot change it via `sys_update_config` (hard-denied, no HIL) |
 
 Common methods to restrict:
@@ -105,15 +105,15 @@ Common methods to restrict:
 | `model_invoke` | Prevents unauthorized code from making LLM calls (cost control) |
 | `loop_inject` | Prevents unauthorized code from injecting context into the conversation |
 
-Note: `set_meta_protection` and `set_file_protection` are inherently authorized-code-only — they don't need to be added to `restricted_methods`. Similarly, `sys_set_meta` and `sys_delete_meta` only bypass protection checks from authorized code; from unauthorized code they enforce protection normally.
+`authorize_file`, `set_meta_protection` and `set_file_protection` can always be called only from authorized code. They do not need an entry in `restricted_methods`. Similarly, `sys_set_meta` and `sys_delete_meta` only bypass protection checks from authorized code; from unauthorized code they enforce protection normally.
 
-`task_resolve` is not listed here because it uses task-level authorization. HIL tasks are created with `requires_authorization: true`, and `task_resolve` checks this flag at runtime.
+`task_resolve` is in the default list. With an explicit list that omits it, only the task-level rule applies: unauthorized code can deny any task and approve tasks without `requires_authorization`.
 
 [Limited access](security-and-identity.md#limited-access) adds `task_resolve`, `get_identity`, `set_identity` and `attestation_issue` to the agent's `restricted_methods`.
 
 The code-execution methods that can be restricted are `model_invoke`, `sys_lambda`, `task_resolve`, `loop_inject`, `identity_status`, `get_identity`, `set_identity`, `emit_event`, `attestation_list`, `attestation_add`, and `attestation_issue`. Any of these may be named in `restricted_methods`.
 
-The default is `['attestation_issue']`, so signing a certificate about another DID requires authorized code. An explicit `restricted_methods` list **replaces** this default and does not merge with it. If you restrict other methods, add `attestation_issue` to the list again unless any code may issue attestations.
+The default is `['task_resolve', 'attestation_issue']`, so resolving a task and signing a certificate about another DID require authorized code. An explicit `restricted_methods` list **replaces** this default and does not merge with it. If you restrict other methods, add both names to the list again unless any code may call them. An agent file created before this default stores its own list, often `['attestation_issue']`, and keeps it. This also applies to templates that the owner made and to agents made from them. In the shipped templates, ADF replaces the list `['attestation_issue']` with the new default once.
 
 ### Restricting Tools
 
@@ -225,7 +225,7 @@ When authorization checks fail, the sandbox receives these error codes:
 | Error Code | Condition | Message |
 |-----------|-----------|---------|
 | `REQUIRES_AUTHORIZED_CODE` | Restricted method/tool called from unauthorized code | `"<method>" can only be called from authorized code. Ask the owner to authorize the source file.` |
-| `REQUIRES_AUTHORIZED_CODE` | `task_resolve` with `action: "approve"` from unauthorized code on a task with `requires_authorization: true` | `Task "<id>" requires authorized code to resolve. Ask the owner to authorize the source file.` |
+| `REQUIRES_AUTHORIZED_CODE` | The list omits `task_resolve`, and unauthorized code calls it with `action: "approve"` on a task with `requires_authorization: true` | `Task "<id>" requires authorized code to resolve. Ask the owner to authorize the source file.` |
 | `REQUIRES_AUTHORIZED_CALLER` | Unauthorized code calls `adf.sys_lambda()` targeting an authorized file, or names one as a `sys_set_timer` or `ws_connect` lambda | `Cannot call authorized code from unauthorized context: "<file>" is authorized, so <method> may name it only from authorized code. ...` |
 | `OWNER_APPROVAL_REQUIRED` | Code, authorized or not, approves a task that starts a program on the owner's computer | `Task "<id>" starts a program on the owner's computer. Only the owner can approve it, not code.` |
 
@@ -285,8 +285,8 @@ Middleware that the agent writes therefore does not run until the owner authoriz
 
 | Attack | Mitigation |
 |--------|-----------|
-| Agent calls `task_resolve` from `sys_code` to self-approve restricted tool's HIL task | Blocked — HIL tasks have `requires_authorization: true`, `sys_code` always runs unauthorized |
-| Agent writes code that calls `task_resolve` via `sys_lambda` on restricted tool's HIL task | Blocked — a file the agent wrote is unauthorized and runs unauthorized, HIL task has `requires_authorization: true` |
+| Agent calls `task_resolve` from `sys_code` to self-approve restricted tool's HIL task | Blocked — `task_resolve` is restricted by default, HIL tasks have `requires_authorization: true`, and `sys_code` always runs unauthorized |
+| Agent writes code that calls `task_resolve` via `sys_lambda` on restricted tool's HIL task | Blocked — a file the agent wrote runs unauthorized, `task_resolve` is restricted by default, and the HIL task has `requires_authorization: true` |
 | Agent writes `adf.sys_lambda()` in `sys_code` targeting authorized file | Blocked — `REQUIRES_AUTHORIZED_CALLER` (unauthorized caller) |
 | Agent sets a timer (or a `ws_connect` handler) whose lambda is authorized code, so it runs later without a prompt | **HIL** from the loop and the shell; blocked from unauthorized code (`REQUIRES_AUTHORIZED_CALLER`) |
 | Agent runs an authorized script from `adf_shell` (`./job.sh`, `./job.ts`) | **HIL** — the same prompt as `sys_lambda` |
@@ -383,7 +383,7 @@ CREATE TABLE adf_tasks (
 );
 ```
 
-Approval tasks that the runtime creates start with `requires_authorization = 1`. Other tasks start with 0. A trigger lambda sets the flag by passing `requires_authorization: true` on `task_resolve`:
+Approval tasks that the runtime creates start with `requires_authorization = 1`. Other tasks start with 0. An authorized trigger lambda sets the flag by passing `requires_authorization: true` on `task_resolve`:
 
 ```javascript
 await adf.task_resolve({
@@ -393,7 +393,7 @@ await adf.task_resolve({
 });
 ```
 
-The flag cannot be unset. Any code can set it, and then only the owner or authorized code can approve the task. A task that starts a program on the owner's computer can be approved only by the owner. Setting a task to `pending_approval` and denying it are always allowed. With a deny, an agent can withdraw an `_async` approval it no longer needs.
+The flag cannot be unset. When it is set, only the owner or authorized code can approve the task. A task that starts a program on the owner's computer can be approved only by the owner.
 
 The `authorized` field is also returned by `fs_read`:
 

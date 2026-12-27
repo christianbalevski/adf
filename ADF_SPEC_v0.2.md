@@ -919,10 +919,10 @@ Triggers are configured by trigger type. Each `TriggerConfig` has `enabled`, an 
 ```jsonc
 {
   "security": {
-    "allow_unsigned": true,
     "level": 1,
     "require_signature": false,
     "require_payload_signature": false,
+    "require_encryption": false,
     "allow_local_fetch": false,
     "middleware": {
       "inbox": [{ "lambda": "lib/mw.ts:inbox" }],
@@ -937,10 +937,10 @@ Triggers are configured by trigger type. Each `TriggerConfig` has `enabled`, an 
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `allow_unsigned` | `true` | Accept inbound messages without signatures (§8.5). |
 | `level` | `1` | Egress signing and encryption level (§8.5). |
 | `require_signature` | `false` | Reject inbound messages without a valid message signature. |
 | `require_payload_signature` | `false` | Reject inbound messages without a valid payload signature. |
+| `require_encryption` | `false` | Reject inbound messages that are not encrypted. |
 | `allow_local_fetch` | `false` | See below. |
 | `middleware.inbox`, `middleware.outbox` | none | Message middleware (§12.3). |
 | `fetch_middleware` | none | `sys_fetch` middleware (§12.3). |
@@ -997,7 +997,7 @@ The runtime locks `security.allow_local_fetch` and `stream_bind` for every agent
 | `mode` | `proactive` | See the table below. |
 | `visibility` | `localhost` | Reachability tier (below). |
 | `inbox_mode` | `true` | The runtime adds inbox hints to dynamic instructions and records the agent's own outgoing mesh messages in `adf_inbox` with status `read`. |
-| `allow_list`, `block_list` | absent | Sender DIDs. A non-empty `allow_list` accepts only listed senders and `block_list` is not consulted; otherwise `block_list` refuses listed senders. When either list is non-empty, a message without a sender DID is refused. |
+| `allow_list`, `block_list` | absent | Agent DIDs. They apply to the sender of a received message and to the recipient of a message sent to another agent. A non-empty `allow_list` accepts only listed DIDs and `block_list` is not consulted; otherwise `block_list` refuses listed DIDs. When either list is non-empty, a message is refused if the DID of the other agent is not known. Channel recipients are not checked. For an agent on another runtime, the list checks the DID that the sender of the message names as recipient, not who answers at the address. For messages received from other runtimes, the lists are reliable only when `security.require_signature` is on, because an unsigned message can name any sender. |
 | `network` | `devnet` when absent | ALF network name (§11.1). |
 
 | Mode | Behaviour |
@@ -1034,12 +1034,12 @@ Tiers are nested: `public ⊃ lan ⊃ localhost ⊃ directory`. A runtime MUST e
     "attestation_issue": true,
     "network": false,
     "packages": [{ "name": "vega-lite", "version": "^5.21.0" }],
-    "restricted_methods": ["attestation_issue"]
+    "restricted_methods": ["task_resolve", "attestation_issue"]
   }
 }
 ```
 
-Each boolean enables the code method of the same name (§9); all default to `true`. `network` (default `false`) gives sandbox code native `fetch`/`http`/`https`. `packages` lists at most 50 npm packages available to sandbox code; `npm_install` and `npm_uninstall` edit it. `restricted_methods` (default `["attestation_issue"]`) lists methods only authorized code may call (§8.7); an explicit list replaces the default.
+Each boolean enables the code method of the same name (§9); all default to `true`. `network` (default `false`) is accepted and has no effect: sandbox code has no direct network access. `packages` lists at most 50 npm packages available to sandbox code; `npm_install` and `npm_uninstall` edit it. `restricted_methods` (default `["task_resolve", "attestation_issue"]`) lists methods only authorized code may call (§8.7); an explicit list replaces the default.
 
 ### 5.10 Logging Configuration
 
@@ -1254,13 +1254,13 @@ Route fields: `method` (`GET` \| `POST` \| `PUT` \| `PATCH` \| `DELETE` \| `WS`)
 
 ### 5.17 Locked Fields and Owner-Only Paths
 
-`locked_fields` is an array of top-level or dot-path config fields that the agent cannot change through `sys_update_config`. A lock on a path also locks every path below it, and a write to a parent of a locked path is refused.
+`locked_fields` is an array of top-level or dot-path config fields that the agent cannot change through `sys_update_config`. A lock on a path also locks every path below it, and a write to a parent of a locked path is refused. A lock on `audit` or `context.audit`, or on a field of one of them, covers the same field in the other.
 
 A conforming runtime MUST refuse these `sys_update_config` changes from the agent, with no approval path:
 
 - any path containing the segment `locked`, `locked_fields`, `restricted` or `restricted_methods`;
 - the top-level fields `adf_version`, `id`, `metadata`, `locked_fields` and `providers`;
-- replacing the whole `security` object, and any change under `security.allow_unsigned`, `security.require_middleware_authorization`, `security.middleware` or `security.fetch_middleware`;
+- replacing the whole `security` object, and any change under `security.require_middleware_authorization`, `security.middleware` or `security.fetch_middleware`;
 - replacing or removing an array element that has `locked: true`, and re-declaring a locked or restricted entry with `locked: false` or `restricted: false`.
 
 A runtime MUST treat `security.allow_local_fetch` and `stream_bind` as locked for every agent (§5.6). A change to a path in `locked_fields` or to these two paths is refused and becomes a request the owner MAY approve once. Authorized code MAY change a locked path; the runtime logs the change.
@@ -1359,6 +1359,15 @@ Endpoint kinds are `ws`, `process` (isolation `host`, `container_shared` or `con
 The umbilical is the runtime's event stream for one agent. `umbilical` sets emission options, all off by default: `stream_deltas` (emit streaming output deltas) and `log` (`{ enabled?, max_events?, exclude_types? }`, an in-memory replay window of default 2000 events that the runtime does not persist).
 
 `umbilical_taps` declares lambdas that receive umbilical events: `{ name, lambda, filter: { event_types, when?, allow_wildcard }, exclude_own_origin, max_rate_per_sec }`. `event_types` defaults to `["*"]`, which requires `allow_wildcard: true`. `exclude_own_origin` defaults to `true` and `max_rate_per_sec` to `100`.
+
+`when`, here and in the filter of an `umbilical` stream-binding endpoint, is an expression in a subset of JavaScript over the event as `event`. It supports:
+
+- the name `undefined` and string, number, boolean, `null` and array literals;
+- property access with `.`, `?.` and `[ ]`, limited to the data of the event and the `length` of strings and arrays;
+- the operators `!`, unary `-`, `typeof`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `??`, `? :` and parentheses;
+- the methods `startsWith`, `endsWith`, `includes`, `indexOf`, `toLowerCase`, `toUpperCase` and `trim` of strings, and `includes` and `indexOf` of arrays.
+
+Arrays and objects are not converted: `==` and `!=` compare them only with another array or object, `null` or `undefined`, and every other operator that would convert one fails. Method arguments and the keys in `[ ]` are not converted: a string method takes a string to search for, a position is a number, and a key is a string or a number. An event matches if the result is truthy. An evaluation that fails does not match. If the expression uses anything else, the runtime starts the agent, delivers no event for that tap or binding, and logs the reason.
 
 ---
 
@@ -1685,7 +1694,7 @@ Password-derived keys and DEKs are held in memory and MUST NOT be stored unencry
 
 ### 8.5 Message Security
 
-`security.allow_unsigned: true` accepts unsigned inbound messages. An agent reachable from the internet SHOULD set `allow_unsigned: false`.
+Unsigned inbound messages are accepted unless `security.require_signature` is `true`. An agent reachable from the internet SHOULD set `require_signature: true`.
 
 `security.level` selects what the runtime applies to outbound messages:
 
@@ -1694,9 +1703,9 @@ Password-derived keys and DEKs are held in memory and MUST NOT be stored unencry
 | `0` | Unsigned |
 | `1` | Signed: payload signature (kept when the message is forwarded) and message signature |
 | `2` | Signed and encrypted: payloads to DID recipients are encrypted end-to-end |
-| `3` | Custom middleware and policy |
+| `3` | The same as `2`. Message middleware (§12.3) runs at every level |
 
-New agents default to level 1; every agent has signing keys (§8.1). Inbound unsigned messages are accepted unless `require_signature` is set.
+New agents default to level 1; every agent has signing keys (§8.1).
 
 *Level 2 encryption.* The runtime derives the recipient's X25519 encryption key from the Ed25519 key in its DID (the birational map that libsodium and age use), so encryption needs only the recipient DID. The runtime serializes the whole plaintext payload, including its inner signature, and seals it with ephemeral-X25519 ECDH, HKDF-SHA256 (info `adf-msg-v1`) and AES-256-GCM. Wire form: `payload.content` = base64(iv‖ct‖tag), `payload.content_type` = `application/x-adf-encrypted`, `payload.meta.enc` = `{ v, alg, epk }`.
 
@@ -1736,7 +1745,7 @@ Tool access. `visible` affects only model calls:
 
 A tool of an MCP server declared `restricted` (§5.11) is restricted. An inner loop granted such a tool keeps the restriction (§6.4).
 
-`code_execution.restricted_methods` applies the same rule to code methods (§9): only authorized code may call a listed method. When the field is absent, the list is `["attestation_issue"]`. An explicit list replaces it.
+`code_execution.restricted_methods` applies the same rule to code methods (§9): only authorized code may call a listed method. When the field is absent, the list is `["task_resolve", "attestation_issue"]`. An explicit list replaces it.
 
 `locked` on a tool declaration, trigger, target, route or timer prevents the agent from changing or removing that entry (§5.17). A runtime MUST NOT offer a standing "always approve" for a call to a locked tool; the owner approves each call.
 
@@ -1771,7 +1780,7 @@ Code can call every enabled tool except `say` and `ask`. Code-only methods:
 |--------|-------------|
 | `model_invoke` | Call the configured model. |
 | `sys_lambda` | Call a function in another file. |
-| `task_resolve` | Approve, deny or transition a task (§13.4). |
+| `task_resolve` | Approve, deny or transition a task (§13.4). Restricted by default. |
 | `loop_inject` | Queue user-role context for the next turn and store it in the transcript. Pending injections with the same key are merged; system, assistant and tool shapes are refused. |
 | `identity_status` | Read envelope states and legacy password status, without identity values, slots or key material. |
 | `get_identity` | Read an `adf_identity` row with `code_access = 1`. |
@@ -1784,7 +1793,7 @@ Code can call every enabled tool except `say` and `ask`. Code-only methods:
 | `set_meta_protection` | Authorized code only: change an `adf_meta` protection. |
 | `set_file_protection` | Authorized code only: change an `adf_files` protection. |
 
-`code_execution` enables or disables each method (§5.9). A runtime SHOULD disable native network access in the sandbox unless `code_execution.network` is `true`. Code that needs HTTP SHOULD use `adf.sys_fetch()`, which applies fetch middleware and the address rules of §5.6.
+`code_execution` enables or disables each method (§5.9). A runtime SHOULD disable native network access in the sandbox. Code that needs HTTP SHOULD use `adf.sys_fetch()`, which applies fetch middleware and the address rules of §5.6.
 
 ---
 
@@ -2082,7 +2091,7 @@ interface WsLambdaEvent {
 }
 ```
 
-`msg_send` tries transports in this order: same runtime, open WebSocket, HTTP POST. Outbox middleware MAY change the choice.
+`msg_send` tries transports in this order: same runtime, open WebSocket, HTTP POST. Outbox middleware can change the recipient or the address, and the transport is then chosen for the changed message. An address changed by middleware has no effect when the recipient is on the same runtime.
 
 ### 12.3 Middleware
 
@@ -2206,7 +2215,7 @@ The agent MUST NOT modify or delete `adf_audit` rows. Runtime and owner tools MA
 | `denied` | Approval denied |
 | `cancelled` | Cancelled before completion |
 
-When `requires_authorization = 1`, only the owner or authorized code may approve or deny the task. The agent MUST NOT change `requires_authorization` from `1` to `0`.
+When `requires_authorization = 1`, only the owner or authorized code may approve the task. By default, only authorized code may call `task_resolve` at all (§8.7). The agent MUST NOT change `requires_authorization` from `1` to `0`.
 
 ### 13.5 Logs
 
@@ -2254,7 +2263,6 @@ This section lists what the reference runtime writes when it creates a file. A v
 | `messaging.mode` | `proactive` |
 | `messaging.visibility` | `localhost` |
 | `messaging.inbox_mode` | `true` |
-| `security.allow_unsigned` | `true` |
 | `security.level` | `1` |
 | `security.allow_local_fetch` | absent (`false`) |
 | `security.require_middleware_authorization` | absent (`true`) |
@@ -2491,3 +2499,15 @@ Revision 2026-11 of format version 0.2 changes no table, column, config field or
 3. *Management.* `loop_manage` may be granted to an inner loop, which may not update or delete itself, nor create, update or delete a loop with tools it does not hold itself.
 
 A runtime implementing revision 2026-10 rejects a file whose `loops[].tools` names one of the three tools above.
+
+### 17.4 Revision 2026-12
+
+Revision 2026-12 of format version 0.2 changes no table, column or tool input schema.
+
+1. *Unsigned messages.* `security.allow_unsigned` is removed. `security.require_signature` alone decides whether unsigned messages are rejected (§8.5). `security.require_encryption` is listed (§5.6).
+2. *Restricted methods.* The default of `code_execution.restricted_methods` is `["task_resolve", "attestation_issue"]` (was `["attestation_issue"]`) (§8.7). A file that stores a list keeps it.
+3. *Network access of code.* `code_execution.network` is accepted and has no effect (§5.9, §9).
+4. *Allow and block lists* also apply to messages sent to agents on other runtimes (§5.8).
+5. *Locks.* A lock on `audit` or `context.audit` covers both (§5.17).
+6. *Security level 3* is the same as level 2 (§8.5).
+7. *Umbilical filters.* `when` supports a defined subset of JavaScript (§5.24).

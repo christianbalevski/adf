@@ -174,11 +174,11 @@ Stream bindings that run a program on this computer have their own switch, indep
 
 An agent has **No limit**, **Allowed sites** or **Offline**. In Studio, open **Settings → Compute → Agents** and select **Network** beside the agent. For the agents that a template makes, use **Network limit** in **Settings → Agent templates**. A change for one agent applies after the runtime restarts, and Studio shows the limit now and after the restart. A change in a template applies at once to the agents made from then on, without a restart. The agent's files stay.
 
-    adf compute network AGENT_ID
-    adf compute network AGENT_ID allowlist 'example.org,*.example.org' --yes
-    adf compute network AGENT_ID offline --yes
-    adf compute network AGENT_ID unlimited --yes
-    adf compute network AGENT_ID inherit --yes
+    adf compute network AGENT
+    adf compute network AGENT allowlist 'example.org,*.example.org' --yes
+    adf compute network AGENT offline --yes
+    adf compute network AGENT unlimited --yes
+    adf compute network AGENT inherit --yes
     adf compute network --template researcher allowlist example.org --yes
 
 The terminal app takes the same commands as `/compute network`. Without `--yes` a command changes nothing and describes what the agent will be able to do.
@@ -374,7 +374,7 @@ When the LLM loop calls `compute_exec`, the call pauses and shows an approval di
 
 ### 2. Trigger Lambda (Automated Policy)
 
-Set up an `on_task_create` trigger that auto-approves or rejects based on the command:
+Set up an `on_task_create` trigger that approves or denies based on the command. The owner must [authorize](authorized-code.md) `lib/policies.ts`, because only authorized code can approve the call:
 
 ```json
 {
@@ -382,7 +382,7 @@ Set up an `on_task_create` trigger that auto-approves or rejects based on the co
     "enabled": true,
     "targets": [{
       "scope": "system",
-      "filter": { "tool": "compute_exec" },
+      "filter": { "tools": ["compute_exec"] },
       "lambda": "lib/policies.ts:reviewComputeExec"
     }]
   }
@@ -391,12 +391,13 @@ Set up an `on_task_create` trigger that auto-approves or rejects based on the co
 
 ```javascript
 // lib/policies.ts
-async function reviewComputeExec({ task }) {
+export async function reviewComputeExec(event) {
+  const { task } = event.data
   const args = JSON.parse(task.args)
   const cmd = args.command.split(/\s+/)[0]
   const blocked = ['rm', 'shutdown', 'reboot', 'dd', 'mkfs']
   if (blocked.includes(cmd)) {
-    await adf.task_resolve({ task_id: task.id, action: 'reject', reason: `Blocked command: ${cmd}` })
+    await adf.task_resolve({ task_id: task.id, action: 'deny', reason: `Blocked command: ${cmd}` })
   } else {
     await adf.task_resolve({ task_id: task.id, action: 'approve' })
   }

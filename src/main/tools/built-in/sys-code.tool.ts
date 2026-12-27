@@ -4,6 +4,7 @@ import type { Tool, ToolCallContext } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { CodeSandboxService } from '../../runtime/code-sandbox'
+import { sandboxIdFor } from '../../runtime/sandbox-id'
 import type { AdfCallHandler } from '../../runtime/adf-call-handler'
 import { withAuthorization } from '../../runtime/authorization-context'
 import { emitUmbilicalEvent } from '../../runtime/emit-umbilical'
@@ -62,12 +63,12 @@ export class SysCodeTool implements Tool {
   private adfCallHandler: AdfCallHandler | null
   private readMaxTimeout: () => number | undefined
 
-  /** `sandboxId` defaults to `agentId`; a side loop passes its own so its
+  /** `sandboxId` defaults to the agent's own; a side loop passes its own so its
    *  saved state is separate from main's. */
   constructor(service: CodeSandboxService, agentId: string, adfCallHandler?: AdfCallHandler, maxTimeout?: () => number | undefined, sandboxId?: string) {
     this.service = service
     this.agentId = agentId
-    this.sandboxId = sandboxId ?? agentId
+    this.sandboxId = sandboxId ?? sandboxIdFor(agentId)
     this.adfCallHandler = adfCallHandler ?? null
     this.readMaxTimeout = maxTimeout ?? (() => undefined)
   }
@@ -139,8 +140,7 @@ export class SysCodeTool implements Tool {
       // handlerAuthorized is hard false — inline code is never authorized and
       // onAdfCall is bound that way. toolConfig.isAuthorized reads the ambient
       // context, which is `true` whenever sys_code runs inside an authorized
-      // lambda; feeding that to the sandbox's auth-level tracking marked the
-      // agent's main sandbox as mixed-level forever.
+      // lambda; that would run it in the worker of authorized code.
       const options = { handlerAuthorized: false, agent: this.agentId }
       result = isolatedId
         ? await this.service.executeIsolated(isolatedId, code, timeout ?? this.maxTimeout, onAdfCall, toolConfig, { ...options, signal: context?.signal })

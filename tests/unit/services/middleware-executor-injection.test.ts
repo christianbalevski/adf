@@ -3,6 +3,7 @@ import { executeMiddlewareChain } from '../../../src/main/services/middleware-ex
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 import type { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
+import type { LambdaCall } from '../../../src/main/runtime/code-transform'
 
 function harness(files: Record<string, string> = {}) {
   const logs: { level: string; message: string }[] = []
@@ -50,7 +51,7 @@ describe('middleware-executor lambda-ref hardening', () => {
     expect(h.logs.filter(l => /Invalid lambda reference/.test(l.message))).toHaveLength(3)
   })
 
-  it('embeds attacker-controlled data as a literal that cannot break the wrapper', async () => {
+  it('passes message data as an argument, apart from the code', async () => {
     const h = harness({ 'lib/mw.ts': 'export function handler(i) { return i }' })
     const hostile = "');globalThis.PWNED=1;('" + String.fromCharCode(0x2028, 0x2029)
     await executeMiddlewareChain(
@@ -59,14 +60,8 @@ describe('middleware-executor lambda-ref hardening', () => {
       h.workspace, h.sandbox, h.callHandler, 'a1'
     )
     expect(h.execute).toHaveBeenCalledOnce()
-    const code = h.execute.mock.calls[0][1] as unknown as string
-    // Line/paragraph separators are escaped, never emitted raw into source.
-    expect(code).not.toContain(String.fromCharCode(0x2028))
-    expect(code).not.toContain(String.fromCharCode(0x2029))
-    expect(code).toContain('\\u2028')
-    // The payload survives as data, not as code.
-    const call = code.match(/return await handler\((\{[\s\S]*\})\);/)
-    expect(call).toBeTruthy()
-    expect(JSON.parse(call![1]).data.url).toBe(hostile)
+    const [, code, , , , options] = h.execute.mock.calls[0] as unknown as [string, string, unknown, unknown, unknown, { call: LambdaCall }]
+    expect(code).not.toContain('PWNED')
+    expect(options.call).toMatchObject({ fn: 'handler', arg: { point: 'fetch', data: { url: hostile } } })
   })
 })

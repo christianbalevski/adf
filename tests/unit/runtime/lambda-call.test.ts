@@ -36,6 +36,20 @@ describe('ExecuteOptions.call', () => {
     expect(result.error).toBe('not a function name')
   })
 
+  it('the argument arrives as JSON carries it, also when the file has its own JSON', async () => {
+    const arg = JSON.parse(String.raw`{"text":"\u2028\u2029\n\"\\` + '`${1}*/ {\\"__proto__\\":1}' + String.raw`","__proto__":{"a":[{"__proto__":2},"__proto__"]}}`)
+    const own = 'const { stringify } = JSON\nfunction main(arg) { return stringify(arg) }'
+    for (const [i, file] of [own, own.replace('function', 'globalThis.JSON = {}\nfunction')].entries()) {
+      const result = await service.execute(`lambda-call-json-${i}`, file, 10_000, undefined, undefined, { call: { fn: 'main', arg, missing: '' } })
+      expect(result.error).toBeUndefined()
+      expect(result.result).toBe(JSON.stringify(arg))
+    }
+    const shadowed = await service.execute('lambda-call-json-3', 'function JSON() {}\nfunction main(arg) { return arg.n }', 10_000, undefined, undefined,
+      { call: { fn: 'main', arg: { n: 1 }, missing: '' } })
+    expect(shadowed).toMatchObject({ result: '1' })
+    expect(lambdaCallCode('', { fn: 'main', arg: undefined, missing: '' })).toContain('return await main(undefined);')
+  })
+
   it('appends the call after the transformed file', () => {
     const code = lambdaCallCode(source, { fn: 'main', arg: { n: 1 }, missing: 'm' })
     expect(code).not.toContain('import {')

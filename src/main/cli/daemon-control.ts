@@ -10,12 +10,13 @@
 // never a hard kill by default.
 
 import { spawn, execFile } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, readSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, readSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { DEFAULT_DAEMON_PORT, DEFAULT_DAEMON_URL, isLocalDaemonUrl, localDaemonToken, localProofHeaders } from './daemon-url'
+import { sameSettingsFile } from '../daemon/studio-runtime-entry'
 import { defaultUserDataPath } from '../utils/user-data-path'
 import { rotateLogFile } from '../utils/log-rotation'
 import { windowsTool } from '../utils/windows-tool'
@@ -114,16 +115,6 @@ function readJson(file: string): Record<string, unknown> | null {
   try { return JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown> } catch { return null }
 }
 
-/** Same file, the way the OS sees it (realpath; case-insensitive on Windows and macOS). */
-function sameFile(a: string, b: string): boolean {
-  const norm = (p: string) => {
-    let out = resolve(p)
-    try { out = realpathSync.native(out) } catch { /* not created yet */ }
-    return process.platform === 'linux' ? out : out.toLowerCase()
-  }
-  return norm(a) === norm(b)
-}
-
 /**
  * ADF Studio (or another runtime on the same settings) is running while the
  * daemon is not: starting a daemon would run the same agents from the same
@@ -141,7 +132,7 @@ export async function studioConflict(paths: DaemonPaths, env: NodeJS.ProcessEnv 
   // Asked last, but slow (tasklist takes ~100ms on Windows): started now, alongside the rest.
   const studioProcess = paths.custom ? Promise.resolve(false) : studioProcessRunning()
   const embedded = (await listRuntimeHosts(registry)).filter(h => h.alive && h.kind === 'studio-embedded')
-  const same = embedded.find(h => sameFile(h.settingsPath, paths.settingsFile))
+  const same = embedded.find(h => sameSettingsFile(h.settingsPath, paths.settingsFile))
   if (same) return `ADF Studio (pid ${same.pid}) is running agents from the same settings file (${paths.settingsFile}).`
   const studioRegistered = embedded.length > 0 || (await listStudioClients(registry)).some(c => c.alive)
 

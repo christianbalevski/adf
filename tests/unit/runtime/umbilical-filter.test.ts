@@ -17,8 +17,6 @@ function event(overrides: Partial<UmbilicalEvent> = {}): UmbilicalEvent {
   }
 }
 
-const opts = { whenFilename: 'test:when' }
-
 describe('umbilical-filter event type matching', () => {
   it('matches exact types, prefix wildcards, and "*"', () => {
     const exact = compileEventTypeMatcher(['db.write'])
@@ -56,29 +54,25 @@ describe('umbilical-filter when expressions', () => {
     const filter = compileUmbilicalFilter({
       event_types: ['db.write'],
       when: "event.payload.sql.includes('local_orders')",
-    }, opts)
+    })
 
     expect(filter.test(event({ payload: { sql: 'INSERT INTO local_other VALUES (1)' } }))).toBe(false)
     expect(filter.test(event({ payload: { sql: 'INSERT INTO local_orders VALUES (1)' } }))).toBe(true)
     expect(filter.test(event({ event_type: 'tool.completed', payload: { sql: 'local_orders' } }))).toBe(false)
   })
 
-  it('does not evaluate expressions in the main-process global scope', () => {
-    const filter = compileUmbilicalFilter({
-      event_types: ['db.write'],
-      when: "typeof process !== 'undefined'",
-    }, opts)
-    expect(filter.test(event())).toBe(false)
+  it('refuses an expression with a name other than event', () => {
+    expect(() => compileUmbilicalFilter({ when: "typeof process !== 'undefined'" }))
+      .toThrow('Invalid when expression: Unknown name "process" (only "event" is available) at position 8')
   })
 
   it('fails closed when the expression throws', () => {
-    const filter = compileUmbilicalFilter({ when: 'event.payload.missing.deep' }, opts)
+    const filter = compileUmbilicalFilter({ when: 'event.payload.missing.deep' })
     expect(filter.test(event())).toBe(false)
   })
 
   it('wraps compile errors with the caller-supplied message', () => {
     expect(() => compileUmbilicalFilter({ when: 'this is not (valid' }, {
-      ...opts,
       wrapCompileError: err => new Error(`Invalid when expression for tap "orders": ${err}`),
     })).toThrow(/Invalid when expression for tap "orders"/)
   })
@@ -89,7 +83,7 @@ describe('umbilical-filter guards', () => {
     const filter = compileUmbilicalFilter({
       event_types: ['db.write'],
       exclude_source: 'lambda:lib/tap.ts:onEvent',
-    }, opts)
+    })
 
     expect(filter.test(event({ source: 'lambda:lib/tap.ts:onEvent' }))).toBe(false)
     expect(filter.test(event({ source: 'agent:agent-1' }))).toBe(true)
@@ -98,7 +92,6 @@ describe('umbilical-filter guards', () => {
   it('rate limits with a token bucket and reports overruns', () => {
     const onRateLimited = vi.fn()
     const filter = compileUmbilicalFilter({ event_types: ['db.write'], max_rate_per_sec: 1 }, {
-      ...opts,
       onRateLimited,
     })
 
@@ -108,13 +101,12 @@ describe('umbilical-filter guards', () => {
   })
 
   it('does not rate limit when no rate is configured', () => {
-    const filter = compileUmbilicalFilter({ event_types: ['db.write'] }, opts)
+    const filter = compileUmbilicalFilter({ event_types: ['db.write'] })
     for (let i = 0; i < 500; i += 1) expect(filter.test(event())).toBe(true)
   })
 
   it('applies the suppress veto first, without spending a rate-limit token', () => {
     const filter = compileUmbilicalFilter({ event_types: ['db.write'], max_rate_per_sec: 1 }, {
-      ...opts,
       suppress: candidate => candidate.payload.binding_id === 'binding-1',
     })
 

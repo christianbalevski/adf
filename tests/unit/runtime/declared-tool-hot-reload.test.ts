@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
+import { configIdOwner } from '../../../src/main/runtime/sandbox-id'
 import { createHeadlessAgent } from '../../../src/main/runtime/headless'
 import { ToolRegistry } from '../../../src/main/tools/tool-registry'
 import { createDispatch, createEvent, type AdfEventDispatch } from '../../../src/shared/types/adf-event.types'
@@ -75,7 +76,7 @@ afterEach(async () => {
 async function startAgent(
   tools: ToolDeclaration[],
   provider: LLMProvider,
-  extra: { packages?: string[]; sandbox?: CodeSandboxService } = {},
+  extra: { packages?: string[]; sandbox?: CodeSandboxService; id?: string } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-hot-reload-'))
   const filePath = join(dir, 'hot.adf')
@@ -83,6 +84,7 @@ async function startAgent(
   const workspace = AdfWorkspace.open(filePath)
   const config = workspace.getAgentConfig()
   config.tools = tools
+  if (extra.id) config.id = extra.id
   config.recovery = { ...(config.recovery ?? {}), auto_retry: false }
   if (extra.packages) {
     config.code_execution = { ...config.code_execution, packages: extra.packages.map((name) => ({ name, version: '1.0.0' })) }
@@ -156,11 +158,29 @@ describe('npm tools and packages on daemon agents', () => {
       sandbox,
     })
     expect(sandbox.getUserPackageModules(filePath)).toContain('vega-lite')
-    expect(sandbox.getUserPackageModules(config.id)).toContain('vega-lite')
+    expect(sandbox.getUserPackageModules(configIdOwner(config.id))).toContain('vega-lite')
     expect(sandbox.getUserPackageModules('/some/other.adf')).not.toContain('vega-lite')
 
     await agent.disposeAsync()
     expect(sandbox.getUserPackageModules(filePath)).not.toContain('vega-lite')
+  })
+
+  it("keeps the packages and sandboxes of an agent apart from one whose id is the first one's file path", async () => {
+    const sandbox = new CodeSandboxService()
+    const first = await startAgent([], new ScriptedProvider(() => text('ok')), { packages: ['vega-lite'], sandbox })
+    const second = await startAgent([], new ScriptedProvider(() => text('ok')), { packages: ['lodash'], sandbox, id: first.filePath })
+    try {
+      const run = () => sandbox.execute(first.filePath, 'globalThis.n = (globalThis.n ?? 0) + 1; return n', 10_000, undefined, undefined, { agent: first.filePath })
+      expect((await run()).result).toBe('1')
+      expect(sandbox.getUserPackageModules(first.filePath)).toContain('vega-lite')
+      expect(sandbox.getUserPackageModules(first.filePath)).not.toContain('lodash')
+
+      await second.agent.disposeAsync()
+      expect((await run()).result).toBe('2')
+      expect(sandbox.getUserPackageModules(first.filePath)).toContain('vega-lite')
+    } finally {
+      sandbox.destroyAll()
+    }
   })
 })
 

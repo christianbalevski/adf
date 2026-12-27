@@ -192,7 +192,7 @@ describe('power scale', () => {
   })
 
   it('POWER_MAX is the sum of every capped positive factor', () => {
-    expect(POWER_MAX).toEqual({ access: 19.25, reach: 21.5, autonomy: 15.5 })
+    expect(POWER_MAX).toEqual({ access: 18.25, reach: 21.5, autonomy: 15.5 })
   })
 })
 
@@ -238,8 +238,8 @@ describe('power calibration', () => {
 
   it('a heavily equipped agent is at or near Lv 20', () => {
     const s = all(heavyInputs())
-    expect([s.access.points, s.reach.points, s.autonomy.points]).toEqual([18.75, 19.5, 14.25])
-    expect([s.access.level, s.reach.level, s.autonomy.level]).toEqual([20, 18, 18])
+    expect([s.access.points, s.reach.points, s.autonomy.points]).toEqual([17.75, 19.5, 14.25])
+    expect([s.access.level, s.reach.level, s.autonomy.level]).toEqual([19, 18, 18])
     for (const stat of Object.values(s)) expect(stat.high).toBe(true)
   })
 
@@ -259,6 +259,11 @@ describe('power calibration', () => {
 })
 
 describe('Access', () => {
+  it('code_execution.network, which the runtime ignores, adds nothing', () => {
+    const ignored = scoreAccess(inputs({ code_execution: { network: true } as AgentConfig['code_execution'] }))
+    expect(ignored).toEqual(scoreAccess(inputs()))
+  })
+
   it('a default agent sits low', () => {
     const s = scoreAccess(inputs())
     expect(s.points).toBe(1.75)

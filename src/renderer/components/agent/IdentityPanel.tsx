@@ -4,6 +4,7 @@ import { Tooltip } from '../common/Tooltip'
 import { DocsLink, InfoHint } from '../common/DocsLink'
 import { FreshnessStamp } from '../common/FreshnessStamp'
 import { DOCS } from '../../../shared/constants/docs-links'
+import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { changeAgentConfig } from '../../utils/edit-conflict'
 import { agentIsSettled, captureAgentView } from '../../utils/agent-view'
@@ -44,7 +45,7 @@ const ENVELOPE_BADGE: Record<EnvelopeState, { label: string; cls: string; tip: s
   locked: {
     label: 'Password locked',
     cls: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
-    tip: 'Encrypted, openable with the share password the sender set. Unlocking adopts the contents under your keys.',
+    tip: 'Encrypted, openable with the share password the sender set. Unlocking gives your owner and runtime keys access. The share password stays set until you remove it.',
   },
   foreign: {
     label: 'Foreign',
@@ -98,6 +99,7 @@ const PEER_ROLE_TIP =
 
 export function IdentityPanel() {
   const filePath = useDocumentStore((s) => s.filePath)
+  const needsReview = useAppStore((s) => s.agentNeedsReview)
   /** The opened document this panel is for. */
   const [view] = useState(captureAgentView)
   const [did, setDid] = useState<string | null>(null)
@@ -349,8 +351,10 @@ export function IdentityPanel() {
 
             {envelope.identity === 'foreign' && (
               <p className="text-[11px] text-red-600 dark:text-red-400">
-                This file&apos;s identity belongs to another owner. Claim the agent (Config → Security)
-                to give it a fresh identity under your ownership — its history and files are kept.
+                This file&apos;s identity keys are sealed to another owner.{' '}
+                {needsReview
+                  ? 'To claim the agent, choose Review in the bar at the top of the window. A claim gives it new keys and a new DID under your ownership. Its history and files are kept.'
+                  : 'This runtime can open them only with that owner’s seed phrase (Settings → Identity → Import identity).'}
               </p>
             )}
 
@@ -409,8 +413,8 @@ export function IdentityPanel() {
             {envelope.credentials === 'locked' && envelope.sharePasswordSet && (
               <div className="space-y-1.5">
                 <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                  This file&apos;s credentials are locked with a share password. Unlocking adopts them
-                  under your identity and removes the password.
+                  This file&apos;s credentials are locked with a share password. Unlocking gives
+                  your owner and runtime keys access to them. The share password stays set until you remove it.
                 </p>
                 <div className="flex gap-2">
                   <input

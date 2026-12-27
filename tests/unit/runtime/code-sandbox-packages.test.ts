@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
+import { configIdOwner } from '../../../src/main/runtime/sandbox-id'
 
 describe('CodeSandboxService', () => {
   describe('user package resolution', () => {
@@ -164,14 +165,14 @@ describe('CodeSandboxService', () => {
       const sandbox = new CodeSandboxService()
       sandbox.setStdlib('/tmp/fake-stdlib', [])
       sandbox.setUserPackages('/tmp/fake-sandbox-packages', ['shared-pkg'])
-      sandbox.setAgentPackageSource(['/agents/a.adf', 'id-a'], () => ['only-a'])
+      sandbox.setAgentPackageSource(['/agents/a.adf', configIdOwner('id-a')], () => ['only-a'])
       try {
         const own = await sandbox.execute('/agents/a.adf', listModules, 5000)
         expect(own.result).toContain('only-a')
         expect(own.result).toContain('shared-pkg')
 
         // A derived sandbox (lambda, mesh route) is owned via the agent option.
-        const lambda = await sandbox.execute('/agents/a.adf:lambda:x.js', listModules, 5000, undefined, undefined, { agent: 'id-a' })
+        const lambda = await sandbox.execute('/agents/a.adf:lambda:x.js', listModules, 5000, undefined, undefined, { agent: configIdOwner('id-a') })
         expect(lambda.result).toContain('only-a')
 
         const other = await sandbox.execute('/agents/b.adf', listModules, 5000)

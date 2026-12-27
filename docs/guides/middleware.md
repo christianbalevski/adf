@@ -47,7 +47,15 @@ The `data` field shape depends on the pipeline point:
 | `outbox` | `EgressContext` — `{ message: AlfMessage, transport: { address, method, headers? }, agent: { did } }` |
 | `fetch` | `{ url, method, headers?, body?, timeout_ms? }` — the `sys_fetch` input params |
 
-Inbox receives an `AlfMessage` while outbox receives an `EgressContext` that wraps the message with transport and agent info. This allows outbox middleware to modify the delivery address (`transport.address`) and inspect the sender's DID (`agent.did`). `address` is the only `transport` field that a change affects. To query contact data the agent manages itself (e.g. a `local_contacts` table), use `adf.db_query()` from within the middleware. Route and fetch keep their own shapes since they are not message-based.
+Inbox receives an `AlfMessage` while outbox receives an `EgressContext` that wraps the message with transport and agent info. This allows outbox middleware to modify the delivery address (`transport.address`) and inspect the sender's DID (`agent.did`). `address` is the only `transport` field that a change affects. Middleware can also change the message, including its recipient (`message.to`); the runtime then selects the transport for the new recipient and checks it against the [allow and block lists](messaging.md#enabling-mesh). To query contact data the agent manages itself (e.g. a `local_contacts` table), use `adf.db_query()` from within the middleware. Route and fetch keep their own shapes since they are not message-based.
+
+### Attachments in Middleware
+
+In inbox and outbox middleware, `payload.attachments` of the message holds the files, with their bytes as base64 in `data`. This is the same for recipients on this runtime and on another one. Middleware can remove, replace, or add attachments. The recipient gets the attachments of the returned message, and the outbox row and the message audit describe the same ones.
+
+After outbox middleware, the runtime sets `size_bytes` from `data`. An attachment with `data` is a file, whatever its `transfer` field says, and an empty string is a file of 0 bytes. An attachment without valid `data` that is not a `reference`, or one with more than 25 MiB, fails the whole message: `msg_send` returns an error and nothing is sent. The same applies when outbox middleware returns `data` without a message, a recipient (`message.to`), or an address, or when the files together exceed the [limit for one message](messaging.md#sending-attachments). After inbox middleware, set `size_bytes` when you change `data`. If the two do not match, the file is not stored.
+
+Large attachments take time and memory when a message passes through middleware, because they are passed to it as base64.
 
 ### Output
 
@@ -64,7 +72,7 @@ interface MiddlewareOutput {
 
 Three behaviors:
 
-1. **Pass-through** — Return `{}` or `{ meta: { ... } }`. Data flows through unchanged.
+1. **Pass-through** — Return `{}` or `{ meta: { ... } }`. Data flows through unchanged. Returning nothing, `null`, or `{ data: null }` has the same effect.
 2. **Transform** — Return `{ data: modifiedData }`. Downstream middleware and handlers see the modified data.
 3. **Reject** — Return `{ reject: { code: 403, reason: "Blocked" } }`. The pipeline stops immediately and the caller gets the rejection.
 
@@ -156,7 +164,7 @@ If any middleware returns `reject`, the chain short-circuits immediately — no 
 
 ### Sandbox
 
-Middleware lambdas run in the agent's [sandbox environment](code-execution.md) with access to the [`adf` proxy object](adf-object.md). Each pipeline point gets its own sandbox ID (`{agentId}:mw:{point}`), separate from API route sandboxes.
+Middleware lambdas run in the agent's [sandbox environment](code-execution.md) with access to the [`adf` proxy object](adf-object.md). Each pipeline point gets its own sandbox ID (`{agentId}:mw:{point}`), separate from API route sandboxes. Authorized and unauthorized files use separate workers and share no state.
 
 ### Error Handling
 
@@ -377,7 +385,7 @@ msg_send → build AlfMessage → egress pipeline (signing)
 **Outbox pipeline:**
 ```
 msg_send → build AlfMessage → wrap in EgressContext
-  → outbox middleware chain (can modify transport.address)
+  → outbox middleware chain (can modify message and transport.address)
   → egress pipeline (signing) → write outbox row → deliver
 ```
 

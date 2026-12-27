@@ -48,7 +48,7 @@ export const COMPUTE_HELP = [
   '  vmImage=ID vmNetwork=none|public vmAgents=ID,... containerAgents=ID,...',
   '  maxStarts=2 maxRunning=0 idleMinutes=15 warm=0 (restart runtime after policy changes)',
   '  machineCpus machineMemoryMb containerMemoryMb containerImage containerPackages hostAccessEnabled mcpOnHost revoke=SERVER,...',
-  'adf compute network ID [unlimited|allowlist SITE,...|offline|inherit] [--yes]  (the agent’s network limit)',
+  'adf compute network AGENT [unlimited|allowlist SITE,...|offline|inherit] [--yes]  (the agent’s network limit)',
   'adf compute network --template ID [unlimited|allowlist SITE,...|offline] [--yes]  (the limit its new agents start with)',
   '  unlimited: No limit. allowlist: Allowed sites, HTTPS and WSS on port 443. example.org is one site, *.example.org its subdomains.',
   '  offline: Offline. inherit: From the agent file, the limit that the file carries.',
@@ -373,10 +373,10 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     const template = name === '--template'
     const restoreHost = args.includes('--restore-host')
     const [id, ...change] = (template ? rest : args).filter(arg => arg !== '--restore-host')
-    if (!id || id.startsWith('--')) throw new Error('Choose an agent or template ID. See adf compute help.')
+    if (!id || id.startsWith('--')) throw new Error('Choose an agent or a template ID. See adf compute help.')
     const edit = change.length ? networkEdit(change) : undefined
     if (restoreHost && (template || !edit || !['unlimited', 'inherit'].includes(edit.mode))) {
-      throw new Error('Use --restore-host only with adf compute network ID unlimited or inherit.')
+      throw new Error('Use --restore-host only with adf compute network AGENT unlimited or inherit.')
     }
     if (edit?.mode === 'allowlist') await call('POST', '/compute/network/check', edit)
     if (template) {
@@ -391,24 +391,24 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       }
       return { template: id, network: describeNetwork(await read()), appliesTo: 'New agents' }
     }
-    const find = async () => {
+    const find = async (key: string) => {
       const found = await inventory()
-      const agent = found.agents?.find(a => a.id === id)
-      if (!agent) throw new Error('Choose an agent ID from adf compute agents.')
+      const agent = pickAgent(key, found.agents ?? [])
+      if (!agent) throw new Error('Choose one agent from adf compute agents.')
       return { found, agent }
     }
-    let { found, agent } = await find()
+    let { found, agent } = await find(id)
     let note = ''
     if (edit) {
       const base = await settings()
       const { after, gain, note: kept } = networkChange(agent, edit, base, shown)
       note = kept
       ask(gain || 'After the runtime restarts, the network limit of ' + shown(agent.name) + ' will be: ' + summarizeNetwork(after) + '.')
-      await save({ networkEdit: { agentId: id, rule: edit } }, { base, found, host: restoreHost, hint: 'The new default takes effect after the runtime restarts.' })
-      ;({ found, agent } = await find())
+      await save({ networkEdit: { agentId: agent.id, rule: edit } }, { base, found, host: restoreHost, hint: 'The new default takes effect after the runtime restarts.' })
+      ;({ found, agent } = await find(agent.id))
     }
     const next = effectiveNetwork(agent.savedNetwork, agent.templateNetwork)
-    return { id, network: describeNetwork(agent.activeNetwork), afterRestart: describeNetwork(next),
+    return { id: agent.id, network: describeNetwork(agent.activeNetwork), afterRestart: describeNetwork(next),
       ...(agent.templateNetwork && { fromAgentFile: describeNetwork(agent.templateNetwork) }),
       restartRequired: describeNetwork(next) !== describeNetwork(agent.activeNetwork), ...(note && { note }) }
   }
@@ -481,8 +481,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       { base: now, hint: 'To choose another, first use adf compute agent AGENT default=ALIAS.' })
   }
 
-  function pickAgent(key: string): ComputeAgent | undefined {
-    const agents = fleet.agents ?? []
+  function pickAgent(key: string, agents: ComputeAgent[] = fleet.agents ?? []): ComputeAgent | undefined {
     const named = agents.filter(a => a.name === key)
     const agent = agents.find(a => a.id === key)
     if (!agent && named.length > 1) throw new Error('Several agents are named ' + key + '. Use an ID: ' + named.map(a => a.id).join(', '))

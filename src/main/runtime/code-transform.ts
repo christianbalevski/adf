@@ -230,6 +230,17 @@ const transformedLambdas = new Map<string, string>()
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
 
 /**
+ * A JavaScript literal for `value` as JSON carries it. It uses no name such as
+ * `JSON`, which the lambda can redefine. A `__proto__` key is written as a
+ * computed key: a plain one would set the prototype. The pattern matches keys
+ * only, because a quote inside a JSON string is escaped.
+ */
+function jsonLiteral(value: unknown): string {
+  const json = JSON.stringify(value) as string | undefined
+  return json === undefined ? 'undefined' : json.replace(/(?<=[{,])"__proto__":/g, '["__proto__"]:')
+}
+
+/**
  * Lambda file `source` followed by `call`. Only the file is transformed, once
  * per distinct source: the argument (an event, a whole LLM request) goes in as
  * JSON after the transform and is never parsed here. A `fn` that is not an
@@ -247,7 +258,7 @@ export function lambdaCallCode(source: string, call: LambdaCall): string {
   return `${body}
 
 if (typeof ${call.fn} === 'function') {
-  return await ${call.fn}(${JSON.stringify(call.arg)});
+  return await ${call.fn}(${jsonLiteral(call.arg)});
 }
 ${missing}`
 }

@@ -144,7 +144,7 @@ Filters narrow when a target fires. Available filter fields depend on the trigge
 |---------|---------------|-------------|
 | `on_inbox` | `source`, `sender` | Filter by message source (e.g., `mesh`, `telegram`) or sender DID |
 | `on_outbox` | `to` | Filter by recipient DID |
-| `on_file_change` | `watch`, `include_self` | `watch` is a glob pattern for file paths (e.g., `README.md`, `data/*`). Set `include_self: true` only for workflows that intentionally react to their own writes. Payload includes a unified diff when available. |
+| `on_file_change` | `watch`, `include_self` | `watch` is a glob pattern for file paths (e.g., `README.md`, `data/*`). The exact filters `README.md` and `document.md` both match the primary document, whichever name it is stored under. Set `include_self: true` only for workflows that intentionally react to their own writes. Payload includes a unified diff when available. |
 | `on_tool_call` | `tools` | Array of tool name glob patterns (e.g., `["fs_*", "msg_send"]`) |
 | `on_task_create` | `tools` | Array of tool name glob patterns |
 | `on_task_complete` | `tools`, `status` | Tool name globs and/or task status |
@@ -199,6 +199,8 @@ Reset a timer on each new event. Fire once when no events arrive for the specifi
 ```
 
 **Example:** With `debounce_ms: 2000` on `on_file_change`, if the user makes edits at 0ms, 500ms, and 1500ms, the trigger fires at 3500ms (1500ms + 2000ms wait).
+
+If several files change in the window, an agent target receives the newest change of each path, at most 64 paths. A system target receives only the last change.
 
 ### Interval
 
@@ -464,9 +466,9 @@ The daemon endpoint `POST /agents/:id/trigger` dispatches an event directly to a
 
 ## Deduplication
 
-While a turn is running, agent-scope triggers wait in a queue. For two trigger types the queue keeps only the latest entry:
+While a turn is running, agent-scope triggers wait in a queue. For two trigger types the queue removes entries that a newer one replaces:
 
-- **`on_file_change`** — A newer file change replaces the queued one, even when the path is different
+- **`on_file_change`** — File changes that wait during a turn are delivered in one turn, with the newest change of each path. At most 64 paths wait; beyond that the oldest is dropped
 - **`on_inbox`** — A newer inbox notification replaces the queued one. Messages from the owner are not replaced. A queued notification is skipped if no unread messages remain when it runs.
 
 ## Common Patterns

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -154,6 +154,12 @@ describe('buildDaemonEnv', () => {
 describe('decideAttach', () => {
   it('attaches to a daemon on the same settings and client API version', () => {
     expect(decideAttach(info(), { settingsPath })).toEqual({ kind: 'attach' })
+  })
+
+  it('attaches when the daemon names the same file through a link', () => {
+    const linked = join(dir, 'linked')
+    symlinkSync(dir, linked, 'junction')
+    expect(decideAttach(info({ settingsPath: join(linked, 'adf-settings.json') }), { settingsPath })).toEqual({ kind: 'attach' })
   })
   it('refuses a daemon on another settings file and names it', () => {
     const d = decideAttach(info({ settingsPath: join(dir, 'other', 'adf-settings.json') }), { settingsPath })

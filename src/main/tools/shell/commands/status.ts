@@ -72,11 +72,13 @@ const killHandler: CommandHandler = {
     if (!status) return err(`kill: no task ${taskId} (list tasks with ps)`)
     if (status === 'running') return err(`kill: task ${taskId} runs inside a turn; interrupt the turn to stop it`)
     if (status === 'pending_approval') {
-      return err(`kill: task ${taskId} is awaiting approval; withdraw it from code with adf.task_resolve({ task_id: '${taskId}', action: 'deny' })`)
+      return err(`kill: task ${taskId} is awaiting approval, so kill cannot cancel it. The owner or authorized code can approve or deny it`)
     }
     return err(`kill: task ${taskId} is ${status}; only pending or running tasks can be cancelled`)
   }
 }
+
+const ENDED = ['completed', 'failed', 'denied', 'cancelled']
 
 const waitHandler: CommandHandler = {
   name: 'wait',
@@ -104,13 +106,13 @@ const waitHandler: CommandHandler = {
         const rows = Array.isArray(parsed) ? parsed : parsed?.rows ?? []
         if (rows.length > 0) {
           const status = rows[0]?.status ?? rows[0]
-          if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+          if (ENDED.includes(status)) {
             return ok(`Task ${taskId}: ${status}`)
           }
         }
       } catch {
         // Try plain text match
-        if (result.content.includes('completed') || result.content.includes('failed') || result.content.includes('cancelled')) {
+        if (ENDED.some(status => result.content.includes(status))) {
           return ok(result.content)
         }
       }

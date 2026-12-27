@@ -1192,7 +1192,7 @@ async function identityCommand(io: CliIo, options: CliOptions, args: string[]): 
       'Anyone with this phrase can act as you; without it, your owner identity cannot be\n' +
       'recovered if this machine is lost. It will NOT be shown again.\n\n' +
       `${formatWords(words)}\n\n` +
-      'Use the same phrase in ADF Studio (Settings → Import Identity) or `adf identity restore`\n' +
+      'Use the same phrase in ADF Studio (Settings → Identity → Import identity) or `adf identity restore`\n' +
       'on another machine to be the same owner there.\n\n',
     )
     const answer = (await ask(io, 'Type "yes" once you have written the words down: ')).trim().toLowerCase()
@@ -1201,7 +1201,7 @@ async function identityCommand(io: CliIo, options: CliOptions, args: string[]): 
       io.stdout('Backup confirmed.\n')
     } else {
       io.stdout('Backup not confirmed. The phrase cannot be shown again by the daemon; if you did not save it,\n' +
-        'you can reveal it in ADF Studio on this machine (Settings → Back Up Seed Phrase).\n')
+        'you can reveal it in ADF Studio on this machine (Settings → Identity → Back up seed phrase).\n')
     }
     return 0
   }

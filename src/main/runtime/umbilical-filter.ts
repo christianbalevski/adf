@@ -11,16 +11,14 @@
  *      its own `binding.*` events). Never consumes a rate-limit token.
  *   2. `exclude_source` — drop events published by a known origin.
  *   3. event_type match — exact / `prefix.*` / `*`.
- *   4. `when` expression — compiled once, evaluated in a locked-down vm context.
+ *   4. `when` expression — compiled once, see event-expression.ts.
  *   5. rate limit — token bucket; overruns invoke `onRateLimited` and drop.
  *
- * The `when` sandbox: one locked-down context per compiled expression, holding
- * a JSON-cloned `event` as the only binding, 10 ms timeout, and code generation
- * from strings/wasm disabled. Any throw (including timeout) evaluates to false —
- * filters fail closed, they never crash the publisher.
+ * An error in `when` evaluates to false: filters fail closed, they never crash
+ * the publisher.
  */
 
-import { Script, createContext } from 'node:vm'
+import { compileEventExpression } from './event-expression'
 import type { UmbilicalEvent } from './umbilical-bus'
 
 /**
@@ -31,7 +29,7 @@ import type { UmbilicalEvent } from './umbilical-bus'
 export interface UmbilicalFilterSpec {
   /** Empty/absent means "all event types". */
   event_types?: string[]
-  /** JS expression over `event`; absent means "no predicate". */
+  /** Expression over `event` (event-expression.ts); absent means "no predicate". */
   when?: string
   /** Token-bucket ceiling. Absent or <= 0 means unlimited. */
   max_rate_per_sec?: number
@@ -40,8 +38,6 @@ export interface UmbilicalFilterSpec {
 }
 
 export interface UmbilicalFilterOptions {
-  /** `filename` handed to the vm Script — shows up in stack traces. */
-  whenFilename: string
   /** Wraps a `when` compile error before it propagates to the caller. */
   wrapCompileError?: (err: unknown) => Error
   /** Invoked once per event dropped by the token bucket. */
@@ -57,41 +53,17 @@ export function hasWildcardEventTypes(eventTypes: readonly string[]): boolean {
 
 /**
  * Compile a `when` expression into a predicate. Throws if the expression is
- * not parseable; the returned predicate never throws.
+ * not parseable or uses something unsupported; the returned predicate never throws.
  */
 export function compileWhenExpression(
   expression: string,
-  whenFilename: string,
   wrapCompileError?: (err: unknown) => Error,
 ): (event: UmbilicalEvent) => boolean {
-  let script: Script
   try {
-    script = new Script(`Boolean(${expression})`, { filename: whenFilename })
+    return compileEventExpression(expression)
   } catch (err) {
-    throw wrapCompileError ? wrapCompileError(err) : (err instanceof Error ? err : new Error(String(err)))
-  }
-
-  // One context per compiled expression, not per event: contextifying a fresh
-  // sandbox is the expensive half of runInNewContext and this runs on the bus
-  // hot path. The clone still keeps the real event unreachable, and every
-  // property the expression leaves on the global is swept after each run so one
-  // event can never carry state into the next.
-  const sandbox: Record<string, unknown> = {}
-  const context = createContext(sandbox, {
-    codeGeneration: { strings: false, wasm: false },
-  })
-
-  return (event: UmbilicalEvent) => {
-    try {
-      sandbox.event = JSON.parse(JSON.stringify(event)) as UmbilicalEvent
-      try {
-        return Boolean(script.runInContext(context, { timeout: 10 }))
-      } finally {
-        for (const key of Object.keys(sandbox)) delete sandbox[key]
-      }
-    } catch {
-      return false
-    }
+    if (wrapCompileError) throw wrapCompileError(err)
+    throw new Error(`Invalid when expression: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -123,7 +95,7 @@ export class UmbilicalEventFilter {
   constructor(spec: UmbilicalFilterSpec, options: UmbilicalFilterOptions) {
     this.matchesTypeFn = compileEventTypeMatcher(spec.event_types)
     this.whenFn = spec.when
-      ? compileWhenExpression(spec.when, options.whenFilename, options.wrapCompileError)
+      ? compileWhenExpression(spec.when, options.wrapCompileError)
       : null
     this.excludeSource = spec.exclude_source ?? null
     this.suppress = options.suppress ?? null
@@ -166,7 +138,7 @@ export class UmbilicalEventFilter {
 
 export function compileUmbilicalFilter(
   spec: UmbilicalFilterSpec | undefined,
-  options: UmbilicalFilterOptions,
+  options: UmbilicalFilterOptions = {},
 ): UmbilicalEventFilter {
   return new UmbilicalEventFilter(spec ?? {}, options)
 }

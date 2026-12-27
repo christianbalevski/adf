@@ -41,6 +41,7 @@ import type { AdfWorkspace } from '../adf/adf-workspace'
 import { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from '../services/mcp-client-manager'
 import type { CodeSandboxService } from './code-sandbox'
+import { sandboxIdFor } from './sandbox-id'
 import { AgentExecutor } from './agent-executor'
 import { toDisplayState } from '../../shared/utils/display-state'
 import { AgentSession } from './agent-session'
@@ -130,7 +131,7 @@ export interface LoopPoolDeps {
    * The agent-level HIL resolver: finds whichever executor (main or any loop)
    * holds the task and resumes it. A loop's `task_resolve` may answer main's
    * request or another loop's, just as main's may answer a loop's. Returns true
-   * when the holder reports the task's outcome itself (AgentExecutor.resolveHilTask).
+   * when one held it (AgentExecutor.resolveHilTask).
    */
   resolveHilTask: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string, byOwner?: boolean) => boolean
   /**
@@ -199,7 +200,7 @@ function pickKickRepresentative(entries: PendingWake[], seenSeq: number, session
 
 /** The sys_code sandbox of one side loop. */
 function loopSandboxId(filePath: string, loopName: string): string {
-  return `${filePath}:loop:${loopName}`
+  return sandboxIdFor(filePath, 'loop', loopName)
 }
 
 /** One side loop: its own mind, on the agent's body. */

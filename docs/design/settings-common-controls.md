@@ -47,7 +47,7 @@ Relevant implementation:
   content, and most of its control styling. It currently repeats the primary
   settings-card recipe approximately 17 times.
 - `src/renderer/components/common/Dialog.tsx` is the shared dialog shell.
-- `src/renderer/components/common/{PasswordDialog,OwnerMismatchDialog,CloneDialog,AgentReviewDialog}.tsx`
+- `src/renderer/components/common/{PasswordDialog,CloneDialog,AgentReviewDialog}.tsx`
   repeat similar button, field, notice, and surface styles.
 - There is no shared `Button`, `IconButton`, `SegmentedControl`, settings row,
   or general field primitive.
@@ -409,7 +409,6 @@ Migrate:
 
 - `Dialog.tsx`
 - `PasswordDialog.tsx`
-- `OwnerMismatchDialog.tsx`
 - `CloneDialog.tsx`
 - `AgentReviewDialog.tsx`
 

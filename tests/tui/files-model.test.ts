@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildRows, describeDiff, diffLines, findMatches, fuzzyBest, fuzzyScore, hexDump, looksBinary, markRanges,
-  nextProtection, prepareContent, styleLines, targetFromKey, targetKey, wrapSegments,
+  nextProtection, prepareContent, styleLines, targetFileName, targetFromKey, targetKey, wrapSegments,
 } from '../../src/main/tui/views/files/model'
 import { resolveEditor, splitCommand } from '../../src/main/tui/util/editor'
 import type { FileListEntry } from '../../src/main/tui/api/types'
@@ -34,6 +34,12 @@ describe('files model: tree', () => {
     expect(nextProtection('none')).toBe('read_only')
     expect(nextProtection('read_only')).toBe('no_delete')
     expect(nextProtection('no_delete')).toBe('none')
+  })
+
+  it('names the temp copy without characters that a shell expands', () => {
+    const name = (path: string) => targetFileName(targetFromKey(`file:${path}`)!)
+    expect(name('notes/api v2.md')).toBe('api v2.md')
+    expect(name('notes/%PATH% !x! a&b^c.md')).toBe('_PATH_ _x_ a_b_c.md')
   })
 })
 

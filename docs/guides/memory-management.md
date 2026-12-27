@@ -224,7 +224,7 @@ Audit is configured per data source, under `context.audit` in the agent config:
 }
 ```
 
-A top-level `audit` object is read only when `context.audit` is absent. New agents always have `context.audit`.
+A top-level `audit` object is read only when `context.audit` is absent. New agents always have `context.audit`. When an agent that has it writes `audit` or `audit.<key>` with `sys_update_config`, the runtime changes `context.audit`.
 
 Each source (loop, inbox, outbox, files) can be independently toggled. **`loop` defaults to `true`; `inbox`, `outbox`, and `files` default to `false`.** Loop audit is on by default because compaction removes history during normal operation. When `inbox` or `outbox` is enabled, each message is captured at ingestion/send time. When `files` is enabled, file content is snapshot before deletion via `fs_delete`. In Studio, set these options under **Audit Control** in the agent's configuration. An agent can request a change with `sys_update_config({ "path": "context.audit.inbox", "value": true })` (see [sys_update_config](tools.md#sys_update_config)). `sys_update_config` requires the owner's approval by default.
 

@@ -3,8 +3,8 @@
  * `npm run release` already publishes (latest*.yml + blockmaps).
  *
  * Deliberately not "auto": it checks on its own (hourly, and on demand from
- * Settings → About) but nothing is downloaded until the user clicks the
- * status-bar badge or the About button. Once a download completes the app restarts into the new
+ * Settings → Updates) but nothing is downloaded until the user chooses
+ * Download and restart. Once a download completes the app restarts into the new
  * version on its own — that's the one click the user gave us.
  *
  * Platform notes:
@@ -42,7 +42,7 @@ const INSTALL_GRACE_MS = 1_500
 
 export interface AppUpdaterHooks {
   /**
-   * Owner opt-out for the background check (Settings → General → Privacy).
+   * Owner opt-out for the background check (Settings → Updates → Automatic checks).
    * False means the scheduled checks never contact GitHub.
    */
   isCheckEnabled: () => boolean
@@ -96,7 +96,7 @@ async function checkQuietly(): Promise<void> {
 let manualCheck: Promise<AppUpdateCheckResult> | null = null
 
 /**
- * The check behind Settings → About. Same request as the background check,
+ * The check behind Settings → Updates. Same request as the background check,
  * but it reports what it found, failures included. It never downloads: an
  * available update still waits for the user to ask for it.
  */

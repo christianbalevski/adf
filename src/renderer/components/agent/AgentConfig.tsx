@@ -20,7 +20,8 @@ import { START_IN_STATES, MESSAGING_MODES, VISIBILITY_VALUES, LOG_LEVELS, CODE_E
 import type { AgentConfig as AgentConfigType, AdfProviderConfig, StartInState, ToolDeclaration, McpServerStatus, McpServerLogEntry, TriggerTypeV3, TriggerConfig, TriggerTarget, TriggerFilter, TriggersConfigV3, TriggerScopeV3, ServingApiRoute, WsConnectionConfig, UmbilicalTapConfig, CodeExecutionConfig, CodeExecutionPackage, MetaProtectionLevel, TableProtectionLevel, StreamBindingDeclaration, StreamBindTcpAllowRule, LoopConfig, ModelConfig } from '../../../shared/types/adf-v02.types'
 import { ReasoningLevelSelect, takesReasoningBudget } from './ReasoningLevelSelect'
 import { useProviderModels } from '../../hooks/useProviderModels'
-import { buildMcpServerConfigFromRegistration, mcpToolServer, registrationSourceIdentity } from '../../../shared/utils/mcp-config'
+import { buildMcpServerConfigFromRegistration, mcpToolServer, registrationSourceIdentity, withMcpServer, withoutMcpServer } from '../../../shared/utils/mcp-config'
+import { effectiveAudit } from '../../../shared/utils/effective-audit'
 import { mcpToolPrefix, restrictedMethods, restrictingMcpServer, toolIsRestricted, withMcpServerRestricted } from '../../../shared/utils/tool-declarations'
 import { usedServerPlacement, allowHostPatch, allowHostTip, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { describeHostCommand, hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
@@ -121,6 +122,10 @@ const INBOX_TOOLS = new Set(['msg_list', 'msg_read', 'msg_update'])
 
 /** Trailing window that coalesces a burst of edits into one setAgentConfig. */
 const SAVE_DEBOUNCE_MS = 300
+
+const SECURITY_LEVELS = ['Open', 'Signed', 'Encrypted'] as const
+/** The runtime signs and encrypts at level 3 as at level 2. */
+const shownSecurityLevel = (config: AgentConfigType) => Math.min(config.security?.level ?? 0, 2)
 
 type TriState = 'all' | 'none' | 'mixed'
 
@@ -2274,15 +2279,15 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               </span>
             </div>
           </Field>
-          <Field label="Audit Control" hint="When enabled, data is compressed and saved to the audit log before clearing or deleting. 'Loops' covers compacted history from every loop, archived per loop as loop:<name> (main included).">
+          <Field label="Audit Control" hint="Saves compressed copies to the audit log. Loops: history of every loop before it is compacted or cleared, per loop as loop:<name> (main included). Inbox and outbox: each message when it arrives or is sent. Files: a file before it is deleted.">
             <div className="space-y-1">
               {(['loop', 'inbox', 'outbox', 'files'] as const).map((key) => (
                 <label key={key} className="flex items-center gap-1.5 text-xs">
                   <input
                     type="checkbox"
-                    checked={local.context?.audit?.[key] ?? false}
+                    checked={effectiveAudit(local)?.[key] ?? false}
                     onChange={(e) => {
-                      const current = local.context?.audit ?? { loop: false, inbox: false, outbox: false, files: false }
+                      const current = effectiveAudit(local) ?? { loop: false, inbox: false, outbox: false, files: false }
                       save({
                         ...local,
                         context: {
@@ -2643,8 +2648,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
             {(Object.keys(CODE_EXECUTION_DEFAULTS) as (keyof CodeExecutionConfig)[])
               .filter((k) => k !== 'network' && k !== 'packages' && k !== 'restricted_methods')
               .map((method) => {
-              const ce = { ...CODE_EXECUTION_DEFAULTS, ...local.code_execution }
-              const enabled = ce[method]
+              const enabled = { ...CODE_EXECUTION_DEFAULTS, ...local.code_execution }[method]
               // Mirror the runtime fallback: no explicit list means the defaults apply.
               const methodsRestricted = restrictedMethods(local)
               const isRestricted = methodsRestricted.includes(method)
@@ -2670,11 +2674,11 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                         const updated = isRestricted
                           ? methodsRestricted.filter(m => m !== method)
                           : [...methodsRestricted, method]
-                        // Always persist the array — undefined would fall back to the
-                        // defaults at runtime, silently re-restricting attestation_issue.
+                        // Always save the array, also when it is empty: without one the
+                        // runtime uses the default list.
                         save({
                           ...local,
-                          code_execution: { ...ce, restricted_methods: updated }
+                          code_execution: { ...local.code_execution, restricted_methods: updated } as CodeExecutionConfig
                         })
                       }}
                     >
@@ -2686,7 +2690,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                       onChange={(e) => {
                         save({
                           ...local,
-                          code_execution: { ...ce, [method]: e.target.checked }
+                          code_execution: { ...local.code_execution, [method]: e.target.checked } as CodeExecutionConfig
                         })
                       }}
                     />
@@ -2744,31 +2748,6 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                 </div>
               )
             })()}
-          </div>
-          <div className="border-t border-neutral-200 dark:border-neutral-700" />
-          <p className="text-[10px] text-[var(--adf-ui-text-subtle)] mb-1">
-            Sandbox permissions
-          </p>
-          <div className="space-y-0.5">
-            <div className="flex items-center justify-between text-xs px-1.5 py-0.5 -mx-1.5 rounded hover:bg-neutral-200/60 dark:hover:bg-neutral-700/50">
-              <div>
-                <span className="font-mono text-neutral-700 dark:text-neutral-300">network</span>
-                <p className="text-[10px] text-[var(--adf-ui-text-subtle)]">
-                  Allow fetch/http/https in code execution
-                </p>
-              </div>
-              <input
-                type="checkbox"
-                checked={local.code_execution?.network ?? CODE_EXECUTION_DEFAULTS.network ?? false}
-                onChange={(e) => {
-                  const ce = { ...CODE_EXECUTION_DEFAULTS, ...local.code_execution }
-                  save({
-                    ...local,
-                    code_execution: { ...ce, network: e.target.checked }
-                  })
-                }}
-              />
-            </div>
           </div>
           <div className="border-t border-neutral-200 dark:border-neutral-700" />
           <Field label="Execution timeout (seconds)" hint="Max time for sys_code and sys_lambda. Minimum 1 second.">
@@ -3018,18 +2997,15 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           // Remove a server and its tools
           const handleRemoveServer = (serverName: string) => {
             if (!window.confirm(`Remove "${serverName}"? Its tools will be removed from this agent.`)) return
-            const servers = myServers.filter((s) => s.name !== serverName)
             const tools = local.tools.filter((t) => mcpToolServer(t.name, myServers)?.name !== serverName)
             // Clean up identity entries
             if (!template) openApi()?.deleteIdentityByPrefix(`mcp:${serverName}:`)
-            save({ ...local, mcp: servers.length > 0 ? { servers } : undefined, tools })
+            save({ ...withoutMcpServer(local, serverName), tools })
           }
 
           // Add a server from the registry
           const handleAddFromRegistry = (reg: typeof validRegistrations[0]) => {
-            const serverCfg = buildMcpServerConfigFromRegistration(reg)
-            const servers = [...myServers, serverCfg]
-            save({ ...local, mcp: { servers } })
+            save(withMcpServer(local, buildMcpServerConfigFromRegistration(reg)))
           }
           attachMcpRef.current = handleAddFromRegistry
 
@@ -3599,7 +3575,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                             </div>
                             <div className="flex items-center justify-between text-xs">
                               <span className="text-neutral-500 dark:text-neutral-400">Group mode</span>
-                              <select value={cfg.policy?.groups ?? 'mention'} onChange={(e) => setPolicy({ groups: e.target.value as 'all' | 'mention' | 'none' })} className={selectClass}>
+                              <select value={cfg.policy?.groups ?? 'all'} onChange={(e) => setPolicy({ groups: e.target.value as 'all' | 'mention' | 'none' })} className={selectClass}>
                                 <option value="all">All</option>
                                 <option value="mention">Mention only</option>
                                 <option value="none">None</option>
@@ -3622,7 +3598,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
         })()}
 
         {/* Security */}
-        <Section docs={DOCS.security} title="Security" locked={isSectionLocked('security')} onToggleLock={() => toggleSectionLock('security')} summary={(['Open', 'Signed', 'Encrypted', 'Advanced'] as const)[local.security?.level ?? 0]}>
+        <Section docs={DOCS.security} title="Security" locked={isSectionLocked('security')} onToggleLock={() => toggleSectionLock('security')} summary={SECURITY_LEVELS[shownSecurityLevel(local)]}>
           {!template && <AgentLimitedAccess onDone={reloadConfig} />}
           <div className="flex items-center justify-between mb-0.5">
             <label className="block text-xs text-neutral-500 dark:text-neutral-400">Security level<InfoHint tip="Open: no signing. Signed: messages are cryptographically signed. Encrypted: signed, and payloads to DID recipients are encrypted end-to-end (encryption key derived from the recipient’s DID). Channel-adapter messages are not encrypted." /></label>
@@ -3637,8 +3613,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           <div>
             <div className="flex rounded-md border border-neutral-200 dark:border-neutral-700 overflow-hidden">
               {([0, 1, 2] as const).map((lvl, i) => {
-                const labels = ['Open', 'Signed', 'Encrypted'] as const
-                const currentLevel = local.security?.level ?? 0
+                const currentLevel = shownSecurityLevel(local)
                 return (
                   <button
                     key={lvl}
@@ -3649,7 +3624,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                     } ${i > 0 ? 'border-l border-neutral-200 dark:border-neutral-700' : ''}`}
                     onClick={() => save({ ...local, security: { ...local.security, level: lvl } })}
                   >
-                    {labels[lvl]}
+                    {SECURITY_LEVELS[lvl]}
                   </button>
                 )
               })}
@@ -3658,14 +3633,14 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           {!template && (local.security?.level ?? 0) >= 1 && !hasSigningKeys && (
             <div className="p-2 rounded-md bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700 mt-2">
               <p className="text-[10px] text-amber-700 dark:text-amber-400">
-                <strong>Warning:</strong> Signing requires identity keys. Go to the{' '}
+                <strong>Warning:</strong> This agent has no identity keys, so messages at this level cannot be sent.
+                Keys are made when an agent is created. To make new keys, use Generate Keys in the{' '}
                 <button
                   className="underline font-medium hover:text-amber-900 dark:hover:text-amber-300"
                   onClick={() => useAppStore.getState().setAgentSubTab('identity')}
                 >
                   Identity tab
-                </button>{' '}
-                to generate a DID and signing keys.
+                </button>.
               </p>
             </div>
           )}
@@ -5447,7 +5422,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                   }}
                   placeholder="event.payload.sql.includes('local_orders')  — optional"
                   className="flex-1 px-2 py-1 text-xs font-mono border border-neutral-300 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-100 rounded-md focus:outline-none focus:border-blue-400"
-                  title="JS expression over `event`. Evaluated per event; only matching events dispatch to the lambda."
+                  title="Expression over `event`: comparisons, &&, ||, !, ?: and string methods such as includes and startsWith. Regular expressions and functions are not supported. Evaluated per event; only matching events dispatch to the lambda."
                 />
               </div>
               <div className="flex gap-3 items-center flex-wrap">
@@ -5670,8 +5645,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
         <div className="border border-red-200 dark:border-red-900/50 rounded-lg p-3">
           <p className="text-[10px] text-[var(--adf-ui-text-subtle)] mb-2">
             Clears README.md (document), mind.md (memory), the loop (conversation history), and all inbox messages.
-            Config, soul.md, identity, and other workspace files are kept. If audit is enabled, cleared loop and
-            inbox data is archived to the audit log first.
+            Config, soul.md, identity, and other workspace files are kept. If Audit Control → Loops is on, the loop is
+            archived to the audit log first. The other cleared data is not archived by this action.
           </p>
           <button
             className="w-full px-3 py-1.5 text-xs font-medium text-red-500 dark:text-red-400 border border-red-200 dark:border-red-800 rounded-md hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
@@ -5684,7 +5659,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                 '• Loop (conversation history)\n' +
                 '• All inbox messages\n\n' +
                 'Kept: config, soul.md, identity, and other workspace files.\n\n' +
-                'This cannot be undone (if audit is enabled, cleared data is archived first).'
+                'This cannot be undone. If Audit Control → Loops is on, the loop is archived to the audit log first. Nothing else is archived by this action.'
               )
               if (!confirmed) return
               // Clear frontend state immediately

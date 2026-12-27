@@ -1,5 +1,5 @@
 /**
- * Settings → MCP Servers asks main whether a row is signed in (mcpOAuthStatus)
+ * Settings → MCP servers asks main whether a row is signed in (mcpOAuthStatus)
  * for http OAuth rows by URL, exactly as before, and for rows with their own
  * auth command by name, after pending Settings edits are saved (main answers
  * from saved settings). The effects of a static render run inline (as in

@@ -90,7 +90,7 @@ export class McpInstallTool implements Tool {
     'Provide package (name or command) for npm/pypi/custom, or url for type=http. ' +
     'Optionally pass env with credential values to store in agent identity, and credential_files for file-shaped credentials (OAuth keys/token stores) that are kept sealed in the keystore and materialized where the server runs. ' +
     'Set host=true to run on host (requires host_access). ' +
-    'For an OAuth remote (type=http) that has no stored token yet, attaching it opens a browser for the user to sign in before it connects — only in the interactive (Studio) runtime; a headless/background runtime instead reports how to sign in. ' +
+    'For an OAuth remote (type=http) that has no stored token yet, the runtime asks the user to approve the sign-in and to open the authorization page, and then connects. If the user does not complete it, the result says that a sign-in is needed. ' +
     'For the agent\'s visible persistent browser, prefer the maintained @playwright/mcp package; it attaches to ADF-owned Chromium. ' +
     'New tools are discovered immediately, enabled and visible, and protected by human approval. ' +
     'Use mcp_restart to reconnect if discovery is delayed.'
@@ -181,7 +181,7 @@ export class McpInstallTool implements Tool {
       return { content: JSON.stringify({
         success: false,
         error: `"${attachReg.name}" is registered in ADF Studio Settings but not made available to agents — ` +
-          'ask your principal to enable "Available to agents" on it (Settings → MCP Servers), then retry. ' +
+          'ask your principal to set its Agent access to On (Settings → MCP servers), then retry. ' +
           'Installing a separate copy would duplicate the user\'s configured server without its credentials.',
       }), isError: true }
     }
@@ -207,7 +207,7 @@ export class McpInstallTool implements Tool {
       return { content: JSON.stringify({
         success: false,
         error: `"${serverName}" keeps its credentials in ADF Studio Settings, shared by every agent that attaches it — an agent cannot sign it in or set its credential files. ` +
-          'Ask your principal to sign in from Settings → MCP Servers, or install your own copy under a new name and sign that in.',
+          'Ask your principal to sign in from Settings → MCP servers, or install your own copy under a new name and sign that in.',
       }), isError: true }
     }
 
@@ -215,7 +215,7 @@ export class McpInstallTool implements Tool {
     if (attachReg && ((auth_args && JSON.stringify(auth_args) !== JSON.stringify(attachReg.authArgs)) || (auth_port !== undefined && auth_port !== attachReg.authPort))) {
       return { content: JSON.stringify({
         success: false,
-        error: `"${serverName}" is configured in ADF Studio Settings, and auth_args and auth_port are set there. Leave them out, or ask your principal to change them in Settings → MCP Servers.`,
+        error: `"${serverName}" is configured in ADF Studio Settings, and auth_args and auth_port are set there. Leave them out, or ask your principal to change them in Settings → MCP servers.`,
       }), isError: true }
     }
 

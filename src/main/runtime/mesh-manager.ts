@@ -17,7 +17,7 @@ import type { TriggerEvaluator } from './trigger-evaluator'
 import type { AdfCallHandler } from './adf-call-handler'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { MAIN_LOOP } from '../adf/derive-loop-config'
-import type { AgentConfig, StoredAttachment, AlfMessage, AlfAgentCard, EgressContext, WsConnectionConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, AlfAttachment, StoredAttachment, AlfMessage, AlfAgentCard, EgressContext, WsConnectionConfig } from '../../shared/types/adf-v02.types'
 import { buildAlfMessage, tombstoneMessage, flattenMessageToInbox } from '../utils/alf-message'
 import { AlfPipeline, createDefaultPipeline } from '../services/alf-pipeline'
 import { buildAgentCard, verifyCardSignature } from '../services/mesh-server'
@@ -127,6 +127,103 @@ export function isAllowedByList(
   return true
 }
 
+/** The DID of a DID URL (`did:key:z…#key-1`), without white space around it. */
+function bareDid(did: string): string {
+  return did.trim().split(/[/?#]/, 1)[0]
+}
+
+/**
+ * What an agent's allow/block list says about the other side of a message. The
+ * lists hold DIDs, so an agent without one (it is named by its handle) cannot
+ * be checked: 'no_did' when a list is set.
+ */
+function listVerdict(identifier: unknown, messaging: AgentConfig['messaging']): 'allowed' | 'no_did' | 'blocked' {
+  const { allow_list, block_list } = messaging ?? {}
+  if (!allow_list?.length && !block_list?.length) return 'allowed'
+  const did = typeof identifier === 'string' ? bareDid(identifier) : ''
+  if (!did.startsWith('did:')) return 'no_did'
+  return isAllowedByList(did, allow_list?.map(bareDid), block_list?.map(bareDid)) ? 'allowed' : 'blocked'
+}
+
+/**
+ * Why the lists of the sender, or of a recipient on this runtime, refuse a
+ * message; null when they do not. Applies to every mesh route.
+ */
+function listRefusal(
+  sender: { did: string; messaging: AgentConfig['messaging'] },
+  recipient: string,
+  local: RegisteredAgent | null
+): string | null {
+  switch (listVerdict(local ? local.workspace.getDid() : recipient, sender.messaging)) {
+    case 'no_did': return `Recipient DID not available; cannot evaluate sender's allow/block list. Pass the agent's DID as recipient.`
+    case 'blocked': return `Recipient is blocked by sender's allow/block list`
+  }
+  switch (local ? listVerdict(sender.did, local.config.messaging) : 'allowed') {
+    case 'no_did': return `Sender DID not available; cannot evaluate recipient's allow/block list`
+    case 'blocked': return `Sender is blocked by recipient's allow/block list`
+  }
+  return null
+}
+
+/** A file of an outgoing message; a reference has no bytes. */
+interface OutgoingFile { data?: Buffer; record: StoredAttachment }
+
+/** The bytes of an inline attachment, or why they cannot be stored. */
+function inlineBytes({ data }: AlfAttachment): Buffer | string {
+  if (typeof data !== 'string') return 'No inline data'
+  const b64 = data.replace(/\s+/g, '')
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 === 1) return 'Inline data is not valid base64'
+  if (Buffer.byteLength(b64, 'base64') > MAX_INLINE_ATTACHMENT_BYTES) return `Exceeds the ${MAX_INLINE_ATTACHMENT_BYTES}-byte inline attachment limit`
+  return Buffer.from(b64, 'base64')
+}
+
+/**
+ * The files of a message that outbox middleware returned, and the message with
+ * the `size_bytes` of the data it holds. An unchanged file keeps its `path`.
+ * Only a reference may come without data, so no file is lost unnoticed.
+ */
+function filesAfterMiddleware(message: AlfMessage, before: OutgoingFile[]): { message: AlfMessage; files: OutgoingFile[] } | { error: string } {
+  const originals = [...before]
+  const files: OutgoingFile[] = []
+  const problems: string[] = []
+  const attachments = message.payload.attachments?.map((a) => {
+    const { data: _data, path: _path, ...record } = a as StoredAttachment
+    if (a.data == null && a.transfer === 'reference') {
+      files.push({ record })
+      return a
+    }
+    const data = inlineBytes(a)
+    if (typeof data === 'string') {
+      problems.push(`"${a.filename}": ${data}`)
+      return a
+    }
+    const index = originals.findIndex(f => f.record.filename === a.filename && f.data?.equals(data))
+    const path = index === -1 ? undefined : originals.splice(index, 1)[0].record.path
+    const inline = { transfer: 'inline', size_bytes: data.length } as const
+    files.push({ data, record: { ...(path && { path }), ...record, ...inline } })
+    return { ...a, ...inline }
+  })
+  if (problems.length > 0) return { error: `Message not sent. Outbox middleware returned an attachment that cannot be sent: ${problems.join('. ')}` }
+  return { message: { ...message, payload: { ...message.payload, attachments } }, files }
+}
+
+/** Why files of `total` bytes are too large for one message, or null. */
+function totalTooLarge(total: number, route: MessageRoute, encrypted: boolean): string | null {
+  const max = attachmentsLimit(route, encrypted)
+  if (total <= max) return null
+  return `The attachments are ${total} bytes (${mib(total)}) together, over the limit of ${max} bytes (${mib(max)}) for one ${encrypted ? 'encrypted ' : ''}message ${ROUTE_NAME[route]}. Split them over several messages, or send links`
+}
+
+/** What outbox middleware returned has the parts that the delivery reads. */
+function isEgressContext(value: unknown): value is EgressContext {
+  const { message, transport } = (value ?? {}) as Partial<EgressContext>
+  const attachments: unknown = message?.payload?.attachments
+  return typeof message?.to === 'string'
+    && !!message.payload && typeof message.payload === 'object'
+    && (attachments === undefined || (Array.isArray(attachments) && attachments.every(a => typeof (a as AlfAttachment | null)?.filename === 'string')))
+    && typeof transport?.address === 'string'
+}
+
 /**
  * Message delivery to another runtime: every hop checked (peers on loopback,
  * the LAN and a tailnet allowed; the daemon control port and cloud metadata
@@ -168,10 +265,15 @@ function safePathSegment(value: string | undefined, maxLength: number): string |
   return cleaned
 }
 
-/** Filename for an imported attachment: the last path segment of the wire name. */
+const MAX_FILENAME_LENGTH = 200
+
+/** Filename for an imported attachment: the last path segment of the wire name. A cut name keeps its extension. */
 function safeAttachmentFilename(filename: unknown): string {
   const name = typeof filename === 'string' ? filename.split(/[\\/]/).pop() : undefined
-  return safePathSegment(name, 200) ?? 'attachment'
+  const safe = safePathSegment(name, Infinity) ?? 'attachment'
+  if (safe.length <= MAX_FILENAME_LENGTH) return safe
+  const extension = /\.[^.]{1,20}$/.exec(safe)?.[0] ?? ''
+  return safe.slice(0, MAX_FILENAME_LENGTH - extension.length) + extension
 }
 
 /**
@@ -651,12 +753,12 @@ export class MeshManager extends EventEmitter {
     const senderDid = senderReg?.workspace.getDid() ?? message.from
 
     // Inbound allow/block list check (DID-based)
-    const { allow_list, block_list } = reg.config.messaging ?? {}
-    if (!senderDid && (allow_list?.length || block_list?.length)) {
+    const verdict = listVerdict(senderDid, reg.config.messaging)
+    if (verdict === 'no_did') {
       console.log(`[Mesh] Inbound message from "${senderHandle}" blocked: sender DID not available`)
       return
     }
-    if (senderDid && !isAllowedByList(senderDid, allow_list, block_list)) {
+    if (verdict === 'blocked') {
       console.log(`[Mesh] Inbound message from "${senderHandle}" blocked by recipient's allow/block list`)
       return
     }
@@ -829,11 +931,11 @@ export class MeshManager extends EventEmitter {
       message = { ...message, meta: identityMeta }
 
       // Inbound allow/block list check (DID-based)
-      const { allow_list, block_list } = recipientReg.config.messaging ?? {}
-      if (!senderDid && (allow_list?.length || block_list?.length)) {
+      const verdict = listVerdict(senderDid, recipientReg.config.messaging)
+      if (verdict === 'no_did') {
         return { success: false, error: 'Sender DID not available; cannot evaluate allow/block list', statusCode: 400 }
       }
-      if (senderDid && !isAllowedByList(senderDid, allow_list, block_list)) {
+      if (verdict === 'blocked') {
         return { success: false, error: 'Sender blocked by allow/block list', statusCode: 403 }
       }
 
@@ -874,7 +976,7 @@ export class MeshManager extends EventEmitter {
       const received = message
       const inboxId = recipientReg.workspace.atomically(() => {
         if (received.payload.attachments?.length) {
-          flattened.attachments = this.importInlineAttachments(recipientReg.workspace, received)
+          flattened.attachments = this.importInlineAttachments(recipientReg.workspace, received, importDirName(received))
         }
         return recipientReg.workspace.addToInbox(flattened)
       })
@@ -997,27 +1099,13 @@ export class MeshManager extends EventEmitter {
       ?? this.agentUrl(senderReg.handle, 'inbox')
 
     // Allow/block list check (DID-based)
-    const recipientLocal = this.resolveLocalAgent(recipient) ?? this.resolveLocalAgentByUrl(address)
-    if (recipientLocal) {
-      const recipientDid = recipientLocal.workspace.getDid()
-
-      // Outbound: check sender's allow/block list
-      const { allow_list: senderAllow, block_list: senderBlock } = senderConfig.messaging ?? {}
-      if (!recipientDid && (senderAllow?.length || senderBlock?.length)) {
-        return { success: false, error: 'Recipient DID not available; cannot evaluate sender\'s allow/block list' }
-      }
-      if (recipientDid && !isAllowedByList(recipientDid, senderAllow, senderBlock)) {
-        return { success: false, error: `Recipient is blocked by sender's allow/block list` }
-      }
-
-      // Inbound: check recipient's allow/block list
-      const { allow_list: recipAllow, block_list: recipBlock } = recipientLocal.config.messaging ?? {}
-      if (!senderDid && (recipAllow?.length || recipBlock?.length)) {
-        return { success: false, error: 'Sender DID not available; cannot evaluate recipient\'s allow/block list' }
-      }
-      if (senderDid && !isAllowedByList(senderDid, recipAllow, recipBlock)) {
-        return { success: false, error: `Sender is blocked by recipient's allow/block list` }
-      }
+    let recipientLocal = this.resolveLocalAgent(recipient) ?? this.resolveLocalAgentByUrl(address)
+    // Checked again after the outbox middleware, which can change the recipient.
+    // A handle is checked only there, as the middleware can resolve it to a DID.
+    const listSender = { did: senderDid, messaging: senderConfig.messaging }
+    if (recipientLocal || recipient.startsWith('did:')) {
+      const refusal = listRefusal(listSender, recipient, recipientLocal)
+      if (refusal) return { success: false, error: refusal }
     }
 
     // For mesh delivery, address is required
@@ -1027,15 +1115,18 @@ export class MeshManager extends EventEmitter {
 
     // The wire message, the outbox audit, and the local copy share these bytes.
     const route = recipientLocal ? 'local' : this.wsConnectionManager?.findConnectionByDid(fromFilePath, recipient) ? 'ws' : 'http'
-    const encrypted = (senderConfig.security?.level ?? 0) >= 2 && recipient.startsWith('did:')
-    const read = this.readAttachments(senderReg.workspace, attachments, route, encrypted)
+    const encrypted = () => (senderConfig.security?.level ?? 0) >= 2 && recipient.startsWith('did:')
+    const read = this.readAttachments(senderReg.workspace, attachments, route, encrypted())
     if ('error' in read) return { success: false, error: read.error }
-    const files = read.files.map(({ data, ...file }) => ({
+    let files: OutgoingFile[] = read.files.map(({ data, ...file }) => ({
       data,
       record: { path: file.path, filename: file.filename, content_type: file.mimeType, transfer: 'inline', size_bytes: file.size } satisfies StoredAttachment
     }))
 
     const timestamp = Date.now()
+
+    const outboxMw = senderConfig.security?.middleware?.outbox
+    const runsOutboxMw = !!outboxMw?.length && !!senderReg.codeSandboxService && !!senderReg.adfCallHandler
 
     // Build ALF message (card is the URL to sender's card endpoint)
     const senderCardUrl = this.agentUrl(senderReg.handle, 'card')
@@ -1056,9 +1147,10 @@ export class MeshManager extends EventEmitter {
       // Another runtime can only read the bytes we put on the wire, so remote
       // sends carry them inline (ALF spec, Attachments: `data` is required for
       // `transfer: 'inline'`). They go in before signing so the signature
-      // covers them. Same-runtime delivery copies the file directly instead.
+      // covers them. Same-runtime delivery copies the file directly instead,
+      // unless outbox middleware runs: it sees the same message for every recipient.
       attachments: files.map(({ data, record: { path: _path, ...wire } }) =>
-        recipientLocal ? wire : { ...wire, data: data.toString('base64') })
+        recipientLocal && !runsOutboxMw ? wire : { ...wire, data: data?.toString('base64') })
     })
 
     // Create EgressContext for outbox middleware — default to HTTP
@@ -1069,7 +1161,6 @@ export class MeshManager extends EventEmitter {
     }
 
     // Run outbox custom middleware (Tier 3) — operates on EgressContext
-    const outboxMw = senderConfig.security?.middleware?.outbox
     if (outboxMw?.length && senderReg.codeSandboxService && senderReg.adfCallHandler) {
       const mwResult = await executeMiddlewareChain(
         outboxMw,
@@ -1082,12 +1173,27 @@ export class MeshManager extends EventEmitter {
       if (mwResult.rejected) {
         return { success: false, error: `Outbox middleware rejected: ${mwResult.rejected.reason}` }
       }
-      if (mwResult.data) {
-        const ctx = mwResult.data as EgressContext
-        message = ctx.message
-        address = ctx.transport.address  // middleware can change delivery address
+      if (!isEgressContext(mwResult.data)) {
+        return { success: false, error: 'Outbox middleware returned an invalid message' }
       }
+      // Middleware can change the message and the address, not the transport or its connection.
+      const changed = filesAfterMiddleware(mwResult.data.message, files)
+      if ('error' in changed) return { success: false, error: changed.error }
+      message = changed.message
+      files = changed.files
+      address = mwResult.data.transport.address
+      if (message.to !== recipient) {
+        recipient = message.to
+        recipientLocal = this.resolveLocalAgent(recipient) ?? this.resolveLocalAgentByUrl(address)
+      }
+      egressCtx.message = message
+      egressCtx.transport = { address, method: 'http' }
     }
+    const refusal = listRefusal(listSender, recipient, recipientLocal)
+    if (refusal) return { success: false, error: refusal }
+    // Middleware can add files. For another runtime the size of the whole message is checked below.
+    const tooMuch = recipientLocal && totalTooLarge(files.reduce((sum, f) => sum + (f.data?.length ?? 0), 0), 'local', encrypted())
+    if (tooMuch) return { success: false, error: `Message not sent. ${tooMuch}.` }
 
     // Resolve transport: local → WS → HTTP (runs after custom middleware)
     resolveTransport(egressCtx, fromFilePath, !!recipientLocal, this.wsConnectionManager)
@@ -1118,7 +1224,7 @@ export class MeshManager extends EventEmitter {
         ...message,
         payload: {
           ...message.payload,
-          attachments: files.map(({ data, record: { path: _path, ...wire } }) => ({ ...wire, data: data.toString('base64') }))
+          attachments: files.map(({ data, record: { path: _path, ...wire } }) => ({ ...wire, data: data?.toString('base64') }))
         }
       }
       senderReg.workspace.auditMessage('outbox', JSON.stringify(auditMsg), message.id)
@@ -1172,6 +1278,16 @@ export class MeshManager extends EventEmitter {
         }
         message = ingressResult.data
 
+        // From here on the message has its files inline, as one from another runtime.
+        message = {
+          ...message,
+          payload: {
+            ...message.payload,
+            attachments: message.payload.attachments?.map((a, i) =>
+              a.data === undefined && files[i]?.data ? { ...a, data: files[i].data.toString('base64') } : a)
+          }
+        }
+
         // Run inbox custom middleware (after verification, before storage)
         const recipientConfig = recipientLocal.config
         const inboxMw = recipientConfig.security?.middleware?.inbox
@@ -1197,29 +1313,15 @@ export class MeshManager extends EventEmitter {
         const delivered = message
         const inboxId = recipientLocal.workspace.atomically(() => {
           const row = flattenMessageToInbox(delivered, timestamp)
-          const imported = files.map(({ data, record }): StoredAttachment => {
-            const path = this.resolveUniqueImportPath(recipientLocal.workspace, `imported/${senderHandle}`, record.filename)
-            recipientLocal.workspace.writeFileBuffer(path, data, record.content_type)
-            return { ...record, path, transfer: 'imported' }
-          })
-          if (imported.length > 0) row.attachments = imported
+          if (delivered.payload.attachments?.length) {
+            row.attachments = this.importInlineAttachments(recipientLocal.workspace, delivered, senderHandle)
+          }
           return recipientLocal.workspace.addToInbox(row)
         })
 
         // Audit: capture full message with inline attachment data before stripping
         try {
-          const attachmentBuffers = new Map(files.map(({ data, record }) => [record.filename, data]))
-          const auditMsg = {
-            ...message,
-            payload: {
-              ...message.payload,
-              attachments: message.payload.attachments?.map(a => {
-                const buf = attachmentBuffers.get(a.filename)
-                return buf ? { ...a, data: buf.toString('base64') } : a
-              })
-            }
-          }
-          recipientLocal.workspace.auditMessage('inbox', JSON.stringify(auditMsg), message.id)
+          recipientLocal.workspace.auditMessage('inbox', JSON.stringify(message), message.id)
         } catch { /* audit is best-effort */ }
 
         // Update outbox: delivered (local, no status_code)
@@ -1928,10 +2030,8 @@ export class MeshManager extends EventEmitter {
       total += size ?? 0
     }
     if (problems.length > 0) return refuse(`Attachments that cannot be sent: ${problems.join('. ')}`)
-    const maxTotal = attachmentsLimit(route, encrypted)
-    if (total > maxTotal) {
-      return refuse(`The attachments are ${total} bytes (${mib(total)}) together, over the limit of ${maxTotal} bytes (${mib(maxTotal)}) for one ${encrypted ? 'encrypted ' : ''}message ${ROUTE_NAME[route]}. Split them over several messages, or send links`)
-    }
+    const tooMuch = totalTooLarge(total, route, encrypted)
+    if (tooMuch) return refuse(tooMuch)
 
     const files: Array<ChannelAttachment & { data: Buffer }> = []
     for (const path of paths) {
@@ -2426,24 +2526,23 @@ export class MeshManager extends EventEmitter {
   }
 
   /**
-   * Write the inline attachments of a message from another runtime into the
-   * recipient's files under `imported/<sender>/` and return the attachment
-   * records for the inbox row (ALF spec, Attachments: Imported). Each written
+   * Write the inline attachments of a message into the recipient's files
+   * under `imported/<sender>/` and return the attachment records for the inbox row (ALF spec, Attachments: Imported). Each written
    * file is recorded with `transfer: 'imported'` and its `path`; the base64
    * `data` is never kept in the row. A file whose data is not valid keeps its
    * record with `skipped: true` and a `reason`, and the message is still
    * delivered. Throws when a file cannot be written. Wire-supplied `path` values are dropped.
    */
-  private importInlineAttachments(workspace: AdfWorkspace, message: AlfMessage): StoredAttachment[] {
-    const importDir = `imported/${importDirName(message)}`
+  private importInlineAttachments(workspace: AdfWorkspace, message: AlfMessage, sender: string): StoredAttachment[] {
+    const importDir = `imported/${sender}`
     const from = typeof message.from === 'string' ? message.from : null
     const result: StoredAttachment[] = []
     for (const att of message.payload.attachments ?? []) {
-      const { data, ...record } = att as StoredAttachment
+      const { data: _data, ...record } = att as StoredAttachment
       delete record.path
       delete record.skipped
       delete record.reason
-      if (att.transfer !== 'inline') {
+      if (att.data == null && att.transfer !== 'inline') {
         result.push(record)
         continue
       }
@@ -2451,14 +2550,8 @@ export class MeshManager extends EventEmitter {
         result.push({ ...record, skipped: true, reason })
         try { workspace.insertLog('warn', 'mesh', 'attachment_rejected', from, `Attachment "${att.filename}" not imported: ${reason}`) } catch { /* non-fatal */ }
       }
-      if (typeof data !== 'string' || (data.length === 0 && att.size_bytes !== 0)) { reject('No inline data'); continue }
-      const b64 = data.replace(/\s+/g, '')
-      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 === 1) { reject('Inline data is not valid base64'); continue }
-      if (Buffer.byteLength(b64, 'base64') > MAX_INLINE_ATTACHMENT_BYTES) {
-        reject(`Exceeds the ${MAX_INLINE_ATTACHMENT_BYTES}-byte inline attachment limit`)
-        continue
-      }
-      const bytes = Buffer.from(b64, 'base64')
+      const bytes = inlineBytes(att)
+      if (typeof bytes === 'string') { reject(bytes); continue }
       if (typeof att.size_bytes === 'number' && att.size_bytes !== bytes.length) {
         reject(`Decoded size ${bytes.length} bytes does not match size_bytes ${att.size_bytes}`)
         continue

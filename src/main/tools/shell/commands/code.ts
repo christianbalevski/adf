@@ -261,9 +261,6 @@ async function executeShellScript(path: string, ctx: CommandContext): Promise<Co
   const [scriptContent, readErr] = await shellReadFile(ctx.toolRegistry, ctx.workspace, path)
   if (readErr !== null) return err(`./${path}: ${readErr}`)
 
-  // Strip shebang; the tokenizer treats remaining # lines as comments
-  const source = scriptContent.replace(/^#![^\n]*\n?/, '')
-
   // A .sh script inherits the caller's gate so its commands stay gated (this
   // is what closed the ungated-script bypass). If the script FILE is
   // authorized (a human authorized it, same as a .ts lambda), its commands
@@ -275,6 +272,11 @@ async function executeShellScript(path: string, ctx: CommandContext): Promise<Co
   // its privilege. (Writing a file deauthorizes it, so this is fail-safe.)
   let authorized = false
   try { authorized = ctx.workspace.isFileAuthorized(path) } catch { /* default false */ }
+  // The flag is about the file as it is now, not as fs_read returned it before
+  // the await: with authority, run the text that has it.
+  const text = authorized ? ctx.workspace.readFile(path) ?? '' : scriptContent
+  // Strip shebang; the tokenizer treats remaining # lines as comments
+  const source = text.replace(/^#![^\n]*\n?/, '')
   // Running an authorized script from an unauthorized pipeline borrows the
   // owner's authority, so the owner is asked, as for `./job.ts`.
   if (authorized && !ctx.gate?.authorized) {

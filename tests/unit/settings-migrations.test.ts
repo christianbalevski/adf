@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { applySettingsMigrations, LEGACY_MIND_PROMPT_SECTION, UI_FONT_SYSTEM_MIGRATION_KEY, PROMPT_AUTO_UPDATE_KEY, PROMPT_DEFAULTS_APPLIED_KEY, currentPromptDefaults, promptDefaultsFingerprint } from '../../src/shared/utils/settings-migrations'
+import { cloneComputeDefaults, DEFAULT_COMPUTE_SETTINGS } from '../../src/shared/constants/compute-defaults'
 import { MIND_PROMPT_SECTION, SOUL_PROMPT_SECTION, DEFAULT_TOOL_PROMPTS, DEFAULT_DYNAMIC_PROMPTS } from '../../src/shared/constants/adf-defaults'
 
 const CUSTOM_BASE = 'You are a custom agent. Do custom things.'
@@ -268,5 +269,25 @@ describe('settings migrations — automatic prompt updates', () => {
     const result = applySettingsMigrations(data)
     expect(result.changedKeys).not.toContain('toolPrompts')
     expect(data).toMatchObject(before)
+  })
+})
+
+describe('settings migrations — compute packages', () => {
+  const packages = (data: Record<string, unknown>) => (data.compute as { containerPackages: string[] }).containerPackages
+
+  it('reports no change for the shipped defaults, nor on a second run', () => {
+    expect(applySettingsMigrations({ compute: cloneComputeDefaults() }).changedKeys).not.toContain('compute')
+
+    const data: Record<string, unknown> = { compute: { containerPackages: ['py3-pip', 'icewm', 'htop'] } }
+    expect(applySettingsMigrations(data).changedKeys).toContain('compute')
+    expect(packages(data)).toEqual(['htop', ...DEFAULT_COMPUTE_SETTINGS.containerPackages])
+    expect(applySettingsMigrations(data).changedKeys).not.toContain('compute')
+  })
+
+  it('keeps python3-full where it is', () => {
+    const saved = [...DEFAULT_COMPUTE_SETTINGS.containerPackages, 'htop']
+    const data: Record<string, unknown> = { compute: { ...cloneComputeDefaults(), containerPackages: [...saved] } }
+    applySettingsMigrations(data)
+    expect(packages(data)).toEqual(saved)
   })
 })

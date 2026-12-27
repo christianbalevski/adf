@@ -211,7 +211,7 @@ A file can contain [authorized code](authorized-code.md). The review lists the f
 | Local MCP servers of the file | Run in a container. While a server is also in your Settings, it runs where Settings says |
 | `stream_bind` | Starts no programs, opens no TCP connections |
 | WebSocket connections and channels | Off |
-| `sys_fetch` to your local network, and the network of code | Off |
+| `sys_fetch` to your local network | Off |
 | Tool calls that did not finish | Cancelled |
 
 These are ordinary settings of the agent, changed once. You can change each of them later in the agent's config, and **Always approve** on another tool ends the approvals for that tool. Code that is not authorized cannot call a tool that needs your approval: the call is refused, and the agent has to call the tool itself.

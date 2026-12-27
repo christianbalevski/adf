@@ -14,7 +14,7 @@ const InputSchema = z.object({
 export class SysGetMetaTool implements Tool {
   readonly name = 'sys_get_meta'
   readonly description =
-    'Read metadata values from adf_meta. Pass a key to get one value, or omit to list all as "key\\tvalue" lines. Query adf_meta via db_query if you need protection levels.'
+    'Read metadata values from adf_meta. Pass a key to get one value, or omit to list all as "key\\tvalue" lines. Protection levels are not returned; sys_set_meta and sys_delete_meta enforce them.'
   readonly inputSchema = InputSchema
   readonly category = 'self' as const
 

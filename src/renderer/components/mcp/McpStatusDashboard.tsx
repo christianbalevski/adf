@@ -479,7 +479,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
                     )}
                     {/* Chip slot 2: exposure */}
                     {isRegistrationAgentVisible(reg) && (
-                      <Tooltip tip="Available to agents — any agent may attach and use this server.">
+                      <Tooltip tip="Agent access is on. Any agent can attach and use this server.">
                         <span className="text-[9px] px-1 py-0.5 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 rounded font-medium">
                           Agents
                         </span>
@@ -498,7 +498,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
                         </span>
                       </Tooltip>
                     ) : oauthNeedsSignIn(reg, registryEntry, signedIn) ? (
-                      <Tooltip tip="This server needs a browser sign-in — open it and click “Sign in & Connect”.">
+                      <Tooltip tip="This server needs a browser sign-in. Open it and use its sign-in button.">
                         <span className="text-[9px] px-1 py-0.5 bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 rounded font-medium">
                           Sign in needed
                         </span>

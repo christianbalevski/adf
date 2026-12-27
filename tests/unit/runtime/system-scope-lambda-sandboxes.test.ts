@@ -19,10 +19,10 @@ import type { AdfEventDispatch } from '../../../src/shared/types/adf-event.types
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-/** Live sandbox ids — the worker map is the only place the id scheme is visible. */
+/** Live sandbox ids, without the prefix of the authorization level. The worker map is the only place the id scheme is visible. */
 function sandboxIds(sandbox: CodeSandboxService): string[] {
   const workers = (sandbox as unknown as { workers: Map<string, unknown> }).workers
-  return Array.from(workers.keys())
+  return Array.from(workers.keys(), id => id.slice(2))
 }
 
 function makeHandler(

@@ -66,6 +66,22 @@ describe('network changes to command defaults', () => {
     expect(r.state.settings.networks).toBeUndefined()
   })
 
+  it('takes the name of an agent as well as its ID', async () => {
+    const r = runtime()
+    await expect(r.run('network', 'researcher')).resolves.toMatchObject({ id: agent.id })
+    await r.run('network', 'researcher', 'offline', '--yes')
+    expect(r.state.settingsWrites).toEqual([{ networkEdit: { agentId: agent.id, rule: { mode: 'offline' } } }])
+    await expect(r.run('network', 'nobody')).rejects.toThrow('Choose one agent from adf compute agents.')
+  })
+
+  it('an ID wins over a name, and a name of several agents is refused with their IDs', async () => {
+    const twins = [agent, { ...agent, id: 'agent-id-2' }, { ...agent, id: 'agent-id-3', name: agent.id }]
+    const r = runtime({}, undefined, twins)
+    await expect(r.run('network', agent.id)).resolves.toMatchObject({ id: agent.id })
+    await expect(r.run('network', 'researcher', 'offline', '--yes')).rejects.toThrow('Several agents are named researcher. Use an ID: agent-id-1, agent-id-2')
+    expect(r.state.settingsWrites).toEqual([])
+  })
+
   it('lifts a limit that the agent’s file carries, and says what that allows', async () => {
     const limit = { mode: 'allowlist' as const, domains: ['a.org'] }
     const r = runtime({}, undefined, [{ ...agent, templateNetwork: limit, activeNetwork: limit }])

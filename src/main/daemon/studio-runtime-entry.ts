@@ -36,6 +36,7 @@ import type { AlfAttestation } from '../../shared/types/adf-v02.types'
 import { extractRawPublicKey, publicKeyToDid } from '../crypto/identity-crypto'
 import { extractRawX25519PublicKey } from '../crypto/envelope-crypto'
 import { verifyAttestation } from '../services/attestation.service'
+import { canonicalizePath } from '../utils/tracked-paths'
 
 export const STUDIO_RUNTIME_ACCOUNT_PREFIX = 'studio-runtime:'
 export const STUDIO_RUNTIME_ENTRY_VERSION = 1
@@ -49,17 +50,26 @@ export function studioRuntimeAccount(scope: string): string {
  * Canonical form of a settings path, as the agent lease canonicalizes agent
  * files (W0-C): native realpath (resolves junctions, 8.3 names and the real
  * case), long-path prefix stripped, then case-folded on Windows and macOS.
- * Falls back to path.resolve for a path that does not exist yet.
+ * For a file that does not exist yet, the nearest existing folder is resolved
+ * instead, so the first start has the keychain account of the next one.
  */
 export function canonicalSettingsPath(settingsPath: string, platform: NodeJS.Platform = process.platform): string {
   let path = resolve(settingsPath)
   try {
     path = realpathSync.native(path)
-  } catch { /* not created yet */ }
+  } catch (err) {
+    // Any other error: the file may be there, and its account must not change.
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') path = canonicalizePath(path)
+  }
   if (path.startsWith('\\\\?\\')) path = path.slice(4)
   if (platform === 'win32') return path.replace(/\//g, '\\').toLowerCase()
   if (platform === 'darwin') return path.normalize('NFC').toLowerCase()
   return path
+}
+
+/** Two paths name one settings file. */
+export function sameSettingsFile(a: string, b: string): boolean {
+  return canonicalSettingsPath(a) === canonicalSettingsPath(b)
 }
 
 /**

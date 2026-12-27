@@ -153,8 +153,8 @@ export class AdfOAuthClientProvider implements OAuthClientProvider {
     // when the server rejects it (invalid_client) before it retries.
     if (!info && this.opts.clientFile) {
       throw new OAuthClientMissingError(this._clientRejected
-        ? `The authorization server rejected the OAuth client in ${this.opts.clientFile}. Choose a current client file in ADF Studio Settings → MCP Servers.`
-        : `${this.opts.clientFile} is not stored. Choose it again in ADF Studio Settings → MCP Servers.`)
+        ? `The authorization server rejected the OAuth client in ${this.opts.clientFile}. Choose a current client file in ADF Studio Settings → MCP servers.`
+        : `${this.opts.clientFile} is not stored. Choose it again in ADF Studio Settings → MCP servers.`)
     }
     return info
   }

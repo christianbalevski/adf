@@ -1107,6 +1107,35 @@ describe('StreamBindingManager', () => {
     manager.stopAll('agent_stopped')
   })
 
+  it('does not open a declaration with an unsupported when expression, and logs the reason once', async () => {
+    const sink = await createTcpSink('second')
+    try {
+      const bus = ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
+      const logs: string[] = []
+      const workspace = { insertLog: (...args: string[]) => { logs.push(`${args[0]} ${args[2]} ${args[4]}`) } } as unknown as ConstructorParameters<typeof StreamBindingManager>[6]
+      const manager = createManager({ allow_tcp_bind: true, tcp_allowlist: [{ host: sink.host, port: sink.port }] }, null, null, workspace)
+      const declared = (id: string, when: string) => ({
+        id, a: { kind: 'umbilical' as const, filter: { event_types: ['test.event'], when } }, b: { kind: 'tcp' as const, host: sink.host, port: sink.port }, reconnect: true,
+      })
+      const declarations = [declared('odd', 'process.pid > 0'), declared('good', "event.payload.text === 'second'")]
+      manager.loadDeclarations(declarations)
+      await waitFor(() => manager.bindingsSummary().some(binding => binding.status === 'active'))
+      expect(manager.bindingsSummary().map(binding => binding.binding_id)).toEqual(['good'])
+      bus.publish({ event_type: 'test.event', timestamp: 1, source: 'agent:t', payload: { text: 'first' } })
+      bus.publish({ event_type: 'test.event', timestamp: 2, source: 'agent:t', payload: { text: 'second' } })
+      expect(await sink.received).not.toContain('first')
+
+      manager.applyConfig({ allow_tcp_bind: true, tcp_allowlist: [{ host: sink.host, port: sink.port }] }, structuredClone(declarations))
+      expect(logs.filter(line => line.includes('binding.not_readable'))).toEqual([
+        'warn binding.not_readable Stream bindings that cannot be used:\n"odd": Side a: Invalid when expression: Unknown name "process" (only "event" is available) at position 1',
+      ])
+      await expect(manager.bind({ a: declarations[0].a, b: declarations[0].b })).rejects.toThrow('Invalid when expression: Unknown name "process"')
+      manager.stopAll('agent_stopped')
+    } finally {
+      await sink.close()
+    }
+  })
+
   it('summarizes ws endpoints with the same shape whether pending or live', () => {
     ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
     const manager = createManager({})

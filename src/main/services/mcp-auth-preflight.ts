@@ -21,17 +21,18 @@ import { bundledMcpSpawnEnv, resolveBundledMcpSpawn } from './bundled-mcp-server
  *
  * Runtime-agnostic core — MUST NOT import 'electron'. Each runtime supplies
  * its IO:
- *  - Studio passes `waitForUser`, a dialog that stays up while the command
- *    runs and lets the user cancel or open the sign-in page again.
- *  - Headless runtimes (daemon/CLI) use createHeadlessMcpAuthPreflight():
+ *  - The connection test in Settings passes `waitForUser`: Studio shows a
+ *    dialog that stays up while the command runs and lets the user cancel or
+ *    open the sign-in page again.
+ *  - An agent's own installs use createHeadlessMcpAuthPreflight():
  *    the sign-in URL is opened best-effort and logged.
  */
 export interface McpAuthPreflightIO {
   /** Open the scraped sign-in URL (e.g. shell.openExternal). */
   openUrl: (url: string) => void | Promise<void>
   /**
-   * Studio: shown once the startup grace has passed, while the sign-in
-   * command runs. `signal` aborts when the command finishes; resolving before
+   * Settings' connection test: shown once the startup grace has passed, while
+   * the sign-in command runs. `signal` aborts when the command finishes; resolving before
    * that means the user cancelled. A server running on this computer opens
    * the browser itself, so with this IO the core opens the URL only for a
    * container (which cannot reach the browser); the dialog offers it again.
@@ -424,13 +425,10 @@ export async function runMcpAuthPreflight(
       failTunnel = error => settle(() => reject(error))
       const timer = setTimeout(() => {
         const minutes = Math.round(timeoutMs / 60_000)
-        const urlHint = callbackReady && scrapedUrl && !io.waitForUser
-          ? ` Authorization URL: ${scrapedUrl} — complete it in a browser, then call mcp_restart.`
-          : ''
         settle(() => reject(new Error(io.waitForUser
           ? `Sign-in to "${serverName}" did not finish within ${minutes} minutes. It is not signed in; try again.`
-          : `Interactive MCP authorization timed out after ${Math.round(timeoutMs / 1000)}s for "${serverName}".${urlHint}` +
-            ' Alternatively authorize once from ADF Studio, then call mcp_restart.',
+          : `Interactive MCP authorization timed out after ${Math.round(timeoutMs / 1000)}s for "${serverName}".` +
+            ' The sign-in command was ended. To try again, call mcp_install with auth:true for this server.',
         )))
       }, timeoutMs)
       // The dialog appears once the command has survived the startup grace.

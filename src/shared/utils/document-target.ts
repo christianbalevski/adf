@@ -21,12 +21,15 @@ export function normalizeVfsPath(path: string): string {
   return p.toLowerCase()
 }
 
+/** The two names of the primary document. */
+export const DOCUMENT_PATHS: readonly string[] = ['README.md', 'document.md']
+
 /**
  * `README.md` and `document.md` are the two built-in spellings of the document
  * (`AdfWorkspace.writeDocument` maps both onto the stored document row), so a
  * write to either is a write to the document whichever one the row carries.
  */
-const DOCUMENT_ALIASES = new Set(['readme.md', 'document.md'])
+const DOCUMENT_ALIASES = new Set(DOCUMENT_PATHS.map(normalizeVfsPath))
 
 function isSameDocument(target: string, documentPath: string): boolean {
   const t = normalizeVfsPath(target)

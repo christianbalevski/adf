@@ -143,10 +143,10 @@ export class FsWriteTool implements Tool {
   }
 
   /** Reject content exceeding the configured write limit (README/mind exempt). */
-  private overSizeLimit(path: string, content: string, workspace: AdfWorkspace): ToolResult | null {
+  private overSizeLimit(path: string, content: string | Buffer, workspace: AdfWorkspace): ToolResult | null {
     if (path === 'README.md' || path === 'document.md' || path === 'mind.md') return null
     const max = workspace.getAgentConfig().limits?.max_file_write_bytes ?? 5000000
-    const bytes = Buffer.byteLength(content, 'utf8')
+    const bytes = Buffer.byteLength(content)
     if (bytes > max) {
       const fmt = (b: number) => b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`
       return { content: `Write rejected: result is ${fmt(bytes)} but max_file_write_bytes is ${fmt(max)}.`, isError: true }
@@ -164,6 +164,8 @@ export class FsWriteTool implements Tool {
   ): ToolResult {
     if (encoding === 'base64') {
       const buffer = Buffer.from(content, 'base64')
+      const tooBig = this.overSizeLimit(path, buffer, workspace)
+      if (tooBig) return tooBig
       workspace.writeFileBuffer(path, buffer, mime_type)
       return { content: `Successfully wrote "${path}" (${buffer.length} bytes, binary)`, isError: false }
     }

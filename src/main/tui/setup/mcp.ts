@@ -99,10 +99,10 @@ export function studioOnlyReason(row: McpSourceRow): string | null {
   const e = row.entry
   if (!e) return null
   if (e.url && e.oauth && !e.bearerTokenEnvVar && !(e.headerEnv?.length)) {
-    return `${e.displayName} signs in with OAuth in the browser, which only ADF Studio runs today. Add it in Studio (Settings → MCP → ${e.displayName}, Connect), then it shows up here.`
+    return `${e.displayName} signs in with OAuth in the browser, which only ADF Studio runs today. Add it in Studio (Settings → MCP servers → ${e.displayName}, Connect), then it shows up here.`
   }
   if (e.auth || (e.credentialFiles?.length ?? 0) > 0) {
-    return `${e.displayName} needs a one-time sign-in step (it writes a credential file), which ADF Studio runs. Add it in Studio (Settings → MCP), then it shows up here.`
+    return `${e.displayName} needs a one-time sign-in step (it writes a credential file), which ADF Studio runs. Add it in Studio (Settings → MCP servers), then it shows up here.`
   }
   return null
 }

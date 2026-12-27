@@ -13,9 +13,9 @@ describe('vfsPathProblem', () => {
     expect(vfsPathProblem('x'.repeat(VFS_PATH_MAX_LENGTH + 1))).toBe(`Path is longer than ${VFS_PATH_MAX_LENGTH} characters.`)
     expect(vfsPathProblem('/etc/passwd')).toBe('Path must be relative.')
     expect(vfsPathProblem('a\\b.md')).toBe('Use forward slashes.')
-    expect(vfsPathProblem('a\nb.md')).toBe('Path contains control characters.')
-    expect(vfsPathProblem('a\u0000b')).toBe('Path contains control characters.')
-    expect(vfsPathProblem('a\u007Fb')).toBe('Path contains control characters.')
+    for (const character of ['\n', '\r', '\u0000', '\u007F', '\u0085', '\u2028', '\u2029']) {
+      expect(vfsPathProblem(`a${character}b.md`)).toBe('Path contains control characters.')
+    }
   })
 
   it('refuses empty, "." and ".." segments', () => {

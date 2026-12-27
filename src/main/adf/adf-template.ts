@@ -15,9 +15,11 @@ import { AdfDatabase } from './adf-database'
 import { readAgentConfig } from './agent-config-read'
 import { actsOnSystemTables } from './schema-guard'
 import { UNSAFE_KEYS } from '../../shared/utils/unsafe-keys'
+import { effectiveAudit, otherAuditPath } from '../../shared/utils/effective-audit'
 import type { AdfWorkspace } from './adf-workspace'
 import type {
   AgentConfig,
+  AuditConfig,
   CreateAgentOptions,
   FileProtectionLevel,
   ToolDeclaration,
@@ -237,6 +239,9 @@ export function mergeTemplateWithOverrides(
   overrides: Partial<CreateAgentOptions>
 ): MergeResult {
   const lockedFields = templateConfig.locked_fields ?? []
+  templateConfig = withOneAudit(templateConfig, effectiveAudit(templateConfig))
+  const audit = effectiveAudit(overrides)
+  if (audit) overrides = withOneAudit(overrides, { ...templateConfig.audit, ...audit })
 
   // ---- 1. locked_fields ----
   // A lock is a top-level key or a dotted path ('model', 'model.model_id').
@@ -249,7 +254,10 @@ export function mergeTemplateWithOverrides(
     if (path.some((key) => UNSAFE_KEYS.has(key))) {
       return { ok: false, error: `Template lock '${lock}' is not a config path.` }
     }
-    if (path[0] !== 'name') locks.push({ lock, path })
+    if (path[0] === 'name') continue
+    locks.push({ lock, path })
+    const other = otherAuditPath(path)
+    if (other) locks.push({ lock, path: other })
   }
   for (const { lock, path } of locks) {
     const wanted = valueAt(overrides, path)
@@ -394,6 +402,11 @@ export function mergeTemplateWithOverrides(
   delete options.stream_bind
 
   return { ok: true, options }
+}
+
+/** The config with this audit setting under both names, so that a lock on either is checked against the setting that applies. */
+function withOneAudit<T extends Partial<Pick<AgentConfig, 'context' | 'audit'>>>(config: T, audit: AuditConfig | undefined): T {
+  return audit ? { ...config, audit, context: { ...config.context, audit } } : config
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
