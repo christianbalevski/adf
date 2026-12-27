@@ -72,6 +72,7 @@ import { mergeAgentTemplate, validateTemplateFilePath } from '../../shared/utils
 import {
   decrypt
 } from '../crypto/identity-crypto'
+import { effectiveAudit } from '../../shared/utils/effective-audit'
 
 /**
  * `adf_meta` key marking that this file's loops have been grandfathered onto
@@ -2612,7 +2613,7 @@ export class AdfDatabase {
         context: {
           ...base.context,
           ...options.context,
-          audit: { ...AUDIT_DEFAULTS, ...base.context.audit, ...options.context?.audit },
+          audit: { ...AUDIT_DEFAULTS, ...effectiveAudit(base), ...effectiveAudit(options) },
           dynamic_instructions: { ...base.context.dynamic_instructions, ...options.context?.dynamic_instructions }
         },
         tools,

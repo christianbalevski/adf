@@ -303,7 +303,7 @@ HTTP.
 | `reason` | Meaning |
 |---|---|
 | `interval` | Dropped by a target's `interval_ms` window |
-| `superseded` | A queued latest-wins trigger (`inbox`, `file_change`) was evicted by a newer one. Owner inbox messages are never evicted |
+| `superseded` | A queued `inbox` trigger was replaced by a newer one, or a waiting `file_change` was replaced by a newer change of the same path or was the oldest of more than 64 waiting paths. Owner inbox messages are never evicted |
 | `hibernate` | The queued backlog was discarded on a non-idle state transition. Carries `dropped` (how many) instead of `trigger_type` |
 
 ## `provider.*` — stable

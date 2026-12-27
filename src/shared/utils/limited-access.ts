@@ -197,10 +197,6 @@ function limitCode(config: AgentConfig, changes: string[]): void {
     config.security.require_middleware_authorization = true
     changes.push('Middleware runs only from code you authorized')
   }
-  if (config.code_execution?.network) {
-    config.code_execution.network = false
-    changes.push('Code has no network of its own')
-  }
   const methods: unknown = restrictedMethods(config)
   const held: string[] = Array.isArray(methods) ? methods : []
   const missing = LIMITED_METHODS.filter((method) => !held.includes(method))

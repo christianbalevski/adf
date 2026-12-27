@@ -293,7 +293,9 @@ function handler(request) {
 
 When `warm: true` is set on a route, the sandbox worker is kept alive between requests instead of being destroyed after each execution. This reduces the startup time of each request. Use it for endpoints with many requests and for routes that keep state between calls.
 
-All API routes of an agent share one sandbox (`{agentId}:api`). A request to a route without `warm` ends that sandbox, and state in it is lost.
+All warm API routes of an agent share one sandbox (`{agentId}:api`). Authorized and unauthorized files use separate workers and share no state. Each request to a route without `warm` runs in a new sandbox of its own and does not affect the shared one.
+
+Requests to routes without `warm` use at most half of the runtime's limit for concurrent lambdas (at least one), so that the triggers, timers, and hooks of all agents can still run. The limit is the `sandboxMaxWorkers` setting; its default is half the CPU cores, from 4 to 32. All agents of the runtime share the API part. Further requests wait up to 10 seconds, at most 50 at a time. A request that waits longer, or that arrives when 50 are waiting, gets status 503 with a `Retry-After` header. When the client disconnects, its request stops waiting. If the lambda is already running, it is terminated for `GET` and `HEAD` requests and runs to its end for other methods. If a lambda calls another route without `warm` on the same runtime, both count.
 
 ### Response Cache
 

@@ -61,6 +61,8 @@ function makeHandler(taskOverrides: Partial<TaskRow> = {}) {
     tools: [],
     code_execution: {
       task_resolve: true,
+      // Without task_resolve: these tests are about the rule of the task itself.
+      restricted_methods: ['attestation_issue'],
       // Disable everything else so the test can't accidentally land in those branches.
       model_invoke: false,
       sys_lambda: false,

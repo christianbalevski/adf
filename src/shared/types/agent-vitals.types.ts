@@ -129,7 +129,6 @@ export interface AgentPowerInputs {
   wsConnectionCount: number
   mcpServers: Array<{ name: string; restricted: boolean; hasCredentials: boolean }>
   npmPackageCount: number
-  codeNetwork: boolean
   compute: { enabled: boolean; hostAccess: boolean; allowedTargets: string[] }
   /** Enabled triggers with at least one target, on_chat excluded. */
   triggers: Array<{ type: string; targets: number }>

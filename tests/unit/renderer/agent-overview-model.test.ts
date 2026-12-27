@@ -173,7 +173,7 @@ describe('power sections', () => {
       messaging: { receive: false, mode: 'listen_only', visibility: 'off', allowListCount: 0 },
       security: { requireSignature: false },
       serving: { publicEnabled: false, apiRouteCount: 0, sharedEnabled: false },
-      adapters: [], wsConnectionCount: 0, mcpServers: servers, npmPackageCount: 0, codeNetwork: false,
+      adapters: [], wsConnectionCount: 0, mcpServers: servers, npmPackageCount: 0,
       compute: { enabled: false, hostAccess: false, allowedTargets: [] }, triggers: [], sideLoopCount: 0,
       credentials: { plain: 0, sealed: 0 }, privateKey: 'none', timers: { active: 0 }
     })

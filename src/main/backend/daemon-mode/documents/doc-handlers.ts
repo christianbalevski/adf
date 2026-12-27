@@ -192,7 +192,6 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     return { content, revision }
   }),
 
-  // The daemon fires the running agent's document-edit trigger (setAgentDocument).
   // W3-F: a save over a stale revision is refused (409 stale_revision) with what is there now.
   [IPC.DOC_SET_DOCUMENT]: (ctx, _event, args: { content: string; baseRevision?: number }) => onOpenFile(ctx, 'Writing the open agent\'s document', () => {
     ctx.log.error('[IPC] DOC_SET_DOCUMENT: No workspace open')

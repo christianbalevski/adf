@@ -247,8 +247,6 @@ export interface AppState {
   inAppNotifications: boolean
   passwordDialogOpen: boolean
   passwordDialogFilePath: string | null
-  ownerMismatchDialogOpen: boolean
-  ownerMismatchFileOwnerDid: string | null
   /** FilePaths with an in-flight agent start (visible in sidebar as spinner) */
   startingFilePaths: Set<string>
   /** FilePaths with a registered but not yet completed stop (sidebar spinner) */
@@ -352,7 +350,6 @@ export interface AppState {
   setFinishedNotifications: (on: boolean) => void
   setInAppNotifications: (on: boolean) => void
   setPasswordDialogOpen: (open: boolean, filePath?: string | null) => void
-  setOwnerMismatchDialogOpen: (open: boolean, fileOwnerDid?: string | null) => void
   addStartingFilePath: (filePath: string) => void
   removeStartingFilePath: (filePath: string) => void
   addStoppingFilePath: (filePath: string) => void
@@ -462,8 +459,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   inAppNotifications: true,
   passwordDialogOpen: false,
   passwordDialogFilePath: null,
-  ownerMismatchDialogOpen: false,
-  ownerMismatchFileOwnerDid: null,
   startingFilePaths: new Set(),
   stoppingFilePaths: new Set(),
   showMeshGraph: false,
@@ -592,8 +587,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   setInAppNotifications: (inAppNotifications) => set({ inAppNotifications }),
   setPasswordDialogOpen: (open, filePath) =>
     set({ passwordDialogOpen: open, passwordDialogFilePath: filePath ?? null }),
-  setOwnerMismatchDialogOpen: (open, fileOwnerDid) =>
-    set({ ownerMismatchDialogOpen: open, ownerMismatchFileOwnerDid: fileOwnerDid ?? null }),
   addStartingFilePath: (filePath) =>
     set((s) => ({ startingFilePaths: new Set(s.startingFilePaths).add(filePath) })),
   removeStartingFilePath: (filePath) =>

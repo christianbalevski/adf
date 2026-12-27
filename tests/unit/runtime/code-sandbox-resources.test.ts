@@ -143,7 +143,7 @@ describe('CodeSandboxService global admission control', () => {
       expect((await second).result).toBe('2')
       expect((await third).result).toBe('3')
       expect(sandbox.getResourceStats()).toMatchObject({ warm: 1, waiting: 0 })
-      expect([...workersOf(sandbox).keys()]).toEqual(['third'])
+      expect([...workersOf(sandbox).keys()]).toEqual(['u:third'])
     } finally {
       sandbox.destroyAll()
     }
@@ -219,9 +219,9 @@ describe('CodeSandboxService global admission control', () => {
 
       // Third resident: 'a' is the least recently used, so it goes.
       await sandbox.execute('res-warm-c', 'return 1', 10000)
-      expect(workersOf(sandbox).has('res-warm-a')).toBe(false)
-      expect(workersOf(sandbox).has('res-warm-b')).toBe(true)
-      expect(workersOf(sandbox).has('res-warm-c')).toBe(true)
+      expect(workersOf(sandbox).has('u:res-warm-a')).toBe(false)
+      expect(workersOf(sandbox).has('u:res-warm-b')).toBe(true)
+      expect(workersOf(sandbox).has('u:res-warm-c')).toBe(true)
 
       // Eviction is transparent to the agent — the sandbox comes back, minus
       // the module state it had parked (the documented cost of the TTL).
@@ -237,15 +237,15 @@ describe('CodeSandboxService global admission control', () => {
 
     try {
       await sandbox.execute('res-ttl-idle', 'return 1', 10000)
-      expect(workersOf(sandbox).has('res-ttl-idle')).toBe(true)
+      expect(workersOf(sandbox).has('u:res-ttl-idle')).toBe(true)
 
       // Age it past WARM_IDLE_TTL_MS (5 minutes). The sweep is lazy — it runs
       // on the next admission rather than on a timer, so the service never
       // holds the event loop open.
-      workersOf(sandbox).get('res-ttl-idle')!.lastUsed = Date.now() - 10 * 60_000
+      workersOf(sandbox).get('u:res-ttl-idle')!.lastUsed = Date.now() - 10 * 60_000
       await sandbox.execute('res-ttl-other', 'return 1', 10000)
 
-      expect(workersOf(sandbox).has('res-ttl-idle')).toBe(false)
+      expect(workersOf(sandbox).has('u:res-ttl-idle')).toBe(false)
       expect(sandbox.getResourceStats().warm).toBe(1)
     } finally {
       sandbox.destroyAll()

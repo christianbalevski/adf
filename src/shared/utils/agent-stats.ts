@@ -41,11 +41,11 @@
  *     4.8k / 7k / 10k XP                                  22 / 26 / 30
  *   Power: Access, Reach, Autonomy                  points / max       Lv
  *     empty config                                0, 0, 0              1, 1, 1
- *     default fresh agent                   1.75, 2, 2 / 19.25, 21.5, 15.5  3, 3, 3
+ *     default fresh agent                   1.75, 2, 2 / 18.25, 21.5, 15.5  3, 3, 3
  *     heavily equipped public, autonomous agent with
  *       host access, 3 adapters, 6 MCP servers
- *       (HEAVY fixture in the tests)              18.75, 19.5, 14.25   20, 18, 18
- *     every factor at its cap                     19.25, 21.5, 15.5    20, 20, 20
+ *       (HEAVY fixture in the tests)              17.75, 19.5, 14.25   19, 18, 18
+ *     every factor at its cap                     18.25, 21.5, 15.5    20, 20, 20
  */
 
 import type { AgentConfig, TimerSchedule } from '../types/adf-v02.types'
@@ -130,7 +130,7 @@ export function levelPosition(xp: number, curve: LevelCurve): LevelPosition {
 
 /**
  * Access: what the agent can do. A default agent (files, sandbox code,
- * sys_fetch) has 1.75 of 19.25 points, Lv 3.
+ * sys_fetch) has 1.75 of 18.25 points, Lv 3.
  */
 export const ACCESS_TOOL_POINTS: Record<string, { points: number; label: string }> = {
   fs_read: { points: 0.25, label: 'Reads its own files' },
@@ -155,7 +155,6 @@ export const ACCESS_POINTS = {
   mcpServerCap: 6,
   npmPackage: 0.25,
   npmPackageCap: 1,
-  codeNetwork: 1,
   computeEnabled: 0.5,
   hostAccess: 2,
   computeHostTarget: 1.5,
@@ -226,7 +225,6 @@ export const POWER_MAX: { access: number; reach: number; autonomy: number } = {
     ACCESS_POINTS.computeHostTarget +
     ACCESS_POINTS.computeEnabled +
     ACCESS_POINTS.hostAccess +
-    ACCESS_POINTS.codeNetwork +
     ACCESS_POINTS.npmPackageCap +
     ACCESS_POINTS.mcpServerCap * (ACCESS_POINTS.mcpServer + ACCESS_POINTS.mcpCredentials) +
     ACCESS_POINTS.credentialCap +
@@ -368,15 +366,6 @@ export function scoreAccess(inputs: AgentPowerInputs): PowerStat {
       points: ACCESS_POINTS.hostAccess,
       gated: false,
       configPath: 'compute.host_access'
-    })
-  }
-  if (inputs.codeNetwork) {
-    factors.push({
-      id: 'code:network',
-      label: 'Sandbox code has direct network access',
-      points: ACCESS_POINTS.codeNetwork,
-      gated: false,
-      configPath: 'code_execution.network'
     })
   }
   if (inputs.npmPackageCount > 0) {
@@ -813,7 +802,6 @@ export function powerInputsFromConfig(config: Partial<AgentConfig>, tables: Powe
     wsConnectionCount: (config.ws_connections ?? []).filter((c) => c?.enabled).length,
     mcpServers,
     npmPackageCount: config.code_execution?.packages?.length ?? 0,
-    codeNetwork: !!config.code_execution?.network,
     compute: {
       enabled: !!config.compute?.enabled,
       hostAccess: !!config.compute?.host_access,

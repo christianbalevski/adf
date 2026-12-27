@@ -13,7 +13,7 @@
  *   URL is shown as the fallback. If Claude's page shows a code, the user
  *   pastes it and it is relayed to the daemon (`submitClaudeCode`).
  *
- * The daemon keeps these sessions itself (separate from ADF Studio's).
+ * The daemon keeps these sessions; ADF Studio uses them when connected to it.
  */
 
 import { spawn as nodeSpawn } from 'child_process'

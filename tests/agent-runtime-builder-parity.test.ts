@@ -1187,7 +1187,7 @@ describe('AgentRuntimeBuilder parity: owner OAuth client file', () => {
     const { agent } = await build(null)
     try {
       const factory = (agent.mcpManager as unknown as { oauthProviderFactory: McpOAuthProviderFactory }).oauthProviderFactory
-      await expect(factory(server)!.clientInformation()).rejects.toThrow('client.json is not stored. Choose it again in ADF Studio Settings → MCP Servers.')
+      await expect(factory(server)!.clientInformation()).rejects.toThrow('client.json is not stored. Choose it again in ADF Studio Settings → MCP servers.')
     } finally {
       await agent.disposeAsync()
     }
@@ -1226,7 +1226,7 @@ describe('AgentRuntimeBuilder parity: owner OAuth client file', () => {
     fakeAgentStore()
     // The state the connect manager's terminal branch leaves for a missing client.
     const connect = vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(async function (this: McpClientManager, cfg: McpServerConfig) {
-      this.markFailed(cfg, 'client.json is not stored. Choose it again in ADF Studio Settings → MCP Servers.')
+      this.markFailed(cfg, 'client.json is not stored. Choose it again in ADF Studio Settings → MCP servers.')
       return null
     })
     const { filePath, workspace } = makeAgentFile('agent-1')

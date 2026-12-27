@@ -19,7 +19,7 @@ import type { AdfWorkspace } from '../adf/adf-workspace'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { hostProgramRefusals } from './owner-refusals'
 import { getUmbilicalBus } from './umbilical-bus'
-import { compileUmbilicalFilter } from './umbilical-filter'
+import { compileUmbilicalFilter, compileWhenExpression } from './umbilical-filter'
 import type { ProtectionDenial } from '../../shared/types/tool.types'
 import {
   commandText,
@@ -459,8 +459,14 @@ export class StreamBindingManager {
 
   /** The declarations that can be used. The others are not opened, and the agent's log says why, once. */
   private readDeclarations(declared: unknown): StreamBindingDeclaration[] {
-    const { usable, damaged, refused } = readStreamBindings(declared)
-    const problems = refused ? [refused] : damaged.map(({ name, problem }) => `"${cleanText(name)}": ${problem}`)
+    const { usable: readable, damaged, refused } = readStreamBindings(declared)
+    const unusable: Array<{ name: string; problem: string }> = [...damaged]
+    const usable = readable.filter((declaration) => {
+      const problem = whenProblem(declaration.a)
+      if (problem) unusable.push({ name: declaration.id, problem: `Side a: ${problem}` })
+      return !problem
+    })
+    const problems = refused ? [refused] : unusable.map(({ name, problem }) => `"${cleanText(name)}": ${problem}`)
     const said = problems.join('\n')
     if (said !== this.problemsSaid) {
       this.problemsSaid = said
@@ -1136,7 +1142,6 @@ export class StreamBindingManager {
       max_rate_per_sec: filter?.max_rate_per_sec,
       exclude_source: filter?.exclude_source,
     }, {
-      whenFilename: `stream-bind:${context.binding_id}:umbilical-filter`,
       // A rate-limited frame is a dropped frame; report it like any other drop.
       onRateLimited: () => { context.drops.count += 1 },
       // Feedback-loop guard, unconditional and not overridable by config: this
@@ -1297,6 +1302,17 @@ export class StreamBindingManager {
     } catch {
       // Stream binding observability must not affect the data path.
     }
+  }
+}
+
+/** Why the `when` of an umbilical endpoint cannot be used, or null. */
+function whenProblem(endpoint: StreamBindEndpoint): string | null {
+  if (endpoint.kind !== 'umbilical' || !endpoint.filter?.when) return null
+  try {
+    compileWhenExpression(endpoint.filter.when)
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
   }
 }
 

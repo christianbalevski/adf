@@ -22,9 +22,9 @@ jobs:
   # can't cross-build a macOS .dmg on Linux or a Windows .exe on macOS.
   # macos-15 (Apple Silicon) builds TWO dmgs: the arm64-only dmg (smaller,
   # for Apple Silicon users) plus a universal dmg that covers Intel Macs —
-  # electron-builder packs the app once per arch, rebuilding better-sqlite3
-  # for each (the Xcode toolchain cross-compiles x64 on arm64 fine), and
-  # lipo-merges the two via @electron/universal. The universal dmg replaced
+  # electron-builder packs the app once per arch and lipo-merges the two via
+  # @electron/universal. better-sqlite3 is not rebuilt: it runs from its
+  # prebuilt binaries for each arch. The universal dmg replaced
   # the macos-13 Intel job, which sat queued / never got a runner on every
   # release. macos-15, not macos-14: GitHub retired the macOS 14 images on
   # 2026-11-02 (actions/runner-images#13518).
@@ -228,9 +228,9 @@ jobs:
           node-version: '^22.23.4'
           cache: npm
 
-      # --ignore-scripts: the bundle needs no Electron binary and no
-      # Electron-ABI better-sqlite3 (the root postinstall); esbuild's platform
-      # binary arrives as an optional dependency.
+      # --ignore-scripts: the bundle needs no Electron binary (the root
+      # postinstall); esbuild's platform binary arrives as an optional
+      # dependency.
       - name: Install dependencies
         run: npm ci --ignore-scripts
 

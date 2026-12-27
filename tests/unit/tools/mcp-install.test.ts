@@ -207,7 +207,7 @@ describe('McpInstallTool attach mode (Settings registrations)', () => {
     const content = JSON.parse(result.content)
 
     expect(result.isError).toBe(true)
-    expect(content.error).toMatch(/not made available to agents.*Available to agents/s)
+    expect(content.error).toMatch(/not made available to agents.*Agent access to On/s)
     expect(config.mcp.servers).toHaveLength(0)
     expect(connect).not.toHaveBeenCalled()
   })

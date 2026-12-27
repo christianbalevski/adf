@@ -32,6 +32,7 @@ function makeShell(opts: {
   }
   const fakeWorkspace: any = {
     insertLog: () => {}, insertTask: () => {}, listFiles: () => [],
+    readFile: (p: string) => vfs[p]?.content ?? null,
     isFileAuthorized: (p: string) => !!vfs[p]?.authorized,
     getFileProtection: () => 'none',
   }

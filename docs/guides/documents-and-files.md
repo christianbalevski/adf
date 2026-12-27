@@ -282,7 +282,7 @@ The **Files** tab includes a section for database tables where you can:
 
 ## File Write Size Limits
 
-The `limits.max_file_write_bytes` setting (default: 5 MB) controls the maximum size of files an agent can write via `fs_write`. If the content exceeds this limit, the write is rejected with an error message. The agent can request a higher limit with [`sys_update_config`](tools.md#sys_update_config), which needs the owner's approval.
+The `limits.max_file_write_bytes` setting (default: 5 MB) controls the maximum size of files an agent can write via `fs_write`. If the content exceeds this limit, the write is rejected with an error message. Base64 content counts by its decoded size. The agent can request a higher limit with [`sys_update_config`](tools.md#sys_update_config), which needs the owner's approval.
 
 This limit does not apply to `README.md` or `mind.md`. It applies to `soul.md`.
 

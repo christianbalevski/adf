@@ -488,10 +488,8 @@ export class CreateAdfTool implements Tool {
         if (network) writeNetworkFile(newWorkspace.getDatabase(), network)
         // D1: provision identity — envelopes, sealed keys, stamps, attestations
         ensureWorkspaceIdentity(newWorkspace)
-        // Set parent lineage — use DID if available, fall back to config ID
         const parentDid = workspace.getDid()
-        const parentId = parentDid || workspace.getAgentConfig().id
-        newWorkspace.getDatabase().setMeta('adf_parent_did', parentId)
+        if (parentDid) newWorkspace.getDatabase().setMeta('adf_parent_did', parentDid)
 
         // Inject template files (after creation so they overwrite defaults)
         if (templateData) {
@@ -602,6 +600,11 @@ export class CreateAdfTool implements Tool {
         if (template) result += `\nTemplate: ${template}`
         if (files?.length) result += `\nFiles injected: ${files.length}`
         if (kept.length) result += `\nRestricted as in this agent or the template: ${kept.join(', ')}. Only the owner can change it.`
+        if (configOverrides.audit) {
+          result += configOverrides.context?.audit
+            ? '\nAudit: context.audit applies. The top-level audit has no effect while context.audit is set.'
+            : '\nAudit: set in context.audit.'
+        }
         result += `\nAutostarted: ${autostarted}`
 
         return { content: result, isError: false }

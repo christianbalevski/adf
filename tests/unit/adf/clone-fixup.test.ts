@@ -240,17 +240,17 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
     expect(result.trusted).toBe(true)
   })
 
-  it('snapshots the source DID off the untouched copy (falls back to config id)', () => {
+  it('snapshots the source DID off the untouched copy (null without one)', () => {
     const src = makeSource()
     const copy = AdfWorkspace.open(src.path)
     open.push(copy)
-    expect(snapshotCloneSource(copy)).toEqual({ did: src.did, id: src.did, didVerified: true })
+    expect(snapshotCloneSource(copy)).toEqual({ did: src.did, didVerified: true })
 
     const dir = mkdtempSync(join(tmpdir(), 'adf-clone-fixup-nodid-'))
     dirs.push(dir)
     const noDid = AdfWorkspace.create(join(dir, 'source.adf'), { name: 'legacy' })
     open.push(noDid)
-    expect(snapshotCloneSource(noDid)).toEqual({ did: null, id: noDid.getAgentConfig().id, didVerified: false })
+    expect(snapshotCloneSource(noDid)).toEqual({ did: null, didVerified: false })
   })
 
   it('verifies the source DID against its public key (sealed keys included)', () => {
@@ -259,7 +259,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
     open.push(copy)
     // Envelope locked in this process: getSigningKeys is null, the public row is still plain
     expect(copy.getSigningKeys(null)).toBeNull()
-    expect(snapshotCloneSource(copy)).toEqual({ did: sealed.did, id: sealed.did, didVerified: true })
+    expect(snapshotCloneSource(copy)).toEqual({ did: sealed.did, didVerified: true })
 
     // Crafted adf_meta: a victim's well-formed DID over someone else's keys
     const victim = makeIdentity()
@@ -269,17 +269,16 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
     t.close()
     const tc = AdfWorkspace.open(tampered.path)
     open.push(tc)
-    expect(snapshotCloneSource(tc)).toEqual({ did: victim.did, id: victim.did, didVerified: false })
+    expect(snapshotCloneSource(tc)).toEqual({ did: victim.did, didVerified: false })
 
     // Malformed DID is ignored entirely
     const junk = makeSource()
     const j = AdfWorkspace.open(junk.path)
     j.getDatabase().setMeta('adf_did', 'did:key:not-a-key', 'readonly')
-    const junkId = j.getAgentConfig().id
     j.close()
     const jc = AdfWorkspace.open(junk.path)
     open.push(jc)
-    expect(snapshotCloneSource(jc)).toEqual({ did: null, id: junkId, didVerified: false })
+    expect(snapshotCloneSource(jc)).toEqual({ did: null, didVerified: false })
   })
 
   describe('fresh identity (adf_identity deselected)', () => {
@@ -381,18 +380,19 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       expect(readAdfAttestations(ws).filter((a) => a.role === 'clone')[0]?.scope).toBe(src.did)
     })
 
-    it('records no clone cert when the source had no DID, but still parents by config id', () => {
+    it('records no clone cert and no parent when the source had no DID', () => {
       const dir = mkdtempSync(join(tmpdir(), 'adf-clone-fixup-legacy-'))
       dirs.push(dir)
       const path = join(dir, 'source.adf')
       const legacy = AdfWorkspace.create(path, { name: 'legacy' })
-      const legacyId = legacy.getAgentConfig().id
+      // The parent of the source must not remain as the parent of the copy.
+      legacy.setMeta('adf_parent_did', makeIdentity().did, 'readonly')
       legacy.close()
 
       const { ws, result } = cloneOf(path, ['adf_identity'])
       expect(result.cloneAttested).toBe(false)
       expect(readAdfAttestations(ws).some((a) => a.role === 'clone')).toBe(false)
-      expect(ws.getMeta('adf_parent_did')).toBe(legacyId)
+      expect(ws.getMeta('adf_parent_did')).toBe('')
       expect(ws.getDid()).toBeTruthy()
     })
   })

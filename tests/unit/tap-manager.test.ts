@@ -69,20 +69,22 @@ describe('TapManager', () => {
     expect(execute).toHaveBeenCalledTimes(1)
   })
 
-  it('does not evaluate when expressions in the main-process global scope', async () => {
-    const { bus, manager, execute } = makeHarness()
-    await manager.register([makeTap({
-      filter: {
-        event_types: ['db.write'],
-        when: "typeof process !== 'undefined'",
-        allow_wildcard: false,
-      },
-    })])
+  it('leaves out a tap with an unsupported when expression, logs the reason and registers the others', async () => {
+    const { bus, manager, execute, insertLog } = makeHarness()
+    await manager.register([
+      makeTap({ filter: { event_types: ['db.write'], when: "typeof process !== 'undefined'", allow_wildcard: false } }),
+      makeTap({ name: 'tools', filter: { event_types: ['tool.completed'], allow_wildcard: false } }),
+    ])
+    expect(insertLog).toHaveBeenCalledWith('error', 'umbilical_tap', 'register_failed', 'orders',
+      expect.stringContaining('Invalid when expression for tap "orders": Error: Unknown name "process"'))
 
     bus.publish({ event_type: 'db.write', timestamp: 1, source: 'agent:t', payload: { sql: 'INSERT INTO local_orders VALUES (1)' } })
     await tick()
-
     expect(execute).not.toHaveBeenCalled()
+
+    bus.publish({ event_type: 'tool.completed', timestamp: 2, source: 'agent:t', payload: {} })
+    await tick()
+    expect(execute).toHaveBeenCalledTimes(1)
   })
 
   it('suppresses events from the tap lambda when exclude_own_origin is enabled', async () => {

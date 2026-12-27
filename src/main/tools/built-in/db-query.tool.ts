@@ -35,6 +35,9 @@ function isAllowedReadTable(name: string): boolean {
   return name === 'sqlite_master' || name.startsWith('local_') || ADF_READ_ALLOWED.has(name)
 }
 
+const SENSITIVE_TABLES_REFUSAL =
+  'Access to adf_meta, adf_config, and adf_identity is not allowed. Use sys_get_meta for adf_meta and sys_get_config for adf_config.'
+
 const MAX_ROWS = 500
 /** Runs of one query, each after a new check: the schema can change between check and run. */
 const MAX_ATTEMPTS = 5
@@ -70,6 +73,11 @@ export class DbQueryTool implements Tool {
       return { content: 'WITH statements that modify data are not allowed in db_query. Use db_execute.', isError: true }
     }
 
+    // Block access to sensitive tables (check sanitized SQL, not raw)
+    if (sanitized.includes('adf_meta') || sanitized.includes('adf_config') || sanitized.includes('adf_identity')) {
+      return { content: SENSITIVE_TABLES_REFUSAL, isError: true }
+    }
+
     // Validate tables against sanitized SQL (comments/literals removed)
     const hasFrom = /\bfrom\b/.test(sanitized)
     if (hasFrom) {
@@ -80,11 +88,6 @@ export class DbQueryTool implements Tool {
           isError: true
         }
       }
-    }
-
-    // Block access to sensitive tables (check sanitized SQL, not raw)
-    if (sanitized.includes('adf_meta') || sanitized.includes('adf_config') || sanitized.includes('adf_identity')) {
-      return { content: 'Access to adf_meta, adf_config, and adf_identity is not allowed. Use sys_get_config instead.', isError: true }
     }
 
     // Block PRAGMA table-valued functions (e.g. pragma_table_info) — prevents
@@ -162,7 +165,7 @@ export class DbQueryTool implements Tool {
       const touched = [...analysis.reads, ...analysis.writes]
       const sensitive = touched.find(t => t === 'adf_identity' || t === 'adf_meta' || t === 'adf_config')
       if (sensitive) {
-        return { content: 'Access to adf_meta, adf_config, and adf_identity is not allowed. Use sys_get_config instead.', isError: true }
+        return { content: SENSITIVE_TABLES_REFUSAL, isError: true }
       }
       const forbidden = touched.find(t => !isAllowedReadTable(t))
       if (forbidden) {

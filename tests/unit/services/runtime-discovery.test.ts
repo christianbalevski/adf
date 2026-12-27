@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { networkInterfaces } from 'node:os'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RuntimeDiscovery, type DiscoveryMesh, type DiscoveryTailnet } from '../../../src/main/services/runtime-discovery'
@@ -145,6 +146,58 @@ describe('RuntimeDiscovery', () => {
     await waitFor(() => services.length === 2)
     expect(services[0].stops).toBe(1)
     expect(services[1].started[0]).toMatchObject({ announce: true, mesh: true, remote: null, iface: '192.168.1.20' })
+  })
+
+  it('ADF_MDNS_INTERFACE selects the announcing address among the allowed ones only', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const announcedFrom = async (env: string) => {
+      vi.stubEnv('ADF_MDNS_INTERFACE', env)
+      const { discovery, services, mesh, server } = setup()
+      server.lan = ['192.168.1.20', '10.0.0.5']
+      mesh.tiers.add('lan')
+      discovery.start()
+      await waitFor(() => services.length === 1)
+      await new Promise(resolve => setTimeout(resolve, 40))
+      await discovery.stop()
+      expect(services).toHaveLength(1)
+      return services[0].started[0].iface
+    }
+    try {
+      expect(await announcedFrom('')).toBe('192.168.1.20')
+      expect(await announcedFrom(' 10.0.0.5 ')).toBe('10.0.0.5')
+      expect(warn).not.toHaveBeenCalled()
+      expect(await announcedFrom('172.16.0.9')).toBe('192.168.1.20')
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0][0]).toMatch(/ADF_MDNS_INTERFACE=172\.16\.0\.9 is not used.*Announcing from 192\.168\.1\.20/)
+    } finally {
+      vi.unstubAllEnvs()
+      warn.mockRestore()
+    }
+  })
+
+  it('with MESH_HOST=0.0.0.0 ADF_MDNS_INTERFACE selects an address of this computer', async () => {
+    const own = Object.values(networkInterfaces()).flat().find(a => a && a.family === 'IPv4' && !a.internal)?.address
+    if (!own) return // no network on this computer
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const announcedFrom = async (env: string) => {
+      vi.stubEnv('ADF_MDNS_INTERFACE', env)
+      const { discovery, services, mesh, server } = setup()
+      server.lan = ['0.0.0.0']
+      mesh.tiers.add('lan')
+      discovery.start()
+      await waitFor(() => services.length === 1)
+      await discovery.stop()
+      return services[0].started[0].iface
+    }
+    try {
+      expect(await announcedFrom(own)).toBe(own)
+      expect(warn).not.toHaveBeenCalled()
+      expect(await announcedFrom('203.0.113.9')).toBe('0.0.0.0')
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllEnvs()
+      warn.mockRestore()
+    }
   })
 
   it('does not restart every poll when an announce does not take', async () => {

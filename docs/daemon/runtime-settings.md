@@ -151,7 +151,8 @@ Subscription providers (`claude-subscription`, `chatgpt-subscription`,
 claude|chatgpt|grok`, `/login` in the terminal app, or the `/auth/claude/*`,
 `/auth/chatgpt/*` and `/auth/grok/*` endpoints (see
 [subscription sign-in](api-guide.md#channels-mcp-servers-and-providers)). For
-ChatGPT and Grok the daemon keeps its own session, separate from Studio's.
+ChatGPT and Grok the daemon stores the session, and Studio uses it when it is
+connected to that daemon.
 Claude's session is the local Claude Code install's own, shared with Studio and
 with Claude Code itself.
 

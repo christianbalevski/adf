@@ -203,8 +203,8 @@ export function AboutTab() {
             Anthropic, OpenAI, OpenAI-compatible, OpenRouter, ChatGPT Subscription, Grok Subscription, or Claude Subscription provider.
           </li>
           <li>
-            <strong>Create or open an .adf</strong> — Use <em>+ New .adf</em> on the
-            home screen, or open an existing file.
+            <strong>Create or open an .adf</strong> — Use <em>New agent</em> in the
+            sidebar, or open an existing file.
           </li>
           <li>
             <strong>Configure the agent</strong> — Set its instructions, model, and
@@ -215,8 +215,8 @@ export function AboutTab() {
             auto-start / autonomous mode to let it run on its own.
           </li>
           <li>
-            <strong>Track directories</strong> — Add a folder to the Tracked
-            Directories panel so the home screen sees all your .adf files at a glance.
+            <strong>Track directories</strong> — Choose <em>Track folder…</em> in the
+            sidebar&apos;s folder menu. The sidebar then lists the .adf files in that folder.
           </li>
         </ol>
       </section>

@@ -2739,7 +2739,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
       cycleIndexRef.current[key] = next
       focusAgent(filePaths[next])
       // Cycling also SELECTS (AoE idle-villager contract): arriving at an
-      // agent, your command keys (M/H/G/S) must work immediately. focusAgent
+      // agent, your command keys (M/G/⇧S) must work immediately. focusAgent
       // already centered the camera, so no second jump.
       selectAgents([filePaths[next]], { center: false })
     }

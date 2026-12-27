@@ -34,7 +34,8 @@ import { hostname } from 'os'
 import { isDeepStrictEqual } from 'node:util'
 import type { MeshManager, ServableAgent } from '../runtime/mesh-manager'
 import type { CodeSandboxService } from '../runtime/code-sandbox'
-import { loadLambdaSource } from '../runtime/ts-transpiler'
+import { configIdOwner, sandboxIdFor } from '../runtime/sandbox-id'
+import { loadLambdaSource, type LambdaSource } from '../runtime/ts-transpiler'
 import type { WsConnectionManager } from './ws-connection-manager'
 import { MAX_WS_PAYLOAD_BYTES, MESH_INBOX_BODY_LIMIT } from './mesh-limits'
 import type { AgentConfig, AlfAgentCard, AlfAttestation, AlfMessage, HttpRequest, HttpResponse, ServingApiRoute } from '../../shared/types/adf-v02.types'
@@ -60,6 +61,57 @@ import { serialQueue } from '../utils/concurrency'
 
 export interface MeshServerSettings {
   get(key: string): unknown
+}
+
+/** Longest wait of a request for a cold API slot; also its Retry-After. */
+const COLD_API_WAIT_MS = 10_000
+const COLD_API_MAX_WAITING = 50
+
+/**
+ * The cold API runs of this runtime. They take permits that the cold trigger
+ * and timer lambdas and the hooks of all agents share, and any client can
+ * start them, so they get half. The others wait: a page sends about six
+ * requests at once, and a small computer has two slots. The wait ends, so a
+ * route that calls another one cannot hold its slot forever.
+ */
+class ColdApiSlots {
+  private running = 0
+  private limit = 1
+  private readonly waiting: Array<() => void> = []
+
+  /** False: `signal` fired, too many wait, or the wait was too long. True: call release() after the run. */
+  async take(maxCold: number, signal: AbortSignal): Promise<boolean> {
+    this.limit = Math.max(1, Math.floor(maxCold / 2))
+    if (signal.aborted) return false
+    if (this.running < this.limit) {
+      this.running++
+      return true
+    }
+    if (this.waiting.length >= COLD_API_MAX_WAITING) return false
+    return new Promise((resolve) => {
+      const settle = (taken: boolean): void => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', giveUp)
+        resolve(taken)
+      }
+      const start = (): void => settle(true)
+      const giveUp = (): void => {
+        this.waiting.splice(this.waiting.indexOf(start), 1)
+        settle(false)
+      }
+      const timer = setTimeout(giveUp, COLD_API_WAIT_MS)
+      signal.addEventListener('abort', giveUp, { once: true })
+      this.waiting.push(start)
+    })
+  }
+
+  release(): void {
+    this.running--
+    while (this.running < this.limit && this.waiting.length > 0) {
+      this.running++
+      this.waiting.shift()!()
+    }
+  }
 }
 
 // ===========================================================================
@@ -259,6 +311,7 @@ export class MeshServer {
   private starting: Promise<void> | null = null
   private stopping: Promise<void> | null = null
   private agentCaches = new Map<string, ApiResponseCache>()
+  private readonly coldApiSlots = new ColdApiSlots()
   private lanReach: LanReach | null = null
   private lanListeners: LanListeners | null = null
   private lanTimer: ReturnType<typeof setInterval> | null = null
@@ -891,16 +944,16 @@ export class MeshServer {
     const filePath = route.lambda.slice(0, lastColon)
     const fnName = route.lambda.slice(lastColon + 1)
 
-    let fileContent: string | null
+    let source: LambdaSource | null
     try {
-      fileContent = await loadLambdaSource(p => agent.workspace.readFile(p), filePath)
+      source = await loadLambdaSource(agent.workspace, filePath)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       agent.workspace.insertLog('error', 'serving', 'api_request', route.lambda, `${reqLabel} → 500 (${msg})`)
       reply.code(500).send({ error: msg })
       return
     }
-    if (fileContent === null) {
+    if (source === null) {
       agent.workspace.insertLog('error', 'serving', 'api_request', route.lambda, `${reqLabel} → 500 (file not found: ${filePath})`)
       reply.code(500).send({ error: `Lambda file not found: ${filePath}` })
       return
@@ -980,7 +1033,7 @@ export class MeshServer {
     // isAuthorized field, so a serving route would inherit whatever auth flag
     // some other entry point (an authorized sys_lambda/tap) last left on the
     // shared handler — silently bypassing file/table/config protection.
-    const fileAuthorized = agent.workspace.isFileAuthorized(filePath)
+    const { code, authorized: fileAuthorized } = source
     const onAdfCall = (method: string, args: unknown) =>
       withAuthorization(fileAuthorized, () => agent.adfCallHandler!.handleCall(method, args))
 
@@ -990,8 +1043,29 @@ export class MeshServer {
       isAuthorized: fileAuthorized
     }
 
-    const sandboxId = `${agent.config.id}:api`
     const warm = route.warm ?? false
+    // Warm routes share this sandbox. The others run isolated, each request in a
+    // worker of its own, as cold trigger lambdas do (system-scope-handler.ts).
+    const sandboxId = sandboxIdFor(agent.config.id, 'api')
+
+    // Without its client a cold request does not wait for a slot. A running one
+    // stops only when it is a read: another one may be in the middle of its work.
+    const client = new AbortController()
+    const isRead = request.method === 'GET' || request.method === 'HEAD'
+    if (!warm) {
+      reply.raw.once('close', () => client.abort())
+      if (reply.raw.destroyed) client.abort()
+    }
+    const clientGone = (): void => {
+      agent.workspace.insertLog('info', 'serving', 'api_response', route.lambda, `${reqLabel} → client disconnected`)
+      reply.code(499).send()
+    }
+    if (!warm && !await this.coldApiSlots.take(codeSandbox.getResourceStats().maxCold, client.signal)) {
+      if (client.signal.aborted) return clientGone()
+      agent.workspace.insertLog('warn', 'serving', 'api_response', route.lambda, `${reqLabel} → 503 (too many API requests at once)`)
+      reply.code(503).header('Retry-After', String(COLD_API_WAIT_MS / 1000)).send({ error: 'Too many API requests at once. Try again later.' })
+      return
+    }
 
     try {
       const agentConfig = agent.workspace.getAgentConfig()
@@ -1004,12 +1078,14 @@ export class MeshServer {
         source: `lambda:${filePath}:${fnName}`,
         payload: { lambda_path: filePath, function_name: fnName, kind: 'api_route' }
       })
-      const result = await withSource(`lambda:${filePath}:${fnName}`, agent.config.id, () =>
-        codeSandbox.execute(sandboxId, fileContent, timeout, onAdfCall, toolConfig, {
-          handlerAuthorized: fileAuthorized,
-          agent: agent.config.id,
-          call: { fn: fnName, arg: httpReq, missing: `API function "${fnName}" not found in "${filePath}"` },
-        })
+      const opts = {
+        handlerAuthorized: fileAuthorized,
+        agent: configIdOwner(agent.config.id),
+        call: { fn: fnName, arg: httpReq, missing: `API function "${fnName}" not found in "${filePath}"` },
+      }
+      const result = await withSource(`lambda:${filePath}:${fnName}`, agent.config.id, () => warm
+        ? codeSandbox.execute(sandboxId, code, timeout, onAdfCall, toolConfig, opts)
+        : codeSandbox.executeIsolated(sandboxId, code, timeout, onAdfCall, toolConfig, { ...opts, ephemeral: true, ...(isRead ? { signal: client.signal } : {}) })
       )
       emitUmbilicalEvent({
         event_type: result.error ? 'lambda.failed' : 'lambda.completed',
@@ -1022,12 +1098,9 @@ export class MeshServer {
         }
       })
 
-      if (!warm) {
-        agent.codeSandboxService.destroy(sandboxId)
-      }
-
       const durationMs = +(performance.now() - t0).toFixed(2)
 
+      if (result.errorCode === 'ABORTED') return clientGone()
       if (result.error) {
         console.error(`[MeshServer] API lambda error (${route.lambda}):`, result.error)
         agent.workspace.insertLog('error', 'serving', 'api_response', route.lambda, `${reqLabel} → 500 (${durationMs}ms)`, { error: result.error, stdout: result.stdout || undefined })
@@ -1094,6 +1167,8 @@ export class MeshServer {
       console.error(`[MeshServer] API lambda exception (${route.lambda}):`, err)
       agent.workspace.insertLog('error', 'serving', 'api_response', route.lambda, `${reqLabel} → 500 (${durationMs}ms)`, { error: String(err) })
       reply.code(500).send({ error: String(err) })
+    } finally {
+      if (!warm) this.coldApiSlots.release()
     }
   }
 

@@ -139,14 +139,14 @@ describe('runMcpAuthPreflight', () => {
     )).rejects.toThrow(/exited with code 3/)
   })
 
-  it('headless: rejects on timeout, kills the child, and includes the scraped URL', async () => {
+  it('headless: rejects on timeout, kills the child, and says how to try again', async () => {
     const io = makeIO({ waitForExitTimeoutMs: 500, startupGraceMs: 100 })
     const start = Date.now()
     await expect(runMcpAuthPreflight(
       serverCfg('console.log("open https://example.com/slow-auth please"); setTimeout(() => {}, 10000)'),
       {},
       io,
-    )).rejects.toThrow(/timed out.*https:\/\/example\.com\/slow-auth/s)
+    )).rejects.toThrow(/^(?!.*https:).*timed out.*call mcp_install with auth:true/s)
     // Killed at the timeout, not after the child's 10s sleep.
     expect(Date.now() - start).toBeLessThan(5000)
     expect(io.opened).toEqual(['https://example.com/slow-auth'])

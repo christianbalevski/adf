@@ -31,10 +31,11 @@ import {
 import { basename, extname, join } from 'path'
 import { nanoid } from 'nanoid'
 import { watch as watchPaths, type FSWatcher } from 'chokidar'
-import type {
-  AgentConfig,
-  AgentTemplate,
-  ModelConfig
+import {
+  CODE_EXECUTION_DEFAULTS,
+  type AgentConfig,
+  type AgentTemplate,
+  type ModelConfig
 } from '../../shared/types/adf-v02.types'
 import type {
   AgentTemplateContents,
@@ -93,6 +94,12 @@ const SEED_PATHS: readonly string[] = [...RESERVED_SEED_FILE_PATHS, 'skills-regi
 /** Template note written on the migrated legacy snapshot ("My defaults"). */
 /** Settings flag: the shipped templates' old default temperature was cleared (once). */
 const SHIPPED_TEMPERATURE_CLEARED_KEY = 'shippedTemplatesTemperatureCleared'
+
+/** Settings flag: the ids of the shipped templates whose old default restricted_methods was replaced (once each). */
+const SHIPPED_RESTRICTED_METHODS_UPDATED_KEY = 'shippedTemplatesRestrictedMethodsUpdated'
+
+/** The default restricted_methods before task_resolve was added to it. */
+const OLD_RESTRICTED_METHODS = JSON.stringify(['attestation_issue'])
 
 const MIGRATED_TEMPLATE_NOTE = 'Your previous Settings agent template, saved as a template file.'
 
@@ -353,14 +360,15 @@ export class AgentTemplatesService {
    */
   ensureShipped(): void {
     mkdirSync(templatesDir(), { recursive: true })
-    const existing: string[] = []
+    const existing = new Map<ShippedTemplateId, string>()
+    const written: ShippedTemplateId[] = []
     for (const shipped of SHIPPED_TEMPLATES) {
       const direct = templateFilePath(shipped.id)
       if (existsSync(direct)) {
         // A same-named file that is not ours stays untouched.
         if (this.shippedMarker(direct) === shipped.id) {
           this.repairShippedNotes(shipped.id, direct)
-          existing.push(direct)
+          existing.set(shipped.id, direct)
         }
         continue
       }
@@ -370,21 +378,28 @@ export class AgentTemplatesService {
       const marked = this.findShipped(shipped.id)
       if (marked) {
         this.repairShippedNotes(shipped.id, marked)
-        existing.push(marked)
+        existing.set(shipped.id, marked)
         continue
       }
       try {
         this.writeShipped(shipped.id)
+        written.push(shipped.id)
       } catch (err) {
         console.warn(`[Templates] Could not create shipped template "${shipped.id}":`, err)
       }
     }
     if (!this.deps.settings.get(SHIPPED_TEMPERATURE_CLEARED_KEY)) {
       // Not short-circuited: each file gets its try; the flag waits for all.
-      const cleared = existing.map((path) => this.clearOldTemperature(path))
+      const cleared = [...existing.values()].map((path) => this.clearOldTemperature(path))
       if (cleared.every(Boolean)) this.deps.settings.set(SHIPPED_TEMPERATURE_CLEARED_KEY, true)
     }
+    this.updateRestrictedMethods(existing, written)
     this.shippedEnsured = true
+  }
+
+  /** Before every use of a template: agents, children and duplicates copy its stored config. */
+  private ensureShippedOnce(): void {
+    if (!this.shippedEnsured) this.ensureShipped()
   }
 
   /**
@@ -394,20 +409,51 @@ export class AgentTemplatesService {
    * chose stays; a 0.7 chosen on purpose cannot be told apart and goes too.
    */
   private clearOldTemperature(path: string): boolean {
+    return this.repairConfig(path, 'clear the old default temperature from', (config) => {
+      if (config.model?.temperature !== 0.7) return false
+      delete config.model.temperature
+      return true
+    })
+  }
+
+  /**
+   * Shipped files store the restricted_methods they were written with, so the
+   * old default would leave task_resolve open in every agent made from them.
+   * Replace it once per template: only the exact old default, so a list the
+   * owner chose stays. Recorded per template, because one file that cannot be
+   * written must not make this run again on the others.
+   */
+  private updateRestrictedMethods(existing: Map<ShippedTemplateId, string>, written: ShippedTemplateId[]): void {
+    const stored = this.deps.settings.get(SHIPPED_RESTRICTED_METHODS_UPDATED_KEY)
+    const before: unknown[] = Array.isArray(stored) ? stored : []
+    const repaired = [...existing].filter(([id, path]) => !before.includes(id) &&
+      this.repairConfig(path, 'update the restricted methods of', (config) => {
+        const code = config.code_execution
+        if (JSON.stringify(code?.restricted_methods) !== OLD_RESTRICTED_METHODS) return false
+        config.code_execution = { ...code!, restricted_methods: [...CODE_EXECUTION_DEFAULTS.restricted_methods!] }
+        return true
+      })).map(([id]) => id)
+    const done = [...new Set([...before, ...written, ...repaired])]
+    if (done.length > before.length) this.deps.settings.set(SHIPPED_RESTRICTED_METHODS_UPDATED_KEY, done)
+  }
+
+  /** `change` edits the config and says whether it did. False when the file could not be read or written. */
+  private repairConfig(path: string, what: string, change: (config: AgentConfig) => boolean): boolean {
     try {
+      // Read first: a file that needs no change is not opened for writing.
+      const stored = AdfDatabase.peek(path, (db) =>
+        db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string } | undefined)
+      if (stored && !change(readAgentConfig(stored.config_json))) return true
       const workspace = AdfWorkspace.open(path)
       try {
         const config = workspace.getAgentConfig()
-        if (config.model.temperature === 0.7) {
-          delete config.model.temperature
-          workspace.setAgentConfig(config)
-        }
+        if (change(config)) workspace.setAgentConfig(config)
       } finally {
         workspace.close()
       }
       return true
     } catch (err) {
-      console.warn(`[Templates] Could not clear the old default temperature from ${path}:`, err)
+      console.warn(`[Templates] Could not ${what} ${path}:`, err)
       return false
     }
   }
@@ -549,7 +595,7 @@ export class AgentTemplatesService {
   // --- list ---
 
   list(): AgentTemplateListResult {
-    if (!this.shippedEnsured) this.ensureShipped()
+    this.ensureShippedOnce()
     this.migrateLegacySnapshot()
     const folder = templatesDir()
     mkdirSync(folder, { recursive: true })
@@ -671,6 +717,7 @@ export class AgentTemplatesService {
     let source: string | null = null
     if (args.fromId !== undefined) {
       if (!isSafeId(args.fromId)) return { success: false, error: 'Unknown template.' }
+      this.ensureShippedOnce()
       source = templateFilePath(args.fromId)
       if (!existsSync(source)) return { success: false, error: `${args.fromId}.adf is not in the templates folder.` }
     }
@@ -1004,6 +1051,7 @@ export class AgentTemplatesService {
     providerId?: string
     modelId?: string
   }): Promise<{ success: boolean; error?: string; code?: 'template_missing' | 'template_unreviewed' }> {
+    this.ensureShippedOnce()
     const requestedId = isSafeId(args.templateId) ? args.templateId : this.defaultTemplateId()
     let file = templateFilePath(requestedId)
 
@@ -1059,6 +1107,7 @@ export class AgentTemplatesService {
   childTemplatePath(): string | undefined {
     const id = this.deps.settings.get('childTemplateId')
     if (!isSafeId(id)) return undefined
+    this.ensureShippedOnce()
     const file = templateFilePath(id)
     if (existsSync(file)) return file
     // A shipped template is code, so a missing file is regenerated rather than

@@ -6,9 +6,9 @@
  */
 import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 
 // Studio side runs with a working safeStorage (passthrough), like a signed build.
@@ -464,6 +464,53 @@ describe('entry scope and delegation shape', () => {
     expect(studioRuntimeScope(settingsPath.toUpperCase())).toBe(scope)
     expect(studioRuntimeScope(settingsPath.replace(/\\/g, '/'))).toBe(scope)
     expect(canonicalSettingsPath(settingsPath)).toBe(canonicalSettingsPath(settingsPath).toLowerCase())
+  })
+
+  describe('the settings file does not exist yet', () => {
+    /** `linked` and `real` are one folder: a junction on Windows, a symlink elsewhere. */
+    const folders = () => {
+      const real = join(root, 'real')
+      const linked = join(root, 'linked')
+      mkdirSync(real)
+      symlinkSync(real, linked, 'junction')
+      return { real, linked }
+    }
+
+    it.each([['its folder is there', []], ['its folder is missing too', ['New', 'Deeper']]] as const)('the first start has the account of the next one: %s', (_label, missing) => {
+      const { real, linked } = folders()
+      const path = join(linked, ...missing, 'adf-settings.json')
+      const first = studioRuntimeScope(path)
+      mkdirSync(join(real, ...missing), { recursive: true })
+      writeFileSync(path, '{}')
+      expect(studioRuntimeScope(path)).toBe(first)
+      expect(studioRuntimeScope(join(real, ...missing, 'adf-settings.json'))).toBe(first)
+    })
+
+    it('a link to a missing folder, and a file as a folder, do not throw', () => {
+      const { real, linked } = folders()
+      rmSync(real, { recursive: true })
+      expect(canonicalSettingsPath(join(linked, 'adf-settings.json'))).toMatch(/linked.adf-settings\.json$/)
+      writeFileSync(join(root, 'file'), '')
+      expect(canonicalSettingsPath(join(root, 'file', 'adf-settings.json'))).toMatch(/file.adf-settings\.json$/)
+    })
+
+    it.runIf(process.platform === 'win32')('Windows: a missing drive and network path stay as typed, in lower case', () => {
+      expect(canonicalSettingsPath('\\\\localhost\\No-Such-Share\\ADF\\s.json')).toBe('\\\\localhost\\no-such-share\\adf\\s.json')
+      const free = [...'QRSTUVWXYZ'].find(d => !existsSync(`${d}:`))
+      if (free) expect(canonicalSettingsPath(`${free}:\\ADF\\s.json`)).toBe(`${free.toLowerCase()}:\\adf\\s.json`)
+    })
+
+    it.runIf(process.platform === 'win32')('Windows: a network path of an existing share resolves its existing part', () => {
+      const { linked } = folders()
+      const share = `\\\\localhost\\${linked[0]}$${linked.slice(2)}`
+      if (!existsSync(share)) return // no administrative shares here
+      const path = join(share, 'New', 'adf-settings.json')
+      const first = canonicalSettingsPath(path)
+      expect(first.startsWith('\\\\localhost\\')).toBe(true)
+      mkdirSync(dirname(path))
+      writeFileSync(path, '{}')
+      expect(canonicalSettingsPath(path)).toBe(first)
+    })
   })
 
   it('an entry stored under the uncanonicalized scope is reported as scope_mismatch, naming the canonical path', () => {

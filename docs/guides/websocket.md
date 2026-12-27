@@ -131,7 +131,7 @@ export async function onEvent(event: WsLambdaEvent) {
 }
 ```
 
-The sandbox worker stays warm between WS events, but the lambda file runs again for each event, so top-level variables are initialized again each time. Values stored on `globalThis` can carry over. They are shared by all of the agent's WS connections, so key them by `connection_id` and delete a connection's entry on its `close` event. They are lost when the worker is removed, which can happen after 5 idle minutes, when the runtime needs the slot, or on restart. Keep anything that must last in a `local_*` table. Events can run in parallel, so do not rely on one finishing before the next starts.
+The sandbox worker stays warm between WS events, but the lambda file runs again for each event, so top-level variables are initialized again each time. Values stored on `globalThis` can carry over. They are shared by the agent's WS connections whose lambda files have the same authorization, so key them by `connection_id` and delete a connection's entry on its `close` event. They are lost when the worker is removed, which can happen after 5 idle minutes, when the runtime needs the slot, or on restart. Keep anything that must last in a `local_*` table. Events can run in parallel, so do not rely on one finishing before the next starts.
 
 ### Cold Path (Inbox)
 

@@ -50,6 +50,8 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'adf-side-loop-approvals-'))
   workspace = AdfWorkspace.create(join(dir, 'agent.adf'), { name: 'approvals', start_in_state: 'idle' })
   const config = workspace.getAgentConfig()
+  // Without task_resolve, so that the agent's own code can deny.
+  config.code_execution = { ...config.code_execution!, restricted_methods: ['attestation_issue'] }
   registry = new ToolRegistry()
   registerBuiltInTools(registry, new AgentNetworks())
   const provider = new MockLLMProvider()

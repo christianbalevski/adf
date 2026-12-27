@@ -14,6 +14,10 @@
  * guarantees.
  */
 
+import type { LlmCallEventData } from './adf-event.types'
+import type { BindOptions, EndpointSummary } from './adf-v02.types'
+import type { ContentBlock } from './provider.types'
+
 export const UMBILICAL_EVENT_TYPES = [
   // --- agent lifecycle ---------------------------------------------------
   'agent.loaded',
@@ -202,25 +206,37 @@ export interface ToolEventPayload {
   name?: string
   id?: string
   input?: unknown
-  result?: unknown
+  /** Absent on tool.started. */
+  result?: { content?: string; isError?: boolean }
   isError?: boolean
 }
 
 export interface TurnCompletedPayload {
   filePath?: string
-  content?: string
+  /** The blocks of the turn's last model response; empty for an interrupted turn. */
+  content?: ContentBlock[]
   targetState?: string
-  llm_call?: Record<string, unknown>
+  /** adf_loop row of that response, or of the saved output of an interrupted turn. */
+  seq?: number
+  /** A chat or the owner cut the turn short. */
+  interrupted?: boolean
+  /** The output streamed before the interruption was saved (row `seq`). */
+  partial?: boolean
+  /** Other chats this turn answered. */
+  absorbed_turn_ids?: string[]
 }
 
 export interface AgentStateChangedPayload {
   filePath?: string
   state?: string
+  /** Only in `error`: earliest time (epoch ms) of a recovery attempt; null while none may start. */
+  recovery_at?: number | null
 }
 
 export interface AgentErrorPayload {
   filePath?: string
   event?: unknown
+  absorbed_turn_ids?: string[]
 }
 
 export interface AgentLoadedPayload {
@@ -234,46 +250,41 @@ export interface AgentUnloadedPayload {
   filePath?: string
 }
 
-export interface LlmEventPayload {
-  provider?: string
-  model?: string
-  input_tokens?: number
-  output_tokens?: number
-  cache_read_tokens?: number
-  cache_write_tokens?: number
-  reasoning_tokens?: number
-  duration_ms?: number
-  stop_reason?: string
-  cost_usd?: number
-  turn_id?: string
-  call_source?: string
+export interface LlmEventPayload extends Partial<Omit<LlmCallEventData, 'source'>> {
+  call_source?: LlmCallEventData['source']
 }
 
-export type LambdaKind = 'ws' | 'sys_lambda' | 'sys_code' | 'middleware' | 'api_route' | 'system_scope' | 'tap'
+export type LambdaKind = 'ws' | 'sys_lambda' | 'sys_code' | 'middleware' | 'api_route' | 'system_scope' | 'tap' | 'owner_command'
 
 export interface LambdaEventPayload {
   lambda_path?: string
   function_name?: string
-  kind?: LambdaKind | string
+  kind?: LambdaKind
   duration_ms?: number
   error?: string
-  /** kind === 'ws' */
+  /** kind === 'ws', on lambda.started */
   connection_id?: string
   /** kind === 'system_scope' */
   trigger?: string
+  /** kind === 'system_scope', on lambda.failed: the dispatch was dropped and the lambda did not run. */
+  dropped?: boolean
   /** kind === 'tap' */
   tap?: string
+  /** kind === 'owner_command': the command name without the slash, its loop, and its authorization. */
+  command?: string
+  loop?: string
+  authorized?: boolean
 }
 
 export interface DbReadPayload {
   sql?: string
-  params?: unknown
+  params?: unknown[]
   row_count?: number
 }
 
 export interface DbWritePayload {
   sql?: string
-  params?: unknown
+  params?: unknown[]
   changes?: number
 }
 
@@ -291,13 +302,13 @@ export interface FileDeletedPayload {
 export interface MessageReceivedPayload {
   message_id?: string
   from?: string
-  content_type?: string
+  content_type?: string | null
   size?: number
 }
 
 export interface MessageDeliveryPayload {
   message_id?: string
-  status_code?: number
+  status_code?: number | null
 }
 
 /**
@@ -307,6 +318,7 @@ export interface MessageDeliveryPayload {
  * only its byte size and category, mirroring config.changed's no-leak policy.
  */
 export interface ContextInjectedPayload {
+  filePath?: string
   category?: string
   origin?: string
   key?: string
@@ -317,11 +329,11 @@ export interface ContextInjectedPayload {
 export interface TriggerFiredPayload {
   trigger_type?: string
   scope?: string
-  target_lambda?: string
+  target_lambda?: string | null
 }
 
 export interface TimerFiredPayload {
-  timer_id?: string
+  timer_id?: number
   scope?: string
   run_count?: number
   scheduled_at?: number
@@ -329,37 +341,47 @@ export interface TimerFiredPayload {
 
 export interface WsOpenedPayload {
   connection_id?: string
-  direction?: string
-  remote_did?: string
-  url_params?: Record<string, unknown>
+  direction?: 'inbound' | 'outbound'
+  remote_did?: string | null
+  url_params?: Record<string, string> | null
 }
 
-export interface WsClosedPayload extends WsOpenedPayload {
-  code?: number
-  reason?: string
-  duration_ms?: number
+export interface WsClosedPayload extends Omit<WsOpenedPayload, 'url_params'> {
+  code?: number | null
+  reason?: string | null
+  duration_ms?: number | null
 }
 
 // --- binding.* (provisional) ----------------------------------------------
 
+/** binding.created, .materialized, .pending and .reconnecting. */
 export interface BindingEventPayload {
   binding_id?: string
   declaration_id?: string
+  /** On binding.created and binding.pending. */
+  a?: EndpointSummary
+  b?: EndpointSummary
+  /** On binding.created. */
+  bidirectional?: boolean
+  origin?: 'imperative' | 'declarative'
+  options?: BindOptions
+  /** On binding.reconnecting: why the binding ended. */
+  reason?: string
 }
 
-export interface BindingErrorPayload extends BindingEventPayload {
-  endpoint?: 'a' | 'b' | string
-  direction?: 'a_to_b' | 'b_to_a' | string
+export interface BindingErrorPayload extends Pick<BindingEventPayload, 'binding_id'> {
+  endpoint?: 'a' | 'b'
+  direction?: 'a_to_b' | 'b_to_a'
   error?: string
 }
 
-export interface BindingThresholdExceededPayload extends BindingEventPayload {
+export interface BindingThresholdExceededPayload extends Pick<BindingEventPayload, 'binding_id'> {
   threshold?: string
   observed?: number
   limit?: number
 }
 
-export interface BindingFlowSummaryPayload extends BindingEventPayload {
+export interface BindingFlowSummaryPayload extends Pick<BindingEventPayload, 'binding_id'> {
   bytes_a_to_b?: number
   bytes_b_to_a?: number
   /** Frames discarded by backpressure or rate limiting on an unpausable source. */
@@ -368,7 +390,9 @@ export interface BindingFlowSummaryPayload extends BindingEventPayload {
   status?: string
 }
 
-export interface BindingTerminatedPayload extends BindingEventPayload {
-  reason?: string
-  origin?: string
+export interface BindingTerminatedPayload extends Pick<BindingEventPayload, 'binding_id' | 'declaration_id' | 'reason' | 'origin'> {
+  bytes_a_to_b?: number
+  bytes_b_to_a?: number
+  frames_dropped?: number
+  duration_ms?: number
 }

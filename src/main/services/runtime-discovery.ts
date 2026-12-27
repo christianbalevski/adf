@@ -28,6 +28,7 @@ import { TailnetDiscovery } from './tailnet-discovery'
 import { verifyAttestation } from './attestation.service'
 import { verifyCardSignature } from './mesh-server'
 import { PEER_FETCH } from './peer-fetch'
+import { isLoopbackIp, isOwnInterfaceIp } from '../utils/ssrf-guard'
 import { guardedFetch } from '../utils/guarded-fetch'
 import { getOrCreateRuntimeId } from '../utils/runtime-id'
 import type { AlfAgentCard, AlfAttestation } from '../../shared/types/adf-v02.types'
@@ -254,7 +255,12 @@ export class RuntimeDiscovery {
     const remote = this.remote
     const announce = meshVisible || !!remote
     // Consent: announce only from an address of an allowed network (remote access's listener, else the mesh's).
-    const iface = announce ? remote?.iface ?? meshServer.getLanAddresses?.().find((a) => isIP(a) === 4) : undefined
+    // ADF_MDNS_INTERFACE selects one of them; an address that is not among them is not used.
+    const allowed = announce ? [...(remote ? [remote.iface] : []), ...(meshServer.getLanAddresses?.() ?? []).filter((a) => isIP(a) === 4)] : []
+    const wanted = wantedInterface()
+    // 0.0.0.0 (MESH_HOST) listens on every address of this computer.
+    const listening = (a: string): boolean => allowed.includes(a) || (allowed.includes('0.0.0.0') && isIP(a) === 4 && !isLoopbackIp(a) && isOwnInterfaceIp(a))
+    const iface = wanted && listening(wanted) ? wanted : allowed[0]
     return {
       run: meshUp || !!remote || Date.now() < this.demandUntil,
       announcement: {
@@ -404,6 +410,10 @@ export class RuntimeDiscovery {
       await this.stopMdns()
     }
 
+    const wanted = wantedInterface()
+    if (desired.iface && wanted && wanted !== desired.iface) {
+      console.warn(`[Discovery] ADF_MDNS_INTERFACE=${wanted} is not used: this runtime does not listen on that address on an allowed network. Announcing from ${desired.iface}`)
+    }
     const runtimeId = getOrCreateRuntimeId(settings)
     const service = this.opts.createMdns?.() ?? new MdnsService()
     service.on('discovered', (peer: DiscoveredRuntime) => {
@@ -550,6 +560,9 @@ export class RuntimeDiscovery {
     return value
   }
 }
+
+/** The address ADF_MDNS_INTERFACE names, if it is set. */
+const wantedInterface = (): string | undefined => process.env.ADF_MDNS_INTERFACE?.trim() || undefined
 
 function networkSignature(): string {
   return Object.entries(networkInterfaces())

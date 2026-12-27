@@ -36,6 +36,7 @@ import { accessProblem, agentServerUses, hasVariables, McpAccessError, type Agen
 import type { WsConnectionManager } from '../services/ws-connection-manager'
 import type { PodmanService } from '../services/podman.service'
 import type { CodeSandboxService } from './code-sandbox'
+import { configIdOwner } from './sandbox-id'
 import type { SandboxPackagesService } from '../services/sandbox-packages.service'
 import type { LLMProvider } from '../providers/provider.interface'
 import type { AgentExecutor } from './agent-executor'
@@ -345,7 +346,7 @@ export class AgentRuntimeBuilder {
         // ids (`<agentId>:lambda:<file>:<fn>[:<invocation>]`), and cold lambdas
         // mint a fresh one per invocation — destroying only `agentId` leaks them.
         try { this.codeSandboxService.destroyForAgent(agentId) } catch { /* best effort */ }
-        try { this.codeSandboxService.destroyForAgent(config.id) } catch { /* best effort */ }
+        try { this.codeSandboxService.destroyForAgent(configIdOwner(config.id)) } catch { /* best effort */ }
       }
     }
 

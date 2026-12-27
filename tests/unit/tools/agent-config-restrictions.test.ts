@@ -136,6 +136,14 @@ describe('sys_create_adf', () => {
     expect(content).toMatch(/Restricted as in this agent or the template: .*tools\.fs_write\.restricted/)
   })
 
+  it('a child of an agent with the default list keeps task_resolve and attestation_issue restricted', async () => {
+    for (const code_execution of [undefined, { model_invoke: false }, { restricted_methods: [] }]) {
+      const { config } = await child(code_execution ? { code_execution } : {})
+      expect(config.code_execution?.restricted_methods).toEqual(['task_resolve', 'attestation_issue'])
+      rmSync(join(dir, 'child.adf'), { force: true })
+    }
+  })
+
   it('new MCP tools ask in the child when they do in its parent', async () => {
     change(c => { delete c.mcp!.new_tools_restricted })
     expect((await child({ mcp: { servers: [], new_tools_restricted: false } })).config.mcp).toEqual({ servers: [] })

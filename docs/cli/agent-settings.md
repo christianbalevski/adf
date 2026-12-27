@@ -67,8 +67,8 @@ These commands are the same in a shell and in the terminal app (`/compute`,
 adf compute agents                                    # agents and their IDs
 adf compute agent <agent>                             # where the agent's commands run
 adf compute tools <agent>                             # compute_exec and fs_transfer
-adf compute network <agent-id>                        # its network limit
-adf compute network <agent-id> allowlist example.org  # shows the effect; --yes saves it
+adf compute network <agent>                           # its network limit
+adf compute network <agent> allowlist example.org     # shows the effect; --yes saves it
 adf host-bindings <agent>                             # programs that its stream bindings run on the host
 ```
 

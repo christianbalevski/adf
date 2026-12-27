@@ -481,13 +481,6 @@ export function useAdfFile() {
           return result
         }
 
-        // Check if owner mismatch
-        if (result.ownerMismatch) {
-          parkOnGate()
-          useAppStore.getState().setOwnerMismatchDialogOpen(true, result.fileOwnerDid)
-          return result
-        }
-
         // Close settings if it's open
         setShowSettings(false)
         useAppStore.getState().setShowHome(false)

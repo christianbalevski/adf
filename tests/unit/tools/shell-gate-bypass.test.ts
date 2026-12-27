@@ -35,6 +35,7 @@ function makeShell(opts: {
     insertLog: () => {},
     insertTask: () => {},
     listFiles: () => Object.keys(vfs).map(p => ({ path: p })),
+    readFile: (p: string) => vfs[p]?.content ?? null,
     isFileAuthorized: (p: string) => !!vfs[p]?.authorized,
     getFileProtection: (p: string) => vfs[p]?.protection ?? 'none',
     renameInternalFile: () => true,

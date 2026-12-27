@@ -4,6 +4,7 @@ import type { Tool, ToolCallContext } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { CodeSandboxService } from '../../runtime/code-sandbox'
+import { configIdOwner, sandboxIdFor } from '../../runtime/sandbox-id'
 import type { AdfCallHandler } from '../../runtime/adf-call-handler'
 import { loadLambdaSource } from '../../runtime/ts-transpiler'
 import { withSource } from '../../runtime/execution-context'
@@ -49,11 +50,13 @@ export class SysLambdaTool implements Tool {
   private agentId: string
   private readMaxTimeout: () => number | undefined
 
+  /** `sandboxKind`: names the per-file sandboxes; the pre-LLM hook has its own. */
   constructor(
     codeSandboxService: CodeSandboxService,
     adfCallHandler: AdfCallHandler,
     agentId: string,
-    maxTimeout?: () => number | undefined
+    maxTimeout?: () => number | undefined,
+    private readonly sandboxKind: 'fn' | 'hook_fn' = 'fn'
   ) {
     this.codeSandboxService = codeSandboxService
     this.adfCallHandler = adfCallHandler
@@ -95,8 +98,8 @@ export class SysLambdaTool implements Tool {
     }
 
     // Read the source file (transpile .ts automatically)
-    const fileContent = await loadLambdaSource(p => workspace.readFile(p), filePath)
-    if (fileContent === null) {
+    const lambda = await loadLambdaSource(workspace, filePath)
+    if (lambda === null) {
       return {
         content: `File "${filePath}" not found in workspace files`,
         isError: true
@@ -110,7 +113,7 @@ export class SysLambdaTool implements Tool {
     // approval, unauthorized code is refused (REQUIRES_AUTHORIZED_CALLER) and
     // the shell asks the owner. So fileAuthorized alone is the privilege the
     // lambda runs with.
-    const fileAuthorized = workspace.isFileAuthorized(filePath)
+    const { code, authorized: fileAuthorized } = lambda
     this.adfCallHandler.setAuthorizationContext(fileAuthorized)
 
     // Log execution start
@@ -139,7 +142,8 @@ export class SysLambdaTool implements Tool {
     // comes from the ambient context and can disagree.
     const options = {
       handlerAuthorized: fileAuthorized,
-      agent: this.agentId,
+      // The pre-LLM hook knows the agent by its config id, the others by its file path.
+      agent: this.sandboxKind === 'hook_fn' ? configIdOwner(this.agentId) : this.agentId,
       call: {
         fn: functionName,
         arg: args ?? {},
@@ -150,8 +154,8 @@ export class SysLambdaTool implements Tool {
     // task can terminate it without killing the warm per-file worker.
     const taskId = context?.taskId
     const result = await withSource(`lambda:${filePath}:${functionName}`, this.agentId, () => taskId
-      ? this.codeSandboxService.executeIsolated(`${this.agentId}:task:${taskId}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, { ...options, signal: context.signal })
-      : this.codeSandboxService.execute(`${this.agentId}:fn:${filePath}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, options)
+      ? this.codeSandboxService.executeIsolated(sandboxIdFor(this.agentId, 'task', taskId), code, timeout ?? this.maxTimeout, onAdfCall, toolConfig, { ...options, signal: context.signal })
+      : this.codeSandboxService.execute(sandboxIdFor(this.agentId, this.sandboxKind, filePath), code, timeout ?? this.maxTimeout, onAdfCall, toolConfig, options)
     )
     const durationMs = +(performance.now() - t0).toFixed(2)
     emitUmbilicalEvent({

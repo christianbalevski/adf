@@ -149,7 +149,7 @@ export async function gateInteractiveOAuthSignIn(params: GateInteractiveOAuthSig
       return false
     }
     if (!ready) {
-      log?.('warn', `The OAuth client file for "${server.name}" is not stored. Choose it again in ADF Studio Settings → MCP Servers.`)
+      log?.('warn', `The OAuth client file for "${server.name}" is not stored. Choose it again in ADF Studio Settings → MCP servers.`)
       return false
     }
   }

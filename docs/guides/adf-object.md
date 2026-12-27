@@ -585,7 +585,7 @@ const fast = await adf.model_invoke({
 
 ### task_resolve
 
-Approve, deny, or escalate a task. For HIL tasks (`executor_managed: true`), approval signals the executor to proceed. For deferred tasks, approval executes the tool directly.
+Approve, deny, or escalate a task. The method is in the default `restricted_methods` list, so it requires [authorized code](authorized-code.md). For HIL tasks (`executor_managed: true`), approval signals the executor to proceed. For deferred tasks, approval executes the tool directly.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -601,7 +601,7 @@ await adf.task_resolve({ task_id: 'task_def456', action: 'deny', reason: 'Rate l
 await adf.task_resolve({ task_id: 'task_ghi789', action: 'pending_approval', requires_authorization: true })
 ```
 
-When `requires_authorization` is set, only authorized code can approve the task. Any code can deny it or set it to `pending_approval`. A task that starts a program on the owner's computer can be approved only by the owner; approval from code returns `OWNER_APPROVAL_REQUIRED`. Tool side effects (e.g., `sys_set_state` state transitions) are propagated when the task is approved.
+When `requires_authorization` is set, only authorized code can approve the task, even if the agent's `restricted_methods` list omits `task_resolve`. A task that starts a program on the owner's computer can be approved only by the owner; approval from code returns `OWNER_APPROVAL_REQUIRED`. Tool side effects (e.g., `sys_set_state` state transitions) are propagated when the task is approved.
 
 ### sys_lambda
 

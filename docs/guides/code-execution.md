@@ -284,7 +284,7 @@ Standard TypeScript/JavaScript module syntax therefore works in the sandbox.
 
 ## The adf Object
 
-Every execution context has access to the global `adf` proxy object. It provides an async RPC bridge to all enabled agent tools, the LLM model, the lambda execution engine, and the identity store. In addition to regular tools, the following **special methods** are available only from code execution (controlled via the Code Execution config): `model_invoke`, `sys_lambda`, `task_resolve`, `loop_inject`, `identity_status`, `get_identity`, `set_identity`, `emit_event`, `attestation_list`, `attestation_add`, and `attestation_issue`. `identity_status` reports only envelope state, never a secret or key. `attestation_issue` (signing certs about other DIDs with this agent's key) is restricted to authorized code by default via `code_execution.restricted_methods`. Additional methods are available exclusively from [authorized code](authorized-code.md): `set_meta_protection`, `set_file_protection` (and `sys_set_meta`/`sys_delete_meta` bypass protection checks when authorized).
+Every execution context has access to the global `adf` proxy object. It provides an async RPC bridge to all enabled agent tools, the LLM model, the lambda execution engine, and the identity store. In addition to regular tools, the following **special methods** are available only from code execution (controlled via the Code Execution config): `model_invoke`, `sys_lambda`, `task_resolve`, `loop_inject`, `identity_status`, `get_identity`, `set_identity`, `emit_event`, `attestation_list`, `attestation_add`, and `attestation_issue`. `identity_status` reports only envelope state, never a secret or key. `task_resolve` and `attestation_issue` (signing certs about other DIDs with this agent's key) are restricted to authorized code by default via `code_execution.restricted_methods`. Additional methods are available exclusively from [authorized code](authorized-code.md): `authorize_file`, `set_meta_protection`, `set_file_protection` (and `sys_set_meta`/`sys_delete_meta` bypass protection checks when authorized).
 
 Each special method is gated by a boolean at `code_execution.<method>` (e.g. `code_execution.set_identity`), agent-writable via [`sys_update_config`](tools.md#sys_update_config) (HIL-gated: the owner approves). The exception is `code_execution.restricted_methods`, which is owner-only — agent writes are hard-denied.
 
@@ -373,6 +373,8 @@ Saved state is kept in memory, so it is also lost when the sandbox restarts: aft
 **Warm mode:** Trigger targets, timers, and API routes can set `warm: true` to keep the sandbox worker alive between invocations. Warm calls start faster and share one sandbox, which suits triggers that fire often and API endpoints with many requests. The sandbox IDs in warm mode are:
 - Trigger/timer lambdas: `{agentId}:lambda:{file}`
 - API routes: `{agentId}:api`
+
+Each sandbox ID has one worker for authorized files and one for unauthorized files. The two share no state. When a file's authorization changes, its next call runs in the other worker.
 
 ## Error Handling
 

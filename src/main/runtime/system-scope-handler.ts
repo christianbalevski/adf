@@ -1,9 +1,10 @@
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { CodeSandboxService } from './code-sandbox'
+import { sandboxIdFor } from './sandbox-id'
 import type { AdfCallHandler } from './adf-call-handler'
 import type { AdfBatchDispatch, AdfEventDispatch } from '../../shared/types/adf-event.types'
 import { TRIGGER_TO_EVENT_TYPE } from '../../shared/types/adf-event.types'
-import { loadLambdaSource } from './ts-transpiler'
+import { loadLambdaSource, type LambdaSource } from './ts-transpiler'
 import { withSource } from './execution-context'
 import { withAuthorization } from './authorization-context'
 import { emitUmbilicalEvent } from './emit-umbilical'
@@ -88,16 +89,16 @@ export class SystemScopeHandler {
     console.log(`[Lambda] Firing ${lambda} (trigger: ${event.type}, scope: ${dispatch.scope})`)
 
     // Load file from workspace (transpile .ts automatically)
-    let fileContent: string | null
+    let source: LambdaSource | null
     try {
-      fileContent = await loadLambdaSource(p => this.workspace.readFile(p), filePath)
+      source = await loadLambdaSource(this.workspace, filePath)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       console.error(`[Lambda] ${msg}`)
       this.log('error', triggerName, lambda, msg)
       return
     }
-    if (fileContent === null) {
+    if (source === null) {
       const msg = `Lambda file not found: "${filePath}"`
       console.error(`[Lambda] ${msg}`)
       this.log('error', triggerName, lambda, msg)
@@ -105,7 +106,7 @@ export class SystemScopeHandler {
     }
 
     // Set authorization context based on the source file
-    const isAuthorized = this.workspace.isFileAuthorized(filePath)
+    const { code, authorized: isAuthorized } = source
     this.adfCallHandler.setAuthorizationContext(isAuthorized)
 
     // Bind the file's authorization to every call this lambda makes, so nested
@@ -120,16 +121,14 @@ export class SystemScopeHandler {
     }
 
     const warm = warmFlag ?? false
-    // Partition sandboxes by source file. One `${agentId}:lambda` id for every
-    // lambda meant files with different authorization levels shared a vm
-    // context, and a cold lambda's destroy() below tore down a worker other
-    // lambdas were still executing on. A file is the unit of authorization, so
-    // per-file keeps contexts single-level while two functions in the same file
-    // still share module state — the same granularity sys_lambda uses
+    // Partition sandboxes by source file. With one `${agentId}:lambda` id for
+    // every lambda, a cold lambda's destroy() below tore down a worker other
+    // lambdas were still executing on. Two functions in the same file still
+    // share module state — the same granularity sys_lambda uses
     // (`${agentId}:fn:${filePath}`), so the two paths agree. Warm reuses that
     // id (and the state the agent parked in it); cold runs isolated, in a
     // worker of its own that is torn down afterwards.
-    const lambdaId = `${this.agentId}:lambda:${filePath}`
+    const lambdaId = sandboxIdFor(this.agentId, 'lambda', filePath)
     const startTime = performance.now()
 
     try {
@@ -156,8 +155,8 @@ export class SystemScopeHandler {
         call: { fn: fnName, arg: event, missing: `Lambda function "${fnName}" not found in "${filePath}"` },
       }
       const result = await withSource(`lambda:${filePath}:${fnName}`, this.agentId, () => warm
-        ? this.codeSandboxService.execute(lambdaId, fileContent, timeout, onAdfCall, toolConfig, opts)
-        : this.codeSandboxService.executeIsolated(lambdaId, fileContent, timeout, onAdfCall, toolConfig, { ...opts, ephemeral: true })
+        ? this.codeSandboxService.execute(lambdaId, code, timeout, onAdfCall, toolConfig, opts)
+        : this.codeSandboxService.executeIsolated(lambdaId, code, timeout, onAdfCall, toolConfig, { ...opts, ephemeral: true })
       )
 
       const durationMs = +(performance.now() - startTime).toFixed(2)

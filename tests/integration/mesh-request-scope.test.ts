@@ -28,16 +28,19 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-type Execute = (sandboxId: string, call: { arg?: { headers: Record<string, string> } } | undefined, code: string) => unknown
+type Execute = (sandboxId: string, call: { arg?: { headers: Record<string, string> } } | undefined) => unknown
 
 /** One runtime with a `localhost` agent (agent-1) and a `lan` agent (agent-2), served on loopback. */
 async function standUp(opts: { config?: Partial<AgentConfig>; execute?: Execute } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-scope-'))
   const mesh = new MeshManager([dir], new AgentNetworks())
   mesh.enableMesh()
+  const execute = async (id: string, _code: string, ...rest: unknown[]) =>
+    ({ result: opts.execute?.(id, (rest[3] as { call?: never })?.call) ?? { status: 200, body: 'ok' } })
   const sandbox = {
-    execute: async (id: string, code: string, ...rest: unknown[]) =>
-      ({ result: opts.execute?.(id, (rest[3] as { call?: never })?.call, code) ?? { status: 200, body: 'ok' } }),
+    execute,
+    executeIsolated: execute,
+    getResourceStats: () => ({ maxCold: 4 }),
     destroy: () => {},
   } as unknown as CodeSandboxService
   const handler = {
@@ -148,8 +151,8 @@ describe('cached API responses', () => {
     let calls = 0
     const { port } = await standUp({
       config: route({ middleware: [{ lambda: 'lib/api.js:get' }] }),
-      execute: (id, _call, code) => id.includes(':mw:')
-        ? (code.includes('"x-key":"good"') ? {} : { reject: { code: 401, reason: 'no' } })
+      execute: (id, call) => id.includes(':mw:')
+        ? (JSON.stringify(call).includes('"x-key":"good"') ? {} : { reject: { code: 401, reason: 'no' } })
         : { status: 200, body: `answer ${++calls}` },
     })
     expect(await get(port, PATH, { 'x-key': 'good' })).toEqual({ status: 200, body: 'answer 1', cache: 'MISS' })
@@ -175,8 +178,8 @@ describe('cached API responses', () => {
   it('keeps apart callers the middleware told apart', async () => {
     const { port } = await standUp({
       config: route({ middleware: [{ lambda: 'lib/api.js:get' }] }),
-      execute: (id, call, code) => id.includes(':mw:')
-        ? { data: { method: 'GET', path: '/data', params: {}, query: {}, headers: { 'x-user': /"x-key":"(\w+)"/.exec(code)![1] }, body: null } }
+      execute: (id, call) => id.includes(':mw:')
+        ? { data: { method: 'GET', path: '/data', params: {}, query: {}, headers: { 'x-user': /"x-key":"(\w+)"/.exec(JSON.stringify(call))![1] }, body: null } }
         : { status: 200, body: `for ${call?.arg?.headers['x-user']}` },
     })
     expect((await get(port, PATH, { 'x-key': 'one' })).body).toBe('for one')

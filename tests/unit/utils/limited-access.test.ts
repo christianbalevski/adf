@@ -189,7 +189,7 @@ describe('limited access', () => {
     expect(single.changes).toContain('No access to this computer: its commands run in the containers every agent has')
   })
 
-  it('connections, channels, stream programs, local addresses and the network of code are off', () => {
+  it('connections, channels, stream programs and local addresses are off', () => {
     const { config, changes } = limitAccess(base({
       stream_bind: { host_process_bind: true, allow_tcp_bind: true } as AgentConfig['stream_bind'],
       ws_connections: [{ id: 'c', url: 'wss://a.example', enabled: true }] as AgentConfig['ws_connections'],
@@ -201,7 +201,9 @@ describe('limited access', () => {
     expect(config.ws_connections![0].enabled).toBe(false)
     expect(config.adapters).toMatchObject({ telegram: { enabled: false }, email: { enabled: false } })
     expect(config.security).toMatchObject({ allow_local_fetch: false, require_middleware_authorization: true })
-    expect(config.code_execution?.network).toBe(false)
+    // The runtime ignores this field: it stays as it is, and no line names it.
+    expect(config.code_execution?.network).toBe(true)
+    expect(changes.join('\n')).not.toContain('network of its own')
     expect(restrictedMethods(config)).toEqual(expect.arrayContaining([...LIMITED_METHODS]))
     expect(changes.join('\n')).toMatch(/WebSocket connection off: wss:\/\/a\.example\nChannel off: telegram\n/)
   })

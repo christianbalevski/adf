@@ -309,7 +309,7 @@ export function IdentityDialog({ overlay, close, width }: OverlayProps) {
               </Text>
             ))}
           </Box>
-          <Text wrap="wrap" color={theme.color.muted}>Same words in ADF Studio (Settings → Import identity) or `adf identity restore` make you the same owner there.</Text>
+          <Text wrap="wrap" color={theme.color.muted}>Same words in ADF Studio (Settings → Identity → Import identity) or `adf identity restore` make you the same owner there.</Text>
           {leaving ? (
             <Text bold color={theme.color.warn} wrap="wrap">{theme.glyph.warn} Close without confirming? The words will not be shown again. y close {theme.glyph.sep} n keep them on screen</Text>
           ) : (

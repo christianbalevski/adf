@@ -630,9 +630,11 @@ export function isCGNAT(ipv4: string): boolean {
  * Default path: skip virtual/VPN adapters by name, prefer a physical-looking
  * interface (en0, eth0, Wi-Fi, Ethernet) with an RFC1918 address.
  *
- * Escape hatch: `ADF_MDNS_INTERFACE=<ipv4>` forces a specific address — use
+ * Escape hatch: `ADF_MDNS_INTERFACE=<ipv4>` selects a specific address — use
  * when the heuristic picks the wrong one (multiple RFC1918 NICs, unusual
- * adapter naming, etc.).
+ * adapter naming, etc.). While the runtime announces, RuntimeDiscovery passes
+ * the address instead and uses this variable only when it names an address of
+ * an allowed network.
  *
  * Returns `undefined` when no candidate is found; caller should fall back
  * to the bonjour-service default (all-interfaces).

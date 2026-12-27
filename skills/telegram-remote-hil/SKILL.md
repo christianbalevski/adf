@@ -36,7 +36,7 @@ Read the current ADF guides listed under Sources. Verify actual table columns wi
 
 The template expects `requires_authorization`, `source`, `source_context`, and `parent_id`. Stop on a runtime/schema mismatch; do not guess field names or weaken checks.
 
-The runtime creates restricted calls as `pending_approval` tasks with `requires_authorization = 1`. `task_resolve` is task-authorized on current runtimes; do not replace `code_execution.restricted_methods` or remove an existing restriction to make this work. Ordinary async tasks must not be approved by this gateway.
+The runtime creates restricted calls as `pending_approval` tasks with `requires_authorization = 1`. By default only authorized code can call `task_resolve`; do not replace `code_execution.restricted_methods` or remove an existing restriction to make this work. Ordinary async tasks must not be approved by this gateway.
 
 ## 2. Bind the principal's numeric Telegram USER ID
 

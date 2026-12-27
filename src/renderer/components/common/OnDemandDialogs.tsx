@@ -3,9 +3,7 @@ import { Dialog } from './Dialog'
 import { LoadBoundary, LoadFailed, onDemand } from './on-demand'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
-import { useAdfFile } from '../../hooks/useAdfFile'
 
-const OwnerMismatchDialog = onDemand(() => import('./OwnerMismatchDialog').then((m) => m.OwnerMismatchDialog))
 const AgentReviewDialog = onDemand(() => import('./AgentReviewDialog').then((m) => m.AgentReviewDialog))
 const ProviderSetupDialog = onDemand(() => import('./ProviderSetupDialog').then((m) => m.ProviderSetupDialog))
 const ShareAgentDialog = onDemand(() => import('./ShareAgentDialog').then((m) => m.ShareAgentDialog))
@@ -34,17 +32,6 @@ function OnDemand({ open, title, onCancel, reload, children }: { open: boolean; 
     >
       {children}
     </LoadBoundary>
-  )
-}
-
-function OwnerMismatch() {
-  const open = useAppStore((s) => s.ownerMismatchDialogOpen)
-  const setOpen = useAppStore((s) => s.setOwnerMismatchDialogOpen)
-  const { closeFile } = useAdfFile()
-  return (
-    <OnDemand open={open} title="Different Owner" reload={OwnerMismatchDialog.reload} onCancel={() => { setOpen(false); void closeFile() }}>
-      <OwnerMismatchDialog />
-    </OnDemand>
   )
 }
 
@@ -92,7 +79,6 @@ function ShareAgent() {
 export function OnDemandDialogs() {
   return (
     <>
-      <OwnerMismatch />
       <AgentReview />
       <ProviderSetup />
       <ShareAgent />

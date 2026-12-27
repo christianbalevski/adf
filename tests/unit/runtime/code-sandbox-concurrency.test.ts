@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect } from 'vitest'
 import type { Worker } from 'worker_threads'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 import type { AdfCallResult, ToolConfig } from '../../../src/main/runtime/code-sandbox'
@@ -15,10 +15,10 @@ import type { AdfCallResult, ToolConfig } from '../../../src/main/runtime/code-s
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
-/** Reach into the private worker map — the callId/worker plumbing has no public surface. */
+/** The worker of a sandbox id's unauthorized code, from the private map: the callId/worker plumbing has no public surface. */
 function workerFor(sandbox: CodeSandboxService, agentId: string): Worker {
   const workers = (sandbox as unknown as { workers: Map<string, { worker: Worker }> }).workers
-  const entry = workers.get(agentId)
+  const entry = workers.get(`u:${agentId}`)
   if (!entry) throw new Error(`no worker for ${agentId}`)
   return entry.worker
 }
@@ -133,7 +133,8 @@ describe('CodeSandboxService concurrent execution isolation', () => {
       )
       await sleep(50)
       const unauthorized = sandbox.execute(
-        agentId, 'return "b"', 8000, onAdfCall, cfg(false), { handlerAuthorized: false }
+        // The same worker: the handler's authorization selects it.
+        agentId, 'return "b"', 8000, onAdfCall, cfg(false), { handlerAuthorized: true }
       )
 
       const [a, b] = await Promise.all([authorized, unauthorized])
@@ -217,9 +218,8 @@ describe('CodeSandboxService concurrent execution isolation', () => {
 /**
  * Sandboxes are persistent by design, so a helper stored by one execution can
  * be called by a later one — its captured `adf` proxy still carries the first
- * execution's id. Those orphaned calls used to be answered by whichever
- * execution was newest, which meant an unauthorized file's stored closure could
- * be served by an authorized file's handler.
+ * execution's id. Authorized and unauthorized executions have separate workers,
+ * so neither can reach a helper of the other or answer its calls.
  */
 describe('CodeSandboxService orphaned adf calls', () => {
   const cfg = (isAuthorized: boolean): { enabledTools: string[]; hilTools: string[]; isAuthorized: boolean } => ({
@@ -239,25 +239,33 @@ describe('CodeSandboxService orphaned adf calls', () => {
     'try { const r = await globalThis.helper(); return r.authorized ? "authorized" : "unauthorized" }' +
     ' catch (e) { return e.code || e.message }'
 
-  it('answers an orphaned call with its own owner\'s authorization', async () => {
+  it.each([true, false])('keeps what code of one authorization level stored from the other (stored by authorized: %s)', async (owner) => {
     const sandbox = new CodeSandboxService()
     const agentId = 'test-orphan-own-auth'
     const seen: boolean[] = []
 
     try {
-      // Unauthorized file parks a helper in the shared context...
-      await sandbox.execute(agentId, STORE_HELPER, 5000, handlerFor(false, seen), cfg(false))
-      // ...an authorized execution calls it. The call belongs to the first.
-      const r = await sandbox.execute(agentId, CALL_HELPER, 5000, handlerFor(true, seen), cfg(true))
+      const run = (code: string, authorized: boolean) =>
+        sandbox.execute(agentId, code, 5000, handlerFor(authorized, seen), cfg(authorized), { handlerAuthorized: authorized })
+      await run(STORE_HELPER, owner)
+      expect((await run('return typeof globalThis.helper', !owner)).result).toBe('undefined')
+      expect((await run(CALL_HELPER, !owner)).result).toContain('helper is not a function')
+      expect(seen).toEqual([])
 
-      expect(r.result).toBe('unauthorized')
-      expect(seen).toEqual([false])
+      expect((await run(CALL_HELPER, owner)).result).toBe(owner ? 'authorized' : 'unauthorized')
+      expect(seen).toEqual([owner])
+
+      // Both workers answer to the one id.
+      expect(sandbox.getResourceStats().warm).toBe(2)
+      sandbox.destroy(agentId)
+      expect(sandbox.has(agentId)).toBe(false)
+      expect(sandbox.getResourceStats().warm).toBe(0)
     } finally {
       sandbox.destroy(agentId)
     }
   }, 30000)
 
-  it('still answers an orphan whose owner is gone when the sandbox has one auth level', async () => {
+  it('answers a stored helper whose own execution is no longer retained', async () => {
     const sandbox = new CodeSandboxService()
     const agentId = 'test-orphan-single-level'
     const seen: boolean[] = []
@@ -277,79 +285,103 @@ describe('CodeSandboxService orphaned adf calls', () => {
     }
   }, 60000)
 
-  it('answers an unattributable orphan when the handler it would borrow is unauthorized', async () => {
-    // The gate used to key off authLevels alone, so a mixed-level worker
-    // refused every unattributable orphan — including this one, where the only
-    // live handler is UNAUTHORIZED and answering through it could only
-    // downgrade. The decision now looks at the borrow target's own
-    // authorization, which is what PendingExec.isAuthorized is for.
-    const sandbox = new CodeSandboxService()
-    const agentId = 'test-orphan-downgrade-ok'
-    const seen: boolean[] = []
-
-    try {
-      await sandbox.execute(agentId, STORE_HELPER, 5000, handlerFor(false, seen), cfg(false),
-        { handlerAuthorized: false })
-      // Evict the owner's retained record with AUTHORIZED executions, so the
-      // worker now holds two authorization levels.
-      for (let i = 0; i < 13; i++) {
-        await sandbox.execute(agentId, 'return 1', 5000, handlerFor(true, seen), cfg(true),
-          { handlerAuthorized: true })
-      }
-
-      const r = await sandbox.execute(agentId, CALL_HELPER, 5000, handlerFor(false, seen), cfg(false),
-        { handlerAuthorized: false })
-      expect(r.result).toBe('unauthorized')
-      expect(seen[seen.length - 1]).toBe(false)
-    } finally {
-      sandbox.destroy(agentId)
-    }
-  }, 60000)
-
   it('takes the handler\'s real authorization, not the ambient one toolConfig carries', async () => {
     // Every call site derives toolConfig.isAuthorized from
     // getAuthorizationContext(), which prefers the caller's ALS value — so
     // sys_code, whose handler is hard-bound to withAuthorization(false),
-    // reported `true` whenever it ran inside an authorized lambda and poisoned
-    // the worker's authLevels for good.
+    // reported `true` whenever it ran inside an authorized lambda.
     const sandbox = new CodeSandboxService()
     const agentId = 'test-handler-auth-wins'
     const seen: boolean[] = []
 
     try {
+      await sandbox.execute(agentId, STORE_HELPER, 5000, handlerFor(false, seen), cfg(false), { handlerAuthorized: false })
       // toolConfig claims authorized; the handler is bound unauthorized.
-      await sandbox.execute(agentId, 'return 1', 5000, handlerFor(false, seen), cfg(true),
+      const r = await sandbox.execute(agentId, CALL_HELPER, 5000, handlerFor(false, seen), cfg(true),
         { handlerAuthorized: false })
-      const entry = (sandbox as unknown as {
-        workers: Map<string, { authLevels: Set<boolean> }>
-      }).workers.get(agentId)!
-      expect([...entry.authLevels]).toEqual([false])
+      expect(r.result).toBe('unauthorized')
+      expect(sandbox.getResourceStats().warm).toBe(1)
     } finally {
       sandbox.destroy(agentId)
     }
   }, 30000)
 
-  it('refuses an unattributable orphan rather than upgrading its authorization', async () => {
+})
+
+describe('the two workers of a sandbox id', () => {
+  const sandboxes: CodeSandboxService[] = []
+  afterEach(() => { for (const s of sandboxes.splice(0)) s.destroyAll() })
+  const service = () => {
     const sandbox = new CodeSandboxService()
-    const agentId = 'test-orphan-refused'
-    const seen: boolean[] = []
+    sandboxes.push(sandbox)
+    const run = (id: string, authorized: boolean, code = 'return 1', timeout = 20_000, extra = {}) =>
+      sandbox.execute(id, code, timeout, undefined, undefined, { handlerAuthorized: authorized, agent: 'agent', ...extra })
+    const both = (id: string, code?: string) => Promise.all([run(id, false, code), run(id, true, code)])
+    const warm = () => sandbox.getResourceStats().warm
+    return { sandbox, run, both, warm }
+  }
 
-    try {
-      await sandbox.execute(agentId, STORE_HELPER, 5000, handlerFor(false, seen), cfg(false))
-      // Evict the owner's retained record; the evicting executions are authorized,
-      // so the worker now holds two authorization levels.
-      for (let i = 0; i < 13; i++) {
-        await sandbox.execute(agentId, 'return 1', 5000, handlerFor(true, seen), cfg(true))
-      }
+  it.each(['destroy', 'destroyForAgent', 'destroyAll'] as const)('%s ends both, idle ones at once', async (how) => {
+    const { sandbox, both, warm } = service()
+    await both('agent:api')
+    expect(warm()).toBe(2)
+    if (how === 'destroy') sandbox.destroy('agent:api')
+    else if (how === 'destroyForAgent') sandbox.destroyForAgent('agent')
+    else sandbox.destroyAll()
+    expect(warm()).toBe(0)
+  }, 30_000)
 
-      const r = await sandbox.execute(agentId, CALL_HELPER, 5000, handlerFor(true, seen), cfg(true))
-      expect(r.result).toBe('ORPHANED_CALL')
-      // No handler ran at all — the call was refused, not silently upgraded.
-      expect(seen).toEqual([])
-    } finally {
-      sandbox.destroy(agentId)
-    }
-  }, 60000)
+  it.each(['destroy', 'destroyForAgent'] as const)('%s ends busy ones once their executions finish', async (how) => {
+    const { sandbox, both, warm } = service()
+    await both('agent:api')
+    const running = both('agent:api', 'await new Promise(r => setTimeout(r, 300)); return "done"')
+    await sleep(100)
+    if (how === 'destroy') sandbox.destroy('agent:api')
+    else sandbox.destroyForAgent('agent')
+    expect(sandbox.has('agent:api')).toBe(false)
+    expect((await running).map(r => r.result)).toEqual(['done', 'done'])
+    expect(warm()).toBe(0)
+  }, 30_000)
+
+  it('no sandbox id reaches a worker of another id', async () => {
+    const { run, warm } = service()
+    await run('agent', true, 'globalThis.kept = 1')
+    const ids = ['a:agent', 'u:agent', '\0authorized\0agent']
+    for (const id of ids) expect((await run(id, false, 'return typeof globalThis.kept')).result).toBe('undefined')
+    expect(warm()).toBe(1 + ids.length)
+  }, 30_000)
+
+  it('a timeout or an abort ends the worker it concerns', async () => {
+    const { run, both, warm } = service()
+    await both('agent:api', 'globalThis.kept = "yes"; return 1')
+    expect((await run('agent:api', false, 'while (true) {}', 300)).errorCode).toBe('TIMEOUT')
+    expect((await run('agent:api', true, 'return globalThis.kept')).result).toBe('yes')
+    expect((await run('agent:api', false, 'return typeof globalThis.kept')).result).toBe('undefined')
+    expect(warm()).toBe(2)
+
+    const stop = new AbortController()
+    const looping = run('agent:api', true, 'while (true) {}', 20_000, { signal: stop.signal, terminateOnAbort: true })
+    await sleep(100)
+    stop.abort()
+    expect((await looping).errorCode).toBe('ABORTED')
+    expect(warm()).toBe(1)
+  }, 30_000)
+
+  it('each takes a permit: the cap holds, and the least recently used idle worker makes room', async () => {
+    const { sandbox, run, warm } = service()
+    sandbox.setMaxWorkers(1)
+    const { maxWarm } = sandbox.getResourceStats()
+    const ids = Array.from({ length: maxWarm / 2 }, (_, i) => `agent:fn:${i}`)
+    for (const id of ids) for (const authorized of [false, true]) await run(id, authorized, 'globalThis.kept = 1')
+    expect(warm()).toBe(maxWarm)
+
+    await run('agent:fn:new', true)
+    expect(warm()).toBe(maxWarm)
+    // The oldest was the unauthorized worker of the first id. Its other worker is still there.
+    expect((await run(ids[0], true, 'return typeof globalThis.kept')).result).toBe('number')
+    expect((await run(ids[0], false, 'return typeof globalThis.kept')).result).toBe('undefined')
+    expect(warm()).toBe(maxWarm)
+  }, 60_000)
 })
 
 describe('CodeSandboxService worker death', () => {

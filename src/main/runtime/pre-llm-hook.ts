@@ -6,7 +6,8 @@ import { SysLambdaTool } from '../tools/built-in/sys-lambda.tool'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { AdfCallHandler } from './adf-call-handler'
 import type { CodeSandboxService } from './code-sandbox'
-import { loadLambdaSource } from './ts-transpiler'
+import { configIdOwner, sandboxIdFor } from './sandbox-id'
+import { loadLambdaSource, type LambdaSource } from './ts-transpiler'
 import { withAuthorization } from './authorization-context'
 import { withSource } from './execution-context'
 
@@ -342,9 +343,9 @@ export class PreLlmHookRunner {
     if (signal?.aborted) throw new PreLlmHookError('turn was cancelled before hook execution')
 
     const { filePath, functionName } = parseLambdaSource(hook.source)
-    let source: string | null
+    let source: LambdaSource | null
     try {
-      source = await loadLambdaSource(path => this.workspace.readFile(path), filePath)
+      source = await loadLambdaSource(this.workspace, filePath)
     } catch (error) {
       throw new PreLlmHookError(`could not load "${filePath}" (${error instanceof Error ? error.message : String(error)})`)
     }
@@ -356,11 +357,10 @@ export class PreLlmHookRunner {
     // backend; the shared registry remains declaration-dependent, so merely
     // having sys_code (or adding a hook live) cannot expose sys_lambda to the
     // normal LLM/code path.
-    let fileAuthorized: boolean
+    const { code, authorized: fileAuthorized } = source
     let hookHandler: AdfCallHandler
     let toolConfig: { enabledTools: string[]; hilTools: string[]; isAuthorized: boolean }
     try {
-      fileAuthorized = this.workspace.isFileAuthorized(filePath)
       const hookRegistry = new ToolRegistry()
       for (const tool of this.adfCallHandler.getToolRegistry().getAll()) hookRegistry.register(tool)
       hookHandler = this.adfCallHandler.forLoop(this.workspace, config, hookRegistry)
@@ -377,6 +377,7 @@ export class PreLlmHookRunner {
         hookHandler,
         this.agentId,
         () => config.limits?.execution_timeout_ms,
+        'hook_fn',
       ))
       hookHandler.setAuthorizationContext(fileAuthorized)
       toolConfig = {
@@ -407,13 +408,13 @@ export class PreLlmHookRunner {
       try {
         return await withSource(`lambda:${filePath}:${functionName}`, this.agentId, () =>
           this.codeSandboxService.executeIsolated(
-            `${this.agentId}:pre_llm_hook`,
-            source,
+            sandboxIdFor(this.agentId, 'pre_llm_hook'),
+            code,
             timeout,
             onAdfCall,
             toolConfig,
             {
-              handlerAuthorized: fileAuthorized, agent: this.agentId, signal, ephemeral: true,
+              handlerAuthorized: fileAuthorized, agent: configIdOwner(this.agentId), signal, ephemeral: true,
               // The input crosses as JSON, so the hook never holds the live request.
               call: { fn: functionName, arg: input, missing: `Function "${functionName}" not found in "${filePath}".` },
             },

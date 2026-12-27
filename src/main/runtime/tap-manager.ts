@@ -16,18 +16,20 @@
  * The bus publishes synchronously from hot paths (db writes, tool calls), so an
  * unbounded fire-and-forget dispatch let one burst fan out a sandbox execution
  * per event. Serializing also matches the warm sandbox: every dispatch for a tap
- * shares one context and its module-level state. Overflow is dropped loudly —
+ * shares one context and its `globalThis`. The lambda file runs again for each
+ * event, so its top-level variables start fresh. Overflow is dropped loudly —
  * same policy as SystemDispatchQueue (see system-dispatch-limits.ts).
  */
 
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { CodeSandboxService } from './code-sandbox'
+import { configIdOwner, sandboxIdFor } from './sandbox-id'
 import type { AdfCallHandler } from './adf-call-handler'
 import type { UmbilicalTapConfig } from '../../shared/types/adf-v02.types'
 import type { UmbilicalBus, UmbilicalEvent } from './umbilical-bus'
 import { withSource } from './execution-context'
 import { withAuthorization } from './authorization-context'
-import { loadLambdaSource } from './ts-transpiler'
+import { loadLambdaSource, type LambdaSource } from './ts-transpiler'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { compileUmbilicalFilter, type UmbilicalEventFilter } from './umbilical-filter'
 import { MAX_QUEUE_DEPTH } from './system-dispatch-limits'
@@ -37,7 +39,8 @@ interface ActiveTap {
   config: UmbilicalTapConfig
   filePath: string
   fnName: string
-  code: string
+  /** The file as read at registration; it applies until the next one. */
+  source: LambdaSource
   /** True while a dispatch is in the sandbox — one at a time per tap. */
   running: boolean
   /** Events waiting for the in-flight dispatch, capped at MAX_QUEUE_DEPTH. */
@@ -103,22 +106,15 @@ export class TapManager {
     const filePath = cfg.lambda.slice(0, colon)
     const fnName = cfg.lambda.slice(colon + 1)
 
-    const code = await loadLambdaSource(
-      (p) => this.workspace.readFile(p),
-      filePath
-    )
-    if (code === null) throw new Error(`Tap lambda file not found: ${filePath}`)
+    const source = await loadLambdaSource(this.workspace, filePath)
+    if (source === null) throw new Error(`Tap lambda file not found: ${filePath}`)
 
-    // Pre-compile the filter. The `when` expression runs in a restricted VM
-    // context with `event` as the only useful binding, not in Electron's
-    // main-process global.
     const filter = compileUmbilicalFilter({
       event_types: cfg.filter.event_types,
       when: cfg.filter.when,
       max_rate_per_sec: cfg.max_rate_per_sec,
       exclude_source: cfg.exclude_own_origin ? `lambda:${cfg.lambda}` : undefined,
     }, {
-      whenFilename: `umbilical-tap:${cfg.name}:when`,
       wrapCompileError: err => new Error(`Invalid when expression for tap "${cfg.name}": ${err}`),
       onRateLimited: () => {
         this.safeLog('warn', 'rate_limited', cfg.name,
@@ -130,7 +126,7 @@ export class TapManager {
       config: cfg,
       filePath,
       fnName,
-      code,
+      source,
       running: false,
       queue: [],
       dropped: 0,
@@ -197,12 +193,16 @@ export class TapManager {
 
   private async dispatch(tap: ActiveTap, event: UmbilicalEvent): Promise<void> {
     if (this.disposed) return
-    const sandboxId = `${this.agentId}:tap:${tap.config.name}`
+    const sandboxId = sandboxIdFor(this.agentId, 'tap', tap.config.name, tap.filePath)
     const lambdaSource = `lambda:${tap.config.lambda}`
     // Authorization is bound to the tap's source file for every call this
     // dispatch makes — without this the tap would inherit whatever auth flag
     // some other entry point happened to leave on the shared handler.
-    const fileAuthorized = this.workspace.isFileAuthorized(tap.filePath)
+    // The flag is read per event, so authorizing or revoking applies at once. It
+    // counts only while the file is still the version registered: the owner may
+    // have authorized a later one.
+    const fileAuthorized = this.workspace.isFileAuthorized(tap.filePath) &&
+      this.workspace.readFile(tap.filePath) === tap.source.content
     const onAdfCall = (method: string, args: unknown) =>
       withAuthorization(fileAuthorized, () => this.adfCallHandler.handleCall(method, args))
     const toolConfig = {
@@ -214,9 +214,9 @@ export class TapManager {
     const start = performance.now()
     emitTapLifecycle('lambda.started', this.agentId, lambdaSource, tap)
     const result = await withSource(lambdaSource, this.agentId, () =>
-      this.codeSandboxService.execute(sandboxId, tap.code, liveExecutionTimeout(this.workspace)(), onAdfCall, toolConfig, {
+      this.codeSandboxService.execute(sandboxId, tap.source.code, liveExecutionTimeout(this.workspace)(), onAdfCall, toolConfig, {
         handlerAuthorized: fileAuthorized,
-        agent: this.agentId,
+        agent: configIdOwner(this.agentId),
         call: { fn: tap.fnName, arg: event, missing: `Tap lambda function ${tap.fnName} not found in ${tap.filePath}` },
       })
     )
@@ -226,7 +226,7 @@ export class TapManager {
       throw new Error(result.error)
     }
     emitTapLifecycle('lambda.completed', this.agentId, lambdaSource, tap, durationMs)
-    // Do NOT destroy sandbox — warm by default (module-level state persists).
+    // Do NOT destroy sandbox — warm by default (`globalThis` persists; top-level variables do not).
   }
 
   dispose(): void {

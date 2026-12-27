@@ -70,7 +70,7 @@ describe('the Prompts page copy', () => {
     const { RUNTIME_NAV_ITEMS } = await import('../../../src/renderer/components/settings/settings-nav')
     expect(PROMPTS_COMPOSITION.split(/[.!]\s/)).toHaveLength(1)
     expect(PROMPTS_COMPOSITION).toMatch(/before its own instructions/)
-    expect(PROMPTS_COMPOSITION).toMatch(/No base prompt or Bare/)
+    expect(PROMPTS_COMPOSITION).toMatch(/No base prompt or Agent Instructions only/)
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
     const page = readFileSync(join(__dirname, '../../../src/renderer/components/settings/SettingsPage.tsx'), 'utf-8')

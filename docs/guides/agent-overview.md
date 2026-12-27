@@ -143,7 +143,7 @@ When a count factor is capped by number of items (MCP servers, adapters), the he
 
 | Stat | Constant | Max points |
 |------|----------|------------|
-| Access | `POWER_MAX.access` | 19.25 |
+| Access | `POWER_MAX.access` | 18.25 |
 | Reach | `POWER_MAX.reach` | 21.5 |
 | Autonomy | `POWER_MAX.autonomy` | 15.5 |
 
@@ -174,7 +174,6 @@ Other factors:
 | Host command target | `ACCESS_POINTS.computeHostTarget` | 1.5 | `compute_exec` or `fs_transfer` enabled, `compute.host_access` on, and `host` allowed: listed in `compute.allowed_targets`, or no list. Gated when each of the two tools that is enabled is restricted. |
 | Own compute container | `ACCESS_POINTS.computeEnabled` | 0.5 | `compute.enabled` |
 | MCP servers on the host | `ACCESS_POINTS.hostAccess` | 2 | `compute.host_access` |
-| Sandbox network | `ACCESS_POINTS.codeNetwork` | 1 | `code_execution.network` |
 | npm package | `ACCESS_POINTS.npmPackage` | 0.25 | Per entry in `code_execution.packages` |
 | npm package cap | `ACCESS_POINTS.npmPackageCap` | 1 | Total for packages |
 | MCP server | `ACCESS_POINTS.mcpServer` | 0.5 | Per entry in `mcp.servers`. Gated when the server is restricted. |
@@ -245,7 +244,7 @@ A newly created agent with the default tools, `messaging.receive` true, `localho
 
 | Stat | Factors | Points | Fill | Level |
 |------|---------|--------|------|-------|
-| Access | `fs_read` 0.25, `fs_write` 0.25, `sys_code` 0.5, `sys_lambda` 0.25, `sys_fetch` 0.5, sealed signing key 0.5 (gated) | 2.25 / 19.25 | 0.117 | 1 + round(2.22) = 3 |
+| Access | `fs_read` 0.25, `fs_write` 0.25, `sys_code` 0.5, `sys_lambda` 0.25, `sys_fetch` 0.5, sealed signing key 0.5 (gated) | 2.25 / 18.25 | 0.123 | 1 + round(2.34) = 3 |
 | Reach | localhost 1, sends on its own 1 | 2 / 21.5 | 0.093 | 1 + round(1.77) = 3 |
 | Autonomy | triggers 5 × 0.25 = 1.25, starts conversations 0.5, `sys_update_config` 1 (gated), 1 restricted tool −0.25 | 2.5 / 15.5 (open 1.5, gated 1) | 0.161 | 1 + round(3.06) = 4 |
 

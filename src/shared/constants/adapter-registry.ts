@@ -131,7 +131,7 @@ export const ADAPTER_REGISTRY: AdapterRegistryEntry[] = [
     setupSteps: [
       { text: 'Create a Slack app from scratch and pick the workspace.', url: 'https://api.slack.com/apps' },
       { text: 'Socket Mode page: enable it and copy the xapp- token.' },
-      { text: 'Event Subscriptions: enable events and subscribe the bot to message.channels, message.groups, message.im, message.mpim. Without these the socket connects but stays silent.' },
+      { text: 'Event Subscriptions: enable events and subscribe the bot to message.channels, message.groups, message.im, message.mpim. Without these the socket connects but the agent receives no messages.' },
       { text: 'OAuth & Permissions: add chat:write, im:write, users:read, channels:read, groups:read, im:read, mpim:read, files:read, files:write. App Home: enable the Messages tab.' },
       { text: 'Install (or reinstall) the app and copy the xoxb- bot token. Invite the bot to each channel it should read.' },
     ],

@@ -8475,7 +8475,7 @@ Example 200 (`application/json`):
 
 **Start a ChatGPT subscription sign-in**
 
-The daemon keeps its own subscription session, separate from Studio's. ChatGPT uses a loopback OAuth redirect, so the callback server must run where the browser is. `loopback` (default) serves it in the daemon: open authUrl, then poll GET /auth/chatgpt/status. `relay` (for a remote daemon) keeps the PKCE verifier in the daemon while the caller serves the callback on its own loopback `redirectUri` (required, loopback only) and posts code + state to /auth/chatgpt/complete within 10 minutes.
+The daemon stores the subscription session, and Studio uses it when it is connected to that daemon. ChatGPT uses a loopback OAuth redirect, so the callback server must run where the browser is. `loopback` (default) serves it in the daemon: open authUrl, then poll GET /auth/chatgpt/status. `relay` (for a remote daemon) keeps the PKCE verifier in the daemon while the caller serves the callback on its own loopback `redirectUri` (required, loopback only) and posts code + state to /auth/chatgpt/complete within 10 minutes.
 
 Operation `startChatGptAuth` · bearer token
 

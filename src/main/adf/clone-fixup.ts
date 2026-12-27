@@ -45,10 +45,8 @@ import { didToPublicKey, extractRawPublicKey, publicKeyToDid } from '../crypto/i
 
 /** Lineage reference of the source, read from the byte copy before clearing. */
 export interface CloneSourceRef {
-  /** Source's live DID (adf_did) when well-formed, or null for a pre-identity file */
+  /** Source's live DID (adf_did) when well-formed, or null for a pre-identity file. The parent reference of the clone. */
   did: string | null
-  /** Canonical parent reference: the DID, else config.id (legacy fallback) */
-  id: string
   /**
    * adf_did matches the DID derived from the source's own (plain) public key.
    * False when the key is password-protected or the meta row was tampered
@@ -122,15 +120,15 @@ export function isIdentityEnvelopeOurs(workspace: AdfWorkspace, keys: CloneOwner
 }
 
 /**
- * Read the source's lineage reference off the untouched byte copy. Mirrors
- * sys_create_adf: `workspace.getDid() || config.id`. A DID that is not a
- * well-formed did:key is ignored entirely (config.id parent, no cert).
+ * Read the source's lineage reference off the untouched byte copy: its DID,
+ * as in sys_create_adf. Without one, or with one that is not a well-formed
+ * did:key, the clone gets no parent and no cert.
  */
 export function snapshotCloneSource(copy: AdfWorkspace): CloneSourceRef {
   const raw = copy.getDid()
   const did = raw && didToPublicKey(raw) ? raw : null
   const derived = did ? didFromPublicKeyRow(copy) : null
-  return { did, id: did || copy.getAgentConfig().id, didVerified: did !== null && derived === did }
+  return { did, didVerified: did !== null && derived === did }
 }
 
 /**
@@ -265,12 +263,12 @@ export function applyCloneFixup(workspace: AdfWorkspace, opts: CloneFixupOptions
     }
   }
 
-  // Child of the source in every branch. Overwrites the inherited value (the
-  // SOURCE's parent) and re-inserts the row when adf_meta was cleared. setMeta
-  // is an upsert whose ON CONFLICT touches only the value, so a kept row keeps
-  // the readonly protection stamped at file creation and a re-inserted one
-  // gets it from the argument.
-  workspace.setMeta('adf_parent_did', source.id, 'readonly')
+  // Child of the source in every branch, without a parent when the source has
+  // no DID. Overwrites the inherited value (the SOURCE's parent) and re-inserts
+  // the row when adf_meta was cleared. setMeta is an upsert whose ON CONFLICT
+  // touches only the value, so a kept row keeps the readonly protection stamped
+  // at file creation and a re-inserted one gets it from the argument.
+  workspace.setMeta('adf_parent_did', source.did ?? '', 'readonly')
 
   return { did: workspace.getDid(), identity, cloneAttested, purgedAttestations, warnings }
 }

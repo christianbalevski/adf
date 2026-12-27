@@ -46,6 +46,7 @@ import { dedupeToolDeclarations, mcpToolPrefix, restrictingMcpServer, toolIsRest
 // Config derivation + the host-loop name + main's loops prompt section; the
 // module imports only shared types, so no runtime cycle.
 import { MAIN_LOOP, buildMainLoopsSection } from '../adf/derive-loop-config'
+import { fileChangeOf, fileChanges, mergeFileChanges } from './file-change-batch'
 import { LoopCompactionSupersededError, type AdfWorkspace } from '../adf/adf-workspace'
 // Global pending-approval registry (title-bar approvals menu). Registration is
 // unconditional: hosts with no UI never subscribe, so it costs one map write.
@@ -763,10 +764,7 @@ export class AgentExecutor extends EventEmitter {
   })
 
   // HIL (human-in-the-loop) tool approval — task-native
-  /** `reportsCompletion`: a task-backed approval (`_async`, or a protection
-   *  override raised from a task) whose resolve handler reports the task's
-   *  outcome through onTaskCompleted itself. */
-  private pendingHilTasks = new Map<string, { resolve: (result: { approved: boolean; modifiedArgs?: Record<string, unknown>; feedback?: string; ownerText?: boolean; settled?: boolean }) => void; name: string; input: unknown; meta: ApprovalMeta; reportsCompletion?: boolean }>()
+  private pendingHilTasks = new Map<string, { resolve: (result: { approved: boolean; modifiedArgs?: Record<string, unknown>; feedback?: string; ownerText?: boolean; settled?: boolean }) => void; name: string; input: unknown; meta: ApprovalMeta }>()
   // Pending approvals raised beside the turn (requestApproval restoreState) or
   // with no agent turn running: they block no dispatch, a chat does not deny
   // them, and the agent reads awaiting_approval (not idle) while one is open.
@@ -1198,7 +1196,6 @@ export class AgentExecutor extends EventEmitter {
       name: string
       input: unknown
       meta: ApprovalMeta
-      reportsCompletion?: boolean
     }
   ): void {
     this.pendingHilTasks.set(taskId, entry)
@@ -1883,9 +1880,10 @@ export class AgentExecutor extends EventEmitter {
    *
    * `byOwner`: the owner answered, not a timeout or code (task_resolve).
    *
-   * Returns true when the request was task-backed: its handler reports the
-   * task's outcome (onTaskCompleted) itself, so the caller must not report it
-   * again.
+   * Returns true when this executor held the request, so the caller must not
+   * report the outcome (onTaskCompleted): a task-backed request reports it
+   * itself, and a blocking one gives it to the agent as the tool result. False
+   * when nobody waited here.
    */
   resolveHilTask(
     taskId: string,
@@ -1924,7 +1922,7 @@ export class AgentExecutor extends EventEmitter {
       if (ownerText) ownerWrote(this.config.id, 'feedback')
       if (!approved && opts?.byOwner) noteHostProgramRefusal(this.config.id, pending.meta.protection, ownerText)
       pending.resolve({ approved, modifiedArgs, feedback, ownerText })
-      return pending.reportsCompletion === true
+      return true
     }
     return false
   }
@@ -3199,7 +3197,6 @@ export class AgentExecutor extends EventEmitter {
                 name: toolBlock.name,
                 input: cleanInput,
                 meta: asyncMeta,
-                reportsCompletion: true,
               })
 
               this.emitEvent({
@@ -4386,7 +4383,6 @@ export class AgentExecutor extends EventEmitter {
       name: task.tool,
       input,
       meta,
-      reportsCompletion: true,
     })
     // Show the open approval (setState turns idle into awaiting_approval);
     // never touch any other state the agent loaded in.
@@ -4459,30 +4455,41 @@ export class AgentExecutor extends EventEmitter {
 
   /**
    * Queue a dispatch for later execution, deduplicating trigger types where
-   * only the latest matters (inbox, file_change). Shared by the busy-state
-   * queue path.
+   * only the latest matters: one inbox trigger, and one file_change trigger
+   * with the newest change of each path.
+   * Shared by the busy-state queue path.
    */
   private queuePendingTrigger(dispatch: AdfEventDispatch | AdfBatchDispatch, eventType: string | undefined): void {
-    if (eventType === 'inbox' || eventType === 'file_change') {
+    if (eventType === 'file_change') {
+      // Merged at the place of the entry that waits already, so a later change
+      // never delays an earlier one.
+      for (const [i, queued] of this.pendingTriggers.entries()) {
+        const merged = mergeFileChanges(queued, dispatch)
+        if (!merged) continue
+        this.pendingTriggers[i] = merged.dispatch
+        this.reportSuperseded(eventType, merged.lost)
+        return
+      }
+    } else if (eventType === 'inbox') {
       // Owner messages are content-bearing (inlined verbatim into the turn) —
       // they must never be evicted by the latest-wins inbox dedup, and their
       // own arrival must not evict a queued agent-traffic trigger either.
-      const incomingOwner = eventType === 'inbox' && isOwnerInboxDispatch(dispatch)
-      if (!incomingOwner) {
+      if (!isOwnerInboxDispatch(dispatch)) {
         const before = this.pendingTriggers.length
         this.pendingTriggers = this.pendingTriggers.filter(t => {
           const tt = 'event' in t ? t.event.type : t.events[0]?.type
-          if (tt !== eventType) return true
-          if (eventType === 'inbox' && isOwnerInboxDispatch(t)) return true
-          return false
+          return tt !== eventType || isOwnerInboxDispatch(t)
         })
-        const evicted = before - this.pendingTriggers.length
-        for (let i = 0; i < evicted; i++) {
-          this.emitRuntimeEvent('trigger.dropped', { trigger_type: eventType, reason: 'superseded' })
-        }
+        this.reportSuperseded(eventType, before - this.pendingTriggers.length)
       }
     }
     this.pendingTriggers.push(dispatch)
+  }
+
+  private reportSuperseded(eventType: string, evicted: number): void {
+    for (let i = 0; i < evicted; i++) {
+      this.emitRuntimeEvent('trigger.dropped', { trigger_type: eventType, reason: 'superseded' })
+    }
   }
 
   /**
@@ -4802,7 +4809,6 @@ export class AgentExecutor extends EventEmitter {
           name: toolName,
           input: asked,
           meta,
-          reportsCompletion: true,
         })
         this.emitEvent({
           type: 'tool_approval_request',
@@ -6081,8 +6087,7 @@ export class AgentExecutor extends EventEmitter {
     // leave one undefined, in which case fall back to the legacy
     // clear + re-append (renumbers, but compaction never fails on mechanics).
     this.session.flushToLoop()
-    const loopAudited = this.config.context?.audit?.loop || this.config.audit?.loop || false
-    const marker = loopAudited ? '[Loop Compacted, audited]' : '[Loop Compacted]'
+    const marker = workspace.getAuditConfig().loop ? '[Loop Compacted, audited]' : '[Loop Compacted]'
     const summaryContent = [{ type: 'text' as const, text: `${marker} ${summaryWithFooter}` }]
     // Rows appended from outside the turn whose injection has not drained yet
     // (a timer, a loop_send) are in the stream but not in the session: keep
@@ -6997,7 +7002,14 @@ export class AgentExecutor extends EventEmitter {
     // Batch dispatch: summarize the batch
     if ('events' in dispatch) {
       const types = dispatch.events.map(e => e.type)
-      return `A batch of ${dispatch.count} events fired: ${[...new Set(types)].join(', ')}. Check your inbox/tasks for details.`
+      const header = `A batch of ${dispatch.count} events fired: ${[...new Set(types)].join(', ')}.`
+      const changes = fileChanges(dispatch)?.map(fileChangeOf)
+      if (!changes) return `${header} Check your inbox/tasks for details.`
+      const files = changes.map(d => `- ${d.operation}: ${d.path}`).join('\n')
+      const diffs = changes.flatMap(d => d.diff || []).join('\n')
+      return diffs
+        ? `${header}\n\n${this.applyContentLimit(`${files}\n\nChanges:\n\n${diffs}`)}\n\nUse fs_read to see the full files if you need more context.`
+        : `${header}\n\n${this.applyContentLimit(files)}`
     }
 
     const { event } = dispatch

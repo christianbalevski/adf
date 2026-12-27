@@ -310,7 +310,7 @@ describe('copy', () => {
     for (const old of ['Use this daemon', 'Switch to This Daemon', 'Run agents in', 'Devices lose the connection', 'Use a token instead', 'Use a code instead', 'Add device', 'Create token']) expect(SOURCE, old).not.toContain(old)
     expect(SOURCE).not.toMatch(/Restart to connect|Switch and Restart|Finish switch now|Cancel switch|additive|alongside/i)
     const settings = readFileSync(join(__dirname, '../../../src/renderer/components/settings/SettingsPage.tsx'), 'utf-8')
-    expect(settings).toContain('help="Off: Studio never contacts GitHub for updates; nothing downloads until you click the update badge."')
+    expect(settings).toContain('help="Off: Studio does not contact GitHub for updates. An update downloads only when you choose Download and restart in its release notes, which the Update badge opens."')
   })
 
   it('server naming: the page says "server", never "runtime" or "daemon", in what it renders', () => {

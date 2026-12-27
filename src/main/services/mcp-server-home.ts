@@ -208,7 +208,7 @@ export function mcpServerCredentials(
     owner,
     files: folderCredentialStore(
       mcpOwnHostHome(cfg.name, owner),
-      `Choose it again in ADF Studio Settings → MCP Servers → ${cfg.name}.`,
+      `Choose it again in ADF Studio Settings → MCP servers → ${cfg.name}.`,
     ),
   }
 }

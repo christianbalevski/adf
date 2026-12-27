@@ -11,7 +11,7 @@ const metaHandler: CommandHandler = {
   summary: 'Read and write adf_meta key-value pairs',
   helpText: [
     'meta                                Same as `meta list`',
-    'meta list                           List all key-value pairs (with protection)',
+    'meta list                           List all key-value pairs',
     'meta get <key>                      Get value for a key',
     'meta set <key> <value> [protection] Set a key-value pair (agent keys only)',
     'meta incr <key> <delta>             Atomically add to a numeric counter',

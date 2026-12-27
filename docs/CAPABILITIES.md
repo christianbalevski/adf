@@ -140,7 +140,7 @@ An agent can write small scripts (lambdas) that the runtime executes in a sandbo
 - **Approve once or always** — approve a single call, reject with feedback the agent can act on, or permanently lift the gate for that tool on that agent.
 - **Approvals everywhere** — the same request shows in the chat, in a global bell menu, in the Mesh view, and as an OS notification when Studio is not focused. Resolving it in one place clears it everywhere.
 - **Lock what the agent cannot change** — lock any config field, tool setting, timer, or trigger so the agent cannot modify it.
-- **Owner-only settings** — accepting unsigned messages and the middleware authorization and chain settings can only be changed by you. An approval does not let the agent change them.
+- **Owner-only settings** — the middleware authorization and chain settings can only be changed by you. An approval does not let the agent change them. The signature and encryption requirements for inbound messages can be changed by the agent with your approval.
 - **Locked by default** — local-network fetch and stream binding start locked; the agent can ask, and you can grant a one-time override.
 - **Review before running someone else's agent** — a file you did not create is summarized (tools, triggers, channels, network) before you accept it.
 - **Limited access** — accept an agent with approval for tools that reach outside, no host access and no authorized code. You can also apply it to an agent you accepted before ([what it changes](guides/security-and-identity.md#limited-access)).
@@ -261,7 +261,7 @@ This part is for people who build on ADF, operate many agents, or evaluate its s
 - **Sandbox** — Node worker threads with V8 VM contexts; `eval` and `new Function` compile inside the VM realm, WASM allowed, native `fetch` removed so all egress goes through the guarded `sys_fetch`, frozen prototypes, module allowlist, 60s default timeout (`limits.execution_timeout_ms`).
 - **TypeScript in the sandbox** — types stripped on the fly with a content-hash cache.
 - **Uniform `adf` proxy** — every sandbox context calls tools through one async RPC object; `_async` runs any call as a background task, `_full` lifts output truncation for code only.
-- **Cold vs warm** — lambdas run in a fresh worker per call unless `warm: true`; all warm timer/trigger lambdas for an agent share one sandbox.
+- **Cold vs warm** — lambdas run in a fresh worker per call unless `warm: true`; warm timer and trigger lambdas from the same file share one sandbox.
 - **System vs agent scope** — system-scope targets run lambdas or shell commands in every state but `off`; agent-scope targets wake the model and are gated by state.
 - **Dispatch lanes** — per trigger type concurrency caps (1 for high-frequency triggers like log/tool-call/file-change, 4 for work-shaped ones), a 64-deep queue, a 30s hang detector for high-frequency lanes, drop-and-log beyond capacity.
 - **Trigger filters** — sender/source, watch glob, tool names, log level/origin/event, task status, per type; self-generated file changes suppressed unless opted in.
@@ -304,7 +304,7 @@ This part is for people who build on ADF, operate many agents, or evaluate its s
 - **File-level trust flag** — a file marked `authorized` can call restricted tools and methods without approval; any write to that file clears the flag at the database layer. An edited file loses its authorization until it is authorized again.
 - **Caller chain enforcement** — unauthorized code cannot invoke an authorized lambda; the flag propagates through an async-local context so parallel sandboxes do not change each other's flag.
 - **Gateway pattern** — authorized code can authorize other files, enabling remote-approval workflows.
-- **Restricted methods** — `attestation_issue` requires authorized code by default; `model_invoke`, `task_resolve`, `loop_inject`, `get_identity`, `set_identity`, `emit_event` can be added to the list.
+- **Restricted methods** — `task_resolve` and `attestation_issue` require authorized code by default; `model_invoke`, `loop_inject`, `get_identity`, `set_identity`, `emit_event` can be added to the list.
 - **Protection bypass** — authorized code can overwrite read-only files and protected meta keys, matching what the owner can do in the UI.
 - **Task-level authorization** — a task can be flagged once to require an authorized approver; the flag cannot be unset.
 - **Middleware gate** — only authorized files run as middleware by default; the setting is owner-only.
@@ -396,7 +396,7 @@ This part is for people who build on ADF, operate many agents, or evaluate its s
 - **Merge on stale** — a write detects that another process changed the file and merges both changes.
 - **Corrupt-file quarantine** — an unreadable settings file is renamed and kept, and writes are refused if quarantine fails.
 - **Secret handling** — OS keychain encryption; without a keychain, plain-text storage only after an explicit, warned choice at launch (remembered, shown in Settings, switchable back with a verified migration); three-way secret status (absent, ok, locked) so a new key does not replace one that cannot be decrypted; secrets stripped before reaching the UI process.
-- **Owner-only guard set** — unsigned-message acceptance, middleware authorization, middleware chains, fetch middleware. The agent cannot change them, even with an approval.
+- **Owner-only guard set** — middleware authorization, middleware chains, fetch middleware. The agent cannot change them, even with an approval.
 - **Locked-by-default** — local-network fetch and stream binding require a deliberate owner override per agent.
 
 ## Studio internals

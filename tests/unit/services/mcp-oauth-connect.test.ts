@@ -173,7 +173,7 @@ describe('gateInteractiveOAuthSignIn (shared foreground+background consent gate)
     expect(stored).toBe(false)
     expect(executor.requestApproval).not.toHaveBeenCalled()
     expect(runInteractiveFlow).not.toHaveBeenCalled()
-    expect(log).toHaveBeenCalledWith('warn', 'The OAuth client file for "linear" is not stored. Choose it again in ADF Studio Settings → MCP Servers.')
+    expect(log).toHaveBeenCalledWith('warn', 'The OAuth client file for "linear" is not stored. Choose it again in ADF Studio Settings → MCP servers.')
   })
 
   it('the client check throws → no prompt, no flow, and the log names the failed read', async () => {

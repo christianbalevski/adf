@@ -134,7 +134,7 @@ export function taskDetailLines(task: TaskListEntry, now = Date.now(), width = 1
   out.push(row('origin', task.origin || '-'))
   out.push(row('created', when(task.created_at, now)))
   out.push(row(task.status === 'pending' || task.status === 'pending_approval' || task.status === 'running' ? 'updated' : 'finished', when(task.completed_at, now)))
-  if (task.requires_authorization) out.push(row('authorized', 'required: only authorized code may resolve it', 'warn'))
+  if (task.requires_authorization) out.push(row('authorized', 'required: only the owner or authorized code may approve it', 'warn'))
   if (task.executor_managed) out.push(row('executor', 'a loop is waiting on this call', 'muted'))
   if (task.approval_meta && !waits) {
     const { reason } = approvalQuestion(task.approval_meta)

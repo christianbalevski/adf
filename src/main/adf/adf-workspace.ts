@@ -31,6 +31,7 @@ import type {
   TaskStatus
 } from '@shared/types/adf-v02.types'
 import { AdfDatabase, type AdfOpenOptions, type DbWriteOutcome, type LoopEntryRow, type StatementAnalysis, type WriteCheck } from './adf-database'
+import { AUDIT_OFF, effectiveAudit } from '../../shared/utils/effective-audit'
 import type { DbReadOptions, DbReadOutcome } from './db-reader'
 import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import { refuseOwnerFile } from './network-file'
@@ -1975,25 +1976,24 @@ export class AdfWorkspace {
     })
   }
 
-  private static readonly AUDIT_OFF: AuditConfig = { loop: false, inbox: false, outbox: false, files: false }
   private _auditConfigCache: { config: AuditConfig; timestamp: number } | null = null
 
   /**
+   * The audit setting in effect.
    * Cached like the logging config: this is read once per audited message and
    * once per file delete, and each miss re-parses the whole config_json blob.
    * Invalidated by setAgentConfig; the TTL covers direct db.setConfig writes.
    */
-  private getAuditConfig(): AuditConfig {
+  getAuditConfig(): AuditConfig {
     const now = Date.now()
     const cached = this._auditConfigCache
     if (cached && (now - cached.timestamp) < AdfWorkspace.LOGGING_CONFIG_CACHE_MS) return cached.config
     try {
-      const config = this.db.getConfig()
-      const audit = config.context?.audit ?? config.audit ?? AdfWorkspace.AUDIT_OFF
+      const audit = effectiveAudit(this.db.getConfig()) ?? AUDIT_OFF
       this.getRoot()._auditConfigCache = { config: audit, timestamp: now }
       return audit
     } catch {
-      return AdfWorkspace.AUDIT_OFF
+      return AUDIT_OFF
     }
   }
 

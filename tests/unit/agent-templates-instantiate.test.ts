@@ -1,13 +1,14 @@
 import { NETWORK_FILE } from '../../src/shared/utils/agent-network'
 import { AdfWorkspace } from '../../src/main/adf/adf-workspace'
 import { AgentNetworks } from '../../src/main/services/agent-network'
-import { describe, it, expect, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, existsSync } from 'fs'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { chmodSync, mkdtempSync, rmSync, existsSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import BetterSqlite3 from 'better-sqlite3'
 import { AdfDatabase } from '../../src/main/adf/adf-database'
 import { AgentTemplatesService, instantiateTemplateFile } from '../../src/main/adf/agent-templates'
+import { CODE_EXECUTION_DEFAULTS } from '../../src/shared/types/adf-v02.types'
 import type { ProviderConfig } from '../../src/shared/types/ipc.types'
 
 /**
@@ -443,6 +444,112 @@ describe('AgentTemplatesService', () => {
     expect(readConfig(standard).model.temperature).toBe(0.7)
   })
 
+  describe('the old default restricted_methods in shipped templates', () => {
+    const OLD = ['attestation_issue']
+    const NEW = CODE_EXECUTION_DEFAULTS.restricted_methods
+    const DONE = 'shippedTemplatesRestrictedMethodsUpdated'
+
+    /** An install from before the new default: the shipped files store the old list and no flag is set. */
+    function oldInstall() {
+      const settings = new Map<string, unknown>()
+      const { folder } = makeService(settings)
+      const service = () => new AgentTemplatesService({
+        settings: { get: (key) => settings.get(key), set: (key, value) => { settings.set(key, value) }, delete: (key) => { settings.delete(key) } },
+        getOwnerDid: () => '',
+        notifyChanged: () => { /* no renderer here */ },
+        trashItem: async () => { throw new Error('not used') }
+      })
+      const start = () => service().list()
+      start()
+      const file = (id: string) => join(folder, `${id}.adf`)
+      for (const id of ['standard', 'sandboxed', 'full-access']) setMethods(file(id), OLD)
+      settings.delete(DONE)
+      return { settings, service, start, file, methods: (id: string) => readConfig(file(id)).code_execution!.restricted_methods }
+    }
+
+    it('are replaced once, and a list the owner sets later stays', () => {
+      const { settings, start, file, methods } = oldInstall()
+      const before = readConfig(file('standard'))
+      const reviews = JSON.stringify(settings.get('reviewedAgents'))
+      start()
+      for (const id of ['standard', 'sandboxed', 'full-access']) expect(methods(id)).toEqual(NEW)
+      // Nothing else changes (a save also stores the handle from adf_meta), and the template stays reviewed.
+      const rest = { code_execution: null, metadata: null, handle: null }
+      expect({ ...readConfig(file('standard')), ...rest }).toEqual({ ...before, ...rest })
+      expect(JSON.stringify(settings.get('reviewedAgents'))).toBe(reviews)
+
+      setMethods(file('standard'), OLD)
+      start()
+      expect(methods('standard')).toEqual(OLD)
+    })
+
+    it('are replaced before a new agent, a child or a duplicate uses the template, also without a list', async () => {
+      const agent = oldInstall()
+      const destPath = agent.file('../new-agent')
+      expect(await agent.service().instantiate({ templateId: 'standard', destPath, name: 'New agent' })).toMatchObject({ success: true })
+      expect(readConfig(destPath).code_execution!.restricted_methods).toEqual(NEW)
+
+      const child = oldInstall()
+      child.settings.set('childTemplateId', 'standard')
+      expect(readConfig(child.service().childTemplatePath()!).code_execution!.restricted_methods).toEqual(NEW)
+
+      const duplicate = oldInstall()
+      const { id } = await duplicate.service().create({ name: 'Copy', fromId: 'standard' })
+      expect(duplicate.methods(id!)).toEqual(NEW)
+    })
+
+    it('a changed list and the owner\'s own template stay', () => {
+      const { start, file, methods } = oldInstall()
+      setMethods(file('standard'), ['attestation_issue', 'get_identity'])
+      setMethods(file('sandboxed'), [])
+      buildTemplate(file('mine'))
+      const db = new BetterSqlite3(file('mine'))
+      db.prepare("DELETE FROM adf_meta WHERE key = 'adf_template_shipped'").run()
+      db.close()
+      setMethods(file('mine'), OLD)
+      start()
+      expect(methods('standard')).toEqual(['attestation_issue', 'get_identity'])
+      expect(methods('sandboxed')).toEqual([])
+      expect(methods('mine')).toEqual(OLD)
+      expect(methods('full-access')).toEqual(NEW)
+    })
+
+    it('a missing file is written with the new default; a file that cannot be written is tried again, without a second change to the others', () => {
+      const { settings, start, file, methods } = oldInstall()
+      rmSync(file('full-access'))
+      const open = AdfWorkspace.open.bind(AdfWorkspace)
+      const locked = vi.spyOn(AdfWorkspace, 'open').mockImplementation((path, ...rest) => {
+        if (path === file('sandboxed')) throw new Error('attempt to write a readonly database')
+        return open(path, ...rest)
+      })
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      start()
+      expect(methods('full-access')).toEqual(NEW)
+      expect(methods('standard')).toEqual(NEW)
+      expect(methods('sandboxed')).toEqual(OLD)
+      expect(settings.get(DONE)).toEqual(expect.not.arrayContaining(['sandboxed']))
+
+      setMethods(file('standard'), OLD)
+      locked.mockRestore()
+      start()
+      expect(methods('standard')).toEqual(OLD)
+      expect(methods('sandboxed')).toEqual(NEW)
+      warned.mockRestore()
+    })
+
+    it('a read-only file with another list needs no write', () => {
+      const { settings, start, file } = oldInstall()
+      setMethods(file('standard'), ['get_identity'])
+      chmodSync(file('standard'), 0o444)
+      try {
+        start()
+        expect(settings.get(DONE)).toContain('standard')
+      } finally {
+        chmodSync(file('standard'), 0o644)
+      }
+    })
+  })
+
   it('resets a shipped template in place, over the file that is already there', () => {
     const { service, folder } = makeService(new Map<string, unknown>())
     service.list()
@@ -490,11 +597,19 @@ function setConfigProvider(path: string, providerId: string, modelId: string): v
 }
 
 function setTemperature(path: string, temperature: number): void {
+  editConfig(path, (config) => { config.model = { ...config.model, temperature } })
+}
+
+function setMethods(path: string, restricted_methods: string[]): void {
+  editConfig(path, (config) => { config.code_execution = { ...config.code_execution!, restricted_methods } })
+}
+
+function editConfig(path: string, change: (config: ReturnType<typeof readConfig>) => void): void {
   const db = new BetterSqlite3(path)
   try {
     const row = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string }
     const config = JSON.parse(row.config_json)
-    config.model = { ...config.model, temperature }
+    change(config)
     db.prepare('UPDATE adf_config SET config_json = ? WHERE id = 1').run(JSON.stringify(config))
   } finally {
     db.close()

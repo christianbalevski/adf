@@ -57,7 +57,7 @@ Fields:
 | `name` | Yes | — | Unique identifier for this tap |
 | `lambda` | Yes | — | `file:function` ref; function runs with event as first arg |
 | `filter.event_types` | No | `["*"]` | Exact match or prefix (`"tool.*"`). `"*"` (also as the default) and bare prefixes require `allow_wildcard: true` |
-| `filter.when` | No | — | JavaScript expression over `event`. An expression that throws or runs longer than 10 ms does not match |
+| `filter.when` | No | — | Expression over `event`, see [`when` expressions](#when-expressions) |
 | `filter.allow_wildcard` | No | `false` | Permits wildcard filters |
 | `exclude_own_origin` | No | `true` | Suppress dispatch when `event.source` equals `"lambda:<this tap's lambda>"` |
 | `max_rate_per_sec` | No | `100` | Token-bucket limit; events over it are dropped and logged |
@@ -73,7 +73,43 @@ worker is removed, which can happen after 5 idle minutes, when the runtime needs
 the slot, or on restart. Keep anything that must last in a `local_*` table.
 
 The lambda file is read when the taps are registered. A change to the file
-applies when `umbilical_taps` changes or the agent restarts.
+applies when `umbilical_taps` changes or the agent restarts. Authorization is
+checked at each event. It applies only while the file is the version that was
+read at registration. After you change and authorize the file, restart the agent
+to run the new version.
+
+### `when` expressions
+
+`when` is an expression in a subset of JavaScript. An event matches if the
+result is truthy. The filter of an `umbilical` stream-binding endpoint uses the
+same expressions.
+
+| Supported | |
+|---|---|
+| Names | `event`, `undefined` |
+| Literals | Strings, numbers, `true`, `false`, `null`, arrays |
+| Reading | `a.b`, `a?.b`, `a["b"]`, `a[0]`; `length` of strings and arrays |
+| Operators | `!`, unary `-`, `typeof`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `??`, `? :`, `( )` |
+| String methods | `startsWith`, `endsWith`, `includes`, `indexOf`, `toLowerCase`, `toUpperCase`, `trim` |
+| Array methods | `includes`, `indexOf` |
+
+- Only the data of the event can be read. Every other property is `undefined`.
+- Regular expressions, arithmetic, functions and assignments are not supported.
+- Lists and objects are not converted to text or numbers. `==` and `!=` compare
+  a list or object only with another one, `null` or `undefined`. The arguments
+  of methods and the names in `[ ]` are not converted either: the string methods
+  take a string to search for, and a position is a number.
+- An expression can have at most 4000 characters and 250 levels of nesting. Each
+  `||` or `&&` of a chain adds a level.
+- An event does not match if the evaluation fails, for example by reading a
+  property of `undefined`, by calling a string method on a number or by a
+  conversion that is not supported, or if it reads more than 20 million
+  characters.
+
+If the expression uses something else, the agent starts without that tap, and
+the logs contain an `error` entry `register_failed` with the reason and the
+position. A stream binding with such an expression is not opened; the log entry
+is `binding.not_readable`.
 
 ---
 

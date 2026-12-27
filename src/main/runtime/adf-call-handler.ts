@@ -71,11 +71,19 @@ export const CODE_EXECUTION_METHODS: ReadonlySet<keyof CodeExecutionConfig> = ne
   'attestation_list', 'attestation_add', 'attestation_issue'
 ])
 
-/** Which approved request a run answers is the runtime's to say, never code's, authorized or not. */
-function dropApprovedRequest(args: unknown): void {
+/** Methods that only authorized code may call, whatever `restricted_methods` lists. */
+const AUTHORIZED_CODE_METHODS: readonly string[] = ['authorize_file', 'set_meta_protection', 'set_file_protection']
+
+/**
+ * Remove the internal flags that the code behind `args` may not set: from
+ * unauthorized code, every flag that grants a privilege (the registry passes
+ * them on to the tool); from any code, which approved request a run answers.
+ */
+function dropPrivilegeFlags(args: unknown, authorized: boolean): void {
   if (!args || typeof args !== 'object') return
   const record = args as Record<string, unknown>
-  if (typeof record._protection_override === 'string') delete record._protection_override
+  if (!authorized) delete record._authorized
+  if (!authorized || typeof record._protection_override === 'string') delete record._protection_override
 }
 
 /**
@@ -123,8 +131,7 @@ export class AdfCallHandler {
   onLambdaToolEndTurn?: (tool: string, resultContent: string) => void
 
   /** HIL task approval callback — signals executor to proceed with tool execution */
-  /** Returns true when the executor's request was task-backed and reports the
-   *  task's outcome (onTaskCompleted) itself. */
+  /** Returns true when an executor held the request (AgentExecutor.resolveHilTask). */
   onHilApproved?: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string, byOwner?: boolean) => boolean | void
 
   /** Blocking HIL override request for protection denials hit by unauthorized code.
@@ -236,35 +243,34 @@ export class AdfCallHandler {
   }
 
   /**
+   * Unauthorized code may not run or schedule authorized code (sys_lambda,
+   * a timer's or a WebSocket's lambda): it would borrow the owner's
+   * authority at a time it chose. Here it is refused; the loop's own call,
+   * and the shell's, go to the owner for approval.
+   */
+  private refuseAuthorizedCode(method: string, args: unknown): AdfCallResult | null {
+    const authorizedFile = authorizedCodeIn(method, args, this.workspace)
+    if (!authorizedFile) return null
+    this.logCall('warn', 'call_rejected', method, `Unauthorized code cannot run authorized code "${authorizedFile}"`)
+    return {
+      error: `Cannot call authorized code from unauthorized context: "${authorizedFile}" is authorized, so ${method} may name it only from authorized code. Make the call from the agent's turn, where the owner is asked to approve it, or from an authorized file.`,
+      errorCode: 'REQUIRES_AUTHORIZED_CALLER'
+    }
+  }
+
+  /**
    * Handle an adf_call from sandbox code.
    * Routes to model_invoke, sys_lambda, or tool execution.
    */
   async handleCall(method: string, args: unknown): Promise<AdfCallResult> {
     const authorized = this.effectiveAuthorization()
-    // Unauthorized code must not forge privilege flags — the registry would
-    // re-attach them after validation, silently bypassing protection checks.
-    if (!authorized && args && typeof args === 'object') {
-      delete (args as Record<string, unknown>)._authorized
-      delete (args as Record<string, unknown>)._protection_override
-    }
-    dropApprovedRequest(args)
-    // Unauthorized code may not run or schedule authorized code (sys_lambda,
-    // a timer's or a WebSocket's lambda): it would borrow the owner's
-    // authority at a time it chose. Here it is refused; the loop's own call,
-    // and the shell's, go to the owner for approval.
-    const authorizedFile = authorized ? null : authorizedCodeIn(method, args, this.workspace)
-    if (authorizedFile) {
-      this.logCall('warn', 'call_rejected', method, `Unauthorized code cannot run authorized code "${authorizedFile}"`)
-      return {
-        error: `Cannot call authorized code from unauthorized context: "${authorizedFile}" is authorized, so ${method} may name it only from authorized code. Make the call from the agent's turn, where the owner is asked to approve it, or from an authorized file.`,
-        errorCode: 'REQUIRES_AUTHORIZED_CALLER'
-      }
-    }
+    dropPrivilegeFlags(args, authorized)
+    const refused = authorized ? null : this.refuseAuthorizedCode(method, args)
+    if (refused) return refused
     try {
-      // Restricted code execution methods — check before CE dispatch. An
-      // explicit per-agent list replaces the default (which restricts
-      // attestation_issue — signing certs is a deliberate trust act).
-      if (restrictedMethods(this.config).includes(method) && !authorized) {
+      // Check before CE dispatch. An explicit per-agent restricted_methods
+      // list replaces its default.
+      if (!authorized && (AUTHORIZED_CODE_METHODS.includes(method) || restrictedMethods(this.config).includes(method))) {
         this.logCall('warn', 'call_rejected', method, `"${method}" requires authorized code`)
         return {
           error: `"${method}" can only be called from authorized code. Ask the owner to authorize the source file.`,
@@ -272,16 +278,12 @@ export class AdfCallHandler {
         }
       }
 
-      // authorize_file — only callable from authorized code
-      if (method === 'authorize_file') {
-        return this.handleAuthorizeFile(args)
-      }
-
       // Authorized-code-only: bypass meta/file protection (same privilege as UI)
       if (authorized) {
         switch (method) {
           case 'sys_set_meta': return this.handleAuthorizedSetMeta(args)
           case 'sys_delete_meta': return this.handleAuthorizedDeleteMeta(args)
+          case 'authorize_file': return this.handleAuthorizeFile(args)
           case 'set_meta_protection': return this.handleSetMetaProtection(args)
           case 'set_file_protection': return this.handleSetFileProtection(args)
         }
@@ -834,7 +836,8 @@ export class AdfCallHandler {
       requires_authorization?: boolean
     }
 
-    dropApprovedRequest(input.modified_args)
+    const privileged = byOwner || this.effectiveAuthorization()
+    dropPrivilegeFlags(input.modified_args, privileged)
 
     if (!input.task_id || typeof input.task_id !== 'string') {
       return { error: 'task_resolve requires a "task_id" string parameter', errorCode: 'INVALID_INPUT' }
@@ -859,9 +862,9 @@ export class AdfCallHandler {
 
     // Check task-level authorization before allowing approve/deny
     if (task.requires_authorization && !this.effectiveAuthorization()) {
-      // pending_approval and deny are allowed from unauthorized code: both only
-      // narrow what runs. Deny lets an agent withdraw a call it no longer wants
-      // (an _async approval it has moved past). Approve stays authorized-only.
+      // Unauthorized code gets here only when the agent's restricted_methods
+      // omits task_resolve. It may then deny or set pending_approval, which
+      // only narrow what runs. Approve stays authorized-only.
       if (input.action === 'approve') {
         this.logCall('warn', 'call_rejected', 'task_resolve', `Task "${input.task_id}" requires authorized code to resolve`)
         return {
@@ -882,6 +885,11 @@ export class AdfCallHandler {
 
     switch (input.action) {
       case 'approve': {
+        const storedArgs = JSON.parse(task.args)
+        dropPrivilegeFlags(storedArgs, privileged)
+        const refused = privileged ? null : this.refuseAuthorizedCode(task.tool, input.modified_args ?? storedArgs)
+        if (refused) return refused
+
         // Executor-managed tasks (HIL): signal the executor to proceed — it executes the tool itself
         if (task.executor_managed) {
           this.workspace.updateTaskStatus(input.task_id, 'running')
@@ -892,7 +900,6 @@ export class AdfCallHandler {
         // Deferred tasks (async/on_tool_call): execute the tool here
         // A __protection marker in the stored args means this task was parked
         // by a protection denial — the approval carries a one-time bypass.
-        const storedArgs = JSON.parse(task.args)
         const hadProtection = storedArgs != null && typeof storedArgs === 'object' && '__protection' in storedArgs
         let toolArgs = input.modified_args ?? storedArgs
         if (hadProtection && toolArgs != null && typeof toolArgs === 'object') {
@@ -919,17 +926,15 @@ export class AdfCallHandler {
         const ownerText = byOwner && !!input.reason?.trim()
         // An executor-managed one says so itself.
         if (ownerText && !task.executor_managed) ownerWrote(this.config.id, 'feedback')
-        if (byOwner || this.effectiveAuthorization()) noteHostProgramRefusal(this.config.id, protection, ownerText)
+        if (privileged) noteHostProgramRefusal(this.config.id, protection, ownerText)
         this.workspace.updateTaskStatus(input.task_id, 'denied', undefined, reason)
         // Executor-managed: signal the executor to reject. The reason rides
         // along as feedback so the agent sees WHY in the in-band tool error,
-        // not just that it was denied.
-        // A task-backed request (_async on a restricted tool) reports its own
-        // outcome from the executor; reporting it here too would wake twice.
-        const reported = task.executor_managed
-          ? this.onHilApproved?.(input.task_id, false, undefined, input.reason, byOwner) === true
-          : false
-        if (!reported) this.onTaskCompleted?.(input.task_id, task.tool, 'denied', undefined, reason)
+        // not just that it was denied. An executor that held the request also
+        // reports the outcome where that is due (see resolveHilTask).
+        const held = task.executor_managed
+          && this.onHilApproved?.(input.task_id, false, undefined, input.reason, byOwner) === true
+        if (!held) this.onTaskCompleted?.(input.task_id, task.tool, 'denied', undefined, reason)
         return { result: JSON.stringify({ task_id: input.task_id, status: 'denied', reason }) }
       }
       case 'pending_approval': {
@@ -1213,14 +1218,6 @@ export class AdfCallHandler {
    * Only callable from authorized code (gateway pattern).
    */
   private handleAuthorizeFile(args: unknown): AdfCallResult {
-    if (!this.effectiveAuthorization()) {
-      this.logCall('warn', 'call_rejected', 'authorize_file', 'authorize_file requires authorized code')
-      return {
-        error: '"authorize_file" can only be called from authorized code',
-        errorCode: 'REQUIRES_AUTHORIZED_CODE'
-      }
-    }
-
     const input = args as { path?: string; authorized?: boolean }
     if (!input.path || typeof input.path !== 'string') {
       return { error: 'authorize_file requires a "path" string parameter', errorCode: 'INVALID_INPUT' }
@@ -1389,7 +1386,7 @@ export class AdfCallHandler {
     return this.config.tools
       .filter(t => t.enabled || t.restricted) // include disabled restricted tools (authorized code can call)
       .map(t => t.name)
-      .concat(ceMethods)
+      .concat(ceMethods, AUTHORIZED_CODE_METHODS)
   }
 
   /** Get the list of HIL tool names for proxy fast-fail (enabled + restricted = HIL from code) */
@@ -1449,14 +1446,15 @@ export class AdfCallHandler {
       },
       task_resolve: {
         name: 'task_resolve',
-        description: 'Approve, deny, or escalate an intercepted task (pending or pending_approval status).',
+        description: 'Approve, deny, or escalate an intercepted task (pending or pending_approval status). Needs authorized code by default (code_execution.restricted_methods).',
         input_schema: {
           type: 'object',
           properties: {
             task_id: { type: 'string', description: 'ID of the task to resolve' },
             action: { type: 'string', enum: ['approve', 'deny', 'pending_approval'], description: 'Resolution action' },
             reason: { type: 'string', description: 'Reason for denial (used when action is "deny")' },
-            modified_args: { type: 'object', description: 'Override tool arguments when approving (uses original args if omitted)' }
+            modified_args: { type: 'object', description: 'Override tool arguments when approving (uses original args if omitted)' },
+            requires_authorization: { type: 'boolean', description: 'true: only the owner or authorized code can approve this task from now on. It cannot be unset.' }
           },
           required: ['task_id', 'action']
         }

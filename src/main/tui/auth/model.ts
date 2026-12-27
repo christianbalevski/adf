@@ -14,7 +14,7 @@ export const SUBSCRIPTION_LABELS: Record<SubscriptionProvider, string> = { chatg
 export const CLAUDE_EXPLAINER = 'Claude signs in through Claude Code on the daemon host; ADF stores no Claude credentials. The sign-in is shared with Claude Code there.'
 
 /** Said once in the dialog. */
-export const AUTH_EXPLAINER = 'The daemon keeps its own sign-in, separate from ADF Studio’s. Agents that use these providers need no changes.'
+export const AUTH_EXPLAINER = 'The sign-in is stored by this daemon. ADF Studio uses the same sign-in when it is connected to this daemon. Agents that use these providers need no changes.'
 
 export interface AuthOverlayProps {
   /** Start signing in to this provider right away. */

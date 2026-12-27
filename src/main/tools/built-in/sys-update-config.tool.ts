@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { AUDIT_OFF, effectiveAudit, otherAuditPath } from '../../../shared/utils/effective-audit'
 import { resolveExecutionTargetAliases, targetRegistration } from '../../../shared/utils/compute-targets'
 import { describeEndpoint, quoted, quotedShort } from '../../../shared/utils/compute-target'
 import type { ExecutionTarget } from '../../../shared/types/compute.types'
@@ -13,7 +14,7 @@ import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import { UPDATABLE_STATES, RESERVED_AGENT_PATH_SEGMENTS } from '../../../shared/types/adf-v02.types'
-import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
+import type { AgentConfig, AuditConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
 import { declarationKey, saveAgentChange } from './config-restrictions'
 import { currentSourceOrUnknown } from '../../runtime/execution-context'
 import { AgentConfigSchema } from '../../adf/adf-schema'
@@ -301,9 +302,15 @@ export class SysUpdateConfigTool implements Tool {
     }
 
     try {
-      const { path, value, index } = parsed.data
+      const { value, index } = parsed.data
       const action = parsed.data.action ?? 'set'
-      const segments = this.parsePath(path)
+      const config = workspace.getAgentConfig()
+      const asked = this.parsePath(parsed.data.path)
+      // `audit` is read only when `context.audit` is absent. Every check below
+      // uses the path that is written.
+      const inContext = asked[0] === 'audit' && !!config.context?.audit
+      const path = inContext ? `context.${parsed.data.path}` : parsed.data.path
+      const segments = inContext ? ['context', ...asked] : asked
 
       // Before anything walks the path: these keys would write to a prototype
       // shared by every agent, past the locks and the rollback below.
@@ -343,8 +350,6 @@ export class SysUpdateConfigTool implements Tool {
         return this.err('action "remove" requires index.')
       }
 
-      const config = workspace.getAgentConfig()
-
       // Typo guard: a set/append may not invent a brand-new top-level branch.
       // Known schema keys and keys already present in the config are allowed.
       if (action !== 'remove') {
@@ -375,7 +380,7 @@ export class SysUpdateConfigTool implements Tool {
 
       // Lock check. We compute it even for authorized/override callers so a
       // bypass of a REAL lock can be audited + marked below (No Secrets).
-      let lockViolation = this.checkLocks(config, resolved) ?? (publicQuestion
+      let lockViolation = this.checkLocks(config, resolved) ?? this.checkAuditLocks(config, resolved, value, action, index) ?? (publicQuestion
         ? { message: publicQuestion, target: 'messaging.visibility', level: 'locked_fields' } : null)
       if (lockViolation && !isAuthorized && !isOverride) {
         const after = cloneConfig(config)
@@ -456,6 +461,8 @@ export class SysUpdateConfigTool implements Tool {
           `Changed locked setting "${lockViolation.target}" (${lockViolation.level}) — ${reason}`)
         marker = ` (⚠ protection override: ${lockViolation.level}, ${isOverride ? 'human-approved' : 'authorized'})`
       }
+
+      if (inContext) marker += ' The top-level audit has no effect while context.audit is set.'
 
       if (kept.length > 0) marker += ` Kept ${kept.join(', ')}: only the owner can change it.`
 
@@ -589,6 +596,25 @@ export class SysUpdateConfigTool implements Tool {
       }
     }
 
+    return null
+  }
+
+  /**
+   * The locks on the other path of the audit setting this write changes (`audit`
+   * for `context.audit`, and the reverse). A whole `context` is refused only for
+   * a locked key that it changes.
+   */
+  private checkAuditLocks(config: AgentConfig, segments: Segment[], value: unknown, action: 'set' | 'append' | 'remove', index: number | undefined): LockViolation | null {
+    const other = otherAuditPath(segments)
+    if (other) return this.checkLocks(config, other)
+    if (segments.length !== 1 || segments[0] !== 'context') return null
+    const after = cloneConfig(config)
+    if (this.applyChange(after, segments, value, action, index, true)) return null
+    const [before, now] = [config, after].map(c => effectiveAudit(c) ?? AUDIT_OFF)
+    for (const key of Object.keys(AUDIT_OFF) as (keyof AuditConfig)[]) {
+      const violation = before[key] === now[key] ? null : this.checkLocks(config, ['audit', key])
+      if (violation) return violation
+    }
     return null
   }
 
@@ -815,6 +841,7 @@ export class SysUpdateConfigTool implements Tool {
 
   private applySet(config: AgentConfig, segments: Segment[], value: unknown, isOverride?: boolean): string | LockViolation | null {
     if (segments.length === 0) return 'Empty path.'
+    value = this.withAuditInEffect(config, segments, value)
 
     // Navigate to the parent of the final segment, auto-creating intermediates
     let current: unknown = config
@@ -878,6 +905,25 @@ export class SysUpdateConfigTool implements Tool {
     }
 
     return null
+  }
+
+  /** An audit write keeps the setting in effect for the keys it leaves out. Returns the value to set. */
+  private withAuditInEffect(config: AgentConfig, segments: Segment[], value: unknown): unknown {
+    const inEffect = effectiveAudit(config)
+    const full = { ...AUDIT_OFF, ...inEffect }
+    const [top, second] = segments
+    const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+    if (top === 'context' && segments.length === 1 && isObject(value)) {
+      const audit = value.audit ?? (inEffect ? {} : undefined)
+      return isObject(audit) ? { ...value, audit: { ...full, ...audit } } : value
+    }
+    const depth = top === 'audit' ? 1 : top === 'context' && second === 'audit' ? 2 : 0
+    if (depth === 0) return value
+    if (segments.length === depth) return isObject(value) ? { ...full, ...value } : value
+    // One key of a setting that is not there yet.
+    if (depth === 1) config.audit ??= full
+    else if (!config.context?.audit) config.context = { ...config.context, audit: full }
+    return value
   }
 
   private applyAppend(config: AgentConfig, segments: Segment[], value: unknown): string | null {

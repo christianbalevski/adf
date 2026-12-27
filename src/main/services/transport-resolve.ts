@@ -3,7 +3,6 @@
  *
  * Determines the best transport for message delivery.
  * Priority: local → active WS → HTTP.
- * No-op if transport.method was already changed by custom outbox middleware.
  */
 
 import type { EgressContext } from '../../shared/types/adf-v02.types'
@@ -15,9 +14,6 @@ export function resolveTransport(
   isLocalRecipient: boolean,
   wsManager: WsConnectionManager | null
 ): void {
-  // If custom middleware already set a non-default method, respect it
-  if (ctx.transport.method !== 'http') return
-
   // 1. Local delivery (same runtime)
   if (isLocalRecipient) {
     ctx.transport.method = 'local'

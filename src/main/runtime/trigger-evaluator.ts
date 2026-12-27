@@ -24,7 +24,9 @@ import { withSource } from './execution-context'
 import { currentSourceOrUnknown } from './execution-context'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { RuntimeGate } from './runtime-gate'
-import { onDispatchDropped } from './system-dispatch-limits'
+import { MAX_QUEUE_DEPTH, onDispatchDropped } from './system-dispatch-limits'
+import { fileChangeDispatch } from './file-change-batch'
+import { DOCUMENT_PATHS } from '../../shared/utils/document-target'
 import { EXECUTOR_WORK_STATES, gateStateOf, scopeFires, timerFire, type GateFacts } from '../../shared/utils/trigger-gate'
 
 const TIMER_POLL_INTERVAL_MS = 5000
@@ -137,6 +139,9 @@ function computeUnifiedDiff(filePath: string, before: string, after: string): st
   return result.join('\n')
 }
 
+/** The files changed in one debounce window, by path: the starting text, and the event to deliver (its diff covers the window). */
+type DebouncedFiles = Map<string, { before?: string; event: () => AdfEvent }>
+
 type DisplayState = 'active' | 'idle' | 'hibernate' | 'suspended' | 'off'
 
 /**
@@ -206,8 +211,7 @@ export class TriggerEvaluator extends EventEmitter {
   // Inbox interval timers: delayed-fire (start timer on first event, fire at end of window)
   private inboxIntervalTimers = new Map<string, NodeJS.Timeout>()
 
-  // The latest path and its starting text for each pending file-change target.
-  private debouncedFiles = new Map<string, { path: string; before?: string }>()
+  private debouncedFiles = new Map<string, DebouncedFiles>()
 
   constructor(config: AgentConfig) {
     super()
@@ -309,11 +313,12 @@ export class TriggerEvaluator extends EventEmitter {
       return
     }
     // Rate-limited away. Silent to the agent, but visible on the umbilical.
+    this.emitDropped(triggerType ?? key, 'interval')
+  }
+
+  private emitDropped(triggerType: string, reason: 'interval' | 'superseded'): void {
     try {
-      emitUmbilicalEvent({
-        event_type: 'trigger.dropped',
-        payload: { trigger_type: triggerType ?? key, reason: 'interval' }
-      })
+      emitUmbilicalEvent({ event_type: 'trigger.dropped', payload: { trigger_type: triggerType, reason } })
     } catch { /* best-effort */ }
   }
 
@@ -391,7 +396,9 @@ export class TriggerEvaluator extends EventEmitter {
         if (filter.to && filter.to !== eventData.to) return false
         return true
       case 'on_file_change':
-        if (filter.watch && !this.globMatch(filter.watch, eventData.path as string)) return false
+        if (filter.watch && !this.globMatch(filter.watch, eventData.path as string)
+          // Either name of the primary document means the stored one, as in fs_read and fs_write.
+          && !(DOCUMENT_PATHS.includes(filter.watch) && eventData.path === this.workspace?.getDocumentPath())) return false
         return true
       case 'on_tool_call':
         if (filter.tools?.length && !filter.tools.some(t => this.globMatch(t, eventData.tool as string))) return false
@@ -525,41 +532,24 @@ export class TriggerEvaluator extends EventEmitter {
 
       if (target.debounce_ms) {
         if (isFileChange && event.type === 'file_change') {
-          const latestData = event.data as FileChangeEventData
-          const filePath = latestData.path
-          const pending = this.debouncedFiles.get(key)
-          const snapshot = (pending?.path === filePath ? pending.before : undefined) ?? fileChange?.previousContent
-          this.debouncedFiles.set(key, { path: filePath, before: snapshot })
+          const filePath = (event.data as FileChangeEventData).path
+          // A lambda gets one event per run, so a system target keeps the last path only.
+          const earlier = this.debouncedFiles.get(key)
+          const before = earlier?.get(filePath)?.before ?? fileChange?.previousContent
+          const pending: DebouncedFiles = (target.scope === 'agent' ? earlier : undefined) ?? new Map()
+          this.debouncedFiles.set(key, pending)
+          pending.delete(filePath)
+          pending.set(filePath, { before, event: () => this.fileChangeSince(before, event as AdfEvent<'file_change'>) ?? dispatchEvent() })
+          if (pending.size > MAX_QUEUE_DEPTH) {
+            pending.delete(pending.keys().next().value!)
+            this.emitDropped(triggerType, 'superseded')
+          }
           this.applyDebounce(key, target.debounce_ms, () => {
             this.debouncedFiles.delete(key)
-
-            // Get current file content for diff
-            const currentContent = snapshot === undefined ? undefined : this.workspace?.readFile(filePath)
-            if (snapshot !== undefined && currentContent != null) {
-              const diff = computeUnifiedDiff(filePath, snapshot, currentContent)
-              // Create updated event with recomputed diff
-              const meta = this.workspace?.getFileMeta(filePath)
-              const updatedEvent = createEvent({
-                type: 'file_change' as const,
-                source: event.source,
-                data: {
-                  path: filePath,
-                  mime_type: meta?.mime_type ?? latestData.mime_type,
-                  size: meta?.size ?? latestData.size,
-                  protection: meta?.protection ?? latestData.protection,
-                  authorized: meta?.authorized ?? latestData.authorized,
-                  created_at: meta?.created_at ?? latestData.created_at,
-                  updated_at: meta?.updated_at ?? latestData.updated_at,
-                  operation: latestData.operation,
-                  diff,
-                },
-              })
-              this.lastTriggerAt = Date.now()
-              this.emitTriggerFired(triggerType, target)
-              this.emit('trigger', createDispatch(updatedEvent, target))
-            } else {
-              doEmit()
-            }
+            const events = [...pending.values()].map(file => file.event())
+            this.lastTriggerAt = Date.now()
+            this.emitTriggerFired(triggerType, target)
+            this.emit('trigger', fileChangeDispatch(events, { ...target, loop: target.scope === 'agent' ? target.loop : undefined }))
           })
         } else {
           this.applyDebounce(key, target.debounce_ms, doEmit)
@@ -641,6 +631,18 @@ export class TriggerEvaluator extends EventEmitter {
       },
     })
     this.evaluateTargets('on_file_change', event, { path }, undefined, undefined, { content, previousContent })
+  }
+
+  /** The event with the diff from `before` to the file as it is now; null without either text. */
+  private fileChangeSince(before: string | undefined, event: AdfEvent<'file_change'>): AdfEvent<'file_change'> | null {
+    const { path } = event.data
+    const content = before === undefined ? undefined : this.workspace?.readFile(path)
+    if (before === undefined || content == null) return null
+    return createEvent({
+      type: 'file_change' as const,
+      source: event.source,
+      data: { ...event.data, ...this.workspace?.getFileMeta(path), diff: computeUnifiedDiff(path, before, content) },
+    })
   }
 
   private isSelfGeneratedFileEvent(event: Pick<AdfEvent, 'source'>): boolean {
@@ -825,11 +827,6 @@ export class TriggerEvaluator extends EventEmitter {
       data: undefined,
     })
     this.evaluateTargets('on_startup', event)
-  }
-
-  /** @deprecated Use onFileChange('document.md', 'modified', content, previousContent) */
-  onDocumentEdit(newContent: string, previousContent?: string): void {
-    this.onFileChange('document.md', 'modified', newContent, previousContent)
   }
 
   // ===========================================================================

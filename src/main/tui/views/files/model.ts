@@ -28,12 +28,15 @@ export function targetLabel(target: FileTarget): string {
   return target.kind === 'document' ? 'document' : target.kind === 'mind' ? 'mind' : target.path
 }
 
-/** File name used for the temp copy handed to $EDITOR (keeps the extension for syntax). */
+/**
+ * File name used for the temp copy handed to $EDITOR (keeps the extension for
+ * syntax). Without `%`, `!`, `&` and `^`, which mean something to cmd.exe.
+ */
 export function targetFileName(target: FileTarget): string {
   if (target.kind === 'document') return 'document.md'
   if (target.kind === 'mind') return 'mind.md'
   const base = target.path.split('/').pop() || 'file'
-  return base.replace(/[<>:"\\|?*\x00-\x1f]/g, '_')
+  return base.replace(/[<>:"\\|?*%!&^\x00-\x1f]/g, '_')
 }
 
 // --- tree -----------------------------------------------------------------

@@ -100,7 +100,7 @@ export function ChannelsPanel({ adapters, onAdaptersChanged }: ChannelsPanelProp
   return (
     <div className="space-y-3">
       <p className="text-[12px] leading-5 text-[var(--adf-ui-text-muted)]">
-        One agent per connection; credentials live in that agent's file.
+        One agent per connection; credentials are stored in that agent's file.
       </p>
 
       {setup && (

@@ -82,6 +82,8 @@ async function build(provider: LLMProvider = new MockLLMProvider()) {
   const names = ['stream_bind', 'adf_shell', 'sys_update_config']
   config.tools = [...config.tools.filter((t) => !names.includes(t.name)), ...names.map((name) => ({ name, visible: true, enabled: true }))]
   config.stream_bind = { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1' }] } as never
+  // Without task_resolve, so that the agent's own code can withdraw a request.
+  config.code_execution = { ...config.code_execution!, restricted_methods: ['attestation_issue'] }
   workspace.setAgentConfig(config)
   const codeSandboxService = new CodeSandboxService()
   const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks(), codeSandboxService, settings: { get: () => undefined } as never })

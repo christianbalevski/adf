@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { statusHandlers } from '../../../src/main/tools/shell/commands/status'
 import type { CommandContext } from '../../../src/main/tools/shell/commands/types'
 
@@ -78,5 +78,27 @@ describe('shell status', () => {
   it('describes what it prints', () => {
     expect(status.helpText).toContain('token usage')
     expect(status.helpText).not.toContain('budget')
+  })
+})
+
+describe('shell wait', () => {
+  afterEach(() => { vi.useRealTimers() })
+  const wait = statusHandlers.find((h) => h.name === 'wait')!
+  const waitFor = async (status: string) => {
+    vi.useFakeTimers()
+    const executeTool = vi.fn(async () => ({ content: JSON.stringify([{ status }]), isError: false }))
+    const waiting = wait.execute({ args: ['task_1'], toolRegistry: { executeTool } } as unknown as CommandContext)
+    await vi.advanceTimersByTimeAsync(31_000)
+    return { result: await waiting, reads: executeTool.mock.calls.length }
+  }
+
+  it.each(['completed', 'failed', 'denied', 'cancelled'])('ends at once for a task that is %s', async (status) => {
+    const { result, reads } = await waitFor(status)
+    expect(result).toMatchObject({ exit_code: 0, stdout: `Task task_1: ${status}` })
+    expect(reads).toBe(1)
+  })
+
+  it('waits for one that is not', async () => {
+    expect((await waitFor('pending_approval')).result.stderr).toContain('timed out')
   })
 })

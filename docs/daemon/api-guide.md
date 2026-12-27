@@ -767,7 +767,8 @@ agent can also carry its own provider entry and key (`POST
 
 **Subscription sign-in** (Claude, ChatGPT, Grok) replaces an API key; `POST
 /runtime/providers` refuses those types (`400 subscription_type`). For ChatGPT
-and Grok the daemon keeps its own session, separate from Studio's. Claude's
+and Grok the daemon stores the session, and Studio uses it when it is connected
+to that daemon. Claude's
 session belongs to the Claude Code install on the daemon's machine, shared with
 Studio and the user's own Claude Code use there; the daemon holds no Claude
 credentials.
