@@ -338,7 +338,8 @@ export function ApprovalsMenu({ align = 'right', mobile = false }: { align?: 'le
   const [clearError, setClearError] = useState<string | null>(null)
   const historyTargets = [...new Set(history.map((entry) => entry.runtimeId ?? 'local'))]
   // Agent finished off: its rows leave the bell (the runtime still records them).
-  const shown = (entries: ResolvedNotification[]) => showFinished ? entries : entries.filter((entry) => entry.kind !== 'finished')
+  const entries: ResolvedNotification[] = page ? page.history.map((entry) => ({ ...entry, runtimeId: page.runtimeId === 'local' ? undefined : page.runtimeId })) : history
+  const rows = showFinished ? entries : entries.filter((entry) => entry.kind !== 'finished')
   const unread = showFinished ? unreadFinished(history, seenAt) : 0
 
   const clearHistory = async () => {
@@ -479,7 +480,8 @@ export function ApprovalsMenu({ align = 'right', mobile = false }: { align?: 'le
                       {clearing ? 'Clearing…' : 'Clear history'}
                     </button>
                   </div>
-                  {shown(page ? page.history.map((entry) => ({ ...entry, runtimeId: page.runtimeId === 'local' ? undefined : page.runtimeId })) : history).map((entry, index) => (
+                  {entries.length > 0 && rows.length === 0 && <p className="px-3 py-2 text-xs text-[var(--adf-ui-text-muted)]">Finished turns are hidden. Show them in Notification settings.</p>}
+                  {rows.map((entry, index) => (
                     // Resolved ids repeat across a session (a re-registered
                     // request, an agent restarted at ask_1), so the row needs a
                     // key that includes WHEN it ended.

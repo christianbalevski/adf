@@ -1,5 +1,6 @@
-import { isStandaloneBrowser, type BrowserPushStatus } from '../renderer/utils/browser-session'
+import { isStandaloneBrowser, type BrowserPushAction } from '../renderer/utils/browser-session'
 import { IPC } from '../shared/constants/ipc-channels'
+import type { BrowserPushStatus, PushChoices } from '../shared/push-alerts'
 import { WebSessionError, type WebTransport } from './transport'
 
 export const installed = isStandaloneBrowser()
@@ -50,7 +51,7 @@ function keyBytes(key: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 }
 
-export async function configurePush(transport: WebTransport, action: 'status' | 'enable' | 'disable' | 'previews', value?: boolean): Promise<BrowserPushStatus> {
+export async function configurePush(transport: WebTransport, action: BrowserPushAction, choices?: Partial<PushChoices>): Promise<BrowserPushStatus> {
   // Safari requires this call directly in the tap handler, before network I/O.
   if (action === 'enable' && await Notification.requestPermission() !== 'granted') {
     throw new Error(pushAvailability() ?? 'Permission was not granted. Tap Enable to try again.')
@@ -59,7 +60,7 @@ export async function configurePush(transport: WebTransport, action: 'status' | 
   if (!registration?.pushManager) throw new Error('Studio could not start notifications. Reload and try again.')
   const manager = registration.pushManager
   const invoke = (op: string, data?: unknown): Promise<BrowserPushStatus> => transport.invoke('web:push', op, data)
-  if (action === 'previews') return invoke(action, value)
+  if (action === 'choose') return invoke(action, choices)
   let subscription = await manager.getSubscription()
   if (action === 'disable') {
     const status = await invoke(action)

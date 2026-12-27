@@ -939,6 +939,9 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
 }) {
   const compactLayout = useCompactWebLayout()
   const agentToasts = supportsAgentToasts()
+  const web = window.adfApi?.platform === 'web'
+  // The web app has a push switch named "Finished turns" on the same page.
+  const finishedLabel = web ? 'Finished turns in Studio' : 'Finished turns'
   const [sectionsOpen, setSectionsOpen] = useState(false)
   useEffect(() => { setSectionsOpen(false) }, [compactLayout, activeTab])
   const selectSection = (tab: SettingsTab) => {
@@ -1576,7 +1579,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
               <span className="ml-auto"><SaveIndicator /></span>
             </div>
             <p className="mt-1 text-sm text-[var(--adf-ui-text-muted)]">
-              {activeTab === 'notifications' && window.adfApi?.platform === 'web'
+              {activeTab === 'notifications' && web
                 ? 'Choose which alerts appear on this device and in Studio.'
                 : activeNavItem.description}
             </p>
@@ -1695,8 +1698,9 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
           </>}
 
           {activeTab === 'notifications' && <>
-          <SettingsGroup title={compactLayout ? undefined : 'Notifications'}>
-            {window.adfApi?.platform === 'web' ? <BrowserNotifications /> : <SettingsRow
+          {web && <SettingsGroup><BrowserNotifications /></SettingsGroup>}
+          <SettingsGroup title={web ? 'In Studio' : 'Notifications'}>
+            {!web && <SettingsRow
               label="System notifications"
               description="Show an operating-system notification for each new bell notification: an approval, a question, or an agent finished. Clicking one opens that agent."
               help="While In-app notices is on, a focused Studio window shows the in-app notice instead. While it is off, the operating-system notification shows in both cases."
@@ -1710,13 +1714,15 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
               <Switch label="In-app notices" checked={inAppNotifications} onChange={(next) => void persist({ inAppNotificationsEnabled: next }, setInAppNotifications, next, inAppNotifications)} />
             </SettingsRow>}
             <SettingsRow
-              label="Finished turns"
-              description={window.adfApi?.platform === 'web' ? 'Include completed replies in Notifications and push alerts.' : 'Notify when the main loop of an agent that is not on screen ends a turn with a reply. Not on screen: another agent is shown, Home is shown, or the window is closed. The notification shows the start of the reply.'}
-              help={agentToasts ? 'Off: no finished rows in the bell, no in-app notices and no operating-system notifications for them. The runtime still records them.' : 'Turn off to hide completed replies in the bell and stop their push alerts. The runtime still records them.'}
+              label={finishedLabel}
+              description={web
+                ? agentToasts ? 'Show completed replies under the bell and as in-app notices.' : 'Show completed replies under the bell.'
+                : 'Notify when the main loop of an agent that is not on screen ends a turn with a reply. Not on screen: another agent is shown, Home is shown, or the window is closed. The notification shows the start of the reply.'}
+              help={web ? undefined : 'Off: no finished rows in the bell, no in-app notices and no operating-system notifications for them. The runtime still records them.'}
             >
-              <Switch label="Finished turns" checked={finishedNotificationsEnabled} onChange={(next) => void persist({ finishedNotificationsEnabled: next }, setFinishedNotifications, next, finishedNotificationsEnabled)} />
+              <Switch label={finishedLabel} checked={finishedNotificationsEnabled} onChange={(next) => void persist({ finishedNotificationsEnabled: next }, setFinishedNotifications, next, finishedNotificationsEnabled)} />
             </SettingsRow>
-            {window.adfApi?.platform !== 'web' && <SettingsRow
+            {!web && <SettingsRow
               label="Message previews"
               description="Include the question, reply or tool arguments in operating-system notifications. Off: the notification names the agent, the event and, for an approval, the tool."
             >

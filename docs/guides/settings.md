@@ -582,7 +582,7 @@ ADF Studio monitors directories for `.adf` files. When a new file appears in a t
 
 ## Studio
 
-The **Studio** pages apply to this app on this computer: [Appearance](#appearance), **Notifications** (system notifications, the menu bar icon), **Updates** (automatic update checks), [Privacy](#privacy), **About** and [Connections](#connection).
+The **Studio** pages apply to this app on this computer: [Appearance](#appearance), **Notifications** (system notifications, the menu bar icon; in the web app, [push alerts](studio-web.md#install-on-iphone)), **Updates** (automatic update checks), [Privacy](#privacy), **About** and [Connections](#connection).
 
 ### File Associations
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { get as httpGet, type IncomingMessage } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +12,7 @@ import type { WebTabOptions } from '../src/main/daemon/web/context'
 import type { NotificationsSnapshot } from '../src/shared/types/ipc.types'
 import { IPC } from '../src/shared/constants/ipc-channels'
 import { generateRequestDetails, generateVAPIDKeys } from 'web-push'
+import { BrowserPush } from '../src/main/daemon/web/push'
 
 const TOKEN = 'a'.repeat(43)
 const PROOF = 'p'.repeat(43)
@@ -186,7 +187,7 @@ describe('browser Studio authentication and transport', () => {
     expect((await next.invoke(['status'])).json().result).toMatchObject({ enabled: true, publicKey: status.json().result.publicKey })
     // The test server restarts on a new port. Bind this subscription to its new origin.
     await next.invoke(['enable', subscription])
-    await next.invoke(['previews', true])
+    await next.invoke(['choose', { previews: true }])
     const finish = (id: string) => {
       history = [{ ...ask, id, kind: 'finished', resolvedAt: Date.now(), outcome: 'completed' }]
       emit({ pending: [], history })
@@ -215,6 +216,112 @@ describe('browser Studio authentication and transport', () => {
     await next.logout()
     finish('signed-out')
     expect(send).toHaveBeenCalledTimes(2)
+  })
+  it('sends each device only the kinds it chose, and keeps its choices and its bell setting apart from push', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-web-push-')); dirs.push(dir)
+    const path = join(dir, 'push.json')
+    const origin = 'https://studio.test'
+    const subscription = { endpoint: 'https://web.push.apple.com/Qexample', keys: { p256dh: generateVAPIDKeys().publicKey, auth: 'a'.repeat(22) } }
+    // As 0.9 wrote it: one `finished` for alerts and the bell.
+    writeFileSync(path, JSON.stringify({ keys: generateVAPIDKeys(), registrations: [
+      { deviceId: 'phone', expires: Date.now() + 60_000, origin, subscription, previews: true, finished: false }
+    ] }))
+    let emit: (event: NotificationsSnapshot) => void = () => {}
+    let gone = false
+    let unpaired = 'revoked'
+    const send = vi.fn(async (_target: unknown, _payload: string) => { if (gone) throw Object.assign(new Error('gone'), { statusCode: 410 }) })
+    const open = () => new BrowserPush({
+      path, send, enabled: () => true, deviceExpiry: id => id === unpaired ? null : Date.now() + 60_000,
+      hub: { fullSnapshot: () => ({ pending: [], history: [] }), historySnapshot: () => [], subscribe: listener => { emit = listener; return () => { emit = () => {} } } },
+    })
+    let push = open()
+    const configure = (action: string, value?: unknown) => push.configure('phone', origin, action, value, () => true)
+    let turn = 0
+    const events = () => {
+      turn++
+      const row = (kind: string) => ({ id: kind + turn, agentName: 'A', preview: `the ${kind}`, filePath: `${turn}.adf`, requestId: 'r', loop: 'main', requestedAt: Date.now() })
+      return {
+        approval: { ...row('approval'), kind: 'approval' as const, toolName: 'fs_write' },
+        ask: { ...row('ask'), kind: 'ask' as const },
+        finished: { ...row('finished'), kind: 'finished' as const, resolvedAt: Date.now(), outcome: 'completed' as const },
+      }
+    }
+    /** The kinds that reach the device when one of each arrives on its own. */
+    const sent = () => {
+      send.mockClear()
+      const { approval, ask, finished } = events()
+      emit({ pending: [approval], history: [] })
+      emit({ pending: [ask], history: [] })
+      emit({ pending: [], history: [finished] })
+      return send.mock.calls.map(([, payload]) => ['approval', 'ask', 'finished'].filter(kind => payload.includes(`the ${kind}`)).join())
+    }
+    const bell = () => push.preferences('phone').finishedNotificationsEnabled
+
+    expect(await configure('status')).toMatchObject({ enabled: true, approvals: true, questions: true, finished: false, previews: true })
+    expect(bell()).toBe(false)
+    expect(sent()).toEqual(['approval', 'ask'])
+    push.setFinishedInBell('phone', true)
+    expect(await configure('status')).toMatchObject({ finished: false })
+    expect(await configure('choose', { finished: true, approvals: false })).toMatchObject({ approvals: false, questions: true, finished: true, previews: true })
+    expect(sent()).toEqual(['ask', 'finished'])
+    push.setFinishedInBell('phone', false)
+    expect(sent()).toEqual(['ask', 'finished'])
+    // Arriving together: nothing about the kind that is off.
+    send.mockClear()
+    const { approval, finished } = events()
+    emit({ pending: [approval], history: [finished] })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][1]).toContain('the finished')
+    expect(send.mock.calls[0][1]).not.toMatch(/fs_write|the approval|2 notifications/)
+    for (const bad of [true, null, { approvals: 'no' }, { finishedInBell: true }]) await expect(configure('choose', bad)).rejects.toThrow('Invalid')
+
+    // Off and on again, a restart, and a subscription the push service dropped.
+    const chosen = { approvals: false, questions: true, finished: true, previews: true }
+    expect(await configure('disable')).toMatchObject({ enabled: false, ...chosen })
+    push.close(); push = open()
+    expect(bell()).toBe(false)
+    expect(await configure('enable', subscription)).toMatchObject({ enabled: true, ...chosen })
+    gone = true
+    sent()
+    await vi.waitFor(async () => expect(await configure('status')).toMatchObject({ enabled: false, ...chosen }))
+    push.setFinishedInBell('revoked', false)
+    expect(push.preferences('revoked')).toEqual({})
+    expect(Object.keys(JSON.parse(readFileSync(path, 'utf8')).devices)).toEqual(['phone'])
+    unpaired = 'phone'
+    await push.configure('tablet', origin, 'choose', { previews: true }, () => true)
+    expect(Object.keys(JSON.parse(readFileSync(path, 'utf8')).devices)).toEqual(['tablet'])
+    push.close()
+
+    // A file it cannot read is left as it is.
+    writeFileSync(path, '{ half a file')
+    push = open()
+    push.setFinishedInBell('tablet', false)
+    await expect(configure('status')).rejects.toThrow('could not read')
+    expect(readFileSync(path, 'utf8')).toBe('{ half a file')
+  })
+  it('remembers whether a paired browser lists finished turns, without push', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-web-push-')); dirs.push(dir)
+    const device = 'adfd_' + 'b'.repeat(43)
+    const tabs = factory()
+    const options = { createTab: tabs.createTab, push: {
+      path: join(dir, 'push.json'), enabled: () => true, deviceExpiry: () => Date.now() + 60_000,
+      hub: { fullSnapshot: () => ({ pending: [], history: [] }), historySnapshot: () => [], subscribe: () => () => {} },
+    } }
+    const authority: DeviceTokenAuthority = {
+      enabled: () => true, computerName: () => 'Host',
+      check: token => token === device ? { kind: 'device', id: 'device', label: 'iPhone' } : { kind: 'unknown' },
+    }
+    const connect = async () => {
+      const { server, headers, login, scopeFor } = await start(options, authority)
+      const cookie = await login(device)
+      await server.inject({ method: 'POST', url: '/web/invoke', headers: { ...headers, cookie }, payload: { channel: 'open', args: [], clientId: CLIENT, storageScope: scopeFor(cookie) } })
+      return { server, tab: tabs.opened.at(-1)! }
+    }
+    const first = await connect()
+    expect(first.tab.settings).toEqual({})
+    first.tab.appearanceChanged!({ finishedNotificationsEnabled: false })
+    await first.server.close()
+    expect((await connect()).tab.settings).toEqual({ finishedNotificationsEnabled: false })
   })
   it('authenticates before parsing potentially large RPC attachment bodies', async () => {
     const { server, headers } = await start()
