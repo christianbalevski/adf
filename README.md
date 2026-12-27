@@ -185,21 +185,19 @@ npm run test:lifecycle # lifecycle, dispatch, shutdown, recovery
 
 ## Motivation
 
-AI agents read on your behalf, write on your behalf, remember things for
-you, and increasingly decide things for you. Almost every major one is
-owned by the platform that runs it. That seems like the wrong
-arrangement for software that holds your context and shapes what you
-conclude.
+AI agents read on your behalf, write on your behalf, remember things
+for you, and increasingly decide things for you. Almost every major
+one is owned by the platform that runs it. I think users should own
+software that holds their context and influences their conclusions.
 
-Portability isn't a complete answer, but nothing else works without it.
-Your photos in iCloud feel like yours because you can download them and
-leave. If an agent's memory, instructions, and history sit behind
-someone else's API, you don't really own the agent.
+Portability does not solve this completely, but any solution requires
+it. Your photos in iCloud feel like yours because you can download
+them and leave. If an agent's memory, instructions, and history are
+available only through someone else's API, you do not own the agent.
 
-So ADF is less about what an agent can *do* and more about what an agent
-*is*. If an agent is a file with a defined shape, any runtime that
-implements the spec can run it, the same way any photo viewer can open a
-JPEG.
+ADF defines what an agent consists of. If an agent is a file with a
+defined shape, any runtime that implements the spec can run it, the
+same way any photo viewer can open a JPEG.
 
 <details>
 <summary><b>History</b></summary>
@@ -214,12 +212,11 @@ Once a few agents existed as files on one machine, the next question was
 how they talk to each other. That became ALF, a small protocol for
 asynchronous messaging between agents that don't share a host.
 
-Deciding what an agent *is* was never meant to limit what it can *do*.
-Most of the runtime work has gone into primitives, controls, and
-security gates, so an agent can be configured in almost any direction.
-The cost is that setting one up takes more thought up front. The payoff
-is that once you have an agent you like, copying or sharing it is just
-copying a file.
+The format is not intended to limit what an agent can do. Most of the
+runtime work has gone into primitives, controls, and security gates,
+so an agent can be configured in almost any direction. The cost is
+that setting one up takes more thought up front. Once an agent is set
+up, you copy or share it by copying a file.
 
 I don't know if ADF is the standard anyone settles on. It does show that
 an open, interoperable primitive for agents is buildable, and that every
