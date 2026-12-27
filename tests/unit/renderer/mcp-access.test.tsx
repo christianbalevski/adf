@@ -17,7 +17,8 @@ import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/h
 
 ;(globalThis as { React?: typeof React }).React = React
 
-const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(resolve => setTimeout(resolve, 0)) }
+/** Several turns: the clock is simulated, and a timer React has not started yet would miss the time a test lets pass. */
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 2)) }
 const row: McpAccessRow = {
   agentId: 'id-1', agentName: 'agent', filePath: '/a/agent.adf', serverName: 'tracker', state: 'off', hasVariables: true,
   details: [{ label: 'Server', value: 'tracker' }, { label: 'The agent sets', value: 'TRACKER_API_URL=https://a.example' }], revision: 'rev-1',
