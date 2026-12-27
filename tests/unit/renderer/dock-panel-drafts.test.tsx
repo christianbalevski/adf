@@ -120,7 +120,8 @@ it.each([['new', undefined], ['stored', { mode: 'interval', every_ms: 90_000, ma
     await settle()
     expect(dock.text()).toContain('Edit Timer')
   } else await press('+ Add Timer')
-  expect(unsavedDrafts().names).toEqual([])
+  // The dialog takes the timer's values just after it opens.
+  await vi.waitFor(() => expect(unsavedDrafts().names).toEqual([]), 3000)
   await type(dock.find((n) => n.props.id === 'timer-payload')[0], 'typed')
   expect(unsavedDrafts().names).toEqual(['timer'])
 })
