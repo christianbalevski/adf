@@ -1,8 +1,8 @@
 # Agent settings
 
 Inspect › Settings (`4`, then the Settings tab; `/inspect settings`) lists
-the main settings of the agent. Instructions, Tools, Compaction and Media open
-dialogs; Autonomous, Autostart, Receive messages, Host access, Visibility,
+the main settings of the agent. Instructions, Tools and Compaction open
+dialogs; Media shows the `/media` command that sets it; Autonomous, Autostart, Receive messages, Host access, Visibility,
 Send mode, Inbox mode and "New MCP tools need approval" change in place with
 `Enter` or `Space`. Turning on autonomy or host access, and LAN or public
 visibility, asks first with Studio's warnings. `l` locks the highlighted

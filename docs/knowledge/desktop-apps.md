@@ -12,7 +12,7 @@ see_also:
 
 ADF can run real Linux GUI processes in an agent's managed **isolated** container, on the agent’s own Linux desktop that the principal sees in the Computer tab. This article is the end-to-end recipe for a native application: inputs in, launch, interact, validate, results out. The general driving skills (screenshots, `xdotool`, opening apps and files) are in the [Computer Use](../guides/computer-use.md) guide.
 
-This article is a task recipe. The feature contracts are in the [Compute Environments guide](../guides/compute.md), [Computer guide](../guides/browser.md), or [Documents and Files guide](../guides/documents-and-files.md). Follow those guides for canonical configuration, browser lifecycle, file-protection, and security procedures. Installable executable workflows are in [Skills](../guides/skills.md).
+This article is a task recipe. The feature contracts are in the [Compute Environments guide](../guides/compute.md), [Computer guide](../guides/browser.md), and [Documents and Files guide](../guides/documents-and-files.md). Follow those guides for canonical configuration, browser lifecycle, file-protection, and security procedures. Installable executable workflows are in [Skills](../guides/skills.md).
 
 ## Capability boundary
 
@@ -114,7 +114,7 @@ Do not claim success from a PID, window-list entry, process metadata, or a succe
 
 ## Lifecycle and persistence
 
-Managed isolated containers are created and started for an agent when isolated compute is enabled. On an agent stop or unload, the agent's compute lifecycle resource calls `stopIsolated`: the dedicated container is **stopped, not removed**, so its filesystem, including installed packages and files under `/workspace`, can be reused on a later start. On orderly application shutdown, runtime teardown disposes the foreground and background agents and then stops remaining managed containers. An explicit rebuild or destroy action removes that state. Application processes and display daemons do not survive a container stop; they must be launched again.
+An agent's managed isolated container is created and started when a command, a file transfer, an MCP connection or the Computer tab first needs it. On an agent stop or unload, the agent's compute lifecycle resource calls `stopIsolated`: the dedicated container is **stopped, not removed**, so its filesystem, including installed packages and files under `/workspace`, can be reused on a later start. On orderly application shutdown, runtime teardown disposes the foreground and background agents and then stops remaining managed containers. An explicit rebuild or destroy action removes that state. Application processes and display daemons do not survive a container stop; they must be launched again.
 
 An unclean host or container failure does not guarantee cleanup or durable persistence. The browser profile is stored in the container at `/var/lib/adf/browser-profile`, not automatically inside the `.adf` file; browser persistence therefore follows container lifetime unless the profile-portability procedure is used. Treat cookies and saved passwords in that profile as sensitive.
 

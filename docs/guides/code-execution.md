@@ -228,7 +228,7 @@ await adf.fs_write({ mode: 'write', path: 'chart.png', content: Buffer.from(png)
 | **Runtime packages** | All agents on this instance | User via Settings > Packages |
 | **Agent packages** | Single agent | Agent via `npm_install` / agent config UI |
 
-Module resolution follows this order: Node built-ins → stdlib → runtime packages → agent packages. If a package isn't in the agent's config or the runtime config, the import throws the `is not available in the sandbox` error, also when the package is installed on disk.
+Module resolution follows this order: Node built-ins → stdlib → runtime packages → agent packages. If a package isn't in the agent's config or the runtime config, the import throws the `is not available in the sandbox` error, even when the package is installed on disk.
 
 ### Runtime Packages
 

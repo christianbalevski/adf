@@ -299,8 +299,8 @@ the slow one.
 
 **Windows** builds are signed with [Azure Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/)
 (formerly Trusted Signing): a Microsoft-managed, short-lived certificate
-issued against a validated identity, so SmartScreen reputation and Defender false positives attach to the publisher rather
-than one file hash. Config is the CI-only overlay
+issued against a validated identity, so Windows can attribute a build to the
+publisher and not only to one file hash. Config is the CI-only overlay
 `electron-builder.win-sign.yml` (`extends` the base config and adds
 `win.azureSignOptions` + `forceCodeSigning`); the Windows job passes it via
 `--config`. It is deliberately not in `electron-builder.yml` because

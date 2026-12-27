@@ -727,7 +727,7 @@ daemon. …". ChatGPT sign-in relays its callback the same way, for the local se
 | Action | On a runtime on another computer |
 |---|---|
 | Reveal in folder, Reveal template | A dialog: "This file is on *host*." (or "The templates folder is on *host*.") with the path and **Copy path** |
-| Back up seed phrase, Import identity, Restore identity | "Change on *name*." Run `adf identity new`, `adf identity restore` or `adf identity import` on the server. Studio does not send a seed phrase to another machine, also not through an SSH tunnel |
+| Back up seed phrase, Import identity, Restore identity | "Change on *name*." Run `adf identity new`, `adf identity restore` or `adf identity import` on the server. Studio does not send a seed phrase to another machine, even not through an SSH tunnel |
 | Stored credential values (Identity tab, provider key field, MCP and channel forms) | Never sent. Reveal and the provider key field say "Stored on *name*."; the MCP form and Identity values show a placeholder; the channel form shows the key as stored. Leave a placeholder as it is to keep the stored value, or clear the field and type the whole new value. An edited placeholder is refused ("… was shown as a placeholder …, so an edit of it cannot be saved.") |
 | Locked credentials question | Names "the daemon's machine" instead of "this machine" |
 | Computer tab | Shown here, through a connection of Studio's own to the server. A server too old for it: "Open on *name*, or update ADF there to see this desktop here." |
@@ -832,7 +832,7 @@ waits, with **Allow** and **Dismiss**:
 
 An unidentified network has **Networking** instead of **Allow**. The strip
 does not block the window, and it shows once per network until Studio
-restarts, also when the Wi-Fi drops and comes back. In the terminal: `adf
+restarts, even when the Wi-Fi drops and comes back. In the terminal: `adf
 daemon remote status` shows the networks, `adf daemon remote
 allow-network` and `forget-network <id|name>` change them. A device can
 never allow a network.

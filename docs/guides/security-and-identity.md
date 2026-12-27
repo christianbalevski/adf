@@ -218,7 +218,7 @@ These are ordinary settings of the agent, changed once. You can change each of t
 
 What limited access does not change:
 
-- An MCP server at a URL is still contacted at each start of the agent, with the address and headers in the file, also when the address is in your local network. The review names each one. To stop it, remove the server from the agent, or give the agent a [network limit](compute.md#network-limits-for-agents-and-templates).
+- An MCP server at a URL is still contacted at each start of the agent, with the address and headers in the file, even when the address is in your local network. The review names each one. To stop it, remove the server from the agent, or give the agent a [network limit](compute.md#network-limits-for-agents-and-templates).
 - A local MCP server of the file still starts with the agent. Its command runs in the container. A server registered in your Settings that runs on the host or holds a credential of yours starts only after you [allow it for this agent](mcp-integration.md#allowing-an-agent-to-use-a-settings-server), with or without limited access.
 - The agent uses the model provider that the file names or that you chose in the review.
 - Tools that are off are marked for approval too. If you turn one on later, it asks. Code that you authorize later can call it without asking, also while it is off.

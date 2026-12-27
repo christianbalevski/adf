@@ -528,7 +528,7 @@ Do a turn in these phases. Phases 2, 4 and 6 end with `COMMIT`:
 6. Append the tool results as one `user` row. Commit with the file changes.
 7. Go back to phase 3 until the model replies with no tool call. Then close ([Close](#close)).
 
-A request that reached the provider stays on record, also if the harness fails later ([§1.5](../../ADF_SPEC_v0.2.md#15-no-secrets-in-context)). Do not roll back a phase after you send the request. A `ROLLBACK` cannot cancel the cost of a request or a tool action that occurred.
+A request that reached the provider stays on record, even if the harness fails later ([§1.5](../../ADF_SPEC_v0.2.md#15-no-secrets-in-context)). Do not roll back a phase after you send the request. A `ROLLBACK` cannot cancel the cost of a request or a tool action that occurred.
 
 Caution: After a timeout or a failed request, examine the transcript and the changed files before you try again. A failed command can already have changed files. A new try can do the same work again.
 

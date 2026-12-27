@@ -154,13 +154,13 @@ Arguments of a local server count as private when at least one can hold a key, a
 - a time zone by area and city (`America/New_York`), or a cloud region (`us-east-1`, `europe-west4`)
 - `--flag=value` when such a flag has such a value
 
-Everything else counts, also when it is no secret: an address, a host name, a connection string, a file path, an email, JSON, a word or a part of a flag's name of more than 15 letters, a number of more than 8 digits, a text of letters and digits, anything of more than 80 characters, and a package address with a user name, password or query in it. A secret made only of short words or short numbers is not recognised: put it in a value or a credential file.
+Everything else counts, even when it is no secret: an address, a host name, a connection string, a file path, an email, JSON, a word or a part of a flag's name of more than 15 letters, a number of more than 8 digits, a text of letters and digits, anything of more than 80 characters, and a package address with a user name, password or query in it. A secret made only of short words or short numbers is not recognised: put it in a value or a credential file.
 
 Until you allow it, that server is off for the agent with the status **Waiting for approval** (`needs_approval`), and the rest of the agent runs. When a variable or credential file is added, removed or changed later, the server is off at its next connect until you allow it again. The same happens when the server in Settings is replaced by another one, moves to the host, or holds something new of yours: a value for another key, private arguments where it had none, a credential file or a sign-in. A new value for the same key does not ask. What you allowed while the server ran on the host still covers it after it was moved to a container and back. A copy of an agent file, or an agent created from a template, asks on its own. When ADF deletes or replaces an agent file, what you allowed it ends. An approval or a rejection belongs to the agent id and the file path: a file that is moved or renamed outside ADF loses it.
 
 A remote HTTP server holds something of yours when it has a token, another value, a header, **Browser sign-in (OAuth)**, or an address with a user name or a query (`?key=…`) in Settings. These parts of an address are not shown. A key in the path of an address is not recognised. Until you allow it, nothing is sent to it for this agent, and your sign-in is not copied into the agent. A server the agent added itself, with a sign-in of its own, never asks.
 
-You can reject a server that waits and revoke one that is allowed. Both do the same: the server stays off for this agent until you allow it, or attach the server to the agent yourself, also when it needs no approval. A revoke ends the connection and removes the copy of your sign-in from a running agent. In an agent that does not run, the copy stays in its file. ADF uses it only for the server in your settings and while you allow it, so not on another computer whose settings do not have that server. To make it worthless, sign out of the server at its provider.
+You can reject a server that waits and revoke one that is allowed. Both do the same: the server stays off for this agent until you allow it, or attach the server to the agent yourself, even when it needs no approval. A revoke ends the connection and removes the copy of your sign-in from a running agent. In an agent that does not run, the copy stays in its file. ADF uses it only for the server in your settings and while you allow it, so not on another computer whose settings do not have that server. To make it worthless, sign out of the server at its provider.
 
 For a server of your settings, an agent cannot choose the sign-in arguments or port: `mcp_install` uses those of the registration.
 
@@ -182,7 +182,7 @@ Changing the mode clears the prior verification status and requires reconnecting
 
 A server in Settings has one sign-in, which every agent that uses it shares. A
 server an agent added for itself is signed in by that agent: the sign-in is kept
-in its `.adf` file, and no other agent uses it, also when two agents' servers have
+in its `.adf` file, and no other agent uses it, even when two agents' servers have
 the same name. The agent asks you to sign in when it installs the server or calls
 `mcp_restart`, so turn that tool on if its server says that authorization is
 required. When a server's URL changes, the old sign-in is not sent to the new
@@ -316,7 +316,7 @@ When credentials are saved for an agent, the server is attached to that agent. R
 
 **Add to runtime**, in a server's menu on the agent's **MCP Servers** section, copies the agent's own server into Settings. From then on every agent with a server by that name connects with the copy. Studio asks first when that changes something, and shows text from the agent file set apart from its own.
 
-- **Location.** The copy runs in the container: the shared one, or the agent's own if it has one. No agent's server moves onto the host or out of its own container, also when **MCP servers on the host** is turned on later. Another agent's server of that name that runs on the host now leaves it. A server that runs on the host now is not copied: add it in Settings with **Location** set to **Host**, or first choose a container for it under **MCP server location** in the agent's Config tab.
+- **Location.** The copy runs in the container: the shared one, or the agent's own if it has one. No agent's server moves onto the host or out of its own container, even when **MCP servers on the host** is turned on later. Another agent's server of that name that runs on the host now leaves it. A server that runs on the host now is not copied: add it in Settings with **Location** set to **Host**, or first choose a container for it under **MCP server location** in the agent's Config tab.
 - **Other agents with a server by that name.** The question names them and shows what the copy runs or connects to.
 - **Credentials.** Values written into the server's headers are stored in the agent's own identity as `mcp:<name>:HEADER_<NAME>`, never in Settings. A template has no identity, so its values are left out: enter them in an agent's **Identity** tab with **Add Key**. Credential files stay with the agent, which stays signed in; other agents use their own.
 - **Arguments and URL.** They are copied as they are, in plain text. Studio says so when one looks like it holds a password or key.

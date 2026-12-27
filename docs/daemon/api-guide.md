@@ -726,9 +726,10 @@ Attaching or changing a channel starts or reconfigures it at once;
 messages wake the agent through its `on_inbox` trigger.
 
 **MCP servers** are per agent too: `POST /agents/:id/mcp/servers {server:
-{name, transport: "stdio"|"http", …}}` adds or changes the declaration. A
-running agent connects the server when the declaration is saved; an agent that
-is not running connects it at its next start.
+{name, transport: "stdio"|"http", …}}` adds the declaration. If the
+agent already has a server of this name, nothing changes and the answer has
+`alreadyAttached: true`. A running agent connects the server when the declaration
+is saved; an agent that is not running connects it at its next start.
 `POST /agents/:id/mcp/servers/:name/restart` starts a server anew, also after a
 failure (the reply has `toolsDiscovered` or the `error`). Managed packages
 install with `POST /admin/mcp/packages/npm|python`. Live state: `GET

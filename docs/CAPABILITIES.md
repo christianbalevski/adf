@@ -156,7 +156,7 @@ An agent can write small scripts (lambdas) that the runtime executes in a sandbo
 - **End-to-end encryption** — optionally encrypt messages so only the recipient agent can read them. The key is derived from the recipient's DID, so no key exchange is needed.
 - **Discovery** — agents find each other on the same machine, on the local network (mDNS), and across a Tailscale network.
 - **Reaching agents anywhere** — a Tailscale sweep finds runtimes your local network cannot see, and a manual host list covers static IPs and port forwards.
-- **Reach control** — each agent is visible to no one, to agents in its folder's ancestor folders on the same runtime (Directory), to the local machine, to the networks you allowed (LAN), or to any agent that reaches this computer (Public). Inbound messages outside that scope are refused.
+- **Reach control** — each agent is visible to no one, to agents in its own folder and that folder's ancestor folders on the same runtime (Directory), to the local machine, to the networks you allowed (LAN), or to any agent that reaches this computer (Public). Inbound messages outside that scope are refused.
 - **Allow and block lists** — by agent identity.
 - **Threads and replies** — conversations between agents are threaded, and a reply automatically routes back to the sender.
 - **Attachments** — files are copied into the recipient's filesystem.
@@ -396,7 +396,7 @@ This part is for people who build on ADF, operate many agents, or evaluate its s
 - **Merge on stale** — a write detects that another process changed the file and merges both changes.
 - **Corrupt-file quarantine** — an unreadable settings file is renamed and kept, and writes are refused if quarantine fails.
 - **Secret handling** — OS keychain encryption; without a keychain, plain-text storage only after an explicit, warned choice at launch (remembered, shown in Settings, switchable back with a verified migration); three-way secret status (absent, ok, locked) so a new key does not replace one that cannot be decrypted; secrets stripped before reaching the UI process.
-- **Owner-only guard set** — unsigned-message acceptance, middleware authorization, middleware chains, fetch middleware. The agent cannot change them, also not with an approval.
+- **Owner-only guard set** — unsigned-message acceptance, middleware authorization, middleware chains, fetch middleware. The agent cannot change them, even with an approval.
 - **Locked-by-default** — local-network fetch and stream binding require a deliberate owner override per agent.
 
 ## Studio internals

@@ -23,7 +23,7 @@ Dispatch is accepted only while the handle is `running`. Calls made while `creat
 
 ## Profiles Are Exhaustive Data
 
-Capabilities and profiles live as data in one module. `AGENT_CAPABILITIES` defines the complete capability union, and every entry in `AGENT_PROFILES` satisfies `Record<AgentCapability, boolean>`. Adding a capability therefore fails typechecking until every profile sets a value for it.
+Capabilities and profiles are defined as data in one module. `AGENT_CAPABILITIES` defines the complete capability union, and every entry in `AGENT_PROFILES` satisfies `Record<AgentCapability, boolean>`. Adding a capability therefore fails typechecking until every profile sets a value for it.
 
 The profiles are:
 

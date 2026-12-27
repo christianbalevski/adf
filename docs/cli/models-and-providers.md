@@ -184,9 +184,9 @@ reference.
 
 The reduction to half is for the prompt cache. Removing one file for every new
 attachment would change an early part of every request and miss
-the cache each time. With the reduction to half, the files sent stay the same
-for the next half a limit of attachments (10 with the defaults), so the early
-part of those requests can be read from the cache. The selection depends only
+the cache each time. With the reduction to half, no file is removed
+until new attachments exceed the limit again (after 10 more files with the
+defaults), so the early part of those requests can be read from the cache. The selection depends only
 on the history, so it is the same after a restart.
 
 Renaming or moving a file updates every reference to it. Deleting a file
