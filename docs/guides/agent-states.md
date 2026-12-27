@@ -62,9 +62,9 @@ Completely stopped. No triggers fire. The agent must be manually restarted. A ti
 
 **What `off` closes.** The runtime unregisters the agent from the mesh, disconnects all MCP servers, stops all channel adapters, closes WebSocket connections, and destroys the code sandbox. Messages addressed to the agent fail to route. A restart establishes these connections again.
 
-A parent can use this to shut down a child: when the parent sends an `OFF` command and the child's system-scope lambda calls `sys_set_state('off')`, the child stops its current turn and stops responding on the mesh. See [Triggers](triggers.md) for a worked example.
+A parent can use this to shut down a child: when the parent sends an `OFF` command and the child's system-scope lambda calls `adf.sys_set_state({ state: 'off' })`, the child stops its current turn and stops responding on the mesh. See [Triggers](triggers.md) for a worked example.
 
-`off` is the only state that is **never deferred** to end-of-turn. When `sys_set_state('off')` is called from a lambda, HIL approval, or any code path, it aborts the in-flight LLM call immediately and clears all pending triggers. Other states (`idle`, `hibernate`) wait for the current turn to complete.
+`off` is the only state that is **never deferred** to end-of-turn. When `sys_set_state` is called with `off` from a lambda, HIL approval, or any code path, it aborts the in-flight LLM call immediately and clears all pending triggers. Other states (`idle`, `hibernate`) wait for the current turn to complete.
 
 ### Setting state from the shell
 

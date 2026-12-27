@@ -116,7 +116,7 @@ List files in the virtual filesystem. Optionally filtered by path prefix (e.g., 
 
 **Parameters:** `path`
 
-Delete a file. Blocked if the file's protection level is `read_only` or `no_delete`. If `audit.files` is enabled, the file's content is snapshot to `adf_audit` before deletion. See [Memory Management > Audit](memory-management.md#audit).
+Delete a file. Blocked if the file's protection level is `read_only` or `no_delete`. If `context.audit.files` is enabled, the file's content is snapshot to `adf_audit` before deletion. See [Memory Management > Audit](memory-management.md#audit).
 
 **Authorized code bypass:** When called from [authorized code](authorized-code.md), `fs_delete` bypasses both `read_only` and `no_delete` protection and can delete any file. Same privilege as the Studio UI.
 

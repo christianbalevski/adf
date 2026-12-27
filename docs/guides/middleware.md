@@ -292,6 +292,9 @@ The changed address applies to HTTP delivery. Messages to agents on the same run
 async function injectAuthHeaders(input) {
   const fetchData = input.data
 
+  // Send the token only to the API that it belongs to
+  if (!fetchData.url.startsWith('https://api.example.com/')) return {}
+
   // Read the API token from the identity store
   const token = await adf.get_identity({ purpose: 'example-api:token' })
 
@@ -387,7 +390,7 @@ sys_fetch call → fetch middleware chain → HTTP fetch → return result
 
 By default (`require_middleware_authorization: true`), middleware lambdas must be from [authorized files](authorized-code.md). If a middleware lambda's source file is not authorized, it is **skipped**, the message passes through unmodified, and a warning is logged.
 
-The owner must review and authorize middleware code via the Files panel before it takes effect. An agent can therefore not activate middleware that it wrote itself.
+The owner must review and authorize middleware code via the Files panel before it takes effect. An agent therefore cannot activate middleware that it wrote itself.
 
 To allow agent-written middleware, set `require_middleware_authorization: false` in the security config. Only the owner can change this setting; `sys_update_config` denies it to agents without HIL. Unauthorized middleware will run but cannot call [restricted methods](authorized-code.md#restricting-methods).
 

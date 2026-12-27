@@ -466,7 +466,7 @@ The daemon endpoint `POST /agents/:id/trigger` dispatches an event directly to a
 
 While a turn is running, agent-scope triggers wait in a queue. For two trigger types the queue keeps only the latest entry:
 
-- **`on_file_change`** — A newer file change replaces the queued one, also when the path is different
+- **`on_file_change`** — A newer file change replaces the queued one, even when the path is different
 - **`on_inbox`** — A newer inbox notification replaces the queued one. Messages from the owner are not replaced. A queued notification is skipped if no unread messages remain when it runs.
 
 ## Common Patterns
@@ -629,7 +629,7 @@ System lambda fires on error logs, with up to 10 entries per batch:
 
 ### Parent-Controlled Remote Shutdown
 
-System-scope lambdas can call `adf.sys_set_state({ state: 'off' })` to stop the agent immediately. The child aborts any in-flight LLM call, unregisters from the mesh, disconnects MCP servers, and stops channel adapters. With DID-based sender verification, a parent agent can use this to disable a child remotely.
+System-scope lambdas can call `adf.sys_set_state({ state: 'off' })` to stop the agent immediately. The child aborts any in-flight LLM call, unregisters from the mesh, disconnects MCP servers, and stops channel adapters. A parent agent can use this to disable a child remotely. The lambda must check that the message signature was verified (`meta.message_verified`) and that `from` is the parent's DID.
 
 **Child's `on_inbox` trigger:**
 
@@ -649,6 +649,9 @@ System-scope lambdas can call `adf.sys_set_state({ state: 'off' })` to stop the 
 
 ```javascript
 export async function handleParentControl(event = {}) {
+  // `from` identifies the sender only when the message signature was verified
+  if (event?.data?.message?.meta?.message_verified !== true) return { acted: false, reason: 'not_verified' }
+
   const sender = event?.data?.message?.from || ''
   const subject = event?.data?.message?.subject || ''
   const content = (event?.data?.message?.content || '').trim()

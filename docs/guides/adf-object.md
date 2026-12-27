@@ -826,7 +826,7 @@ await adf.sys_set_meta({ key: 'adf_name', value: 'Renamed Agent' })
 
 ## Async Execution (`_async`)
 
-A tool call can be made asynchronous by adding `_async: true` to the arguments. The tool executes in the background and the call returns immediately with a task reference. [Special methods](#special-methods) and the [excluded tools](#excluded-tools) other than `sys_code` do not support `_async`. A restricted tool called from unauthorized code is refused with `REQUIRES_AUTHORIZED_CODE`, and no task is created. If a protected file, key, or table blocks the call, the task changes to `pending_approval` until the owner decides.
+A tool call can be made asynchronous by adding `_async: true` to the arguments. The tool executes in the background and the call returns immediately with a task reference. [Special methods](#special-methods) and the [excluded tools](#excluded-tools) other than `sys_code` do not support `_async`. A restricted tool called from unauthorized code is refused with `REQUIRES_AUTHORIZED_CODE`, and no task is created. If a protected file, metadata key, or locked config field blocks the call, the task changes to `pending_approval` until the owner decides.
 
 ```javascript
 const task = await adf.msg_send({

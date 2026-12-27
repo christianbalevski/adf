@@ -29,7 +29,7 @@ The owner identity also derives a separate **X25519 encryption key** (at the sib
 
 ### Runtime DID — this install
 
-Each computer's runtime generates its own Ed25519 runtime keypair. It is not derived from the seed, so the seed is not needed for daily operation. Two machines never share a runtime DID, also not with the same owner. The owner key signs a **runtime delegation certificate** proving the runtime acts on the owner's behalf; its validity is shown in Settings → Identity. The runtime also holds its own X25519 encryption key for day-to-day envelope unlocking.
+Each computer's runtime generates its own Ed25519 runtime keypair. It is not derived from the seed, so the seed is not needed for daily operation. Two machines never share a runtime DID, even with the same owner. The owner key signs a **runtime delegation certificate** proving the runtime acts on the owner's behalf; its validity is shown in Settings → Identity. The runtime also holds its own X25519 encryption key for day-to-day envelope unlocking.
 
 Do not base trust or allow lists on a runtime DID. It is operational metadata that names the install operating the file. Use the owner attestation for trust. A reinstall creates a new runtime DID. After you import the seed phrase, files are wrapped to the new key and restamped automatically.
 

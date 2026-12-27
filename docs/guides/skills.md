@@ -66,7 +66,7 @@ tree listings are cached by tree in the process that reads them (the
 daemon or the terminal app), at most eight at a time; a truncated listing is never
 cached. So the number of requests per open varies. A repository too large to list in one answer, more
 than 2,000 packages, or a package over 256 files or 8 MiB in all
-is refused with the reason. Symbolic links and submodules
+is refused with the reason, and none of it is listed. Symbolic links and submodules
 make a package not installable. License and notice files of the folders above a
 package are installed with it under `LICENSES/<folder>/`. The terminal app only
 counts a GitHub source's packages on its row: it runs that discovery itself, so

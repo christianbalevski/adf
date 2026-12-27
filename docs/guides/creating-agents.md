@@ -113,12 +113,12 @@ The Context section sets how much the agent reads into its context and when the 
 
 ### Audit
 
-When loop entries, messages, or files are removed, they can be compressed and stored in the audit table. Set this per data source with **Audit Control** (`audit.{loop,inbox,outbox,files}`). Only `audit.loop` is on by default:
+When loop entries, messages, or files are removed, they can be compressed and stored in the audit table. Set this per data source with **Audit Control** (`context.audit.{loop,inbox,outbox,files}`). Only `context.audit.loop` is on by default:
 
-- **`audit.loop`** — Compress and store loop entries before clearing
-- **`audit.inbox`** — Capture each inbox message at arrival
-- **`audit.outbox`** — Capture each outbox message at send
-- **`audit.files`** — Snapshot file content before `fs_delete`
+- **`context.audit.loop`** — Compress and store loop entries before clearing
+- **`context.audit.inbox`** — Capture each inbox message at arrival
+- **`context.audit.outbox`** — Capture each outbox message at send
+- **`context.audit.files`** — Snapshot file content before `fs_delete`
 
 See [Memory Management > Audit](memory-management.md#audit) for details.
 

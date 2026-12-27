@@ -102,7 +102,6 @@ Common methods to restrict:
 |--------|-----------|
 | `get_identity` | Restricts access to stored credentials and API keys |
 | `set_identity` | Prevents agent from overwriting stored credentials |
-| `authorize_file` | Restricts the gateway pattern to already-authorized code |
 | `model_invoke` | Prevents unauthorized code from making LLM calls (cost control) |
 | `loop_inject` | Prevents unauthorized code from injecting context into the conversation |
 
@@ -251,7 +250,7 @@ Trading agent calls execute_trade(AAPL, 1000) — tool has restricted: true
 Key implementation rules for the vote-counting lambda:
 
 1. **Read from system tables only.** Query `adf_inbox` for votes — the agent cannot forge entries in `adf_inbox`. Never read votes from `local_*` tables — the agent can freely write those.
-2. **Verify sender identity.** Check the `from` field (DID) against a hardcoded or config-stored list of council agent DIDs.
+2. **Verify sender identity.** Accept a message only when `meta.message_verified` is `true`, and check the `from` field (DID) against a hardcoded or config-stored list of council agent DIDs.
 3. **Don't accept parameters.** The lambda should derive its decisions from the current state of system tables, not from arguments passed by the caller.
 
 ### Remote Authorization Gateway
@@ -263,8 +262,8 @@ async function onApprovalMessage(event) {
 
   const messages = await adf.msg_read({ status: 'unread' })
   for (const msg of messages) {
-    // Only accept from the owner's management agent
-    if (msg.from !== 'did:key:z6MkOwnerAgent...') continue
+    // Only accept messages signed by the owner's management agent
+    if (msg.meta?.message_verified !== true || msg.from !== 'did:key:z6MkOwnerAgent...') continue
 
     const parsed = JSON.parse(msg.content)
     if (parsed.action === 'authorize' && parsed.path) {
