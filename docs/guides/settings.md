@@ -362,7 +362,7 @@ There is no app-wide credential store for channels. Adapters run per agent, so o
 
 Every connection is per-agent config under `adapters` plus credentials in that agent's `adf_identity`. Connecting an agent from the Channels page writes both; the agent's config panel edits the same `adapters` block. See [Messaging > Channel Adapters](messaging.md#channel-adapters) for full details.
 
-> **Registered and running adapters.** The runtime registers the built-in adapters, which makes them available. It runs an adapter for an agent only when `adapters[<type>].enabled === true` in that agent's config. Inbound messages wake the agent only when the config also has `messaging.receive: true` and `triggers.on_inbox.enabled: true`. If an adapter is connected and the agent does not respond, check these two settings.
+> **Registered and running adapters.** The runtime registers the built-in adapters, which makes them available. It runs an adapter for an agent only when `adapters[<type>].enabled === true` in that agent's config. Inbound messages wake the agent only when `triggers.on_inbox.enabled` is `true`; otherwise they are stored in the inbox. `messaging.receive: true` gives the model the tools to read and answer them (`msg_read`, `msg_send`). If an adapter is connected and the agent does not respond, check these two settings.
 
 ## Security Guard & Locked Fields
 
@@ -473,7 +473,7 @@ The system prompt is assembled dynamically from two parts: a **base prompt** and
 
 ### Base Prompt (Global System Prompt)
 
-Every agent gets the base prompt and the tool instructions before its own instructions, unless its System Prompt setting is No base prompt or Agent Instructions only (see the table below). It describes the document workspace, mind.md, how triggers work, and tone and style directives, without naming specific tools. Use the base prompt for:
+Every agent gets the base prompt and the tool instructions before its own instructions, unless its System Prompt setting is No base prompt or Agent Instructions only (see the table below). It describes the document workspace, mind.md, how triggers work, tone and style directives, and how to use some built-in tools. Use the base prompt for:
 
 - Describing ADF to the model
 - Setting global behavioral rules
@@ -501,9 +501,9 @@ Below the base prompt, the **Tool instructions** group lists conditional prompt 
 
 | Section | Injected When |
 |---------|---------------|
-| **Tool Best Practices** | `adf_shell` is **not** enabled — provides cross-tool workflow guidance (read before edit, fs_write modes, verify results) |
+| **Tool Best Practices** | `adf_shell` is **not** enabled — links to the tools guide and the files guide |
 | **Code Execution & Lambdas** | `sys_code` or `sys_lambda` is enabled — explains the `adf` proxy object, single-argument rule, async/await requirements |
-| **Multi-Agent Collaboration** | `messaging.receive` is enabled — behavioral rules for responding to messages, using exact names, managing inbox |
+| **Multi-Agent Collaboration** | `messaging.receive` is enabled — how to reply with `msg_send`, write complete messages, keep `description` current, and use channel chats |
 | **HTTP Serving** | Any serving feature is configured (`serving.public`, `serving.shared`, or `serving.api`) — explains public folders, shared files, API route definitions, and lambda handlers |
 | **HTTP Serving (Stub)** | Serving is not configured — says that the capability exists |
 | **Skills** | Always — holds the `{{skills-registry.json}}` placeholder for the skill catalog |

@@ -140,7 +140,7 @@ A server registered in Settings that runs on the host, or that holds a value, cr
 You are not asked when:
 
 - you attach the server to the agent, or store a credential for it, in Studio, the CLI or the terminal app
-- the agent attaches it with `mcp_install` while it is **Available to agents**, unless you rejected or revoked it before
+- the agent attaches it with `mcp_install` while its **Agent access** is **On**, unless you rejected or revoked it before
 - the variable is a key of a server that you set to **Per-agent** in Settings: always for a remote HTTP server, whose address the agent cannot change, and for a local one while it holds no value of yours
 - the server stores its own sign-in in the agent after you allowed it
 - the server holds nothing of yours, and runs in a container or is a remote HTTP server, unless you rejected or revoked it before

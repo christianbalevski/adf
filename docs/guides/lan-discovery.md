@@ -17,7 +17,7 @@ mDNS only locates runtimes on the LAN. It is not a trust boundary: per-card sign
 The runtime announces its agents when three conditions are met. It checks them at mesh startup and whenever an agent's visibility changes:
 
 1. **Mesh server listens beyond loopback.** Driven by **Network** (`meshLan`) in Settings → Networking → Sharing, or any agent with `messaging.visibility` `lan` or `public`. It listens only on the private and Tailscale addresses of networks you allowed (Settings → Networking); on a network not allowed nothing listens and nothing is announced. A loopback-only server does not announce its agents.
-2. **At least one registered agent has `visibility: "lan"` or `"public"`.** The runtime browses for peers whenever the server is LAN-bound, and announces only when it has such an agent.
+2. **At least one registered agent has `visibility: "lan"` or `"public"`.** The runtime browses for peers whenever the server is LAN-bound. It announces its agents only when it has such an agent. With remote access on, it also announces without one (see the record fields below).
 3. **mDNS library initialized successfully.** If another process holds UDP 5353 exclusively, a kernel firewall blocks it, or an interface is missing, the log shows `[mdns] unavailable: <reason>`. The runtime continues, and direct-address `msg_send` still works.
 
 An agent can set only the tier itself: `sys_update_config({ path: "messaging.visibility", value: "lan" })`, HIL-gated (your principal approves). In the daemon a tier change, from the agent or an owner save, opens or closes LAN listening and publishes or withdraws the announcement at once, with no restart.
@@ -113,7 +113,9 @@ It also rejects CGNAT (`100.64.0.0/10`, Tailscale) and non-RFC1918 addresses. Wh
 
 This selection applies while the runtime only browses. While it announces, it uses the address of an allowed network, and `ADF_MDNS_INTERFACE` has no effect.
 
-**Symptom**: your runtime appears on other machines, but yours lists no peers. A virtual adapter on one host can drop outbound multicast while inbound multicast still arrives on the physical NIC.
+**Symptom**: your runtime lists no peers, and its log shows `[mdns] browsing ...` but no `[mdns] announcing ...`. A virtual adapter on one host can drop outbound multicast while inbound multicast still arrives on the physical NIC.
+
+If the log shows `[mdns] announcing ...`, the variable has no effect. Check in Settings → Networking which networks are allowed.
 
 **Fix**: set the `ADF_MDNS_INTERFACE` environment variable to the IPv4 address of the adapter that routes to your LAN. The daemon inherits the environment of the Studio that starts it, so stop a running daemon first (`adf daemon stop`), then start Studio:
 

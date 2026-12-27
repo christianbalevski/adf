@@ -399,8 +399,10 @@ Turn the mesh on in **Settings → Networking → Mesh**; the status bar shows *
 
 - **Receive messages** (`messaging.receive`) — Whether the agent participates in the mesh
 - **Inbox mode** (`messaging.inbox_mode`) — Adds the unread count to the agent's context
-- **Allow list** (`messaging.allow_list`) — Exchange messages only with these agent DIDs. When it has entries, the block list is not used
-- **Block list** (`messaging.block_list`) — Refuse messages to and from these agent DIDs
+- **Allow list** (`messaging.allow_list`) — Accept messages only from these agent DIDs. When it has entries, the block list is not used
+- **Block list** (`messaging.block_list`) — Refuse messages from these agent DIDs
+
+When the agent sends a message, the lists are checked only if the recipient is on the same runtime. A message to an agent on another runtime is not checked.
 
 An agent can change the setting itself with `sys_update_config({ path: "messaging.receive", value: true })`. The owner must approve the call; see [`sys_update_config`](tools.md#sys_update_config).
 

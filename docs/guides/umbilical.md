@@ -315,7 +315,7 @@ export async function flushTick(): Promise<void> {
     try {
       await adf.ws_send({
         connection_id: PEER_CONN_ID,
-        data: row.payload_json
+        data: JSON.stringify({ seq: row.seq, payload: JSON.parse(row.payload_json) })
       })
       // Ack by delete — if the process crashes before this, the row stays
       // and gets retried on next tick.
@@ -332,13 +332,13 @@ export async function flushTick(): Promise<void> {
 }
 ```
 
-### Why this works under crashes
+### Behavior after a crash
 
 - When `adf.db_execute` returns, the row is committed to the agent's database.
 - The flush tap reads, sends, then deletes. A crash between send and
   delete leaves the row, and the next flush sends it again.
-- The receiver needs a table with `seq` as primary key. `INSERT OR IGNORE` then
-  ignores duplicates.
+- Each message contains `seq`. The receiver needs a table with `seq` as primary
+  key. `INSERT OR IGNORE` then ignores duplicates.
 - After a restart the remaining rows are in the table and the next flush sends them.
 
 `tests/integration/umbilical-replication-crash.test.ts` tests the SQL part of this

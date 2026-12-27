@@ -485,7 +485,7 @@ Tools for installing and managing [MCP servers](mcp-integration.md) on this agen
 
 **Parameters:** `package?`, `type?` (`"npm"` | `"pypi"` | `"custom"` | `"http"`, default `npm`), `url?`, `name?`, `args?`, `host?`, `env_keys?`, `env?`, `headers?`, `header_env?`, `bearer_token_env_var?`, `auth?`, `auth_args?`, `auth_port?`, `credential_files?`
 
-Install an MCP server package, attach a custom server, or connect a Streamable HTTP MCP server. When the requested name or package matches a Settings registration marked **Available to agents**, the call attaches that registration, with the user's configuration, credentials, and run location, and installs nothing. Provide `package` (name or command) for `npm`/`pypi`/`custom`, or `url` for `type: "http"`. `custom` requires an explicit `name`. Credential values passed in `env` are stored in the agent's identity keystore as `mcp:<name>:<key>`; secret-bearing HTTP headers must go through `header_env` or `bearer_token_env_var` rather than static `headers`. `host: true` runs the server on the host (requires `compute.host_access`). Tools are discovered, enabled, and protected by human approval on connect.
+Install an MCP server package, attach a custom server, or connect a Streamable HTTP MCP server. When the requested name or package matches a Settings registration whose **Agent access** is **On**, the call attaches that registration, with the user's configuration, credentials, and run location, and installs nothing. Provide `package` (name or command) for `npm`/`pypi`/`custom`, or `url` for `type: "http"`. `custom` requires an explicit `name`. Credential values passed in `env` are stored in the agent's identity keystore as `mcp:<name>:<key>`; secret-bearing HTTP headers must go through `header_env` or `bearer_token_env_var` rather than static `headers`. `host: true` runs the server on the host (requires `compute.host_access`). Tools are discovered, enabled, and protected by human approval on connect.
 
 ### mcp_restart
 
@@ -915,7 +915,7 @@ A virtual shell with a bash-like interface that can run the agent's other tools 
 
 Use `<command> -h` for detailed help on any command.
 
-**Not supported:** background processes (`&` is treated as `;`), subshells, arithmetic `$(())`, process substitution `<()`, if/for/while/case blocks (use `&&`/`||` chaining instead).
+**Not supported:** background processes (a command line with `&` fails with an error), subshells, arithmetic `$(())`, process substitution `<()`, if/for/while/case blocks (use `&&`/`||` chaining instead).
 
 The shell parser and most commands run in JavaScript (not real bash). The filesystem is flat (no real directories). The shell's guide is part of the tool's description, so the model receives it only when `adf_shell` is visible.
 
@@ -1116,7 +1116,7 @@ The system prompt is assembled dynamically based on which tools and features are
 - **Database Schema** — injected when `db_query` or `db_execute` is enabled
 - **HTTP Serving** — injected when `serving.public`, `serving.shared` or `serving.api` is configured; otherwise a short stub says that serving is available
 - **WebSocket Connections** — injected when at least one WebSocket connection is configured
-- **State Management** — injected when `sys_set_state` is enabled
+- **State Management** — injected when `sys_set_state` is enabled and the base prompt is included
 - **Computer** — injected when the agent has its own compute environment with the visible desktop
 - **Autonomous Mode** and **Idle Reminder** — appended for autonomous agents
 - **Skills** — always injected; contains the `{{skills-registry.json}}` catalog
