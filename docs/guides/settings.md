@@ -25,7 +25,7 @@ The sidebar has two groups ([settings-scopes.md](../design/settings-scopes.md)):
 
 ## Saving
 
-Settings save as you change them. There is no Save button, except in a dialog that creates something (a provider, an MCP server, a connection) and in the prompt editors (see [System Prompt](#system-prompt)).
+Most settings save as you change them. These have their own button: the prompt editors (**Save**, see [System Prompt](#system-prompt)), the workspace defaults in Compute (**Save defaults**), network limits (**Save limit**) and an agent's own provider values (**Save to agent**). An MCP server is added with **Done** or **Save without connecting**. A connection is added when its dialog is completed.
 
 - A text or number field saves when you press Enter or leave it. Escape puts the saved value back.
 - A field that refuses a value says why under it, and nothing is written. Numbers are never clamped or replaced with 0.
@@ -34,7 +34,7 @@ Settings save as you change them. There is no Save button, except in a dialog th
 - Removing a list entry that can be put back (a package, a catalog source, a manual peer, an execution target) shows **Undo** for 10 seconds instead of asking first.
 - A risky action asks first, in one dialog whose button names the action: **Replace owner** (Import identity), **Allow host access** (Compute), **Revoke** (an approved host server), **Stop** (a container others use), **Replace prompts** (Auto-update), **Clear usage**, and a template's **Reset**, **Delete** and file **Remove**.
 
-![The Settings window of an earlier release, on its General page: a section rail on the left, and theme selection, token usage and the global system prompt on the right. Current releases have the Studio and server groups described above.](../assets/screenshots/settings-general.png)
+![The Settings view on its Appearance page: the navigation on the left with the Studio group and the server's pages, and the theme, agent avatars, chat width, font family and UI scale settings on the right.](../assets/screenshots/settings-appearance.png)
 
 ## Privacy
 
@@ -61,7 +61,7 @@ Your user identity as a `did:key` DID, derived from a 12-word seed phrase genera
 - Previously used (migrated) owner DIDs are listed so you can see what older files were stamped with.
 - **Secret storage** shows how Studio stores the seed phrase, its runtime keys and app-level MCP sign-ins in its own settings file (the copies it still holds from when it ran agents itself; the daemon keeps its own secrets). It appears only while there are such copies, or while unencrypted storage is chosen. It is shown with a remote server picked too, and is then still about this computer's Studio file, never the remote's secrets: **Encrypted** with the system keychain, or **Unencrypted** if you chose that when Studio asked at launch. While unencrypted storage is chosen, a warning stays on this page, even once a keychain works. **Encrypt with Keychain** switches back once the keychain is available: every secret is encrypted and checked in one step, and your owner and runtime identity stay the same. If the copies are encrypted and the keychain is unavailable now, the group shows **Keychain unavailable**. On Linux, a keychain means a Secret Service keyring (GNOME Keyring, KWallet) that is running and unlocked; see [Owner secret storage](../daemon/owner-secret-storage.md#adf-studio).
 
-![Settings → Identity of an earlier release: the owner DID, alias, mesh sharing, Back up seed phrase and Import identity, and below them the runtime DID with a "Delegation valid" badge and the agent directory URL. Current releases title the two groups "Owner identity" and "Server key".](../assets/screenshots/settings-identity.png)
+![Settings → Identity: the Owner identity group with the owner DID, alias, sharing switch, Back up seed phrase and Import identity, and the Server key group with the server's DID, a "Delegation valid" badge, alias and the agent directory URL.](../assets/screenshots/settings-identity.png)
 
 ### Server key
 
@@ -88,7 +88,7 @@ An agent uses its own provider, else its template's, else the server default. Th
 
 Every provider row opens the same modal, in two parts:
 
-**App default** — what an agent gets when it selects this provider.
+**App values** — what an agent gets when it selects this provider.
 
 | Field | Description |
 |-------|-------------|
@@ -347,7 +347,7 @@ Each channel has a table of the agents connected to it, one row per agent with i
 
 There is no app-wide credential store for channels. Adapters run per agent, so one bot token used by two agents puts two pollers on the same bot (Telegram rejects the second). Use a separate bot for each agent.
 
-![Settings → Channels of an earlier release, with the Telegram, Email and Discord channels and one chip per connected agent. Current releases show a table of agents under each channel.](../assets/screenshots/settings-channels.png)
+![Settings → Channels with no channel connected: a tile each for Telegram, Email, Discord, Slack, WhatsApp linked number and WhatsApp official agent.](../assets/screenshots/settings-channels.png)
 
 ### Available Adapters
 

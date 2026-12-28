@@ -28,7 +28,7 @@ ADF Studio installs, configures and monitors MCP servers on **Settings → MCP s
 
 The **Add MCP Server** modal opens on a quick-add screen: a searchable grid of cards for known MCP servers, with category filters. Picking a card prefills the configuration form (package, environment variables, run location, auth flow, and any credential files the server needs). You fill in your own credentials before **Connect**.
 
-![The Add MCP Server modal's quick-add screen: a two-column grid of server cards, each showing an Official/Python/OAuth badge where applicable and any prerequisite (e.g. required credential names or "needs a Google OAuth client JSON"), alongside Custom server and Remote HTTP server options.](../assets/screenshots/settings-mcp-registry.png)
+![The Add MCP Server modal's quick-add screen: a search field, category filters and a two-column grid of server cards, each with an Official, Python or Remote badge where applicable and any prerequisite (e.g. required credential names), with Custom server and Remote HTTP server options below.](../assets/screenshots/settings-mcp-registry.png)
 
 The table lists some of the entries:
 

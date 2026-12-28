@@ -33,7 +33,7 @@ The home screen is a message box. Type what you want an agent to do and press En
 
 Every message sent from the home screen makes a new agent. To continue with one you already have, open it from the sidebar.
 
-The chips under the message box set up the agent before it exists. The leaf chip is its name: click the name to type one, or the shuffle icon for another generated name. Any name that works as a file name is accepted. The template chip shows the template the agent is built from, **Standard** until you pick another or make a different one the default; see [Agent Templates](agent-templates.md). The provider chip is the model provider and model it starts on, listing the ones you have connected with each one's models underneath, and **Add provider…** to connect another in place. Picking a template pre-fills the provider chip with that template's provider and model when you have that provider connected, and what the chips show when you send is what the agent starts on. The folder chip is where its file goes. With no provider ready yet, a **Model provider** card is in the middle of the screen; it and the chip's **Connect a provider** both open the provider sheet. A suggestion chip fills an empty box; with text typed, it is added on a new line below it.
+The chips on this screen set up the agent before it exists. The chip under the avatar is its name: click the name to type one, or the icon beside it for another generated name. Any name that works as a file name is accepted. In the message box, the template chip shows the template the agent is built from, **Standard** until you pick another or make a different one the default; see [Agent Templates](agent-templates.md). The provider chip is the model provider and model it starts on, listing the ones you have connected with each one's models underneath, and **Add provider…** to connect another in place. Picking a template pre-fills the provider chip with that template's provider and model when you have that provider connected, and what the chips show when you send is what the agent starts on. The folder chip is where its file goes. With no provider ready yet, a **Model provider** card is in the middle of the screen; it and the chip's **Connect a provider** both open the provider sheet. A suggestion chip fills an empty box; with text typed, it is added on a new line below it.
 
 Once agents exist, a status line at the top shows how many there are, how many are running, tokens used today, and a **Mesh** button that opens the Mesh view. Each part is a link: the agent count opens the Mesh view, **running** (and **failing**, when it appears) unfolds a list of those agents with a **Stop** on each row, tokens opens usage in Settings, and a failing provider opens Settings → Providers.
 
@@ -49,9 +49,9 @@ Providers can also be managed ahead of time, or changed later, in Settings.
 4. Click the tile for the service you use (Anthropic, OpenAI, Claude, ChatGPT, Grok, a hosted OpenAI-compatible API, or a local server). The provider is created with its base URL prefilled and its configure modal opens
 5. Enter your API key (or sign in, for the Claude, ChatGPT and Grok subscription tiles)
 6. Optionally set a default model
-7. Save
+7. Click **Done**
 
-![The Add a provider catalog: a search field, a Subscriptions group (ChatGPT, Grok) and an APIs group (Anthropic, OpenAI, OpenRouter, Google Gemini, xAI, Mistral, DeepSeek, Groq, Cerebras, Together AI, Fireworks AI, Perplexity), each tile with the service logo and a one-line description.](../assets/screenshots/studio-add-provider-v0.7.8.png)
+![The Add a provider catalog: a search field, a Subscriptions group (ChatGPT, Grok, Claude) and the first tiles of the APIs group (Anthropic, OpenAI, OpenRouter, Google Gemini, xAI, Mistral, DeepSeek, Groq, Cerebras, Together AI), each tile with the service logo or an initial and a one-line description.](../assets/screenshots/studio-add-provider.png)
 
 ## Creating a Blank Agent
 
@@ -71,7 +71,7 @@ The new agent is **off**. It starts when you click **Start** or send it a messag
 
 [ADF Studio](../ADF_STUDIO_DOCS.md#anatomy-of-the-interface) describes each area.
 
-![The ADF Studio window: the agent quick-orchid in the sidebar, the Loops tab in the center with the user's request, a collapsed Dynamic Instructions block, assistant text, two fs_write tool calls and a sys_update_config call awaiting approval with Approve and Reject buttons, and the Overview tab on the right with the agent's levels and the pending approval under Upcoming.](../assets/screenshots/studio-agent-loop-approval-v0.7.8.png)
+![The ADF Studio window: the agent quick-orchid in the sidebar, the Loops tab in the center with the user's request, a collapsed "Instructions updated" block with its token count, assistant text, two fs_write tool calls and a sys_update_config call awaiting approval with Approve and Reject buttons, and the Overview tab on the right with the agent's levels and the pending approval under Upcoming.](../assets/screenshots/studio-agent-loop-approval.png)
 
 ## Talking to Your Agent
 
@@ -89,7 +89,7 @@ When you send a message:
 
 You'll see the full conversation in the loop, including any tool calls the agent makes. **Stop** next to the send button, or `Esc`, ends a running turn.
 
-![The Loops tab: the user's request, a collapsed Dynamic Instructions block, assistant text with timestamps, an expanded step group with two fs_write tool calls and their JSON arguments, and a sys_update_config call awaiting approval with Approve and Reject buttons.](../assets/screenshots/studio-agent-loop-approval-v0.7.8.png)
+![The Loops tab: the user's request, a collapsed "Instructions updated" block, assistant text with timestamps, an expanded step group with two fs_write tool calls and their JSON arguments, and a sys_update_config call awaiting approval with Approve and Reject buttons.](../assets/screenshots/studio-agent-loop-approval.png)
 
 ## Configuring Your Agent
 

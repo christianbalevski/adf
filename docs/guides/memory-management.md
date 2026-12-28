@@ -35,7 +35,7 @@ The **Loops** tab in Studio shows the full conversation history, including:
 - Approval requests
 - Context blocks (injected system prompt and dynamic instructions)
 
-![The Loops tab showing several entry types in one conversation: the user's request, a collapsed Dynamic Instructions context block, assistant text with timestamps, a step group with fs_write tool-call chips and their JSON arguments, and a sys_update_config call awaiting approval.](../assets/screenshots/studio-agent-loop-approval-v0.7.8.png)
+![The Loops tab showing several entry types in one conversation: the user's request, a collapsed "Instructions updated" context block, assistant text with timestamps, a step group with two fs_write tool calls and their JSON arguments, and a sys_update_config call awaiting approval.](../assets/screenshots/studio-agent-loop-approval.png)
 
 ### Loop Growth
 
@@ -53,7 +53,7 @@ Every LLM API call includes content that the user does not write directly: the s
 
 Context blocks are stored as regular entries in `adf_loop` and appear in the Loops tab as collapsible blocks. They persist across sessions, survive restarts, and are swept by compaction like any other loop entry.
 
-![An expanded Context Injected block at the top of the loop. It shows the system prompt text that was sent to the model and the injection timestamp in the block header.](../assets/screenshots/agent-loop-context-block.png)
+![The Loops tab with an expanded "Instructions updated" block below the first message. It shows the system prompt text that was sent to the model and, in the block header, the token count.](../assets/screenshots/agent-loop-context-block.png)
 
 ### What Gets Recorded
 

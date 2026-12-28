@@ -98,7 +98,7 @@ async function standUpRuntime(handle: string, port: number): Promise<RuntimeFixt
     agent.executor
   )
 
-  // Settings stub that returns the test's ephemeral port.
+  // The server takes the next free port when this one is in use.
   const settingsStub = { get: (key: string) => (key === 'meshPort' ? port : undefined) }
   const server = new MeshServer(new CodeSandboxService(), settingsStub)
   server.setMeshManager(mesh)
@@ -111,13 +111,12 @@ async function standUpRuntime(handle: string, port: number): Promise<RuntimeFixt
     agent.dispose()
   }
 
-  return { dir, filePath, agent, did, mesh, server, port, dispose }
+  return { dir, filePath, agent, did, mesh, server, port: server.getPort(), dispose }
 }
 
 describe('agent_discover scope:"all" merges local and mDNS-discovered cards', () => {
   it('returns both local and remote cards tagged correctly, and remote card signatures verify', async () => {
-    // Stand up two runtimes on distinct loopback ports. Using high fixed ports
-    // since MeshServer.getPort() returns the configured value, not the ephemeral one.
+    // Stand up two runtimes on distinct loopback ports.
     const a = await standUpRuntime('alice', 38893)
     const b = await standUpRuntime('bob', 38894)
 

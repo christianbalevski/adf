@@ -88,7 +88,7 @@ arguments as in a shell:
 | `/host-bindings` | [Stream bindings](../guides/tools.md#host-bindings) that run a program on the daemon's computer: list them, switch one on or off (`adf host-bindings`) |
 | `/mcp-access` | [Agents that use an MCP server of your settings](mcp.md#allow-an-agent-to-use-a-settings-server): list, allow, reject, revoke (`adf mcp-access`) |
 
-![The terminal app's Fleet view: the fleet list on the left, the daemon status line, a table of four idle agents with their state, loops, approvals, inbox, model, tokens, timers, last activity and mesh columns, and the selected agent's file path and main loop below.](../assets/screenshots/tui-fleet-v0.7.8.png)
+![The terminal app's Fleet view: the fleet list on the left, the daemon status line, a table of four idle agents with their state, loops, approvals, inbox, model, tokens, timers, last activity and mesh columns, and the selected agent's file path and main loop below.](../assets/screenshots/tui-fleet.png)
 
 ### Tabs, lists and details
 
@@ -150,7 +150,7 @@ one that has the keys of a recorded previous owner.
 
 ## Chat
 
-![The terminal app's Chat view: the fleet list on the left, and the team-decisions agent's main loop with the user's request, assistant replies, fs_write and sys_update_config tool calls with their results, an approved approval, the status line and the prompt.](../assets/screenshots/tui-chat-v0.7.8.png)
+![The terminal app's Chat view: the fleet list on the left, and the team-decisions agent's main loop with the user's request, two collapsed context rows, assistant replies, fs_write and sys_update_config tool calls with their results, the status line and the prompt.](../assets/screenshots/tui-chat.png)
 
 - **Send:** `Enter`. While the loop is running your message shows
   `[queued]`. Queued messages go to the agent together,

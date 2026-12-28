@@ -946,12 +946,12 @@ Use this to fetch exact schemas before writing lambda code that calls `adf.<tool
 
 ## Enabling and Disabling Tools
 
-In **Agent → Config → Tools**, each tool row has four controls, left to right: a lock (**Locked**, see [Tool Locking](#tool-locking)), **Needs approval** (a person with a check; stored as `restricted: true`, see [Restricted Tools](#restricted-tools)), **Visible** (an eye) and an enabled checkbox. Each group header sets **Needs approval**, visibility and enabled for every tool in the group. Enabled and visible are two independent toggles:
+In **Agent → Config → Tools**, each tool row has four controls, left to right: a lock (**Locked**, shown on hover or when set, see [Tool Locking](#tool-locking)), **Needs approval** (a person with a check; stored as `restricted: true`, see [Restricted Tools](#restricted-tools)), **Visible** (an eye) and an enabled checkbox. Each group header sets **Needs approval**, visibility and enabled for every tool in the group. Enabled and visible are two independent toggles:
 
 - **Enabled** — whether the tool exists for the agent at all, and the **only** gate on whether a call executes. A disabled tool cannot be called by the LLM, lambdas, or other code (the one exception: a disabled tool that is also `restricted` may still be called by authorized code).
 - **Visible** — whether the tool is advertised in the LLM's tool schema. It does **not** gate execution: an enabled tool is callable from the LLM loop whether or not it is visible.
 
-![The Tools section of the Agent → Config panel: tools grouped by category (ADF Shell, Filesystem, System, Timers, Packages, MCP, Compute) with three controls per row — a shield icon that is purple on restricted tools like sys_update_config and compute_exec, an eye icon for visibility, and an enabled checkbox.](../assets/screenshots/agent-config-tools.png)
+![The Tools section of the Agent → Config panel: a legend, a filter field and tools grouped by category (ADF Shell, Filesystem, System, Timers, Packages, MCP, Compute). Each row shows a Needs approval icon that is purple on tools like sys_update_config and sys_create_adf, an eye icon for visibility, and an enabled checkbox.](../assets/screenshots/agent-config-tools.png)
 
 ### Enabled Tool Guard
 

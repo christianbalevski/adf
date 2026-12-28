@@ -33,7 +33,7 @@
   <sub>Where an agent lives. At t = 0 its parts are spread across systems run by other people. At t = 2026 they are held in one file, ava.adf.</sub>
 </p>
 
-![The ADF Studio window: the agent quick-orchid in the sidebar, the Loops tab in the center with the user's request, a collapsed Dynamic Instructions block, assistant text, two fs_write tool calls and a sys_update_config call awaiting approval with Approve and Reject buttons, and the Overview tab on the right with the agent's levels and the pending approval under Upcoming.](docs/assets/screenshots/studio-agent-loop-approval-v0.7.8.png)
+![The ADF Studio window: the agent quick-orchid in the sidebar, the Loops tab in the center with the user's request, a collapsed "Instructions updated" block with its token count, assistant text, two fs_write tool calls and a sys_update_config call awaiting approval with Approve and Reject buttons, and the Overview tab on the right with the agent's levels and the pending approval under Upcoming.](docs/assets/screenshots/studio-agent-loop-approval.png)
 
 This repository contains the spec, the runtime daemon, the CLI, and ADF Studio for desktop and browser. Together they are the reference implementation of ADF.
 
@@ -84,21 +84,21 @@ Studio and the CLI share the same settings file and owner identity (OS keychain)
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/screenshots/fleet-map-needs-you.png" alt="The Mesh view with agent districts on a hex map; one agent tile is amber with a pending approval, and the alert bar shows a Needs you queue with fleet token-burn rates.">
+      <img src="docs/assets/screenshots/fleet-map-needs-you.png" alt="The Mesh view with two agent territories on a hex map; one agent tile is amber with a pending approval, and the alert bar shows a Needs you queue with fleet token-burn rates.">
       <p align="center"><i>Mesh view</i></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/screenshots/hil-approval-modal.png" alt="The human-in-the-loop approval modal: an agent wants to call sys_update_config, with the full formatted arguments and Approve / Reject buttons.">
+      <img src="docs/assets/screenshots/hil-approval-modal.png" alt="The human-in-the-loop approval modal: an agent wants to call sys_update_config, with the formatted arguments and Approve and Reject buttons.">
       <p align="center"><i>Tool approval</i></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/assets/screenshots/studio-home-v0.7.8.png" alt="The Home screen: a new agent's avatar, example requests, and the composer with chips for the agent's name, template, model and folder.">
+      <img src="docs/assets/screenshots/studio-home.png" alt="The Home screen: a new agent's avatar and name, example requests, and the composer with chips for the template, model and folder.">
       <p align="center"><i>Home</i></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/screenshots/studio-files-mind-v0.7.8.png" alt="An agent's mind.md open in the editor, and the Files tab listing its files with protection badges.">
+      <img src="docs/assets/screenshots/studio-files-mind.png" alt="An agent's mind.md open in the editor, and the Files tab listing its files with protection badges.">
       <p align="center"><i>Files and mind</i></p>
     </td>
   </tr>
