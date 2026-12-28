@@ -206,6 +206,8 @@ describe('an accepted agent with the keys of a previous owner', () => {
     expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'agent_leased' } })
     await other.close()
 
+    // Open: opening a closed file waits for the other program several times, 5 s each.
+    await runtime.openDocument(filePath, { holder: HOLDER })
     const holder = new Database(filePath)
     holder.exec('BEGIN IMMEDIATE')
     try {
