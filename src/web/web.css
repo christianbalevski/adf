@@ -2,7 +2,7 @@
    layout, including an iPad home-screen app in landscape, so every layout insets. */
 body { display: flex; flex-direction: column; min-width: 360px; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 #root { flex: 1; min-height: 0; height: auto; }
-.web-session-bar { display: flex; align-items: center; justify-content: flex-end; gap: 16px; padding: 3px 12px; min-height: 26px; font-size: 11px; color: var(--adf-ui-text-muted); background: var(--adf-ui-surface-2); border-bottom: 1px solid var(--adf-ui-border); }
+.web-session-bar { display: flex; align-items: center; justify-content: flex-end; gap: 16px; padding: 3px 12px; min-height: 26px; font-size: 11px; color: var(--adf-ui-text-muted); background: var(--adf-surface-2); border-bottom: 1px solid var(--adf-ui-border); }
 .web-session-bar button { text-decoration: underline; cursor: pointer; }
 .web-login { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 24px; background: var(--adf-ui-canvas, #fafafa); overflow: auto; }
 .web-login-card { width: min(100%, 420px); display: flex; flex-direction: column; align-items: flex-start; gap: 12px; color: var(--adf-ui-text, #18181b); }
@@ -11,7 +11,8 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
 .web-login-local { padding: 14px; border: 1px solid var(--adf-ui-border, #d4d4d8); border-radius: 8px; width: 100%; }
 .web-login-card .web-login-local p { margin-top: 6px; font-size: 12px; }
 .web-login-card p { font-size: 14px; line-height: 1.6; color: var(--adf-ui-text-muted, #71717a); }
-.web-login-host { font-family: monospace; font-size: 12px; padding: 6px 10px; background: var(--adf-ui-surface-2, #f4f4f5); border-radius: 6px; }
+.web-login-card.web-checking { align-items: center; }
+.web-login-host { max-width: 100%; overflow-wrap: anywhere; font-family: monospace; font-size: 14px; padding: 7px 12px; color: var(--ink); background: var(--adf-surface-2); border-radius: 6px; }
 .web-login-card label { font-size: 13px; font-weight: 500; }
 .web-login-card input { width: 100%; padding: 12px 14px; border: 1px solid var(--adf-ui-border, #d4d4d8); border-radius: 8px; background: transparent; font-size: 14px; }
 .web-login-card input:focus { outline: 2px solid var(--adf-ui-accent, #2563eb); outline-offset: 2px; }
@@ -81,20 +82,17 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
 [data-compact-home] .home-composer-actions { display: contents; }
 [data-compact-home] .home-composer-input { grid-column: 2; order: 1; padding: 11px 2px; min-height: 44px; }
 [data-compact-home] .home-composer-actions button[aria-label="Send"] { grid-column: 3; order: 2; }
-.phone-suggestions { display: grid; gap: 8px; padding-inline: 16px; }
-.phone-suggestions button {
-  padding: 11px 14px;
-  border-radius: 14px;
-  background: var(--adf-ui-surface-hover);
-  color: var(--adf-ui-text-muted);
-  font-size: 14px;
-  text-align: left;
-  line-height: 1.4;
-}
-.phone-options-trigger { display: flex; gap: 6px; align-items: center; color: var(--adf-ui-accent); }
+[data-compact-home] .home-setup { margin: 0 auto 16px; min-height: 44px; border-radius: 12px; }
+[data-compact-home] .home-entry:has(.home-setup) .home-composer { grid-template-columns: 44px minmax(0, 1fr); }
+.phone-suggestions { margin-bottom: 16px; }
+.phone-suggestions > button, [data-compact-home] .home-entry-footer button { min-height: 44px; }
+.phone-suggestions > button { border-radius: 12px; }
+.phone-options-trigger { display: flex; min-width: 0; margin-left: auto; gap: 6px; align-items: center; color: var(--adf-ui-accent); }
+.phone-options-trigger svg { flex-shrink: 0; }
 .phone-options { padding: 12px 16px 24px; overflow: auto; overscroll-behavior: contain; }
 .phone-options h3 { margin: 18px 0 6px; font-size: 14px; font-weight: 550; }
 .phone-options button { min-height: 44px; font-size: 14px; }
+.phone-options > div { max-width: none; }
 .phone-options > div > span, .phone-options button[aria-haspopup] {
   display: flex; width: 100%; max-width: none; border-radius: 12px;
 }
@@ -102,8 +100,11 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
   position: static; min-width: 0; max-width: 100%; max-height: none;
   box-shadow: none; margin-block: 6px; overflow-wrap: anywhere;
 }
+@container compact-home (max-width: 366px) {
+  .phone-suggestions > .home-idea:nth-child(2) { display: none; }
+}
 @container compact-home (max-height: 540px) {
-  .phone-suggestions { display: none; }
+  .phone-suggestions:not(:has(dialog[open])), .home-toggle { display: none; }
 }
 
 /* Shared settings controls already stack; constrain fixed desktop field widths
@@ -124,7 +125,20 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
   padding: 8px 12px;
   border-bottom: 1px solid var(--adf-ui-border);
 }
-.adf-web[data-compact-web] .settings-compact-toolbar button { min-height: 44px; }
+.adf-web[data-compact-web] .settings-compact-toolbar button { min-height: 44px; color: var(--adf-ui-accent); border-color: transparent; }
+.settings-inner[data-appearance] header { margin: 0; padding: 0 8px 14px; border: none; }
+.settings-inner[data-appearance] header h1 { font-size: 27px; }
+.settings-inner[data-appearance] section { border: none; }
+.settings-inner[data-appearance] [data-settings-row] { padding: 18px 8px; border-top: 1px solid var(--rule); }
+.settings-inner[data-appearance] [data-settings-control] { margin-top: 6px; }
+.settings-inner[data-appearance] [role=radiogroup] {
+  display: flex; width: 100%; background: var(--paper-sunken); border: none; border-radius: 12px; padding: 3px;
+}
+.settings-inner[data-appearance] [role=radio] { flex: 1; min-width: 0; min-height: 44px; font-size: 15px; border-radius: 10px; }
+.settings-inner[data-appearance] [role=radio][aria-checked=true] {
+  background: var(--paper); color: var(--blue); font-weight: 600; box-shadow: 0 1px 5px rgb(34 51 76 / 10%);
+}
+.settings-inner[data-appearance] select { border-radius: 10px; }
 .adf-web[data-compact-web] [data-compact-container-table] { overflow: auto; }
 .adf-web[data-compact-web] [data-compact-container-table] > .grid { min-width: 540px; }
 .adf-web[data-compact-web] [data-compact-sidebar] > div:first-child { height: 60px; gap: 6px; }
@@ -189,7 +203,8 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
 .adf-web[data-compact-web] button:active:not(:disabled) { opacity: .72; }
 .adf-web[data-compact-web] .web-login-card { min-width: 0; gap: 10px; margin: auto; }
 .adf-web[data-compact-web] .web-login-card h1 { font-size: 28px; letter-spacing: -.035em; }
-.adf-web[data-compact-web] .web-login-host { overflow-wrap: anywhere; max-width: 100%; }
+.adf-web[data-compact-web] .web-login-card > p { font-size: 15px; line-height: 1.45; }
+.adf-web[data-compact-web] .web-login-card > .web-login-help { font-size: 13px; }
 .adf-web[data-compact-web] .web-login-card input { border-radius: 12px; min-height: 50px; }
 .adf-web[data-compact-web] #pairing-code { font-size: 23px !important; letter-spacing: .32em; text-align: center; font-variant-numeric: tabular-nums; }
 .adf-web[data-compact-web] .web-login-card label { margin-top: 4px; font-size: 14px; }
@@ -361,39 +376,35 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
 .adf-web[data-compact-web] .react-flow__controls button { width: 40px; height: 40px; }
 .adf-web[data-compact-web] [data-map-chrome] button { min-width: 40px; min-height: 40px; }
 
-[data-compact-home] > :first-child > div { padding-block: 10px; }
 [data-compact-home] [data-home-mesh] { display: none; }
-[data-home-stats] { justify-content: center; font-size: 13px; }
-[data-home-stats] button { min-height: 40px; }
-[data-compact-home] p:has([aria-label="Roll a new name"]) { font-size: 18px; }
-[data-compact-home] p > span:has([aria-label="Roll a new name"]) { max-width: 100%; }
-[data-compact-home] p > span > span:has([aria-label="Roll a new name"]) { height: 46px; font-size: 17px; max-width: 100%; }
-[data-compact-home] [aria-label="Roll a new name"] { width: 38px; height: 38px; }
-[data-compact-home] [aria-label^="Name:"] { height: 40px; align-items: center; }
+[data-home-stats] { font-size: 13px; }
+[data-home-stats] button { min-height: 44px; }
+[data-compact-home] .home-shuffle { width: 44px; height: 44px; }
+[data-compact-home] .home-name { position: relative; overflow: visible; }
+[data-compact-home] .home-name::before { content: ''; position: absolute; inset: -6px 0; }
+[data-compact-home] .home-name:has(.name-spin) { overflow: hidden; }
 [data-compact-home] input[aria-label="Agent name"] { max-width: 52vw; }
 .phone-notices h3 { letter-spacing: -.02em; }
 .phone-notices .rounded-full > svg { width: 24px; height: 24px; }
-[data-compact-home] > :first-child > div > .items-center { gap: 24px; padding-block: 14px; }
-[data-compact-home] > :last-child { padding-block: 6px; }
 [data-compact-home] .home-composer { border-radius: 18px; }
 [data-compact-home] .home-composer-actions button[aria-label] { border-radius: 12px; }
 [data-compact-home] .home-composer-actions button:is([aria-label=Send], [aria-label="Attach files"]) svg { width: 20px; height: 20px; }
-[data-compact-home] .home-composer + div button { min-height: 44px; font-size: 13px; }
-[data-compact-home] .home-composer ~ div span { font-size: 12px; }
 .adf-web[data-compact-web] [data-editor-tabs] { height: 44px; }
 .adf-web[data-compact-web] [data-editor-tabs] button { font-size: 13px; }
 .adf-web[data-compact-web] [data-tab-path]:not([data-selected]) > span:last-child { display: none; }
 .adf-web[data-compact-web] [data-tab-path][data-selected] > span:last-child { width: 32px; height: 36px; }
 .adf-web[data-compact-web] .loop-composer { border-radius: 18px; }
 .adf-web[data-compact-web] .loop-composer button { border-radius: 12px; margin-bottom: 0; }
-.adf-web[data-compact-web] .loop-composer-input { padding-block: 12px; min-height: 44px; }
+.adf-web[data-compact-web] .loop-composer-input { padding-block: 10px; min-height: 44px; }
 .adf-web[data-compact-web] [data-compact-overlay] :is(input:not([type=checkbox],[type=radio],[type=range]), select) { min-height: 40px; }
 .adf-web[data-compact-web] [data-compact-overlay] :is([type=checkbox],[type=radio]) { width: 18px; height: 18px; }
 .adf-web[data-compact-web] [data-compact-overlay] .text-xs { font-size: 14px; }
 .adf-web[data-compact-web] [data-compact-overlay] .text-\[11px\] { font-size: 13px; }
 .adf-web[data-web-keyboard] .phone-tabs { display: none; }
 .adf-web[data-compact-web] [data-transcript] .text-xs { font-size: 14px; line-height: 1.45; }
-.adf-web[data-compact-web] [data-transcript] .text-sm { font-size: 16px; line-height: 1.5; }
+.adf-web[data-compact-web] [data-transcript] :is(.text-sm, [data-chat-message]) { font-size: 16px; line-height: 1.5; }
+.adf-web[data-compact-web] :is([data-file-read], [data-queued-message], [data-queued-message] [role=status]) { font-size: 14px; }
+.adf-web[data-compact-web] :is([data-file-read], [data-queued-message] button) { min-height: 44px; min-width: 44px; }
 .adf-web[data-compact-web] [data-transcript] .font-mono { font-size: 13px; }
 .adf-web[data-compact-web] [data-transcript] {
   overflow-x: hidden;
@@ -420,14 +431,11 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
 .adf-web[data-web-keyboard] :is(body, .compact-web-overlay) { padding-bottom: 0; }
 /* Allow for the composer's 4px focus outline above the keyboard toolbar. */
 .adf-web[data-web-keyboard] [data-mobile-loop] form:has(.loop-composer) { padding-bottom: 6px; }
-@container compact-home (max-height: 500px) {
-  .adf-web[data-compact-web] [data-compact-home] .home-composer ~ div { display: none; }
-  [data-compact-home] > :last-child { padding-block: 2px; }
-}
 @container compact-home (max-height: 370px) {
-  [data-compact-home] > :first-child > div > .items-center { padding-block: 2px; }
-  [data-compact-home] > :first-child > div > .items-center > div { flex-direction: row; justify-content: center; gap: 10px; }
-  [data-compact-home] .mb-3 { margin-bottom: 0; zoom: .65; }
+  [data-compact-home] .home-orbital { margin: 8px auto 0; zoom: .65; }
+  [data-compact-home] .home-setup { margin-bottom: 6px; }
+  [data-compact-home] .home-entry { padding-block: 6px; }
+  [data-compact-home] .home-entry-footer { display: none; }
 }
 @media (max-height: 460px) and (orientation: landscape) {
   .adf-web[data-compact-web] .phone-tabs button { flex-direction: row; gap: 7px; min-height: 40px; font-size: 13px; }

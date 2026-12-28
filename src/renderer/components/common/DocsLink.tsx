@@ -65,12 +65,19 @@ export function InfoHint({
   children?: ReactNode
 }) {
   return (
-    <Tooltip tip={tip} className={`inline-flex items-center align-middle ${className}`}>
+    <Tooltip tip={tip} activateHint className={`inline-flex items-center align-middle ${className}`}>
+      {/* Some labels contain a checkbox or wrap a help link in a clickable
+          card. A focusable span avoids invalid nested native buttons. */}
       <span
-        className="inline-flex items-center"
-        onClick={(e) => {
+        role="button"
+        tabIndex={0}
+        aria-label={children ? undefined : 'More information'}
+        className="inline-flex min-h-5 min-w-5 cursor-help items-center justify-center rounded pointer-coarse:min-h-8 pointer-coarse:min-w-8"
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return
           e.preventDefault()
           e.stopPropagation()
+          if (!e.repeat) e.currentTarget.click()
         }}
       >
         {children}
@@ -83,9 +90,8 @@ export function InfoHint({
           strokeWidth="2.25"
           strokeLinecap="round"
           strokeLinejoin="round"
-          aria-label="More information"
-          role="img"
-          className="ml-1 shrink-0 cursor-help text-[var(--adf-ui-icon-muted)] hover:text-[var(--adf-ui-text-subtle)] transition-colors"
+          aria-hidden
+          className="shrink-0 cursor-help text-[var(--adf-ui-icon-muted)] hover:text-[var(--adf-ui-text-subtle)] transition-colors"
         >
           <circle cx="12" cy="12" r="10" />
           <path d="M12 16v-4" />

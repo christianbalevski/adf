@@ -48,8 +48,8 @@ async function start(restricted: { server?: boolean; tool?: boolean; locked?: bo
   useAgentStore.getState().setConfig(config)
   form = mount(<AgentConfig />)
   await settle()
-  const header = form.find((n) => n.type === 'h4' && n.children.some((c) => c.text === 'MCP Servers'))[0]
-  if (header.parent!.children.length <= 1) await press(header)
+  const header = form.find((n) => n.type === 'button' && n.props['aria-expanded'] !== undefined && n.children.some((c) => c.text === 'MCP Servers'))[0]
+  if (!header.props['aria-expanded']) await press(header)
   await press(form.find((n) => n.type === 'button' && text(n).includes('tools enabled'))[0])
   expect(form.errors).toEqual([])
 }

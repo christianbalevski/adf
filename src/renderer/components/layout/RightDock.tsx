@@ -107,8 +107,8 @@ export function RightDock({ reserveWindowControls = false, compact = false, prev
               onClick={() => setRightPanel(tab)}
               className={`px-2.5 text-xs font-medium whitespace-nowrap ${
                 (previewOverview ? 'overview' : rightPanel) === tab
-                  ? 'text-[var(--adf-ui-text)] border-b-2 border-[var(--adf-ui-text)]'
-                  : 'text-[var(--adf-ui-text-muted)] border-b-2 border-transparent hover:text-[var(--adf-ui-text)]'
+                  ? 'text-[var(--adf-ui-text)] shadow-[inset_0_2px_0_0_var(--adf-ui-text-subtle)]'
+                  : 'text-[var(--adf-ui-text-muted)] hover:text-[var(--adf-ui-text)]'
               }`}
             >
               {/* Always plural: main is itself a loop, and the panel shows the

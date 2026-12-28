@@ -2,7 +2,7 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BrowserSessionSettings, ConnectionSettings } from '../../../src/renderer/components/settings/ConnectionSettings'
-import { installBrowserSessionControls, useBrowserSessionControls, type BrowserSessionControls } from '../../../src/renderer/utils/browser-session'
+import { installBrowserSessionControls, supportsUiScale, useBrowserSessionControls, type BrowserSessionControls } from '../../../src/renderer/utils/browser-session'
 
 ;(globalThis as { React?: typeof React }).React = React
 
@@ -17,6 +17,22 @@ const web = () => vi.stubGlobal('window', { adfApi: { platform: 'web' } })
 afterEach(() => {
   for (const release of releases.splice(0).reverse()) release()
   vi.unstubAllGlobals()
+})
+
+describe('UI scale', () => {
+  it('keeps desktop scale out of compact tabs and installed Studio', () => {
+    web()
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    expect(supportsUiScale(false)).toBe(true)
+    expect(supportsUiScale(true)).toBe(false)
+    vi.stubGlobal('navigator', { standalone: true })
+    expect(supportsUiScale(false)).toBe(false)
+    vi.stubGlobal('navigator', {})
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(display-mode: standalone)' }))
+    expect(supportsUiScale(false)).toBe(false)
+    vi.stubGlobal('window', { adfApi: { platform: 'win32' } })
+    expect(supportsUiScale(false)).toBe(true)
+  })
 })
 
 describe('browser session settings', () => {

@@ -413,7 +413,7 @@ export function EditorPanel() {
       <div className="h-full flex flex-col">
         {!compact && files}
         <div className="flex-1 min-h-0">
-          <AgentLoop key={`center:${viewGeneration}`} files={compact ? files : undefined} />
+          <AgentLoop key={`center:${viewGeneration}`} files={compact && tabs.length > 0 ? files : undefined} />
         </div>
       </div>
     )

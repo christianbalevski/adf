@@ -13,6 +13,11 @@ import { runtimeName, useRuntimesStore } from '../../stores/runtimes.store'
 import { apiFor } from '../../utils/runtime-api'
 import { agentKey, isRemoteAgentKey, parseAgentKey } from '../../../shared/types/agent-ref'
 
+const COMMAND = 'min-h-7 rounded px-2 text-xs font-medium whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed'
+const QUIET = `${COMMAND} text-[var(--adf-ui-text)] enabled:hover:bg-[var(--adf-ui-surface-hover)]`
+const ACCENT = `${COMMAND} bg-[var(--adf-ui-accent)] text-[var(--adf-ui-on-accent)] enabled:hover:bg-[var(--adf-ui-accent-hover)]`
+const SELECTED = `${COMMAND} bg-[var(--adf-ui-accent-subtle)] text-[var(--adf-ui-accent)]`
+
 function MoreItem({
   label,
   hint,
@@ -336,11 +341,12 @@ If you are later relieved of stewardship, delete that timer and return your stat
   }, [selection, selected, message, busy, onDone, markStarting])
 
   if (selection.length === 0) return null
+  const composing = messageOpen || groupNameOpen
 
   return (
     <div data-fleet-commands={compact || undefined} className="absolute bottom-6 left-1/2 -translate-x-1/2 z-[35] flex flex-col items-center gap-1.5">
       {orderNotice && (
-        <div role="alert" className="flex items-center gap-1.5 px-2.5 py-1 rounded-2xl bg-white/95 dark:bg-neutral-900/95 border border-red-300 dark:border-red-800 shadow-lg max-w-[420px] text-[11px] text-red-600 dark:text-red-400">
+        <div role="alert" className="flex max-w-[420px] items-center gap-2 rounded-lg border border-[var(--adf-ui-danger)]/40 bg-[var(--adf-ui-surface)] px-3 py-2 text-[13px] text-[var(--adf-ui-danger)] shadow-float [overflow-wrap:anywhere]">
           <span className="flex-1">{orderNotice}</span>
           <button type="button" onClick={() => setOrderNotice(null)} className="text-[var(--adf-ui-text-subtle)] hover:text-neutral-700 dark:hover:text-neutral-200" aria-label="Dismiss">&times;</button>
         </div>
@@ -363,7 +369,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
           <button
             onClick={saveGroup}
             disabled={!groupName.trim()}
-            className="px-2.5 py-1 text-[11px] rounded-full bg-neutral-700 dark:bg-neutral-200 text-white dark:text-neutral-900 disabled:opacity-40"
+            className={messageOpen ? QUIET : ACCENT}
           >
             Save
           </button>
@@ -391,7 +397,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
             <button
               onClick={sendMessage}
               disabled={!message.trim() || busy !== null}
-              className="px-2.5 py-1 text-[11px] rounded-full bg-violet-500 text-white hover:bg-violet-600 disabled:opacity-40"
+              className={ACCENT}
             >
               {busy === 'message' ? 'Sending…' : 'Send'}
             </button>
@@ -399,18 +405,18 @@ If you are later relieved of stewardship, delete that timer and return your stat
         </div>
       )}
 
-      <div data-command-strip={compact || undefined} data-expanded={compact ? moreOpen : undefined} className="flex flex-nowrap items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 dark:bg-neutral-900/90 backdrop-blur-sm border border-neutral-200 dark:border-neutral-700 shadow-lg">
-      <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300 select-none whitespace-nowrap">
+      <div data-command-strip={compact || undefined} data-expanded={compact ? moreOpen : undefined} className="flex flex-nowrap items-center gap-1 rounded-lg border border-hairline bg-[var(--adf-ui-surface)] px-2 py-1.5 shadow-float">
+      <span className="px-1.5 text-xs font-medium tabular-nums text-[var(--adf-ui-text-muted)] select-none whitespace-nowrap">
         {selection.length} selected
       </span>
       <span className="w-px h-4 bg-neutral-200 dark:bg-neutral-700" />
       {/* Stable layout: every command keeps its spot; the inapplicable ones
-          disable with a why, so muscle memory always lands on the same pill */}
+          disable in place so the commands stay in the same order */}
       <button
         data-primary={compact || undefined}
         onClick={() => onOpenAgent(selection[0])}
         disabled={selection.length !== 1}
-        className="px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-blue-500"
+        className={selection.length === 1 && !composing ? ACCENT : QUIET}
         title={selection.length === 1 ? "Open this agent's file and loop panel" : 'Select a single agent'}
       >
         Open
@@ -418,14 +424,14 @@ If you are later relieved of stewardship, delete that timer and return your stat
       <button
         onClick={() => useFleetStore.getState().setAgentReadout(selection[0])}
         disabled={selection.length !== 1}
-        className="px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-neutral-100 dark:disabled:hover:bg-neutral-800"
+        className={QUIET}
         title={selection.length === 1 ? 'Full agent readout (I)' : 'Select a single agent'}
       >
         Details
       </button>
       <button
         onClick={() => onFlyTo(selection)}
-        className="px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700"
+        className={QUIET}
         title="Center the map on the selection"
       >
         Center
@@ -433,14 +439,14 @@ If you are later relieved of stewardship, delete that timer and return your stat
       <button
         onClick={() => runBatch('start')}
         disabled={startable.length === 0 || busy !== null}
-        className="px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap bg-green-500 text-white hover:bg-green-600 disabled:opacity-40 disabled:cursor-not-allowed"
+        className={QUIET}
       >
         {busy === 'start' ? 'Starting…' : `Start${startable.length > 0 ? ` ${startable.length}` : ''}`}
       </button>
       <button
         onClick={() => runState('idle')}
         disabled={idleTargets.length === 0 || busy !== null}
-        className="px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 disabled:opacity-40 disabled:cursor-not-allowed"
+        className={QUIET}
         title="End the current turn and remain ready for configured triggers"
       >
         {busy === 'idle' ? 'Idling…' : `Idle${idleTargets.length > 0 ? ` ${idleTargets.length}` : ''}`}
@@ -448,7 +454,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
       <button
         onClick={() => runState('hibernate')}
         disabled={hibernateTargets.length === 0 || busy !== null}
-        className="px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 hover:bg-purple-200 dark:hover:bg-purple-900/60 disabled:opacity-40 disabled:cursor-not-allowed"
+        className={QUIET}
         title="End the current turn and enter hibernation"
       >
         {busy === 'hibernate' ? 'Hibernating…' : `Hibernate${hibernateTargets.length > 0 ? ` ${hibernateTargets.length}` : ''}`}
@@ -456,7 +462,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
       <button
         onClick={() => runBatch('stop')}
         disabled={stoppable.length === 0 || busy !== null}
-        className="px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap bg-red-500 text-white hover:bg-red-600 disabled:opacity-40 disabled:cursor-not-allowed"
+        className={`${COMMAND} text-[var(--adf-ui-danger)] enabled:hover:bg-[var(--adf-ui-danger-subtle)]`}
         title="Stop the executor. Only a manual start can bring it back."
       >
         {busy === 'stop' ? 'Stopping…' : `Off${stoppable.length > 0 ? ` ${stoppable.length}` : ''}`}
@@ -464,11 +470,8 @@ If you are later relieved of stewardship, delete that timer and return your stat
       <button
         data-primary={compact || undefined}
         onClick={() => setMessageOpen(!messageOpen)}
-        className={`px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap ${
-          messageOpen
-            ? 'bg-violet-500 text-white'
-            : 'bg-violet-100 dark:bg-violet-900/40 text-violet-600 dark:text-violet-300 hover:bg-violet-200 dark:hover:bg-violet-900/60'
-        }`}
+        aria-expanded={messageOpen}
+        className={messageOpen ? SELECTED : selection.length > 1 && !composing ? ACCENT : QUIET}
       >
         Message
       </button>
@@ -476,11 +479,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
         <button
           aria-expanded={moreOpen}
           onClick={() => setMoreOpen((v) => !v)}
-          className={`px-2 py-0.5 text-[11px] rounded-full whitespace-nowrap ${
-            moreOpen
-              ? 'bg-neutral-300 dark:bg-neutral-600 text-neutral-800 dark:text-neutral-100'
-              : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700'
-          }`}
+          className={moreOpen ? SELECTED : QUIET}
         >
           More ▾
         </button>
@@ -563,7 +562,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
       <button
         data-primary={compact || undefined}
         onClick={() => clearSelection([])}
-        className="px-2 py-0.5 text-[11px] rounded-full whitespace-nowrap text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+        className={QUIET}
       >
         Clear
       </button>

@@ -12,7 +12,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { BrowserNotifications } from './BrowserNotifications'
 import { CopyButton } from '../common/CopyButton'
-import { supportsAgentToasts } from '../../utils/browser-session'
+import { supportsAgentToasts, supportsUiScale } from '../../utils/browser-session'
 import { StatusBar } from '../layout/StatusBar'
 import { CompactOverlay } from '../layout/CompactOverlay'
 import { useAppStore, UI_FONT_PRESETS, UI_SCALE_OPTIONS, type UiFont, type UiScale } from '../../stores/app.store'
@@ -939,6 +939,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
 }) {
   const compactLayout = useCompactWebLayout()
   const agentToasts = supportsAgentToasts()
+  const canScale = supportsUiScale(compactLayout)
   const web = window.adfApi?.platform === 'web'
   // The web app has a push switch named "Finished turns" on the same page.
   const finishedLabel = web ? 'Finished turns in Studio' : 'Finished turns'
@@ -1532,7 +1533,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
                     className={`flex h-8 w-full items-center gap-2.5 rounded-[var(--adf-ui-control-radius)] px-2.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--adf-ui-focus)] ${
                       activeTab === item.id
                         ? 'bg-[var(--adf-ui-accent-subtle)] text-[var(--adf-ui-text)]'
-                        : 'text-[var(--adf-ui-text-muted)] hover:bg-[var(--adf-ui-surface-hover)] hover:text-[var(--adf-ui-text)]'
+                        : 'text-[var(--adf-ui-text-muted)] hover:bg-[var(--adf-ui-sidebar-hover)] hover:text-[var(--adf-ui-text)]'
                     }`}
                   >
                     <span className={activeTab === item.id ? 'text-[var(--adf-ui-accent)]' : 'text-[var(--adf-ui-text-subtle)]'}>
@@ -1557,7 +1558,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
       {compactLayout ? <>
         <div className="settings-compact-toolbar flex shrink-0 items-center gap-2 border-b border-hairline px-3 py-2">
           <Button variant="ghost" onClick={() => setShowSettings(false)}>Back to app</Button>
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">{activeNavItem.label}</span>
+          <span className="min-w-0 flex-1 truncate text-center text-base font-medium">Settings</span>
           <Button aria-haspopup="dialog" aria-expanded={sectionsOpen} aria-controls="settings-sections" onClick={() => setSectionsOpen(true)}>Sections</Button>
         </div>
         <CompactOverlay id="settings-sections" open={sectionsOpen} title="Settings sections" onClose={() => setSectionsOpen(false)}>
@@ -1567,7 +1568,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
       </> : navigation}
 
       <main ref={contentScrollRef} className={`${compactLayout ? 'settings-main min-h-0 ' : ''}flex-1 min-w-0 overflow-y-auto settings-content`}>
-        <div className={`${compactLayout ? 'settings-inner ' : ''}mx-auto max-w-5xl px-8 py-9 lg:px-12`}>
+        <div data-appearance={activeTab === 'appearance' || undefined} className={`${compactLayout ? 'settings-inner ' : ''}mx-auto max-w-5xl px-8 py-9 lg:px-12`}>
           <header className="mb-7 border-b border-[var(--adf-ui-separator)] pb-5">
             {/* Multi-runtime: the picked runtime, above every runtime page (§6.3). Inside the header: the siblings after it keep their place. */}
             {runtimePage && <SettingsRuntimeBanner />}
@@ -1578,11 +1579,11 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
               <DocsLink href={activeNavItem.docs} label="Docs" className="!text-[11px]" />
               <span className="ml-auto"><SaveIndicator /></span>
             </div>
-            <p className="mt-1 text-sm text-[var(--adf-ui-text-muted)]">
+            {activeTab !== 'appearance' && <p className="mt-1 text-sm text-[var(--adf-ui-text-muted)]">
               {activeTab === 'notifications' && web
                 ? 'Choose which alerts appear on this device and in Studio.'
                 : activeNavItem.description}
-            </p>
+            </p>}
           </header>
 
           {runtimeUnreachable && runtime && (
@@ -1594,8 +1595,8 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
           <div className="max-w-4xl space-y-5">
           {/* Studio → Appearance, Notifications, Updates, Privacy (client keys, settings-scopes.md §3) */}
           {activeTab === 'appearance' && <>
-          <SettingsGroup title="Appearance">
-            <SettingsRow label="Theme" description="Choose a light, dark, or operating-system appearance.">
+          <SettingsGroup>
+            <SettingsRow label="Theme" description="System follows your device.">
               <SegmentedControl
                 value={theme}
                 options={[
@@ -1609,7 +1610,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
             </SettingsRow>
             <SettingsRow
               label="Agent avatars"
-              description="Show each agent as its orbital or as its emoji in lists, the title bar and the Mesh view."
+              description="Choose how agents appear in lists, the title bar and the map."
             >
               <SegmentedControl
                 value={agentAvatars}
@@ -1621,13 +1622,9 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
                 ariaLabel="Agent avatars"
               />
             </SettingsRow>
-            {compactLayout ? <SettingsRow
-              label="Chat layout"
-              description="Chat uses the full-width center view on this screen."
-            /> : <SettingsRow
+            {!compactLayout && <SettingsRow
               label="Chat width"
-              description="How wide the loop thread runs when the chat is in the center stage. Comfortable caps it at a reading column; Full uses the whole stage."
-              help="Only applies when the chat is in the center. In the side dock the panel is already narrow."
+              description="Comfortable limits the width of centered conversations. Full uses all available space."
             >
               <SegmentedControl
                 value={chatWidth}
@@ -1641,11 +1638,11 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
             </SettingsRow>}
             <SettingsRow
               label="Font family"
-              description="Typeface for the whole interface. System and Inter Tight always work; other presets fall back to the system font if the face isn't installed."
+              description="Unavailable fonts use your system font."
             >
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Select
-                  className="!w-[150px]"
+                  className={compactLayout ? 'w-full' : '!w-[150px]'}
                   value={uiFont}
                   onChange={(event) => handleUiFontChange(event.target.value as UiFont)}
                   aria-label="Font family"
@@ -1679,7 +1676,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
                 )}
               </div>
             </SettingsRow>
-            <SettingsRow
+            {canScale && <SettingsRow
               label="UI scale"
               description="Scale the entire interface. Ctrl+= / Ctrl+- still zoom on top of this."
             >
@@ -1692,7 +1689,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
                 onChange={handleUiScaleChange}
                 ariaLabel="UI scale"
               />
-            </SettingsRow>
+            </SettingsRow>}
           </SettingsGroup>
 
           </>}

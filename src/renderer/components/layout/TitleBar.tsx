@@ -126,8 +126,8 @@ export function AgentTitleCluster({ onActivate, avatar = true }: { onActivate?: 
   const active = agentState === 'active'
   const heldText = useMinHold(active ? liveText : null, LIVE_STEP_HOLD_MS)
 
-  const stateColors: Record<string, { color: string; ring?: boolean; pulse?: boolean }> = {
-    active: { color: 'bg-yellow-400', pulse: true },
+  const stateColors: Record<string, { color: string; ring?: boolean }> = {
+    active: { color: 'bg-yellow-400' },
     idle: { color: 'bg-green-400' },
     hibernate: { color: 'bg-purple-500' },
     suspended: { color: 'border-red-400', ring: true },
@@ -146,7 +146,7 @@ export function AgentTitleCluster({ onActivate, avatar = true }: { onActivate?: 
     >
       {avatar && <OrbitalAvatar seed={orbitalSeed} icon={config.icon} iconSeed={config.id} size={16} emojiSize={14} animated={agentState === 'active'} title={config.description || undefined} />}
       <span
-        className="shrink-0 max-w-56 font-medium text-neutral-700 dark:text-neutral-200 truncate"
+        className="shrink-0 max-w-56 text-[13px] font-medium text-[var(--ink)] truncate"
         title={config.description || agentNameOf(filePath)}
       >
         {agentNameOf(filePath)}{isDirty ? ' •' : ''}
@@ -165,18 +165,13 @@ export function AgentTitleCluster({ onActivate, avatar = true }: { onActivate?: 
           </span>
         ) : dotConfig.ring ? (
           <span className={`w-2 h-2 rounded-full border-[1.5px] ${dotConfig.color}`} title={agentState} />
-        ) : dotConfig.pulse ? (
-          <span className="relative w-2 h-2" title={agentState}>
-            <span className={`absolute inset-0 rounded-full ${dotConfig.color} animate-ping opacity-75`} />
-            <span className={`relative block w-2 h-2 rounded-full ${dotConfig.color}`} />
-          </span>
         ) : (
           <span className={`w-2 h-2 rounded-full ${dotConfig.color}`} title={agentState} />
         )}
       </span>
       {starting ? (
         <span
-          className="min-w-0 flex-1 text-neutral-500 dark:text-neutral-400 truncate"
+          className="min-w-0 flex-1 text-[var(--ink-muted)] truncate"
           title="Attaching the running agent — rebuilding its runtime if the previous one errored"
         >
           <span className="inline-block max-w-full truncate align-bottom adf-shimmer-text adf-shimmer-text--activity">
@@ -185,10 +180,10 @@ export function AgentTitleCluster({ onActivate, avatar = true }: { onActivate?: 
         </span>
       ) : active ? (
         <span
-          className="min-w-0 flex-1 text-neutral-500 dark:text-neutral-400 truncate"
+          className="min-w-0 flex-1 text-[var(--ink-muted)] truncate"
           title={heldText ?? undefined}
         >
-          {/* While a call runs, its reason shimmers; between calls the last one stays, dimmed. */}
+          {/* Between calls keep the last reason visible in secondary ink. */}
           <span className={heldText === liveText && !liveRunning
             ? 'inline-block max-w-full truncate align-bottom text-[var(--adf-ui-text-subtle)]'
             : 'inline-block max-w-full truncate align-bottom adf-shimmer-text adf-shimmer-text--activity'}>
@@ -197,7 +192,7 @@ export function AgentTitleCluster({ onActivate, avatar = true }: { onActivate?: 
         </span>
       ) : statusText ? (
         <span
-          className="min-w-0 flex-1 text-neutral-500 dark:text-neutral-400 truncate"
+          className="min-w-0 flex-1 text-[var(--ink-muted)] truncate"
           title={statusText}
         >
           {statusText}
@@ -212,6 +207,7 @@ export function TitleBar() {
   const [actions, setActions] = useState<{ x: number; y: number } | null>(null)
   const dirty = useDocumentStore(s => compact && s.isDirty)
   const detailsOpen = useCompactNavigationStore(s => s.panel === 'details')
+  const addInnerLoop = useCompactNavigationStore(s => s.addInnerLoop)
   const filePath = useDocumentStore((s) => s.filePath)
   const showSettings = useAppStore((s) => s.showSettings)
   const setShowSettings = useAppStore((s) => s.setShowSettings)
@@ -311,6 +307,7 @@ export function TitleBar() {
         <ContextMenu label={agentNameOf(filePath)} position={actions} onClose={() => setActions(null)}
           items={[
             { label: 'Agent details', onSelect: details },
+            ...(addInnerLoop ? [{ label: 'Add an inner loop', onSelect: addInnerLoop }] : []),
             agentState === 'off' ? { label: 'Start agent', disabled: starting, onSelect: handleStart }
               : { label: 'Turn off agent', disabled: stopping, danger: true, onSelect: handleOff },
           ]} />

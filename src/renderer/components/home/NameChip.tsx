@@ -4,7 +4,7 @@ import { AGENT_NAME_ADJECTIVES, AGENT_NAME_PLANTS, generateAgentName } from '../
 /** Words each column rolls through before landing, and how long the roll takes. */
 const SPIN_STEPS = 6
 const SPIN_MS = 700
-const LINE_PX = 16
+const LINE_PX = 32
 /** Same rule as the rename dialog and main's file check: a name is a file name. */
 const INVALID_NAME_CHARS = /[<>:"/\\|?*\x00-\x1f]/
 const MAX_NAME = 64
@@ -28,9 +28,8 @@ function pickOthers(list: readonly string[], avoid: string, n: number): string[]
 }
 
 /**
- * The next agent's name, as a chip with two handles: the shuffle at the left
- * edge rolls one (fixed spot, so repeat clicks need no re-aiming), and
- * clicking the name types one. A roll spins the adjective column up
+ * The name in the greeting is editable. The shuffle button after the name
+ * rolls a new one. A roll spins the adjective column up
  * and the plant column down and lands in under a second. Typed names only
  * have to be file names; rolled ones are always adjective-plant. `onSpin`
  * is told about every roll (home renews the identity with it), and
@@ -98,7 +97,7 @@ export function NameChip({ name, onChange, onSpin, onInvalid, refused = 0 }: {
 
   const travel = (SPIN_STEPS + 1) * LINE_PX
   const spinStyle = { '--name-spin-travel': `${travel}px`, '--name-spin-ms': `${SPIN_MS}ms` } as React.CSSProperties
-  const shell = 'inline-flex h-6 items-center gap-0.5 rounded-full border bg-[var(--adf-ui-canvas)] pl-0.5 pr-2 text-[11.5px] font-medium text-[var(--adf-ui-text)] transition-colors'
+  const shell = 'inline-flex min-w-0 items-center text-[var(--ink)]'
   // The refusal look lasts until the name changes; the shake plays once per bump.
   const [refusedFor, setRefusedFor] = useState<{ n: number; name: string } | null>(null)
   useEffect(() => { if (refused > 0) setRefusedFor({ n: refused, name }) }, [refused]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -109,8 +108,7 @@ export function NameChip({ name, onChange, onSpin, onInvalid, refused = 0 }: {
 
   if (editing !== null) {
     return (
-      <span key={`edit-${shakeKey}`} className={`${shell} ${shake} ${isRefused ? 'border-[var(--adf-ui-danger)]' : 'border-[var(--adf-ui-accent)]'}`}>
-        <ShuffleButton onClick={roll} />
+      <span key={`edit-${shakeKey}`} className={`${shell} ${shake}`}>
         <input
           ref={inputRef}
           value={editing}
@@ -124,24 +122,27 @@ export function NameChip({ name, onChange, onSpin, onInvalid, refused = 0 }: {
           data-orbital-look="name"
           spellCheck={false}
           style={{ width: `${Math.max(6, Math.min(MAX_NAME, editing.length + 1))}ch` }}
-          className="bg-transparent font-medium text-[var(--adf-ui-text)] outline-none"
+          className="min-w-0 rounded-sm bg-transparent text-center font-medium text-[var(--ink)]"
         />
+        <ShuffleButton onClick={roll} />
       </span>
     )
   }
 
   return (
-    <span key={`show-${shakeKey}`} className={`${shell} ${shake} ${isRefused ? 'border-[var(--adf-ui-danger)] text-[var(--adf-ui-danger)]' : 'border-[var(--adf-ui-border)] hover:border-[var(--adf-ui-accent)]'}`}>
-      <ShuffleButton onClick={roll} />
+    <span key={`show-${shakeKey}`} className={`${shell} ${shake}`}>
       <button
         type="button"
         onClick={() => setEditing(spin ? spin.to : name)}
         aria-label={`Name: ${spin ? spin.to : name}. Click to type another`}
-        className="inline-flex items-baseline overflow-hidden rounded-sm px-0.5 hover:bg-[var(--adf-ui-surface-hover)]"
+        className={`home-name relative inline-flex min-w-0 items-baseline overflow-hidden border-b border-dashed hover:border-[var(--adf-ui-accent)] ${isRefused ? 'border-[var(--adf-ui-danger)] text-[var(--adf-ui-danger)]' : 'border-[var(--rule-strong)]'}`}
         style={{ height: LINE_PX, lineHeight: `${LINE_PX}px` }}
       >
-        {spin ? (
-          <>
+        {/* Keep the shuffle target steady during a roll, even when one of
+            the intermediate words is much wider than the current name. */}
+        <span className={`max-w-[16rem] truncate ${spin ? 'invisible' : ''}`}>{name}</span>
+        {spin && (
+          <span className="absolute inset-0 flex items-start justify-center">
             <span key={`up-${spin.id}`} className="name-spin name-spin-up inline-grid" style={spinStyle}>
               {spin.adj.map((w, i) => <span key={i} className="block" style={{ height: LINE_PX }}>{w}</span>)}
             </span>
@@ -149,11 +150,10 @@ export function NameChip({ name, onChange, onSpin, onInvalid, refused = 0 }: {
             <span key={`down-${spin.id}`} className="name-spin name-spin-down inline-grid" style={spinStyle}>
               {spin.plant.map((w, i) => <span key={i} className="block" style={{ height: LINE_PX }}>{w}</span>)}
             </span>
-          </>
-        ) : (
-          <span className="max-w-[16rem] truncate">{name}</span>
+          </span>
         )}
       </button>
+      <ShuffleButton onClick={roll} />
     </span>
   )
 }
@@ -164,9 +164,9 @@ function ShuffleButton({ onClick }: { onClick: () => void }) {
       type="button"
       onClick={onClick}
       aria-label="Roll a new name"
-      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--adf-ui-accent)] transition-colors hover:bg-[var(--adf-ui-accent-subtle)]"
+      className="home-shuffle flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--adf-ui-accent)] transition-colors hover:bg-[var(--adf-ui-accent-subtle)]"
     >
-      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
         <path d="M3 4v6h6M21 20v-6h-6" />
         <path d="M21 10A9 9 0 0 0 5.6 6.3L3 10M3 14a9 9 0 0 0 15.4 3.7L21 14" />
       </svg>

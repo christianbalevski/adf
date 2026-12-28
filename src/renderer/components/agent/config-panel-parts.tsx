@@ -4,6 +4,7 @@
  */
 
 import { PERMISSION_LABELS, PERMISSION_TIPS, mcpStatusView, saveStatusText, type ConfigSaveStatus, type PermissionKind } from './config-panel-model'
+import { Button } from '../ui/Button'
 import type { McpServerStatus } from '../../../shared/types/adf-v02.types'
 import { MAIN_LOOP, useAgentStore } from '../../stores/agent.store'
 
@@ -80,8 +81,9 @@ export function PermissionLegend({ kinds }: { kinds: PermissionKind[] }) {
 }
 
 /** "Locked" badge (click to unlock) or an open lock (click to lock). */
-export function LockBadge({ locked, onClick, size = 'sm' }: { locked: boolean; onClick: () => void; size?: 'sm' | 'xs' }) {
+export function LockBadge({ locked, onClick, size = 'sm' }: { locked: boolean; onClick: () => void; size?: 'sm' | 'xs' | 'section' }) {
   const px = size === 'xs' ? 10 : 12
+  const target = size === 'section' ? 'min-h-[var(--adf-ui-control-height)] min-w-[var(--adf-ui-control-height)] justify-center !text-xs' : ''
   if (locked) {
     return (
       <button
@@ -89,7 +91,7 @@ export function LockBadge({ locked, onClick, size = 'sm' }: { locked: boolean; o
         onClick={(e) => { e.stopPropagation(); onClick() }}
         aria-pressed
         title={`${PERMISSION_TIPS.locked} Click to unlock.`}
-        className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1 py-px text-[10px] font-medium normal-case tracking-normal text-amber-700 hover:bg-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:hover:bg-amber-900/60"
+        className={`inline-flex shrink-0 items-center gap-1 rounded bg-[var(--adf-ui-warning-subtle)] px-1 py-px text-[10px] font-medium normal-case tracking-normal text-[var(--adf-ui-warning)] hover:underline ${target}`}
       >
         <LockIcon size={px} />
         {PERMISSION_LABELS.locked}
@@ -103,7 +105,7 @@ export function LockBadge({ locked, onClick, size = 'sm' }: { locked: boolean; o
       aria-pressed={false}
       aria-label="Lock"
       title={`${PERMISSION_TIPS.locked} Click to lock.`}
-      className="shrink-0 text-[var(--adf-ui-icon-muted)] transition-colors hover:text-[var(--adf-ui-text-subtle)]"
+      className={`inline-flex shrink-0 items-center rounded text-[var(--adf-ui-icon-muted)] transition-colors hover:text-[var(--adf-ui-text)] ${target}`}
     >
       <LockIcon size={px + 2} open />
     </button>
@@ -159,12 +161,12 @@ export function ModelNotInEffectLine({ onRetry }: { onRetry?: () => void }) {
   const states = useAgentStore((s) => (s.state === 'off' ? undefined : s.modelNotInEffect))
   if (!states) return null
   return (
-    <div role="alert" className="flex items-center gap-1.5 px-3 pb-2 text-[10px] text-[var(--adf-ui-danger)]">
-      <div className="min-w-0 flex-1 space-y-1 break-words">
+    <div role="alert" className="space-y-2 border-t border-hairline px-3 py-2 text-[13px] leading-5 text-[var(--adf-ui-danger)] pointer-coarse:text-sm">
+      <div className="space-y-1 [overflow-wrap:anywhere]">
         {states.map(({ loop, text, fix }) => <p key={loop}>{text}{fix === 'provider' && ` Choose a provider again under ${loop === MAIN_LOOP ? 'Model' : 'Loops'}.`}</p>)}
       </div>
       {onRetry && states.some((s) => s.fix === 'retry') && (
-        <button type="button" onClick={onRetry} className="shrink-0 font-medium text-blue-500 hover:underline dark:text-blue-400">Try again</button>
+        <Button size="compact" onClick={onRetry}>Try again</Button>
       )}
     </div>
   )
@@ -175,14 +177,16 @@ export function SaveStatusLine({ status, onRetry, onDiscard }: { status: ConfigS
   if (status.kind === 'idle') return null
   const text = saveStatusText(status)
   if (status.kind !== 'error') {
-    return <span role="status" className="shrink-0 px-2 text-[10px] text-[var(--adf-ui-text-subtle)]">{text}</span>
+    return <span role="status" className="shrink-0 px-2 text-xs text-[var(--adf-ui-text-subtle)]">{text}</span>
   }
   return (
-    <span role="alert" className="flex min-w-0 items-center gap-1.5 px-2 text-[10px] text-[var(--adf-ui-danger)]">
-      <span className="min-w-0 truncate" title={text}>{text}</span>
-      <button type="button" onClick={onRetry} className="shrink-0 font-medium text-blue-500 hover:underline dark:text-blue-400">Retry</button>
-      <button type="button" onClick={onDiscard} className="shrink-0 text-neutral-500 hover:underline dark:text-neutral-400">Discard</button>
-    </span>
+    <div role="alert" className="space-y-2 border-t border-hairline px-3 py-2 text-[13px] leading-5 text-[var(--adf-ui-danger)] pointer-coarse:text-sm">
+      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p>
+      <div className="flex flex-wrap justify-between gap-3">
+        <Button size="compact" variant="primary" onClick={onRetry}>Retry</Button>
+        <Button size="compact" variant="ghost" onClick={onDiscard}>Discard</Button>
+      </div>
+    </div>
   )
 }
 

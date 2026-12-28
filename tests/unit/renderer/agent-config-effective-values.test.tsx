@@ -35,7 +35,7 @@ const text = (n: HostNode): string => n.text ?? n.children.map(text).join('')
 const buttons = (label: string) => form.find((n) => n.type === 'button' && (n.props['aria-label'] === label || text(n) === label))
 const press = (n: HostNode) => (n.props.onClick as () => void)()
 const saved = () => useAgentStore.getState().config!
-const header = (title: string) => form.find((n) => n.type === 'h4' && n.children.some((c) => c.text === title))[0]
+const header = (title: string) => form.find((n) => n.type === 'button' && n.props['aria-expanded'] !== undefined && n.children.some((c) => c.text === title))[0]
 
 async function start(patch: Partial<Record<keyof Config, unknown>>, section: string) {
   useDocumentStore.getState().setFilePath('/agents/agent-1.adf', 'local')
@@ -44,7 +44,7 @@ async function start(patch: Partial<Record<keyof Config, unknown>>, section: str
     metadata: { created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }, ...patch,
   } as Config)
   form = mount(<AgentConfig />)
-  const open = () => header(section).parent!.children.length > 1
+  const open = () => header(section).props['aria-expanded']
   await vi.waitFor(() => expect(header(section)).toBeDefined())
   if (!open()) press(header(section))
   await vi.waitFor(() => expect(open()).toBe(true))
@@ -54,7 +54,7 @@ async function start(patch: Partial<Record<keyof Config, unknown>>, section: str
 describe('code_execution.network, which the runtime ignores', () => {
   /** Turns the first method off. */
   const change = () => {
-    const box = header('Code Execution').parent!
+    const box = header('Code Execution').parent!.parent!.parent!
     const input = form.find((n) => n.type === 'input' && n.props.type === 'checkbox' && inside(n, box))[0]
     ;(input.props.onChange as (e: unknown) => void)({ target: { checked: false } })
   }
@@ -129,9 +129,9 @@ describe('Security', () => {
     await start({ security: { ...DEFAULT_AGENT_CONFIG.security, level: 3 } }, 'Security')
     expect(selected()).toEqual(['Encrypted'])
     press(header('Security'))
-    await vi.waitFor(() => expect(header('Security').parent!.children).toHaveLength(1))
-    expect(text(header('Security').parent!)).toContain('Encrypted')
-    expect(text(header('Security').parent!)).not.toContain('Advanced')
+    await vi.waitFor(() => expect(header('Security').props['aria-expanded']).toBe(false))
+    expect(text(header('Security').parent!.parent!)).toContain('Encrypted')
+    expect(text(header('Security').parent!.parent!)).not.toContain('Advanced')
     expect(saved().security!.level).toBe(3)
   })
 

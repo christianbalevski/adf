@@ -30,7 +30,8 @@ import { isPrimaryModifier } from './utils/keyboard'
 import { useKeyboardStore } from './stores/keyboard.store'
 import { AgentSwitcher } from './components/common/AgentSwitcher'
 import { KeyboardShortcutsDialog } from './components/common/KeyboardShortcutsDialog'
-import { isCompactWebLayout } from './hooks/useCompactWebLayout'
+import { isCompactWebLayout, useCompactWebLayout } from './hooks/useCompactWebLayout'
+import { supportsUiScale } from './utils/browser-session'
 import { useCompactNavigationStore } from './stores/compact-navigation.store'
 
 // Once-per-page-load guard for the session resync below — StrictMode's double
@@ -295,7 +296,8 @@ export default function App() {
   const setTheme = useAppStore((s) => s.setTheme)
   const uiFont = useAppStore((s) => s.uiFont)
   const uiFontCustom = useAppStore((s) => s.uiFontCustom)
-  const uiScale = useAppStore((s) => s.uiScale)
+  const savedScale = useAppStore((s) => s.uiScale)
+  const uiScale = supportsUiScale(useCompactWebLayout()) ? savedScale : 1
   const setUiFont = useAppStore((s) => s.setUiFont)
   const setUiFontCustom = useAppStore((s) => s.setUiFontCustom)
   const setUiScale = useAppStore((s) => s.setUiScale)

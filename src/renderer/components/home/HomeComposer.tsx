@@ -4,14 +4,12 @@ import { useAdfFile } from '../../hooks/useAdfFile'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { useAppStore } from '../../stores/app.store'
 import { selectTrackedSlice, useTrackedDirsStore } from '../../stores/tracked-dirs.store'
-import { runtimeName } from '../../stores/runtimes.store'
 import { apiFor } from '../../utils/runtime-api'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
-import { SuggestionRows } from './SuggestionRows'
+import { SuggestionRow } from './SuggestionRows'
 import { CompactOverlay } from '../layout/CompactOverlay'
-import { insertSuggestion, pickSuggestions } from './suggestions'
+import { insertSuggestion } from './suggestions'
 import { FolderPickerChip, ProviderPickerChip, TemplatePickerChip } from './HomePickers'
-import { keyProblemText } from '../providers/provider-ready'
 import { useHomeProviders } from './HomeProviders'
 import { selectTemplates, useTemplatesStore } from '../../hooks/useTemplates'
 import { NameChip } from './NameChip'
@@ -19,10 +17,7 @@ import type { IdentityDraftHandle } from './NextAgentIdentity'
 import { generateAgentName } from '../../../shared/utils/agent-names'
 
 const MAX_ROWS = 8
-/** Suggestion rows above the bar; drawn from the pool per visit, one row changing at a time. */
-const SUGGESTION_ROWS = 3
-const CHIPS_PER_ROW = 7
-/** Per-viewer switch for the rows; 'off' hides them. Survives restarts. */
+/** Per-viewer switch for the ideas row. Survives restarts. */
 const SUGGESTIONS_KEY = 'adf-home-suggestions'
 
 function loadSuggestionsOn(): boolean {
@@ -40,7 +35,7 @@ function saveSuggestionsOn(on: boolean): void {
  *
  * The box always takes input. When the provider the chip shows has no
  * credential or no model, Send opens the provider sheet first and keeps the
- * draft; the agent is made only once a provider is connected, on it.
+ * draft. Creating an agent always needs a fresh Send after setup.
  */
 export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated, onSending }: {
   /** The runtime the agent is created on: its folders, templates and providers. */
@@ -64,7 +59,8 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
   // The provider the chip shows: an explicit pick, else the app default.
   // The create call gets exactly that, so what the user sees is what the
   // agent starts on (the settings template's provider never wins silently).
-  const { selectedId: providerId, selectedReady, selectedKeyProblem, loaded: providersLoaded, openPicker: connectProvider } = useHomeProviders()
+  const { selectedId: providerId, selected, selectedReady, loaded: providersLoaded, loadFailed, reload, openPicker: connectProvider } = useHomeProviders()
+  const setupOpen = useAppStore((s) => s.providerSetupRequest !== null)
   // The template the agent is built from, and the model the chip settled on.
   // Both go to main as chosen here; main resolves a null template to the
   // default one itself.
@@ -134,7 +130,6 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
   }
   const removeFile = (i: number) => setFiles(files.filter((_, j) => j !== i))
   const [options, setOptions] = useState(false)
-  const [prompts] = useState(() => pickSuggestions(2))
   const [suggestionsOn, setSuggestionsOn] = useState(loadSuggestionsOn)
   const toggleSuggestions = () => {
     const next = !suggestionsOn
@@ -152,7 +147,7 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
     const max = line * MAX_ROWS
     el.style.height = `${Math.min(el.scrollHeight, max)}px`
     el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
-  }, [text])
+  }, [text, compact, selectedReady])
 
   useEffect(() => {
     const el = textareaRef.current
@@ -167,29 +162,19 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
 
   const send = useCallback(async () => {
     const message = text.trim()
-    if (!message || busy) return
+    if (!message || busy || !providersLoaded || loadFailed) return
     setError(null)
-    // Nothing to run on yet: connect a provider first (the sheet is modal).
-    // The draft stays in the box; cancelling the sheet makes no agent.
-    let startOn = { providerId: providerId ?? undefined, modelId: homeModelId ?? undefined }
-    if (providersLoaded && !selectedReady && runtime !== LOCAL_RUNTIME) {
-      // The provider sheet sets up This computer's providers; another runtime's are set up in its Settings.
-      setError(selectedKeyProblem
-        ? `Not sent: ${keyProblemText(selectedKeyProblem)} Providers are set up in Settings → Providers for ${runtimeName(runtime)}.`
-        : `Not sent: no provider is set up on ${runtimeName(runtime)}. Set one up in Settings → Providers for that server.`)
+    // Enter can open setup, but completing setup is never consent to send.
+    if (!selectedReady) {
+      await connectProvider({ repair: true })
       return
-    }
-    if (providersLoaded && !selectedReady) {
-      const connected = await connectProvider({ repair: true })
-      if (!connected) { setError('Not sent: no provider connected.'); return }
-      startOn = { providerId: connected, modelId: undefined }
     }
     setBusy(true)
     try {
       const result = await createQuickAgent(message, {
-        providerId: startOn.providerId,
+        providerId: providerId ?? undefined,
         templateId: homeTemplateId ?? undefined,
-        modelId: startOn.modelId,
+        modelId: homeModelId ?? undefined,
         folder: homeFolder ?? undefined,
         name: homeName ?? undefined,
         identityDraftId: currentIdentity()?.draftId,
@@ -242,7 +227,7 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
     } finally {
       setBusy(false)
     }
-  }, [busy, runtime, connectProvider, createQuickAgent, defaultTemplateId, files, homeFolder, homeModelId, homeName, homeTemplateId, currentIdentity, onCreated, openTemplateReview, providerId, providersLoaded, refuseName, renewIdentity, selectedKeyProblem, selectedReady, setCenterChatTabActive, setChatPlacement, setFiles, setHomeName, setHomeTemplateId, setShowMeshGraph, setText, text])
+  }, [busy, runtime, connectProvider, createQuickAgent, defaultTemplateId, files, homeFolder, homeModelId, homeName, homeTemplateId, currentIdentity, onCreated, openTemplateReview, providerId, providersLoaded, loadFailed, refuseName, renewIdentity, selectedReady, setCenterChatTabActive, setChatPlacement, setFiles, setHomeName, setHomeTemplateId, setShowMeshGraph, setText, text])
   sendRef.current = send
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -264,24 +249,28 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
     })
   }
 
-  const canSend = text.trim().length > 0 && !busy
-  const pickers = <>
-    <TemplatePickerChip runtime={runtime} />
-    <ProviderPickerChip runtime={runtime} />
-    <FolderPickerChip runtime={runtime} />
-  </>
+  const needsSetup = loadFailed || (providersLoaded && !selectedReady)
+  const setupLabel = loadFailed ? 'Retry provider settings'
+    : runtime !== LOCAL_RUNTIME ? 'Open provider settings'
+    : selected ? 'Fix provider' : 'Connect a provider'
+  const model = homeModelId || selected?.defaultModel
+  const setup = (
+    <button type="button" onClick={() => void (loadFailed ? reload() : connectProvider({ repair: true }))} disabled={setupOpen}
+      className="home-setup block h-9 shrink-0 whitespace-nowrap rounded-lg bg-[var(--adf-ui-accent)] px-3.5 text-[13px] font-semibold text-[var(--adf-ui-on-accent)] hover:bg-[var(--adf-ui-accent-hover)]">
+      {setupLabel}
+    </button>
+  )
+  const ideas = suggestionsOn && (
+    <SuggestionRow compact={compact} disabled={busy} paused={!!text || files.length > 0 || dragOver || options || setupOpen}
+      onPick={fill} onHide={toggleSuggestions} />
+  )
 
   return (
-    <div className="space-y-4">
-      {/* Three rows of suggestions, one fading to new ones every few
-          seconds. Full width; hover holds them so a chip can be clicked. */}
-      {suggestionsOn && (compact ? <div aria-label="Suggestions" className="phone-suggestions">
-        {prompts.map(prompt => <button type="button" key={prompt} disabled={busy} onClick={() => fill(prompt)}>{prompt}</button>)}
-      </div> : <SuggestionRows rowCount={SUGGESTION_ROWS} perRow={CHIPS_PER_ROW} onPick={fill} disabled={busy} />)}
-
-      <div className="mx-auto w-full max-w-3xl px-4">
+    <div className={`mx-auto w-full max-w-3xl shrink-0 px-4 ${compact ? 'home-entry pb-1' : 'mb-auto pb-16'}`}>
+      {compact && ideas}
+      {compact && needsSetup && setup}
       <div
-        className={`home-composer relative rounded-[var(--radius-sm)] border bg-[var(--paper)] focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus)] ${dragOver ? 'border-[var(--blue)] outline outline-2 outline-offset-2 outline-[var(--focus)]' : 'border-[var(--rule-strong)]'}`}
+        className={`home-composer relative rounded-[10px] border bg-[var(--paper)] focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus)] ${dragOver ? 'border-[var(--blue)] outline outline-2 outline-offset-2 outline-[var(--focus)]' : 'border-[var(--rule-strong)]'}`}
         onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragOver(true) } }}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false) }}
         onDrop={(e) => { e.preventDefault(); setDragOver(false); if (!busy) addFiles(e.dataTransfer.files) }}
@@ -292,7 +281,7 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
           </div>
         )}
         {files.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
+          <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto px-3 pt-2.5">
             {files.map((f, i) => (
               <span key={`${f.name}-${i}`} className="inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--rule)] bg-[var(--paper-sunken)] px-2 py-1 text-[11px] text-[var(--adf-ui-text-muted)]">
                 <span className="max-w-[12rem] truncate">{f.name}</span>
@@ -311,12 +300,12 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
           placeholder={name ? `Message ${name}` : 'Message the new agent'}
           aria-label="Message for a new agent"
           data-orbital-look="composer"
-          className="home-composer-input block w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[15px] leading-[22px] text-[var(--adf-ui-text)] placeholder:text-[var(--adf-ui-text-subtle)] focus:outline-none disabled:opacity-60"
+          className="home-composer-input block w-full resize-none bg-transparent px-5 pb-4 pt-4 text-[15px] leading-[22px] text-[var(--adf-ui-text)] placeholder:text-[var(--adf-ui-text-subtle)] focus:outline-none disabled:opacity-60"
         />
         {/* Its own row, not an overlay: long text scrolls inside the textarea
             above and can never run underneath the chips. */}
-        <div className={compact ? 'home-composer-actions' : 'flex items-center justify-between gap-3 px-2.5 pb-2 pt-1'}>
-          <div className={compact ? 'contents' : 'flex min-w-0 items-center gap-1.5'}>
+        <div className={compact ? 'home-composer-actions' : 'flex min-h-[60px] items-center justify-between gap-3 px-3.5 pb-2.5 pt-1'}>
+          <div className={compact ? 'contents' : 'flex min-w-0 items-center gap-1'}>
             <input
               ref={fileInputRef}
               type="file"
@@ -329,7 +318,7 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
               onClick={() => fileInputRef.current?.click()}
               disabled={busy}
               aria-label="Attach files"
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--adf-ui-text-muted)] transition-colors hover:bg-[var(--adf-ui-surface-hover)] hover:text-[var(--adf-ui-text)] disabled:opacity-40"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-[var(--adf-ui-text-muted)] transition-colors hover:bg-[var(--adf-ui-surface-hover)] hover:text-[var(--adf-ui-text)] disabled:opacity-40"
             >
               <svg width="14" height="14" viewBox="0 0 18 18" fill="none" aria-hidden>
                 <path d="M9 3.25v11.5M3.25 9h11.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
@@ -341,51 +330,54 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
             {compact ? <CompactOverlay title="Agent options" open={options} onClose={() => setOptions(false)}>
               <div className="phone-options">
                 <h3>Template</h3><TemplatePickerChip runtime={runtime} />
-                <h3>Provider and model</h3><ProviderPickerChip runtime={runtime} />
+                {selected && <><h3>Provider and model</h3><ProviderPickerChip runtime={runtime} /></>}
                 <h3>Save to</h3><FolderPickerChip runtime={runtime} />
               </div>
-            </CompactOverlay> : pickers}
+            </CompactOverlay> : <>
+              <TemplatePickerChip runtime={runtime} />
+              {selected && <ProviderPickerChip runtime={runtime} />}
+              <FolderPickerChip runtime={runtime} />
+            </>}
           </div>
-          <button
-            type="button"
-            onClick={() => void send()}
-            disabled={!canSend}
-            aria-label="Send"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--adf-ui-accent)] text-[var(--adf-ui-on-accent)] transition-[opacity,background-color] duration-[var(--dur-fast)] ease-[var(--ease)] hover:bg-[var(--adf-ui-accent-hover)] disabled:opacity-35"
-          >
-            {busy ? (
-              <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden>
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-              </svg>
-            ) : (
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                <path d="M12 19V5" /><path d="m5 12 7-7 7 7" />
-              </svg>
-            )}
-          </button>
+          {needsSetup ? (!compact && setup) : (
+            <button
+              type="button"
+              onClick={() => void send()}
+              disabled={!providersLoaded || !text.trim() || busy}
+              aria-label="Send"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--adf-ui-accent)] text-[var(--adf-ui-on-accent)] transition-[opacity,background-color] duration-[var(--dur-fast)] ease-[var(--ease)] hover:bg-[var(--adf-ui-accent-hover)] disabled:opacity-35"
+            >
+              {busy ? (
+                <svg className="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden>
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                </svg>
+              ) : (
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <path d="M12 19V5" /><path d="m5 12 7-7 7 7" />
+                </svg>
+              )}
+            </button>
+          )}
         </div>
       </div>
 
-      {error && <p className="mt-2 text-[12px] text-[var(--adf-ui-danger)]">{error}</p>}
-      <div className="mt-1.5 flex items-center justify-between">
-        <button
-          type="button"
-          onClick={toggleSuggestions}
-          aria-pressed={suggestionsOn}
-          className="rounded px-1 text-[10.5px] text-[var(--adf-ui-text-subtle)] transition-colors hover:text-[var(--adf-ui-text-muted)]"
-        >
+      {error && <p role="alert" className="mt-2 text-[13px] break-words text-[var(--adf-ui-danger)]">{error}</p>}
+      {busy && <p role="status" className="mt-2 text-center text-[13px] text-[var(--ink-muted)]">Creating {name || 'the agent'}…</p>}
+      {!compact && ideas}
+      {(compact || !suggestionsOn) && <div className="home-entry-footer mt-1.5 flex items-center justify-center gap-2 text-[13px]">
+        <button type="button" onClick={toggleSuggestions}
+          className="home-toggle h-8 shrink-0 rounded px-1 text-[var(--ink-faint)] hover:text-[var(--ink)]">
           {suggestionsOn ? 'Hide suggestions' : 'Show suggestions'}
         </button>
-        {compact && !busy ? <button type="button" className="phone-options-trigger" aria-haspopup="dialog" onClick={() => setOptions(true)}>
+        {compact && !busy && <button type="button" className="phone-options-trigger" aria-label={model ? `Agent options, ${model}` : 'Agent options'} aria-haspopup="dialog" onClick={() => setOptions(true)}>
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
             <path d="M3 7h4m5 0h9M3 17h9m5 0h4" /><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
-          </svg> Agent options
-        </button> : <span className="text-[10.5px] text-[var(--adf-ui-text-subtle)]">
-          {busy ? `Creating ${name || 'the agent'}…` : 'Create a new agent'}
-        </span>}
-      </div>
-      </div>
+          </svg>
+          {model && <span className="truncate">{model} ·</span>}
+          Options
+        </button>}
+      </div>}
     </div>
   )
 }
