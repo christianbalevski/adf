@@ -505,7 +505,7 @@
             "$ref": "#/components/responses/ReviewRequired"
           },
           "409": {
-            "description": "Not loaded: the review of the agent can only be checked with the owner key, which is locked (`owner_locked`), another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own)",
+            "description": "Not loaded: the review of the agent can only be checked with the owner key, which is locked (`owner_locked`), another process runs the agent (`agent_leased`, with `holder`), another program writes its file (`agent_file_busy`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1254,7 +1254,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "description": "The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), its review can only be checked with the locked owner key (`owner_locked`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`)",
+            "description": "The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), its review can only be checked with the locked owner key (`owner_locked`), another process runs the agent (`agent_leased`), another program writes its file (`agent_file_busy`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`)",
             "content": {
               "application/json": {
                 "schema": {
