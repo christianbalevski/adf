@@ -632,7 +632,7 @@ The `shared` field lists file paths. The runtime matches the configured glob pat
 
 Channel adapters bridge external messaging platforms into the ADF inbox/outbox system. They convert messages from Telegram, Discord, Slack, WhatsApp and email into the ADF message format. Each channel is connected per agent, from **Settings > Channels** or from **Messaging Channels** in the agent's **Config** tab.
 
-![The Channels page in Settings.](../assets/screenshots/settings-channels.png)
+![The Channels page in Settings with no channel connected: a tile each for Telegram, Email, Discord, Slack, WhatsApp linked number and WhatsApp official agent.](../assets/screenshots/settings-channels.png)
 
 Settings > Channels shows a list of channels to choose from while no agent is connected. After that, it shows a section per channel with a **+ Connect an agent** button and a table of the connected agents with their status. Click an agent in the table to open its connection, where you can change credentials and policy, view the logs, restart the channel, or disconnect it.
 

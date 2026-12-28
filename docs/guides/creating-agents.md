@@ -41,7 +41,7 @@ A 12-character nanoid generated at creation. It does not change and is used by t
 
 ## Model Configuration
 
-![The Agent → Config panel's Identity and Model sections: name, description, icon, start-in-state selector, autostart and autonomous checkboxes, then provider, model ID, temperature, max tokens, and the reasoning level selector.](../assets/screenshots/agent-config-model.png)
+![The Agent → Config panel's Identity and Model sections: name, description, icon, start-in-state selector, autostart and autonomous checkboxes, then provider, model ID, agent providers, the reasoning level selector and multimodal checkboxes.](../assets/screenshots/agent-config-model.png)
 
 ### Provider
 
@@ -161,7 +161,7 @@ Tools can also be **locked** (`locked: true`) to prevent the agent from modifyin
 
 See [Tools](tools.md) for the full catalog of available tools and what each one does.
 
-![The Tools section of the agent config panel, with categorized tool rows each carrying a restricted shield, a visibility eye, and an enabled checkbox — sys_update_config shown enabled, visible, and restricted.](../assets/screenshots/agent-config-tools.png)
+![The Tools section of the agent config panel, with categorized tool rows each carrying a Needs approval icon, a visibility eye, and an enabled checkbox. sys_update_config is enabled, visible, and needs approval.](../assets/screenshots/agent-config-tools.png)
 
 ### Default Enabled Tools
 

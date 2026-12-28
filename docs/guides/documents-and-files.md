@@ -110,9 +110,9 @@ These paths are recommended and not enforced:
 
 ### Working with Files in the UI
 
-The **Files** tab shows all files in the agent's virtual filesystem, organized in a **collapsible folder tree**. Files are grouped by directory with expand/collapse toggles, folder icons, and file count badges. Each file row shows the filename, the size, and a badge when the file is protected or authorized.
+The **Files** tab shows all files in the agent's virtual filesystem, organized in a **collapsible folder tree**. Files are grouped by directory with expand/collapse toggles, folder icons, and file count badges. Each file row shows the filename, the size, the age, and a badge when the file is protected or authorized.
 
-![The Files tab of an agent: a search field with upload and new-file buttons, a mind folder holding log.md, and file rows with size plus color-coded protection badges, amber no-delete on mind.md, README.md and soul.md and red read-only on skills-registry.json, with no badge on decisions.md. A TABLES section below lists the adf_audit table with its row count. mind.md is open in the center editor.](../assets/screenshots/studio-files-mind-v0.7.8.png)
+![The Files tab of an agent: a search field, a sort control, collapse, upload and new-file buttons, a mind folder holding log.md, and file rows with size, age and color-coded protection badges, amber no-delete on log.md, mind.md, README.md and soul.md and red read-only on skills-registry.json, with no badge on decisions.md. A TABLES section below lists the adf_audit table with its row count. mind.md is open in the center editor.](../assets/screenshots/studio-files-mind.png)
 
 From here you can:
 
@@ -123,7 +123,7 @@ From here you can:
 - **Rename, delete, protect, authorize** — Click a file to open its preview, which has buttons for these actions and for download. **Delete** is available only at protection `none`. `README.md` and `mind.md` have only **Download**
 - **View metadata** — The preview shows size, MIME type, protection level, authorization, and created/modified timestamps
 
-![The file preview modal for reports/ridge-survey.md: a Rename link, metadata row (size, MIME type, protection, authorized, created/modified timestamps), a content preview, and footer buttons for the Unauthorized toggle, the Protection cycle, Download, Delete, and Close.](../assets/screenshots/file-preview-modal.png)
+![The file preview modal for reports/ridge-survey.md: Open in editor and Rename links, a metadata row (size, MIME type, protection, authorized, created and modified timestamps), a content preview, and footer buttons for the Unauthorized toggle, the Protection cycle, Download, Delete, and Close.](../assets/screenshots/file-preview-modal.png)
 
 ### Tabbed Code Editor
 
@@ -139,7 +139,7 @@ ADF Studio has a multi-tab code editor (CodeMirror) in the main panel for viewin
 
 The first time you open an ADF file, `README.md`, `mind.md` and `soul.md` open in editor tabs, with `README.md` in front; after that Studio reopens the tabs you left open. Double-clicking a file in the Files panel opens it in a new tab.
 
-![The editor with Loops, README.md, mind.md and soul.md tabs, mind.md in front, the markdown formatting toolbar (bold, italic, strikethrough, headings, lists, quote, code, table) above the rendered document, a Raw toggle on the right, and a token count in the corner.](../assets/screenshots/studio-files-mind-v0.7.8.png)
+![The editor with Loops, README.md, mind.md and soul.md tabs, mind.md in front, the markdown formatting toolbar (bold, italic, strikethrough, headings, lists, quote, code, table) above the rendered document, a Raw toggle on the right, and a token count in the corner.](../assets/screenshots/studio-files-mind.png)
 
 ### Working with Files via Tools
 

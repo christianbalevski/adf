@@ -319,7 +319,7 @@ The **Agent > Timers** tab includes a **+ Add Timer** button that opens a dialog
 - Select the target loop for agent scope, if the agent has inner loops
 - Set an optional payload string
 
-![The Add Timer modal on the Agent → Timers tab: schedule mode buttons for Delay, At time, Interval, and Cron, a fire-after value with units, a System/Agent scope toggle, a lambda entry-point field, a keep-sandbox-warm checkbox, an optional payload field, and Cancel and Create Timer buttons.](../assets/screenshots/agent-timers-add-modal.png)
+![The Add Timer modal on the Agent → Timers tab: schedule mode buttons for Delay, At time, Interval, and Cron, a fire-after value with units, a System/Agent scope toggle set to Agent, a payload field, and Cancel and Create Timer buttons.](../assets/screenshots/agent-timers-add-modal.png)
 
 ### Listing Timers
 

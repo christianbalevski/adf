@@ -16,7 +16,7 @@ Studio asks for it the first time you send a task.
 
 Home is the screen Studio shows when no agent is open. Type what you want an agent to do in the message box and press Enter.
 
-The chips under the box set up the agent before it exists: its name, the template it is built from, the provider and model it starts on, and the folder its file goes in. The defaults work for a first run. A suggestion above the box fills an empty box when clicked; with text already typed, it is added on a new line below it.
+The chips on this screen set up the agent before it exists: its name, under the avatar, and in the box the template it is built from, the provider and model it starts on, and the folder its file goes in. The defaults work for a first run. A suggestion above the box fills an empty box when clicked; with text already typed, it is added on a new line below it.
 
 ## 2. Connect a provider when asked
 

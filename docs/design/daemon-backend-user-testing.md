@@ -165,7 +165,7 @@ L: running, `started   by studio` (or `cli`), Studio's version. R: run
 | CHAT-02 | Prompt that triggers reasoning. | Amber Thinking block streams before text; token count shown; collapsible. | [ ] | [ ] | [ ] |
 | CHAT-03 | Prompt that runs `fs_write`, `shell`, `sys_code`. | Chips show name + args inline; Tool Call modal shows diff, shell output, duration. | [ ] | [ ] | [ ] |
 | CHAT-04 | Prompt that runs 3+ tools in one turn. | Chips in emission order; each result under its own call. | [ ] | [ ] | [ ] |
-| CHAT-05 | Expand Context Injected, System Prompt, Dynamic Instructions rows. | Collapsible; content present. | [ ] | [ ] | [ ] |
+| CHAT-05 | Expand the "Instructions updated" rows (system prompt, dynamic instructions). | Collapsible; content present. | [ ] | [ ] | [ ] |
 | CHAT-06 | Send a second message mid-turn ("Queue message"). | Joins at the next model boundary as its own user row; "Delivered at the agent…" shown. | [ ] | [ ] | [ ] |
 | CHAT-07 | Stop mid-stream (button and `/stop`). | Turn aborts within 1 s; partial content kept; state idle. | [ ] | [ ] | [ ] |
 | CHAT-08 | Send a message while an approval is pending. | Wait ends; turn restarts with placeholders for the pending call. | [ ] | [ ] | [ ] |
@@ -292,7 +292,7 @@ L: running, `started   by studio` (or `cli`), Studio's version. R: run
 
 | ID | Steps | Expected | E | L | R |
 |---|---|---|---|---|---|
-| PROV-01 | Add provider (API tile), key, Fetch Models, default model, Save. | Row with status dot ok; Home Providers tile ok. Remote: key stored on the daemon host. | [ ] | [ ] | [ ] |
+| PROV-01 | Add provider (API tile), key, Fetch Models, default model, Done. | Row with status dot ok; Home Providers tile ok. Remote: key stored on the daemon host. | [ ] | [ ] | [ ] |
 | PROV-02 | Test provider (forced). | ok / failed / unconfigured as appropriate. | [ ] | [ ] | [ ] |
 | PROV-03 | Add the same type twice. | Auto-numbered names; both usable. | [ ] | [ ] | [ ] |
 | PROV-04 | Request delay and custom parameters. | Applied to requests (observe delay; param effect). | [ ] | [ ] | [ ] |

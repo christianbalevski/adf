@@ -1148,7 +1148,7 @@ Grouped by area, then category.
 ### Agent Loop (Chat) Tab
 
 - **Conversation transcript** — virtualized (react-virtual) scrolling list of user/assistant messages, tool calls, reasoning.
-- **Collapsible "Context Injected" block** — shows dynamic system-prompt context added per turn.
+- **Collapsible "Instructions updated" block** — shows dynamic system-prompt context added per turn.
 - **Expandable Thinking block** — amber reasoning trace with token count.
 - **Inline tool-call chips** — tool name + JSON args rendered inline, expandable via ToolCallModal.
 - **Unified Tool Call inspector modal** — diff view (line/word diff), shell-output formatting, syntax highlighting, duration, family-based styling.
