@@ -97,6 +97,17 @@ export interface Mounted {
   unmount(): void
 }
 
+/**
+ * Wait for what an action started: promises, and the renders they cause. React
+ * spreads those over several turns of the event loop when rendering is slow.
+ */
+export async function settle(): Promise<void> {
+  for (let i = 0; i < 10; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+}
+
 export function mount(element: ReactNode): Mounted {
   const root: HostNode = { type: '#root', props: {}, children: [] }
   const errors: unknown[] = []

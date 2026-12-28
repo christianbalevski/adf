@@ -1,6 +1,6 @@
 import React from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { mount, type HostNode, type Mounted, settle } from './support/host-render'
 
 ;(globalThis as { React?: typeof React }).React = React
 
@@ -11,7 +11,6 @@ const file = (name: string, more: object) => ({ filePath: `/agents/${name}.adf`,
 let ui: Mounted | undefined
 afterEach(() => { ui?.unmount(); ui = undefined; vi.unstubAllGlobals() })
 
-const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(resolve => setTimeout(resolve, 0)) }
 const textOf = (n: HostNode): string => n.type === '#text' ? n.text ?? '' : n.children.map(textOf).join('')
 const row = async (name: string) => {
   const button = ui!.find(n => n.type === 'button' && textOf(n).includes(name))[0]

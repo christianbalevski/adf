@@ -9,7 +9,7 @@ import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults
 import { POLICY_DEFAULTS, inheritsWorkspace } from '../../../src/shared/utils/compute-policy'
 import type { ComputeConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ComputePolicy, ExecutionTarget } from '../../../src/shared/types/compute.types'
-import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
+import { ELEMENT_METHODS, mount, type HostNode, type Mounted, settle } from './support/host-render'
 
 ;(globalThis as { React?: typeof React }).React = React
 
@@ -39,7 +39,6 @@ const api = {
   setSettings,
 }
 
-const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(resolve => setTimeout(resolve, 0)) }
 const textOf = (n: HostNode): string => n.type === '#text' ? n.text ?? '' : n.children.map(textOf).join('')
 const visible = (n: HostNode) => { for (let p: HostNode | undefined = n; p; p = p.parent) if (p.type === 'dialog') return false; return true }
 const button = (label: string) => {
