@@ -107,6 +107,20 @@ describe('a chat while an approval waits with no turn running', () => {
     }
   })
 
+  it('a protection override asked for after an abort is refused, and the agent stays stopped', async () => {
+    // A lambda beside the turn runs on after abort().
+    const { executor, dispose } = await build()
+    try {
+      executor.abort()
+      const approval = executor.requestProtectionApproval('fs_write', { path: 'x' }, { kind: 'file', path: 'x', description: 'd' } as never, { timeoutMs: null })
+      expect(executor.getPendingApprovals()).toEqual([])
+      expect((await approval).approved).toBe(false)
+      expect(executor.getState()).toBe('stopped')
+    } finally {
+      await dispose()
+    }
+  })
+
   it('a protection override raised during a turn and decided after it ended leaves the agent idle, not tool_use', async () => {
     // A system-scope lambda (an on_file_change indexer) writes a locked file
     // while the agent's turn runs; the turn ends; the override auto-denies 20

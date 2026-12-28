@@ -14,6 +14,7 @@ import { configIdOwner, sandboxIdFor } from '../runtime/sandbox-id'
 import { withSource } from '../runtime/execution-context'
 import { withAuthorization } from '../runtime/authorization-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
+import { outsideToolCall } from '../tools/tool-registry'
 
 export interface MiddlewareInput {
   point: 'route' | 'inbox' | 'outbox' | 'fetch'
@@ -125,7 +126,7 @@ export async function executeMiddlewareChain(
         source: `lambda:${filePath}:${fnName}`,
         payload: { lambda_path: filePath, function_name: fnName, kind: 'middleware' }
       })
-      const result = await withSource(`lambda:${filePath}:${fnName}`, config.id, () =>
+      const result = await outsideToolCall(() => withSource(`lambda:${filePath}:${fnName}`, config.id, () =>
         codeSandboxService.execute(
           sandboxId,
           code,
@@ -138,7 +139,7 @@ export async function executeMiddlewareChain(
             call: { fn: fnName, arg: middlewareInput, missing: `Middleware function ${fnName} not found in ${filePath}` },
           }
         )
-      )
+      ))
       emitUmbilicalEvent({
         event_type: result.error ? 'lambda.failed' : 'lambda.completed',
         agentId: config.id,

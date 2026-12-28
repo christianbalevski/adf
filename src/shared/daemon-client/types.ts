@@ -113,6 +113,7 @@ export interface SuccessResult {
 }
 
 export type { OwnerCommandResult, OwnerCommandBody } from '../types/owner-command.types'
+export type { HarnessInfo, HarnessToolCallBody, HarnessToolResult, HarnessTurn, HarnessTurnResult } from '../types/harness.types'
 
 export interface InterruptResult extends SuccessResult {
   /** False when nothing was running in that loop. */

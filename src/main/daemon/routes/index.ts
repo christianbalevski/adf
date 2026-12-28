@@ -49,6 +49,7 @@ import { registerRemoteAccessRoutes } from './remote-access-routes'
 import type { RemoteAccessService } from '../remote-access/service'
 import { registerHostBindingRoutes } from './host-binding-routes'
 import { registerMcpAccessRoutes } from './mcp-access-routes'
+import { registerHarnessRoutes } from './harness-routes'
 
 /** Dependencies of route modules that DaemonHttpApiOptions does not carry. Every field is optional. */
 export interface DaemonRouteDeps {
@@ -114,6 +115,7 @@ export const DAEMON_ROUTE_MODULES: readonly DaemonRouteModule[] = [
   registerComputeTransferRoutes,
   registerHostBindingRoutes,
   registerMcpAccessRoutes,
+  registerHarnessRoutes,
 ]
 
 export function registerDaemonRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {

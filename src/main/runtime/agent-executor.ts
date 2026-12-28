@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import type { CreateMessageOptions, LLMProvider } from '../providers/provider.interface'
 import { toolInputRefusal } from '../providers/tool-input'
 import type { ToolRegistry } from '../tools/tool-registry'
-import { currentToolSignal, outsideToolCall, stripInternalToolFlags } from '../tools/tool-registry'
+import { currentCallingApp, currentToolSignal, outsideToolCall, stripInternalToolFlags, untilAborted, withAskingApp } from '../tools/tool-registry'
 import type { ApprovalSubject } from '../tools/tool.interface'
 import { RECOVERY_DEFAULTS, type AgentConfig, type LoopTokenUsage, type ModelConfig, type TaskApprovalMeta } from '../../shared/types/adf-v02.types'
 import type { AgentSession } from './agent-session'
@@ -39,6 +39,7 @@ import { sliceWellFormed, toWellFormed } from '../../shared/utils/well-formed'
 import { DEFAULT_COMPACTION_PROMPT, DEFAULT_DYNAMIC_PROMPTS, DEFAULT_TOOL_PROMPTS } from '../../shared/constants/adf-defaults'
 import { nanoid } from 'nanoid'
 import { parseLoopToDisplay, formatTurnErrorRow, providerContextCategory } from '../../shared/utils/loop-parser'
+import type { HarnessRow } from './harness'
 // Shared with deriveLoopConfig — both enforcement points must read a duplicated
 // declaration the same way, or a side loop inherits an un-gated copy of a tool
 // the executor treats as restricted.
@@ -637,6 +638,9 @@ export class AgentExecutor extends EventEmitter {
   private toolPrompts: Record<string, string>
   private compactionPrompt: string
   private abortController: AbortController | null = null
+  // Ends the calls other apps have running (runtime/harness.ts). They are part
+  // of no turn, so an interrupt leaves them; abort() ends them.
+  private appCalls = new AbortController()
   private pendingTriggers: (AdfEventDispatch | AdfBatchDispatch)[] = []
   /**
    * Owner chats that arrived while a turn held the slot, oldest first. The
@@ -1779,13 +1783,16 @@ export class AgentExecutor extends EventEmitter {
     protection: ProtectionDenial,
     opts?: { timeoutMs?: number | null }
   ): Promise<{ approved: boolean; modifiedArgs?: Record<string, unknown>; feedback?: string }> {
-    if (currentToolSignal()?.aborted) return STOPPED_CALL_DENIAL
-    const meta = this.buildApprovalMeta(name, protection)
+    // The owner's functions do not stop with the call that caused them (outsideToolCall): the state tells them.
+    if (currentToolSignal()?.aborted || this.getState() === 'stopped') return STOPPED_CALL_DENIAL
+    const meta = this.buildApprovalMeta(name, withAskingApp(protection))
     const priorState = this.state
-    const raisedInTurn = this.currentAgentTurn()
+    // Another app's call is part of no turn, also while one runs.
+    const byApp = currentCallingApp() !== undefined
+    const raisedInTurn = byApp ? null : this.currentAgentTurn()
     // Code and shell calls of a turn share its refusals. A lambda beside it asks for itself.
     if (raisedInTurn !== null && isRefused(this.config.id, name, protection, input)) return { approved: false, feedback: ALREADY_REFUSED }
-    const promise = this.requestHilApproval(name, input, meta)
+    const promise = this.requestHilApproval(name, input, meta, byApp ? { besideTurn: true, setAwaitingState: this.activeAgentTurnCount === 0 } : undefined)
 
     // requestHilApproval registers the pending entry synchronously — find ours
     // by meta identity so the auto-deny timer targets exactly this request.
@@ -4838,6 +4845,8 @@ export class AgentExecutor extends EventEmitter {
     this._ownerStateTransitionRequested = false
     this._ownerTransitionReason = null
     this.abortController?.abort()
+    this.appCalls.abort()
+    this.appCalls = new AbortController()
     this.provider?.endConversation?.(this.promptCacheKey())
     this.cancelScheduledRecovery('abort')
     this._recoveryAttempts = 0
@@ -4859,6 +4868,11 @@ export class AgentExecutor extends EventEmitter {
     // Best-effort: flush any buffered data to disk. Errors (e.g. corrupt DB) are swallowed.
     try { this.flushDeltaBuffer() } catch { /* ignore */ }
     try { this.session.flushToLoop() } catch { /* ignore */ }
+  }
+
+  /** Aborted when the executor stops: for a tool call of another app (runtime/harness.ts). */
+  getAppCallSignal(): AbortSignal {
+    return this.appCalls.signal
   }
 
   private scheduleDeltaFlush(): void {
@@ -5368,6 +5382,24 @@ export class AgentExecutor extends EventEmitter {
     return { deferred: false, seq }
   }
 
+  /**
+   * Take in rows that another app's turn added to the loop (writeHarnessTurn).
+   * Runs in the same tick as the write, with no agent turn active. An empty session
+   * stays empty: the next dispatch restores it from the loop.
+   */
+  adoptHarnessRows(rows: HarnessRow[]): void {
+    if (this.session.getMessages().length > 0) {
+      for (const { role, content, seq } of rows) this.session.addMessage({ role, content }, undefined, { skipLoop: true, seq })
+    }
+    const workspace = this.session.getWorkspace()
+    const shown = workspace.getLoopTail(200)
+    this.emitEvent({
+      type: 'chat_updated',
+      payload: { uiLog: parseLoopToDisplay(shown), earlierCount: Math.max(0, workspace.getLoopCount() - shown.length) },
+      timestamp: Date.now(),
+    })
+  }
+
   private flushOwnerCommandRecords(): void {
     while (this.pendingOwnerCommandRecords.length > 0) {
       const text = this.pendingOwnerCommandRecords[0]
@@ -5814,19 +5846,7 @@ export class AgentExecutor extends EventEmitter {
     const signal = this.abortController?.signal
     if (!signal) return this.toolRegistry.executeTool(name, input, workspace, { toolUseId, approved })
     if (signal.aborted) return null
-    const run = this.toolRegistry.executeTool(name, input, workspace, { toolUseId, signal, approved })
-    let onAbort: (() => void) | undefined
-    const aborted = new Promise<null>((resolve) => {
-      onAbort = () => resolve(null)
-      signal.addEventListener('abort', onAbort, { once: true })
-    })
-    try {
-      return await Promise.race([run, aborted])
-    } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort)
-      // A call left running after the race must not surface as unhandled.
-      run.catch(() => {})
-    }
+    return untilAborted(signal, this.toolRegistry.executeTool(name, input, workspace, { toolUseId, signal, approved }))
   }
 
   /**

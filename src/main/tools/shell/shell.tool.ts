@@ -20,7 +20,7 @@ import { parse, ParseError } from './parser/parser'
 import { executeNode, type ExecutorContext } from './executor/pipeline-executor'
 import { EnvironmentResolver } from './executor/environment'
 import { protectionGatedRegistry } from './executor/protection-gated-registry'
-import type { ShellGate } from './commands/types'
+import { EXIT, type ShellGate } from './commands/types'
 import type { AdfEventDispatch } from '@shared/types/adf-event.types'
 import { DOCS_GUIDES_URL } from '../../../shared/constants/adf-defaults'
 import { clampTimerDelay } from '../../utils/timer-delay'
@@ -173,7 +173,8 @@ Full guide: ${DOCS_GUIDES_URL}/tools.md`
         command,
         getConfig,
         missingTool: (tool, live) => missingMcpTool(tool, live, this.toolRegistry),
-        onApprovalRequired: this.onApprovalRequired ? pauseTimeout(this.onApprovalRequired) : undefined,
+        app: call?.app,
+        onApprovalRequired: this.onApprovalRequired && !call?.app ? pauseTimeout(this.onApprovalRequired) : undefined,
         onProtectionBlocked: this.onProtectionBlocked ? pauseTimeout(this.onProtectionBlocked) : undefined,
         onToolCallIntercepted: this.onToolCallIntercepted,
       }
@@ -230,7 +231,8 @@ Full guide: ${DOCS_GUIDES_URL}/tools.md`
           ...(result.media?.length ? { media: result.media } : {}),
           ...(result.target_state ? { target_state: result.target_state } : {}),
         }),
-        isError: false,
+        // Another app reads the refusal as it reads one of a direct call.
+        isError: !!call?.app && result.exit_code === EXIT.INTERCEPTED && !result.end_turn,
         ...(result.end_turn ? { endTurn: true } : {}),
       }
     } catch (error) {

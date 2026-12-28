@@ -30,6 +30,53 @@ instructions would reach a model that may run commands here. Review it first in
 ADF Studio, in the terminal app or with
 [`adf review`](identity-and-security.md#review-and-trust).
 
+## Let the app use the agent's tools
+
+```bash
+adf connect ~/agents/ava.adf --add claude --tools
+```
+
+The app can then query the agent's tables, send its messages, run its code and
+use its connected services. These calls act as the agent.
+
+- The agent MUST be running in ADF. The app does not start it. To run, the
+  agent needs a working model provider.
+- A tool that is off stays off. A tool that asks you before each call works
+  only in ADF. This also applies to tools that a shell command or a function of
+  the agent uses.
+- A write to a protected file waits for your approval in ADF. The app stops
+  waiting after 5 minutes. If you approve later, the write is still made. The
+  request names the app.
+- Stopping the agent ends a call that is running. Interrupting the agent's turn
+  does not.
+- Each call is listed in the agent's log. That entry does not hold the input or
+  the result. Other entries can: a failed call adds the start of its error, and
+  a tool can log a part of its input or output, as when the agent uses it.
+
+## Save the conversation in the agent's history
+
+```bash
+adf connect ~/agents/ava.adf --add claude --record
+```
+
+From the moment Claude Code loads the agent, what you write and the last reply
+of each turn are added to the agent's history. The agent sees them in its next
+chat in ADF. Conversations that do not load the agent are not saved.
+
+- Text that starts like an entry of ADF itself, for example `[System]`, is saved
+  with the app's name before it.
+- Files that you attach, tool calls and replies before the last one are not
+  saved.
+- The text is stored in the `.adf` file. Anyone who gets the file can read it.
+- When a turn cannot be saved, Claude Code shows the reason. ADF tries again
+  after your next message in the conversation.
+- If you write before Claude Code has connected to the agent, that first message
+  is not saved. The reply and everything after it are.
+- A forked conversation is saved only after it loads the agent again.
+
+`--record` works only in Claude Code. You can combine it with `--tools`. If ava
+is already in Claude Code, first remove it (see [Remove](#remove)).
+
 ## What the app can do
 
 | Tool | Does |
@@ -37,17 +84,20 @@ ADF Studio, in the terminal app or with
 | `load_agent` | Gives the app the agent's instructions, memory (`mind.md`) and file list |
 | `list_files`, `read_file` | Read the agent's own files, skills included |
 | `write_file` | Save to the agent's own files |
-| `read_history` | Read the agent's chats in ADF |
+| `read_history` | Read the agent's history |
+| `list_agent_tools`, `use_agent_tool` | With `--tools`: list and call the agent's own tools |
 
-The app cannot read the agent's keys or credentials, change its settings, or
-use its tools, accounts and channels. Read-only files stay read-only. If you
-turned `fs_read` or `fs_write` off for the agent, or made it ask you first,
-the app cannot use it either.
+Without `--tools`, the app cannot read the agent's keys or credentials, change
+its settings, or use its tools, accounts and channels. With `--tools`, it can run
+the agent's code. Code can read the stored keys and credentials that are
+unlocked for agent code in the agent's identity settings, and no others.
+
+Read-only files stay read-only. If you turned `fs_read` or `fs_write` off for
+the agent, or made it ask you first, the app cannot use it either.
 
 ## Limits
 
-- The agent remembers only what the app saves to its files. A chat in another
-  app is not added to the agent's history.
+- Without `--record`, the agent remembers only what the app saves to its files.
 - The app's own system instructions apply before the agent's instructions, so
   the agent can behave differently than in ADF.
 - Timers and triggers run only when the agent runs in ADF.
@@ -58,4 +108,5 @@ the app cannot use it either.
 ## Remove
 
 Remove the server in the app, for example `claude mcp remove --scope user ava`.
+An agent added with `--record` is a plugin: `claude plugin uninstall ava@adf`.
 The agent file is not changed.

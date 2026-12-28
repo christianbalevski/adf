@@ -11,7 +11,6 @@ import {
   AGENT_NOT_RUNNING_CODE,
   DOCUMENT_HOLDER_FORMAT,
   RuntimeLoopError,
-  RuntimeReviewRequiredError,
   type AdfDisplayState,
   type RuntimeLoopCreateInput,
   type RuntimeLoopPatch,
@@ -79,7 +78,7 @@ import { withOwnerChange, type OwnerChange } from './mcp-access-owner'
 import { withMcpServer, withoutMcpServer } from '../../shared/utils/mcp-config'
 import { SECRET_STORAGE_POLICY_KEY, SETTINGS_SECRET_KEYS, isSecretSettingsKey } from '../services/secret-storage-policy'
 import { decodeArchiveCursor } from '../adf/archived-loop-page'
-import { isUnusableFile, serverError } from './routes/route-helpers'
+import { DEFAULT_ERROR_CODES, handleRuntimeError, isUnusableFile, serverError } from './routes/route-helpers'
 
 export interface DaemonHttpApiOptions {
   /** The shared Studio renderer served at /studio/. Disable with enabled: false. */
@@ -3544,21 +3543,6 @@ function isTaskResolveAction(value: string): value is 'approve' | 'deny' | 'pend
   return value === 'approve' || value === 'deny' || value === 'pending_approval'
 }
 
-/** Default `code` per error status (withDefaultErrorCode, RuntimeLoopError without one). */
-export const DEFAULT_ERROR_CODES: Record<number, string> = {
-  400: 'bad_request',
-  401: 'unauthorized',
-  403: 'forbidden',
-  404: 'not_found',
-  405: 'not_supported',
-  409: 'conflict',
-  413: 'payload_too_large',
-  415: 'unsupported_media_type',
-  500: 'internal_error',
-  502: 'upstream_error',
-  503: 'unavailable',
-}
-
 /**
  * A request path as the guard judges it when no route matched: the query
  * dropped, percent-decoding applied, repeated slashes collapsed, a trailing
@@ -3578,22 +3562,6 @@ function withDefaultErrorCode(status: number, contentType: unknown, payload: unk
   try { body = JSON.parse(payload) } catch { return payload }
   if (!isRecord(body) || typeof body.code === 'string') return payload
   return JSON.stringify({ ...body, code })
-}
-
-function handleRuntimeError(reply: FastifyReply, err: unknown) {
-  if (err instanceof RuntimeLoopError) {
-    return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message, code: err.code ?? DEFAULT_ERROR_CODES[err.statusCode] })
-  }
-  if (err instanceof RuntimeReviewRequiredError) {
-    return reply.code(403).send({
-      error: err.message,
-      code: err.code,
-      agentId: err.agentId,
-      filePath: err.filePath,
-    })
-  }
-
-  return serverError(reply, err)
 }
 
 function single(value: string | string[] | undefined): string | undefined {

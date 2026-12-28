@@ -12,7 +12,7 @@ import { modelNotInEffect as describeNotInEffect, providerSelectionChanged } fro
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { emitAgentConfigChanged } from './agent-runtime-signals'
 import type { AdfWorkspace } from '../adf/adf-workspace'
-import type { ToolRegistry } from '../tools/tool-registry'
+import { currentCallingApp, type ToolRegistry } from '../tools/tool-registry'
 import type { Tool } from '../tools/tool.interface'
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
 import type { McpClientManager } from '../services/mcp-client-manager'
@@ -947,10 +947,10 @@ export function assembleAgent<P extends AgentProfileName>(
   const shellOnApprovalRequired: ShellTool['onApprovalRequired'] =
     (toolName, command, input) => executor.requestApproval(toolName, { command, ...input })
   // Interactive shell approvals have no auto-deny — abort/teardown resolves
-  // parked approvals as denied.
+  // parked approvals as denied. One that another app asked for has the default limit.
   const shellOnProtectionBlocked: ShellTool['onProtectionBlocked'] =
     (toolName, input, protection) =>
-      executor.requestProtectionApproval(toolName, input, protection, { timeoutMs: null })
+      executor.requestProtectionApproval(toolName, input, protection, currentCallingApp() ? undefined : { timeoutMs: null })
   shellTool.onToolCallIntercepted = shellOnToolCallIntercepted
   shellTool.onApprovalRequired = shellOnApprovalRequired
   shellTool.onProtectionBlocked = shellOnProtectionBlocked

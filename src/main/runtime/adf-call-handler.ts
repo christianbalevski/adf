@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { nanoid } from 'nanoid'
 import { runTask, type TaskCompletedFn } from './task-run'
-import { currentToolSignal, type ToolRegistry } from '../tools/tool-registry'
+import { currentCallingApp, currentToolSignal, withAskingApp, type ToolRegistry } from '../tools/tool-registry'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { AgentNetworks } from '../services/agent-network'
 import { isReservedMcpRuntimePurpose, mcpRuntimeIdentityAccess, isCodeForbiddenIdentityWrite } from '../adf/adf-workspace'
@@ -116,8 +117,14 @@ export class AdfCallHandler {
     return fromContext !== undefined ? fromContext : this.isAuthorized
   }
 
-  /** Call stack for circular sys_lambda detection */
-  private callStack: string[] = []
+  /**
+   * The sys_lambda calls around the one running now, for circular detection.
+   * Kept per async call chain, so calls that only overlap do not see each
+   * other. A call from the sandbox runs in the context of the execution that
+   * made it (CodeSandboxService.execute). `running`: code that a finished
+   * lambda left behind (a timer) keeps its context, but is not inside it.
+   */
+  private readonly callStack = new AsyncLocalStorage<ReadonlyArray<{ key: string; running: boolean }>>()
 
   /** Task lifecycle callbacks (set by assembleAgent for main, by the loop pool for side loops) */
   onTaskCreated?: (task: TaskEntry) => void
@@ -263,6 +270,8 @@ export class AdfCallHandler {
    * Routes to model_invoke, sys_lambda, or tool execution.
    */
   async handleCall(method: string, args: unknown): Promise<AdfCallResult> {
+    // The sandbox finishes code that is running when the agent stops. What another app started must not act after that.
+    if (currentCallingApp() && currentToolSignal()?.aborted) return { error: `${this.config.name} was stopped.`, errorCode: 'ABORTED' }
     const authorized = this.effectiveAuthorization()
     dropPrivilegeFlags(args, authorized)
     const refused = authorized ? null : this.refuseAuthorizedCode(method, args)
@@ -737,7 +746,7 @@ export class AdfCallHandler {
 
   /**
    * Handle sys_lambda — delegate to the sys_lambda tool.
-   * Circular detection is managed via callStack.
+   * Circular calls are detected with callStack.
    */
   private async handleSysLambda(args: unknown): Promise<AdfCallResult> {
     const input = args as { source?: string; args?: Record<string, unknown> }
@@ -775,15 +784,17 @@ export class AdfCallHandler {
 
     // Circular call detection
     const callKey = `${filePath}:${functionName}`
-    if (this.callStack.includes(callKey)) {
-      this.logCall('error', 'call_rejected', callKey, `Circular sys_lambda: ${this.callStack.join(' → ')} → ${callKey}`)
+    const callers = (this.callStack.getStore() ?? []).filter((caller) => caller.running)
+    if (callers.some((caller) => caller.key === callKey)) {
+      const path = [...callers.map((caller) => caller.key), callKey].join(' → ')
+      this.logCall('error', 'call_rejected', callKey, `Circular sys_lambda: ${path}`)
       return {
-        error: `Circular sys_lambda detected: ${this.callStack.join(' → ')} → ${callKey}`,
+        error: `Circular sys_lambda detected: ${path}`,
         errorCode: 'CIRCULAR_CALL'
       }
     }
 
-    this.callStack.push(callKey)
+    const current = { key: callKey, running: true }
     try {
       // Read the source file
       const fileContent = this.workspace.readFile(filePath)
@@ -806,10 +817,10 @@ export class AdfCallHandler {
         }
       }
 
-      const result = await sysLambdaTool.execute(
+      const result = await this.callStack.run([...callers, current], () => sysLambdaTool.execute(
         { source: input.source, args: input.args },
         this.workspace
-      )
+      ))
 
       if (result.isError) {
         return { error: result.content, errorCode: 'FN_ERROR' }
@@ -817,9 +828,7 @@ export class AdfCallHandler {
 
       return { result: result.content }
     } finally {
-      // Remove this call's own entry (a key is in the stack at most once). With
-      // overlapping calls, pop() would remove another call's entry.
-      this.callStack.splice(this.callStack.indexOf(callKey), 1)
+      current.running = false
     }
   }
 
@@ -1356,7 +1365,7 @@ export class AdfCallHandler {
       // Protection denial from unauthorized code → park the task as a pending
       // override approval instead of failing.
       if (result.isError && asksOwner(result.protection, authorized)) {
-        this.parkForOverride(taskId, args, result.protection)
+        this.parkForOverride(taskId, args, withAskingApp(result.protection))
         return null
       }
       return result

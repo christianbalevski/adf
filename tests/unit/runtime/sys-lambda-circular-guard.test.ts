@@ -62,6 +62,30 @@ describe('sys_lambda circular guard', () => {
     expect(await runningB).toEqual({ result: '"b"' })
   })
 
+  it('two calls of the same lambda can overlap', async () => {
+    const a = gate()
+    const handler = makeHandler({ a: async () => { await a.opened; return 'a' } })
+
+    const both = Promise.all([call(handler, 'a'), call(handler, 'a')])
+    a.open()
+
+    expect(await both).toEqual([{ result: '"a"' }, { result: '"a"' }])
+  })
+
+  it('code that a finished lambda left behind can call that lambda', async () => {
+    let later: Promise<unknown> | undefined
+    const handler: AdfCallHandler = makeHandler({
+      a: async () => {
+        later ??= new Promise((resolve) => setTimeout(resolve, 20)).then(() => call(handler, 'a'))
+        return 'a'
+      },
+    })
+
+    await call(handler, 'a')
+
+    expect(await later).toEqual({ result: '"a"' })
+  })
+
   it('a lambda still cannot recurse after an overlapping one finished', async () => {
     const a = gate()
     const b = gate()

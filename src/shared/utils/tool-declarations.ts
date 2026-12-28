@@ -95,6 +95,9 @@ export function toolIsRestricted(toolName: string, config: RestrictionConfig): b
   return !!config.tools?.some((t) => t.name === toolName && t.restricted === true) || restrictingMcpServer(toolName, config) !== undefined
 }
 
+/** Why another app's call of a restricted tool is refused: it cannot wait for the owner's answer. */
+export const needsApprovalInAdf = (toolName: string): string => `${toolName} needs the owner's approval for each call, which works only in ADF.`
+
 /** The methods only authorized code may call (`code_execution.restricted_methods`, or its default). */
 export function restrictedMethods(config: { code_execution?: { restricted_methods?: string[] } }): string[] {
   return config.code_execution?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
