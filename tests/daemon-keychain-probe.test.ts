@@ -156,15 +156,15 @@ describe('keychain probe at daemon boot', () => {
     const file = join(h.userDataDir, SECRET_FILE_NAME)
 
     const none = makeDaemon(noKeychain)
-    expect(refusal(none.identity)).toBe(`${none.identity.status().message} ADF Studio on the computer that runs the daemon can restore it too: Settings → Identity → Import identity. If that computer has no adf command, install it there with npm i -g @agentdocumentformat/cli (needs a current Node.js 22, 24 or 26).`)
+    expect(refusal(none.identity)).toBe(`${none.identity.status().message} The ADF Studio desktop app on the computer that runs the daemon can restore it too: Settings → Identity → Import identity. If that computer has no adf command, install it there with npm i -g @agentdocumentformat/cli (needs a current Node.js 22, 24 or 26).`)
 
     const unread = makeDaemon({ probe: () => failing(), sleep: () => {}, platform: 'darwin' })
-    expect(refusal(unread.identity)).toBe(`${unread.identity.keychainProblem()} If ADF Studio started the daemon, you can restart it without adf: turn off Keep running after Studio quits in Settings → Connections, then quit ADF Studio and open it again.`)
+    expect(refusal(unread.identity)).toBe(`${unread.identity.keychainProblem()} If ADF Studio started the daemon, you can restart it without adf: turn off Keep running after Studio quits in Settings → Connections, close other ADF apps and browser tabs, then quit ADF Studio and open it again.`)
 
     new FileSettingsStore(settingsPath).set('ownerDid', 'did:key:zOwner')
     const { identity } = makeDaemon(noKeychain)
     expect(identity.status().status).toBe('restore-needed')
-    expect(refusal(identity)).toBe(`In ADF Studio on the computer that runs the daemon, choose Restore identity in Settings → Identity. ${identity.status().message}`)
+    expect(refusal(identity)).toBe(`In the ADF Studio desktop app on the computer that runs the daemon, choose Restore identity in Settings → Identity. ${identity.status().message}`)
     expect(existsSync(file)).toBe(false)
 
     new FileSecretBackend(file).unlock('a file passphrase 0123')
