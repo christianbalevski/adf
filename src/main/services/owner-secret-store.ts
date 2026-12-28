@@ -247,6 +247,9 @@ export class FileSecretBackend implements SecretBackend {
   private salt: Buffer | null = null
   private values: Record<string, string> = {}
 
+  /** What set() says while there is no file to unlock. DaemonIdentity sets it: it knows the owner's state. */
+  noFileMessage?: () => string
+
   constructor(readonly filePath: string) {}
 
   exists(): boolean {
@@ -303,7 +306,7 @@ export class FileSecretBackend implements SecretBackend {
   }
 
   set(account: string, value: string): void {
-    if (!this.key) throw new SecretStoreLockedError()
+    if (!this.key) throw new SecretStoreLockedError(this.exists() ? undefined : this.noFileMessage?.())
     this.values[account] = value
     this.persist()
   }

@@ -7,7 +7,7 @@
  */
 import { AgentNetworks } from '../src/main/services/agent-network'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -23,12 +23,12 @@ vi.mock('electron', () => ({
 
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
 import { ensureDaemonEncKey } from '../src/main/daemon/daemon-enc-key'
-import { DaemonIdentity, KEYCHAIN_PROBE_DELAYS_MS, TEST_KEYCHAIN_FILE_ENV, type KeychainProbeDeps } from '../src/main/daemon/daemon-identity'
+import { DaemonIdentity, KEYCHAIN_PROBE_DELAYS_MS, SECRET_FILE_NAME, TEST_KEYCHAIN_FILE_ENV, type KeychainProbeDeps } from '../src/main/daemon/daemon-identity'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { MockLLMProvider } from '../src/main/runtime/headless'
 import { generateMnemonic } from '../src/main/crypto/mnemonic-identity'
-import type { KeychainProbe } from '../src/main/services/owner-secret-store'
+import { FileSecretBackend, type KeychainProbe } from '../src/main/services/owner-secret-store'
 import { fakeKeychain } from './helpers/studio-runtime-entry'
 import { daemonStatus, daemonTarget } from '../src/main/cli/daemon-control'
 
@@ -145,6 +145,30 @@ describe('keychain probe at daemon boot', () => {
     expect(identity.storage).toBe('file')
     expect(identity.status().keychainProblem).toBeNull()
     expect(identity.create({ passphrase: 'a long passphrase' }).identity.status).toBe('ready')
+  })
+
+  it('a sign-in that cannot be stored says the next step for the owner state, and writes nothing', () => {
+    const noKeychain = { probe: (): KeychainProbe => ({ backend: null, present: false, error: null }) }
+    const refusal = (identity: DaemonIdentity) => {
+      try { identity.mcpOAuth.writeRecord('srv', { serverUrl: 'https://mcp.example.com/mcp', updatedAt: 1 }) } catch (err) { return (err as Error).message }
+      return 'stored'
+    }
+    const file = join(h.userDataDir, SECRET_FILE_NAME)
+
+    const none = makeDaemon(noKeychain)
+    expect(refusal(none.identity)).toBe(`${none.identity.status().message} ADF Studio on the computer that runs the daemon can restore it too: Settings → Identity → Import identity. If that computer has no adf command, install it there with npm i -g @agentdocumentformat/cli (needs a current Node.js 22, 24 or 26).`)
+
+    const unread = makeDaemon({ probe: () => failing(), sleep: () => {}, platform: 'darwin' })
+    expect(refusal(unread.identity)).toBe(`${unread.identity.keychainProblem()} If ADF Studio started the daemon, you can restart it without adf: turn off Keep running after Studio quits in Settings → Connections, then quit ADF Studio and open it again.`)
+
+    new FileSettingsStore(settingsPath).set('ownerDid', 'did:key:zOwner')
+    const { identity } = makeDaemon(noKeychain)
+    expect(identity.status().status).toBe('restore-needed')
+    expect(refusal(identity)).toBe(`In ADF Studio on the computer that runs the daemon, choose Restore identity in Settings → Identity. ${identity.status().message}`)
+    expect(existsSync(file)).toBe(false)
+
+    new FileSecretBackend(file).unlock('a file passphrase 0123')
+    expect(refusal(makeDaemon(noKeychain).identity)).toBe('The owner secret file is locked — unlock it with its passphrase first')
   })
 
   it('ADF_SECRET_STORE=file and ADF_KEYCHAIN=0 choose the file on purpose: no probe', () => {
