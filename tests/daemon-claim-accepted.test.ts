@@ -190,7 +190,7 @@ describe('an accepted agent with the keys of a previous owner', () => {
   })
 
   it('changes nothing, and says why, when it runs, runs elsewhere, is written by another program, or was not accepted', async () => {
-    const { runtime, claim, accepted } = await makeDaemon()
+    const { runtime, claim, accepted, cli } = await makeDaemon()
     const filePath = foreign('agent-1')
     const before = state(filePath)
     expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'review_required', error: expect.stringContaining('Its review offers the claim') } })
@@ -206,19 +206,21 @@ describe('an accepted agent with the keys of a previous owner', () => {
     expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'agent_leased' } })
     await other.close()
 
-    // Open: opening a closed file waits for the other program several times, 5 s each.
-    await runtime.openDocument(filePath, { holder: HOLDER })
-    const holder = new Database(filePath)
-    holder.exec('BEGIN IMMEDIATE')
-    try {
-      expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'agent_file_busy' } })
-    } finally {
-      holder.exec('ROLLBACK')
-      holder.close()
+    for (const open of [false, true]) {
+      if (open) await runtime.openDocument(filePath, { holder: HOLDER })
+      const holder = new Database(filePath)
+      holder.exec('BEGIN IMMEDIATE')
+      try {
+        expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'agent_file_busy' } })
+        if (!open) expect(await cli('claim', filePath, '--yes')).toMatchObject({ code: 1, out: expect.stringContaining('agent-1.adf is busy (another program is writing it); try again.') })
+      } finally {
+        holder.exec('ROLLBACK')
+        holder.close()
+      }
     }
     expect(state(filePath)).toMatchObject({ did: before.did, owner: before.owner, authorized: before.authorized, identity: before.identity })
     expect((await claim(filePath)).status).toBe(200)
-  })
+  }, 30_000)
 
   it('changes nothing of a read-only file', async () => {
     const { settings, claim, accepted } = await makeDaemon()

@@ -7,7 +7,7 @@ import type { LoopMedia } from '../../shared/types/media.types'
 import { mcpConnectorFor } from './mcp-connectors'
 import { existsSync, realpathSync, renameSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { AdfDatabase } from '../adf/adf-database'
+import { AdfDatabase, AgentFileBusyError, OPEN_BUSY_TIMEOUT_MS } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { AgentConfigUnreadableError } from '../adf/agent-config-read'
 import { scanAdfFiles } from '../utils/adf-file-scan'
@@ -1041,7 +1041,7 @@ export class RuntimeService extends EventEmitter {
     } catch (err) {
       this.emitLifecycle(progress.agentId, canonicalPath, 'agent_start_failed', {
         error: err instanceof Error ? err.message : String(err),
-        ...(err instanceof RuntimeLoopError && err.code ? { code: err.code } : {}),
+        ...((err instanceof RuntimeLoopError || err instanceof AgentFileBusyError) && err.code ? { code: err.code } : {}),
       })
       throw err
     }
@@ -1238,10 +1238,34 @@ export class RuntimeService extends EventEmitter {
     }
     if (!registered && !isWorkspaceOpen(doc.workspace)) {
       console.warn(`[RuntimeService] ${doc.filePath}: the failed start closed the document's workspace; reopening it`)
-      doc.workspace = AdfWorkspace.open(doc.filePath)
-      unlockWorkspaceEnvelopes(doc.workspace)
+      this.reopenDocument(doc, doc.filePath)
+      return
     }
     try { doc.config = doc.workspace.getAgentConfig() as AgentConfig } catch { /* keep the last one */ }
+  }
+
+  /**
+   * Open the closed workspace of a document again, at the path its file has
+   * now. When that fails the document is gone and its holders are told; false then.
+   */
+  private reopenDocument(doc: OpenDocument, at: string): boolean {
+    try {
+      if (!existsSync(at)) throw new Error(`no file at ${at}`) // never create one by reopening
+      doc.workspace = AdfWorkspace.open(at)
+      unlockWorkspaceEnvelopes(doc.workspace)
+    } catch (err) {
+      console.error(`[RuntimeService] Reopening ${at} failed; the document is closed:`, err)
+      this.documents.remove(doc)
+      this.emitSafely('document-closed', { agentId: doc.agentId, filePath: at, reason: 'released' } satisfies RuntimeDocumentEvent)
+      return false
+    }
+    try { doc.config = doc.workspace.getAgentConfig() as AgentConfig } catch { /* keep the last one */ }
+    return true
+  }
+
+  /** Whether another program holds the file locked, so that a document closed now could not open again. */
+  private isFileLocked(filePath: string): boolean {
+    try { return !AdfDatabase.writeLockFree(filePath, OPEN_BUSY_TIMEOUT_MS) } catch { return false }
   }
 
   /**
@@ -2387,6 +2411,7 @@ export class RuntimeService extends EventEmitter {
     if (this.managedAt(doc.filePath) || this.inFlightLoads.has(doc.filePath)) {
       throw new RuntimeLoopError(`${doc.config.name} is running; its file cannot move now.`, 409, 'agent_running')
     }
+    if (this.isFileLocked(doc.filePath)) throw new AgentFileBusyError(doc.filePath)
     // Until it reopens, every route, start or open of it answers 409 file_moving
     // (its workspace is closed; the file is at neither path for a while).
     this.movingDocs.add(doc)
@@ -2402,18 +2427,7 @@ export class RuntimeService extends EventEmitter {
       const at = movedTo ? this.canonicalFilePath(movedTo) : doc.filePath
       const stillOpen = this.documents.get(doc.filePath) === doc
       if (stillOpen && at !== doc.filePath) this.documents.rekey(doc.filePath, at)
-      if (stillOpen) try {
-        // eslint-disable-next-line no-unsafe-finally -- caught by the try around it, not thrown out of the finally.
-        if (!existsSync(at)) throw new Error(`no file at ${at}`) // never create one by reopening
-        doc.workspace = AdfWorkspace.open(at)
-        unlockWorkspaceEnvelopes(doc.workspace)
-        doc.config = doc.workspace.getAgentConfig() as AgentConfig
-        if (at !== filePath) console.log(`[RuntimeService] Document moved: ${filePath} → ${at}`)
-      } catch (err) {
-        console.error(`[RuntimeService] Reopening ${at} after its move failed; the document is closed:`, err)
-        this.documents.remove(doc)
-        this.emitSafely('document-closed', { agentId: doc.agentId, filePath: at, reason: 'released' } satisfies RuntimeDocumentEvent)
-      }
+      if (stillOpen && this.reopenDocument(doc, at) && at !== filePath) console.log(`[RuntimeService] Document moved: ${filePath} → ${at}`)
     }
   }
 
@@ -4216,6 +4230,7 @@ export class RuntimeService extends EventEmitter {
     if (newPath !== filePath && !caseOnly && existsSync(newPath)) return { error: `A file named "${newName}.adf" already exists.` }
     const doc = this.documents.get(filePath)
     if (doc) {
+      if (this.isFileLocked(filePath)) return { error: new AgentFileBusyError(filePath).message }
       try { doc.workspace.checkpoint() } catch { /* the close checkpoints too */ }
       try { doc.workspace.close() } catch (err) { console.warn(`[RuntimeService] Closing ${basename(filePath)} for its rename failed:`, err) }
     }
@@ -4223,16 +4238,7 @@ export class RuntimeService extends EventEmitter {
     if (doc) {
       const at = result.filePath ?? filePath
       if (result.filePath) this.documents.rekey(filePath, at)
-      try {
-        doc.workspace = AdfWorkspace.open(at)
-        unlockWorkspaceEnvelopes(doc.workspace)
-        doc.config = doc.workspace.getAgentConfig() as AgentConfig
-      } catch (err) {
-        // The file cannot be reopened: the document is gone, and the holders are told.
-        console.error(`[RuntimeService] Reopening ${at} after its rename failed; the document is closed:`, err)
-        this.documents.remove(doc)
-        this.emitSafely('document-closed', { agentId: doc.agentId, filePath: at, reason: 'released' } satisfies RuntimeDocumentEvent)
-      }
+      this.reopenDocument(doc, at)
     }
     return result
   }
@@ -4901,7 +4907,8 @@ export class RuntimeService extends EventEmitter {
     for (const filePath of await this.scanAdfFilesAsync(trackedDirs, maxDepth)) {
       // Each peek is a synchronous open: yield between files.
       await new Promise<void>(resolve => setImmediate(resolve))
-      const config = this.peekAgentConfig(filePath)
+      // Read only: a file that another program holds locked is still found.
+      const config = AdfDatabase.peekBootStatusDetailed(filePath).config
       if (config && matchesAgentIdentifier(config, identifier)) {
         matches.push({ filePath, config })
       }
@@ -4920,18 +4927,6 @@ export class RuntimeService extends EventEmitter {
     }
 
     return matches[0]?.filePath ?? null
-  }
-
-  private peekAgentConfig(filePath: string): AgentConfig | null {
-    let workspace: AdfWorkspace | null = null
-    try {
-      workspace = AdfWorkspace.open(filePath)
-      return workspace.getAgentConfig() as AgentConfig
-    } catch {
-      return null
-    } finally {
-      workspace?.dispose()
-    }
   }
 
   private canonicalFilePath(filePath: string): string {

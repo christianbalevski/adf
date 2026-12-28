@@ -15,10 +15,10 @@
 
 import { readdirSync } from 'fs'
 import { readdir } from 'fs/promises'
-import { basename, join } from 'path'
+import { join } from 'path'
 import type { AlfAttestation } from '../../shared/types/adf-v02.types'
 import { AdfWorkspace, type EnvelopeRecipients } from '../adf/adf-workspace'
-import { AdfDatabase, ADF_LATEST_SCHEMA_VERSION } from '../adf/adf-database'
+import { AdfDatabase, ADF_LATEST_SCHEMA_VERSION, AgentFileBusyError } from '../adf/adf-database'
 import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../crypto/identity-crypto'
 import { generateMnemonic, validateMnemonic, deriveOwnerIdentity, deriveOwnerEncryptionKey } from '../crypto/mnemonic-identity'
 import { envelopeForPurpose, generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
@@ -79,19 +79,6 @@ export interface RestampResult {
 export const PROVISION_BUSY_TIMEOUT_MS = 100
 /** The boot sweep's wait: a busy file is a named failure, retried at the next boot or open. */
 export const SWEEP_BUSY_TIMEOUT_MS = 25
-
-/**
- * Minting an agent's identity found the file's write lock held by another
- * connection past PROVISION_BUSY_TIMEOUT_MS. The message is for the user and
- * names the file; nothing was written.
- */
-export class AgentFileBusyError extends Error {
-  readonly code = 'agent_file_busy'
-  constructor(readonly filePath: string) {
-    super(`${basename(filePath)} is busy (another program is writing it); try again.`)
-    this.name = 'AgentFileBusyError'
-  }
-}
 
 /**
  * `err` as the user-facing AgentFileBusyError for `filePath` when it is one,
@@ -840,9 +827,9 @@ export class OwnerIdentityService {
           continue
         }
         if (identityProvisioned(status.identity)) continue
-        // Another connection is writing it: opening would block in the open's
-        // own writes for up to 5 s. A named failure, retried at the next boot
-        // or open.
+        // Another connection is writing it: opening would wait for it, up to
+        // OPEN_BUSY_TIMEOUT_MS. A named failure, retried at the next boot or
+        // open.
         if (!AdfDatabase.writeLockFree(filePath, SWEEP_BUSY_TIMEOUT_MS)) {
           result.failures.push(`${filePath}: busy (another connection is writing it)`)
           continue

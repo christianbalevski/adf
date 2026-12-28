@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, openSync, w
 import { join } from 'path'
 import { tmpdir } from 'os'
 import Database from 'better-sqlite3'
-import { AdfDatabase, AdfSchemaTooOldError, ADF_LATEST_SCHEMA_VERSION } from '../../src/main/adf/adf-database'
+import { AdfDatabase, AdfSchemaTooOldError, AgentFileBusyError, ADF_LATEST_SCHEMA_VERSION } from '../../src/main/adf/adf-database'
 import { writeV2Adf, writeV31Adf } from '../helpers/old-schema-adf'
 
 const AGENT_ID = '5f1d7a3e-2c4b-4e8a-9b6d-0a1b2c3d4e01'
@@ -303,7 +303,7 @@ describe('AdfDatabase.open fails closed (W5-H review)', () => {
     vi.spyOn(AdfDatabase as unknown as { readSchemaVersion(db: unknown): number | null }, 'readSchemaVersion')
       .mockImplementationOnce(() => { throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }) })
 
-    expect(() => AdfDatabase.open(filePath)).toThrow(/locked by another process/)
+    expect(() => AdfDatabase.open(filePath)).toThrow(AgentFileBusyError)
     expect(readdirSync(dir)).toEqual(['agent-1.adf'])
     expect(readFileSync(filePath).equals(before)).toBe(true)
   })
