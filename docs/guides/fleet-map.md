@@ -26,7 +26,7 @@ Press `?` for the keyboard command card.
 
 ## The map at a glance
 
-![The Mesh view of an earlier release: two territories named squad and ops as tinted hex areas with agent tiles and voice chips, an internet gateway station on the left, the terrain lens legend top right, map controls bottom left, and the minimap bottom right.](../assets/screenshots/fleet-map-overview.png)
+![The Mesh view: two territories named squad and ops as tinted hex areas with agent tiles and voice chips, an internet gateway station on the left, the alert bar and the Burn panel top left, the terrain lens legend top right, map controls bottom left, and the minimap bottom right.](../assets/screenshots/fleet-map-overview.png)
 
 | Element | What it is |
 |---------|------------|
@@ -71,7 +71,7 @@ The content of an occupied hex depends on the zoom level. Far out, a tile shows 
 
 The model id is in the hover card and the readout, and has its own lens.
 
-![A map of an earlier release: the commander tile in the squad territory is amber while its neighbors stay green, and the territory count shows one amber member. The alert bar on top shows fleet burn totals, the burn leaderboard drawer lists commander's pending sys_update_config call, and a "Needs you (1)" queue chip reads "commander wants sys_update_config".](../assets/screenshots/fleet-map-needs-you.png)
+![The Mesh view with one pending approval: the commander tile in the squad territory is amber, and the territory count shows one amber member. The alert bar on top shows fleet burn totals, the Burn panel lists commander's pending sys_update_config call, and a "Needs you (1)" queue chip reads "commander wants sys_update_config".](../assets/screenshots/fleet-map-needs-you.png)
 
 ### Lenses
 
@@ -87,7 +87,7 @@ A lens colors the same map by a different property. Press `L` to cycle, or click
 
 Foreign runtimes keep their own hue under every lens (see [Foreign runtimes](#foreign-runtimes)).
 
-![The burn lens active: the legend top right switches to a cold-to-hot key with the fleet burn rate and a log-scale note, the commander tile is orange while idle tiles are dark, and the Burn panel on the left lists the agent with the highest rate with its up/down token rates.](../assets/screenshots/fleet-map-burn-lens.png)
+![The burn lens active: the legend top right shows a cold-to-hot key with the highest burn rate and a log-scale note, the commander tile is red-orange, the other tiles are orange or yellow, and the Burn panel on the left ranks the agents by rate with their up and down token rates.](../assets/screenshots/fleet-map-burn-lens.png)
 
 ### Voices
 
@@ -231,7 +231,7 @@ The hex decides the folder of the new agent:
 
 You can create agents this way only in territories of this computer, not in those of a connected server. A name can contain `/` to create subfolders (`research/scout-1` creates `research/scout-1.adf` under the target folder).
 
-![Creating an agent in the Mesh view: a violet dashed hex marks the clicked position outside the territories, with an inline card reading "Create an agent in a new root folder" and a group-name/agent-name input beneath it.](../assets/screenshots/fleet-map-found-agent.png)
+![Creating an agent in the Mesh view: a violet dashed hex marks the clicked position outside the territories, with an inline card reading "Create an agent in a new root folder", a group-name/agent-name input, and the note "New tracked folder beside adf-docs".](../assets/screenshots/fleet-map-found-agent.png)
 
 ## Approvals on the map (HIL)
 
@@ -262,7 +262,7 @@ The modal shows the complete tool call:
 
 Closing the modal (Esc, ✕, or a click outside it) does **not** resolve the approval. With the modal open, `.` shows the next pending agent.
 
-![The full-context approval modal over a dimmed Mesh view: the commander agent "wants to call sys_update_config" with an awaiting-approval badge, the agent's file path, the formatted arguments (path: serving.shared, value: ["reports/*.md"]), green Approve and red Reject buttons with dropdown variants, and an Open agent button.](../assets/screenshots/hil-approval-modal.png)
+![The full-context approval modal over a dimmed Mesh view: the scout agent "wants to call sys_update_config" with an awaiting-approval badge, the agent's file path, why the call needs approval, the formatted arguments (path: serving.shared.patterns, value: ["reports/*.md"]), Approve and Reject buttons with dropdown variants, and Raw and Open agent buttons.](../assets/screenshots/hil-approval-modal.png)
 
 **Always approve** removes the HIL gate for that tool on that agent (the tool becomes enabled and unrestricted in its config), then approves the pending call. The change in the config remains until you undo it.
 
@@ -276,7 +276,7 @@ A preview card appears when the pointer is over a tile or station for **550 ms**
 
 Press `I` (or click **Details**, or click through the hover card) for the readout of one agent.
 
-![The single-agent readout modal for the scout agent: icon, name, idle state dot, file path, an Open button, the current status line with when it was set, model and mesh chips, a FAMILY row linking to its commander parent, and the agent's DID.](../assets/screenshots/fleet-map-agent-readout.png)
+![The single-agent readout modal for the scout agent: avatar, name, idle state dot, file path, Open and Open in new window buttons, the current status line with when it was set, model, token and mesh chips, a FAMILY row linking to its commander parent, the agent's DID, and a list of recent tool calls.](../assets/screenshots/fleet-map-agent-readout.png)
 
 ### Group readout
 
@@ -326,7 +326,7 @@ Clicking a station **selects** it: the platform gets a violet ring, and every tr
 
 The `?` command card shows the same list in the app. On Windows/Linux, ⌘ / ⌥ / ⇧ are **Ctrl / Alt / Shift**.
 
-![The keyboard command card of an earlier release, opened with the ? key. It also lists H and S, which are no longer assigned.](../assets/screenshots/fleet-map-keyboard-card.png)
+![The keyboard command card, opened with the ? key: commands in the groups Camera, Selection, Command, Move and View.](../assets/screenshots/fleet-map-keyboard-card.png)
 
 ### Camera
 

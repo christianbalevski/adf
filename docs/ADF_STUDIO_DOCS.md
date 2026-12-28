@@ -6,7 +6,7 @@ This document covers the **Studio application itself**: its interface, settings,
 
 > For a specific concept, start at [docs/index.md](index.md). This page describes the app and links to the guides for the full reference.
 
-![The ADF Studio window: the agent quick-orchid in the sidebar, the Loops tab in the center with the user's request, a collapsed Dynamic Instructions block, assistant text, two fs_write tool calls and a sys_update_config call awaiting approval with Approve and Reject buttons, and the Overview tab on the right with the agent's levels and the pending approval under Upcoming.](assets/screenshots/studio-agent-loop-approval-v0.7.8.png)
+![The ADF Studio window: the agent quick-orchid in the sidebar, the Loops tab in the center with the user's request, a collapsed "Instructions updated" block with its token count, assistant text, two fs_write tool calls and a sys_update_config call awaiting approval with Approve and Reject buttons, and the Overview tab on the right with the agent's levels and the pending approval under Upcoming.](assets/screenshots/studio-agent-loop-approval.png)
 
 ---
 
@@ -36,9 +36,9 @@ An agent needs a provider before it can run. Home opens the provider sheet when 
    - **APIs**: Anthropic, OpenAI, OpenRouter, Gemini, xAI, Mistral, Groq and the other hosted endpoints (API key).
    - **Local**: LM Studio, Ollama, vLLM, llama.cpp and others, with the usual localhost base URL prefilled.
    - **Other**: any endpoint that supports the OpenAI API, with a base URL you enter.
-4. Click a tile. The provider is created and its configure modal opens: enter the key or complete the sign-in, optionally set a default model, and **Save**.
+4. Click a tile. The provider is created and its configure modal opens: enter the key or complete the sign-in, optionally set a default model, and click **Done**.
 
-![The Add a provider catalog: a search field, a Subscriptions group (ChatGPT, Grok) and an APIs group (Anthropic, OpenAI, OpenRouter, Google Gemini, xAI, Mistral, DeepSeek, Groq, Cerebras, Together AI, Fireworks AI, Perplexity), each tile with the service logo and a one-line description.](assets/screenshots/studio-add-provider-v0.7.8.png)
+![The Add a provider catalog: a search field, a Subscriptions group (ChatGPT, Grok, Claude) and the first tiles of the APIs group (Anthropic, OpenAI, OpenRouter, Google Gemini, xAI, Mistral, DeepSeek, Groq, Cerebras, Together AI), each tile with the service logo or an initial and a one-line description.](assets/screenshots/studio-add-provider.png)
 
 Provider keys are application-level and are **never** exposed to agent code execution; only server-side model invocation can use them. See [Settings](guides/settings.md#providers) for the full provider reference.
 
@@ -105,11 +105,12 @@ Home is what the center shows with no agent open, or after **Home**. It has:
 
 - once agents exist, a status line: the agent count (opens the Mesh view), **running** and, when any, **failing** (each unfolds a list with **Stop** on each row), tokens today (opens Settings → Usage), any failing providers (opens Settings → Providers), and a **Mesh** button;
 - a **Model provider** card while no provider is ready;
-- the composer, pinned at the bottom, with chips for the new agent's name, template, provider and model, and folder.
+- the new agent's avatar, with a chip for its name;
+- the composer, pinned at the bottom, with chips for the template, the provider and model, and the folder.
 
 Every message sent from Home creates a new agent, which opens with its loop in the center. [Getting Started](getting-started.md) describes each step.
 
-![The Home screen: the new agent quick-orchid's avatar with "Hi, I'm quick-orchid.", rows of example requests, and the composer with a typed request and chips for the agent's name, the Standard template, the provider and model, and the my-agents folder.](assets/screenshots/studio-home-v0.7.8.png)
+![The Home screen: the new agent's avatar with "Hi, I'm" and a chip with its name, quick-orchid, rows of example requests, and the composer with a typed request and chips for the Standard template, the provider and model, and the my-agents folder.](assets/screenshots/studio-home.png)
 
 ### Center: editor tabs
 
@@ -161,7 +162,7 @@ With a connection saved in [Connections](guides/settings.md#connection), Studio 
 
 **Mesh** in the title bar (View → Mesh, `Cmd/Ctrl + Shift + M`) opens the Mesh view: a map where every agent is a tile on a hex territory, grouped by folder. From there you can select one or many agents, command them with keys, rearrange the map, and handle pending approvals. The view has its own top bar with the same navigation. See the [Mesh view guide](guides/fleet-map.md).
 
-![The Mesh view showing two agent districts named squad and ops on a dark hex-tile map, floating status chips over each district, an internet gateway station, a terrain legend in the top-right corner, and a minimap in the bottom-right corner.](assets/screenshots/fleet-map-overview.png)
+![The Mesh view showing two agent territories named squad and ops on a light hex-tile map, a voice chip over each territory, an internet gateway station, the Burn panel in the top-left corner, a terrain legend in the top-right corner, and a minimap in the bottom-right corner.](assets/screenshots/fleet-map-overview.png)
 
 ---
 
@@ -202,7 +203,7 @@ The `+` in the composer, or a drop onto it, attaches files. Each attachment show
 
 Click an image from the agent’s files in chat, including an `fs_read` preview or an attachment thumbnail, to open it in a tab and zoom in. Clicking it again selects the same tab.
 
-![The Loops tab: the user's request, a collapsed Dynamic Instructions block, assistant text with timestamps, an expanded step group with two fs_write tool calls and their JSON arguments, and a sys_update_config call awaiting approval with Approve and Reject buttons.](assets/screenshots/studio-agent-loop-approval-v0.7.8.png)
+![The Loops tab: the user's request, a collapsed "Instructions updated" block, assistant text with timestamps, an expanded step group with two fs_write tool calls and their JSON arguments, and a sys_update_config call awaiting approval with Approve and Reject buttons.](assets/screenshots/studio-agent-loop-approval.png)
 
 See [Agent States and Lifecycle](guides/agent-states.md) for the full state model (active, idle, hibernate, suspended, error, off) and [Memory Management](guides/memory-management.md) for how the loop is compacted and archived over time.
 
@@ -222,7 +223,7 @@ Open **Agent** → **Config** in the dock. The sticky header names the section i
 
 Sections that do not apply to the agent are not listed. Each tool row in **Tools** has a lock (**Locked**: the agent cannot change it), **Needs approval** (an agent call waits for you), **Visible** (shown to the model) and an enabled checkbox; see [Tools](guides/tools.md#enabling-and-disabling-tools). **Restricted** marks what only authorized code can call or write, such as restricted code-execution methods and protected tables. `mind.md` and `soul.md` are edited as files in the editor, not here. **Security → Limited access → Show changes…** applies [limited access](guides/security-and-identity.md#limited-access) to an agent you accepted before; stop the agent first.
 
-![The Agent → Config panel showing the Identity section (name, description, icon, start-in-state, autostart, autonomous) and the Model section (provider, model ID, temperature, max tokens, and reasoning effort selector).](assets/screenshots/agent-config-model.png)
+![The Agent → Config panel showing the Identity section (name, description, icon, start-in-state, autostart, autonomous) and the Model section (provider, model ID, agent providers, reasoning level and multimodal checkboxes).](assets/screenshots/agent-config-model.png)
 
 Every field is documented in [Creating and Configuring Agents](guides/creating-agents.md).
 
