@@ -188,3 +188,53 @@ describe('daemon: an agent file another program is writing', () => {
     expect(created.status).toBe(201)
   }, 60_000)
 })
+
+describe('an open document whose file another program is writing', () => {
+  async function openDocument() {
+    const filePath = join(root, 'agent-1.adf')
+    AdfWorkspace.create(filePath, { name: 'agent-1' }).close()
+    const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    await runtime.openDocument(filePath, { holder: randomUUID() })
+    const closed: string[] = []
+    runtime.on('document-closed', (e: { filePath: string }) => closed.push(e.filePath))
+    return { filePath, runtime, closed }
+  }
+
+  it('a rename and a move are refused and the document stays open; both work later', async () => {
+    const { filePath, runtime, closed } = await openDocument()
+    const move = vi.fn(async () => ({ value: 'moved', movedTo: null }))
+    const release = holdWriteLock(filePath)
+    try {
+      expect(runtime.syncAgentFileToName(filePath, 'agent-2')).toEqual({ error: BUSY })
+      await expect(runtime.withDocumentMoved(filePath, move)).rejects.toThrow(BUSY)
+    } finally {
+      release()
+    }
+    expect(move).not.toHaveBeenCalled()
+    expect(closed).toEqual([])
+    expect(runtime.listOpenDocuments()).toHaveLength(1)
+
+    expect(await runtime.withDocumentMoved(filePath, move)).toBe('moved')
+    expect(runtime.syncAgentFileToName(filePath, 'agent-2').error).toBeUndefined()
+    expect(runtime.listOpenDocuments()).toMatchObject([{ filePath: join(root, 'agent-2.adf') }])
+    runtime.closeDocument(join(root, 'agent-2.adf'), 'released')
+  }, 60_000)
+
+  it('a failed start that closed the workspace reports its own error, and the document is closed', async () => {
+    const { filePath, runtime, closed } = await openDocument()
+    let release = (): void => {}
+    // As AgentRuntimeBuilder does when a build fails: it disposes the workspace.
+    vi.spyOn(runtime as unknown as { buildLoadedAgent: (ws: AdfWorkspace) => Promise<never> }, 'buildLoadedAgent').mockImplementation(async (ws) => {
+      ws.dispose()
+      release = holdWriteLock(filePath)
+      throw new Error('the build failed')
+    })
+    try {
+      await expect(runtime.loadAgent(filePath)).rejects.toThrow('the build failed')
+    } finally {
+      release()
+    }
+    expect(closed).toEqual([filePath])
+    expect(runtime.listOpenDocuments()).toEqual([])
+  }, 60_000)
+})
