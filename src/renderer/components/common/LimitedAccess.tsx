@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import type { AgentConfigSummary } from '../../../shared/types/ipc.types'
+import { CLAIM_AGENT, CLAIMED_TEXT, NOTHING_TO_CLAIM } from '../../../shared/utils/claim-agent'
 import { authorizedCodeText, LIMITED_ACCESS, LIMITED_ACCESS_NOTE, limitedAccessChoice, NOT_REVIEWED_TEXT, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT } from '../../../shared/utils/limited-access'
 import { cleanText } from '../../../shared/utils/review-text'
 import { useAgentStore } from '../../stores/agent.store'
@@ -38,20 +39,20 @@ export function AuthorizedCode({ files }: { files: AgentConfigSummary['authorize
   )
 }
 
-function Changes({ changes, remaining }: { changes: string[]; remaining: string[] }) {
+function Changes({ changes, remaining, nothing = NOTHING_TO_LIMIT, note = LIMITED_ACCESS_NOTE }: { changes: string[]; remaining: string[]; nothing?: string; note?: string }) {
   const left = remaining.length > 0 && (
     <ul className="space-y-0.5 text-[11px] text-[var(--adf-ui-warning)] break-words">
       {remaining.map((text, i) => <li key={i}>{text}</li>)}
     </ul>
   )
-  if (changes.length === 0) return <><p className="text-[11px] text-[var(--adf-ui-text-muted)]">{NOTHING_TO_LIMIT}</p>{left}</>
+  if (changes.length === 0) return <><p className="text-[11px] text-[var(--adf-ui-text-muted)]">{nothing}</p>{left}</>
   return (
     <>
       <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-neutral-700 dark:text-neutral-300 break-words">
         {changes.map((change, i) => <li key={i}>{change}</li>)}
       </ul>
       {left}
-      <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{LIMITED_ACCESS_NOTE}</p>
+      {note && <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{note}</p>}
     </>
   )
 }
@@ -75,8 +76,22 @@ export function LimitedAccessChoice({ summary, on, onChange }: { summary: AgentC
 /** For a result as it appears: the button that asked for it is gone or was disabled. */
 const takeFocus = (el: HTMLElement | null) => el?.focus()
 
-/** Limited access for the open agent, accepted already. */
-export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
+interface AcceptedAgentChangeProps {
+  title: string
+  /** The verb of the button that makes the change. */
+  action: string
+  /** `error`: why it cannot be changed. */
+  check: () => Promise<{ reviewed: boolean; changes: string[]; remaining?: string[]; error?: string }>
+  apply: (args: { expectedPath: string }) => Promise<{ success: boolean; error?: string }>
+  nothing: string
+  note: string
+  whileRunning: string
+  done: string
+  onDone: () => void
+}
+
+/** A change to the open agent, accepted already: shown first, then made on one confirmation. */
+function AcceptedAgentChange({ title, action, check, apply: change, nothing, note, whileRunning, done, onDone }: AcceptedAgentChangeProps) {
   const running = useAgentStore((s) => s.state !== 'off')
   const [shown, setShown] = useState<{ filePath: string; changes: string[]; remaining: string[]; error?: string; done?: true; unreviewed?: true } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -86,8 +101,8 @@ export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
     if (!filePath) return
     setBusy(true)
     try {
-      const { reviewed, error, ...found } = await openApi().checkLimitedAccess()
-      setShown({ filePath, ...found, error: error ?? (reviewed ? undefined : NOT_REVIEWED_TEXT), ...(reviewed ? {} : { unreviewed: true as const }) })
+      const { reviewed, changes, remaining = [], error } = await check()
+      setShown({ filePath, changes, remaining, error, ...(reviewed ? {} : { unreviewed: true as const }) })
     } catch (err) {
       setShown({ filePath, changes: [], remaining: [], error: err instanceof Error ? err.message : String(err) })
     } finally {
@@ -100,7 +115,7 @@ export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
     setBusy(true)
     setShown({ ...shown, error: undefined })
     try {
-      const result = await openApi().limitAgentAccess({ expectedPath: shown.filePath })
+      const result = await change({ expectedPath: shown.filePath })
       if (!result.success) { setShown({ ...shown, error: result.error ?? 'It could not be changed.' }); return }
       setShown({ ...shown, error: undefined, done: true })
       onDone()
@@ -111,25 +126,62 @@ export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
     }
   }
 
-  const canLimit = !!shown && !shown.done && !shown.unreviewed && shown.changes.length > 0
+  const canChange = !!shown && !shown.done && !shown.unreviewed && shown.changes.length > 0
   return (
     <div className="flex items-center justify-between gap-3 mb-3">
-      <span className="text-xs text-neutral-500 dark:text-neutral-400">{LIMITED_ACCESS}</span>
+      <span className="text-xs text-neutral-500 dark:text-neutral-400">{title}</span>
       <Button size="compact" disabled={busy} onClick={() => void show()}>Show changes…</Button>
-      <Dialog open={shown !== null} onClose={() => setShown(null)} title={LIMITED_ACCESS} preventClose={busy}>
+      <Dialog open={shown !== null} onClose={() => setShown(null)} title={title} preventClose={busy}>
         {shown && (
           <div className="space-y-3">
-            {shown.done && <p ref={takeFocus} tabIndex={-1} role="status" className="outline-none text-[12px] text-[var(--adf-ui-text)]">Done. The agent has limited access now.</p>}
-            {!shown.done && (!shown.error || shown.changes.length > 0) && <Changes changes={shown.changes} remaining={shown.remaining} />}
-            {running && canLimit && <p className="text-[11px] text-[var(--adf-ui-warning)]">Stop the agent first: what already runs keeps its old settings.</p>}
+            {shown.done && <p ref={takeFocus} tabIndex={-1} role="status" className="outline-none text-[12px] text-[var(--adf-ui-text)]">{`Done. The agent ${done}.`}</p>}
+            {!shown.done && (!shown.error || shown.changes.length > 0) && <Changes changes={shown.changes} remaining={shown.remaining} nothing={nothing} note={note} />}
+            {running && canChange && <p className="text-[11px] text-[var(--adf-ui-warning)]">{whileRunning}</p>}
             {shown.error && <p ref={takeFocus} tabIndex={-1} role="alert" className="outline-none text-[11px] text-[var(--adf-ui-danger)]">{shown.error}</p>}
             <div className="flex justify-end gap-2">
               <Button variant="ghost" disabled={busy} onClick={() => setShown(null)}>Close</Button>
-              {canLimit && <Button variant="primary" disabled={busy || running} loading={busy} onClick={firstClick(apply)}>Limit access</Button>}
+              {canChange && <Button variant="primary" disabled={busy || running} loading={busy} onClick={firstClick(apply)}>{action}</Button>}
             </div>
           </div>
         )}
       </Dialog>
     </div>
+  )
+}
+
+/** Limited access for the open agent, accepted already. */
+export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
+  return (
+    <AcceptedAgentChange
+      title={LIMITED_ACCESS}
+      action="Limit access"
+      check={async () => {
+        const found = await openApi().checkLimitedAccess()
+        return { ...found, error: found.error ?? (found.reviewed ? undefined : NOT_REVIEWED_TEXT) }
+      }}
+      apply={(args) => openApi().limitAgentAccess(args)}
+      nothing={NOTHING_TO_LIMIT}
+      note={LIMITED_ACCESS_NOTE}
+      whileRunning="Stop the agent first: what already runs keeps its old settings."
+      done="has limited access now"
+      onDone={onDone}
+    />
+  )
+}
+
+/** The claim of the open agent, accepted before without one. */
+export function AgentClaim({ onDone }: { onDone: () => void }) {
+  return (
+    <AcceptedAgentChange
+      title={CLAIM_AGENT}
+      action="Claim"
+      check={() => openApi().checkAcceptedClaim()}
+      apply={(args) => openApi().claimAcceptedAgent(args)}
+      nothing={NOTHING_TO_CLAIM}
+      note=""
+      whileRunning="Stop the agent first: a claim gives it a new identity."
+      done={CLAIMED_TEXT}
+      onDone={onDone}
+    />
   )
 }

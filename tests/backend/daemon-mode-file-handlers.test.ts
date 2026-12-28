@@ -239,6 +239,29 @@ describe('review of the open file', () => {
     expect(daemon.requests.find((r) => r.path === '/agents/limit-access')?.body).toEqual({ filePath: agent1 })
   })
 
+  it('FILE_CLAIM claims the open agent only, and the check says what an older daemon cannot do', async () => {
+    expect(await call(IPC.FILE_CLAIM, { expectedPath: agent1 })).toEqual({ success: false, error: 'No workspace open' })
+    await ctx.session.openFile(agent1, async () => null)
+    const identity = { needsClaim: true }
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { identity, claim: { changes: ['a'] } } }))
+    expect(await call(IPC.FILE_CLAIM_CHECK)).toEqual({ reviewed: true, changes: ['a'] })
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { identity } }))
+    expect(await call(IPC.FILE_CLAIM_CHECK)).toEqual({ reviewed: true, changes: [], error: expect.stringContaining('older') })
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { identity: { needsClaim: false } } }))
+    expect(await call(IPC.FILE_CLAIM_CHECK)).toEqual({ reviewed: true, changes: [] })
+    expect(await call(IPC.FILE_CLAIM, { expectedPath: join(dir, 'agent-2.adf') })).toMatchObject({ success: false })
+    expect(daemon.requests.some((r) => r.path === '/agents/claim')).toBe(false)
+
+    ctx.session.noteUnlocked(agent1, AGENT_1)
+    daemon.routes.set('POST /agents/claim', () => ({ status: 409, body: { error: 'Stop the agent first.', code: 'agent_running' } }))
+    expect(await call(IPC.FILE_CLAIM, { expectedPath: agent1 })).toEqual({ success: false, error: 'Stop the agent first.' })
+    expect(ctx.session.isUnlocked(agent1)).toBe(true)
+    daemon.routes.set('POST /agents/claim', () => ({ agentId: AGENT_1, filePath: agent1, did: 'did:key:z', changes: ['a'] }))
+    expect(await call(IPC.FILE_CLAIM, { expectedPath: agent1 })).toEqual({ success: true })
+    expect(daemon.requests.filter((r) => r.path === '/agents/claim').at(-1)?.body).toEqual({ filePath: agent1 })
+    expect(ctx.session.isUnlocked(agent1)).toBe(false)
+  })
+
   it('FILE_REVIEW_ACCEPT: the refusal sentences', async () => {
     await ctx.session.openFile(agent1, async () => null)
     daemon.routes.set('POST /agents/review/accept', () => ({ status: 409, body: { error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely.', code: 'identity_not_ready' } }))

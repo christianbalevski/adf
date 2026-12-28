@@ -6,7 +6,7 @@ import { authorizedCodeLines, LIMITED_ACCESS, limitedAccessChoice, NOTHING_TO_LI
 import { hostCommands, mcpServerNote } from './review-mcp'
 import { claimLines, shownSummary } from './review-text'
 
-interface Reviewed { summary: AgentConfigSummary }
+interface Reviewed { reviewed?: boolean; summary: AgentConfigSummary }
 
 /** A target of the review as lines. Text from the file is quoted, so it cannot pass for ADF's own wording. */
 export function computeTargetText(target: ReviewComputeTarget): string[] {
@@ -30,7 +30,7 @@ export function reviewLines(info: Reviewed, allFiles = false): string[] {
   const owner = s.identity?.scenario === 'mine' || s.identity?.scenario === 'recognized'
     ? 'yours'
     : s.identity?.scenario === 'foreign' ? 'someone else’s' : 'no owner (unclaimed)'
-  lines.push(`Owner: ${owner}${s.identity?.needsClaim ? '; accepting claims it for you' : ''}`, ...claimLines(s.identity))
+  lines.push(`Owner: ${owner}${s.identity?.needsClaim && !info.reviewed ? '; accepting claims it for you' : ''}`, ...(info.reviewed ? [] : claimLines(s.identity)))
   lines.push(`Autostart: ${s.autostart ? 'yes, loads at every daemon start' : 'no'}`)
   if (s.computeTargets?.length) for (const t of s.computeTargets) lines.push(...computeTargetText(t).map((text, i) => i === 0 ? `Compute: ${text}` : text))
   else if (s.computeTargets) lines.push('Compute: no target')

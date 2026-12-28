@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from 'node:path'
 import type { ReviewInfo } from '../../shared/daemon-client/types'
+import { claimOffer, NOTHING_TO_CLAIM } from '../../shared/utils/claim-agent'
 import { authorizedCodeText, LIMITED_ACCESS, limitedAccessChoice, NOT_REVIEWED_TEXT, OLDER_RUNTIME_TEXT } from '../../shared/utils/limited-access'
 import { limitedAccessLines, reviewLines } from '../../shared/utils/review-lines'
 import { cleanText } from '../../shared/utils/review-text'
@@ -7,7 +8,8 @@ import { cleanText } from '../../shared/utils/review-text'
 /**
  * `adf review`: what an agent file can do here, and accepting it, with limited
  * access or as it is. `adf limit-access`: limited access for an agent that is
- * accepted already. AGENT is an id or a name, or the path of the .adf file.
+ * accepted already. `adf claim`: the claim of such an agent. AGENT is an id or
+ * a name, or the path of the .adf file.
  */
 
 export const REVIEW_USAGE = [
@@ -15,6 +17,7 @@ export const REVIEW_USAGE = [
   'adf review FILE|AGENT accept REVISION --limited|--as-is  (accept exactly what was shown)',
 ].join('\n')
 export const LIMIT_ACCESS_USAGE = 'adf limit-access FILE|AGENT [--yes]  (show what changes; --yes changes it. The agent must be stopped)'
+export const CLAIM_USAGE = 'adf claim FILE|AGENT [--yes]  (show what changes; --yes claims it. The agent must be stopped)'
 
 type Request = (method: 'GET' | 'POST', path: string, body?: unknown) => Promise<unknown>
 
@@ -56,7 +59,7 @@ export async function runReview(argv: string[], request: Request, local = true):
   const choice = limitedAccessChoice(info.summary)
 
   if (op === 'accept') {
-    if (info.reviewed) return { data: info, text: `${cleanText(info.filePath)} is reviewed already. For limited access: adf limit-access` }
+    if (info.reviewed) return { data: info, text: `${cleanText(info.filePath)} is reviewed already. For limited access: adf limit-access${info.summary.identity?.needsClaim ? '. To claim it: adf claim' : ''}` }
     if (given.length === 0) throw new Error('Say how to accept it: --limited (with limited access) or --as-is.')
     const limitAccess = given[0] === '--limited'
     if (limitAccess && !choice) throw new Error(OLDER_RUNTIME_TEXT)
@@ -73,7 +76,7 @@ export async function runReview(argv: string[], request: Request, local = true):
     ...(authorizedCodeText(info.summary.authorizedFiles)?.more ? [`  All files with authorized code: adf --json review ${file}`] : []),
     '', ...limitedAccessLines(info),
   ]
-  if (info.reviewed) return { data: info, text: [...lines, '', 'Reviewed already.'].join('\n') }
+  if (info.reviewed) return { data: info, text: [...lines, '', `Reviewed already.${info.summary.identity?.needsClaim ? ` To claim it: adf claim ${file}` : ''}`].join('\n') }
   const accept = (flag: string) => `adf review ${file} accept ${info.summary.digest} ${flag}`
   const limited = `  With limited access:  ${accept('--limited')}`
   const asIs = `  As it is:             ${accept('--as-is')}`
@@ -84,19 +87,44 @@ export async function runReview(argv: string[], request: Request, local = true):
 /** A path as one word of a command. One that a shell could read as more stays out of it. */
 const quoted = (path: string): string => (/^[A-Za-z0-9_./:-]+$/.test(path) && !path.startsWith('-') ? path : /^[A-Za-z0-9_./:\\@+,=() -]+$/.test(path) && !path.startsWith('-') ? `"${path}"` : 'FILE')
 
-export async function runLimitAccess(argv: string[], request: Request, local = true): Promise<ReviewResult> {
-  const { words, given } = split(argv, ['--yes'], LIMIT_ACCESS_USAGE)
-  if (words.length !== 1) throw new Error(`Usage:\n${LIMIT_ACCESS_USAGE}`)
+interface AcceptedAgentChange {
+  usage: string
+  title: string
+  path: string
+  /** Throws when this cannot be changed here. `lines`: what the preview shows. */
+  offer: (info: ReviewInfo) => { changes: string[]; remaining: string[]; lines: string[] }
+}
+
+/** A change to an agent that is accepted already: shown first, made with --yes. */
+async function runChange(argv: string[], request: Request, local: boolean, { usage, title: name, path, offer }: AcceptedAgentChange): Promise<ReviewResult> {
+  const { words, given } = split(argv, ['--yes'], usage)
+  if (words.length !== 1) throw new Error(`Usage:\n${usage}`)
   const info = await reviewOf(words[0], request, local)
-  if (!info.reviewed) throw new Error(`${NOT_REVIEWED_TEXT} See: adf review`)
-  if (!info.summary.limitedAccess) throw new Error(OLDER_RUNTIME_TEXT)
-  const { changes, remaining } = info.summary.limitedAccess
-  const title = `${LIMITED_ACCESS} for ${cleanText(info.filePath)}`
+  const { changes, remaining, lines } = offer(info)
+  const title = `${name} for ${cleanText(info.filePath)}`
   const data = { filePath: info.filePath, changes, remaining }
-  if (changes.length === 0) return { data, text: [title, ...limitedAccessLines(info)].join('\n') }
+  if (changes.length === 0) return { data, text: [title, ...lines].join('\n') }
   if (given.length === 0) {
-    return { data, text: [title, ...limitedAccessLines(info), '', 'Nothing was changed. Run it again with --yes to change this.'].join('\n'), unconfirmed: true }
+    return { data, text: [title, ...lines, '', 'Nothing was changed. Run it again with --yes to change this.'].join('\n'), unconfirmed: true }
   }
-  const done = await request('POST', '/agents/limit-access', { filePath: info.filePath }) as { changes: string[] }
+  const done = await request('POST', path, { filePath: info.filePath }) as { changes: string[] }
   return { data: done, text: [`${title}: done.`, ...done.changes.map(change => `- ${change}`), ...remaining].join('\n') }
 }
+
+export const runLimitAccess = (argv: string[], request: Request, local = true): Promise<ReviewResult> => runChange(argv, request, local, {
+  usage: LIMIT_ACCESS_USAGE, title: LIMITED_ACCESS, path: '/agents/limit-access',
+  offer: info => {
+    if (!info.reviewed) throw new Error(`${NOT_REVIEWED_TEXT} See: adf review`)
+    if (!info.summary.limitedAccess) throw new Error(OLDER_RUNTIME_TEXT)
+    return { ...info.summary.limitedAccess, lines: limitedAccessLines(info) }
+  },
+})
+
+export const runClaim = (argv: string[], request: Request, local = true): Promise<ReviewResult> => runChange(argv, request, local, {
+  usage: CLAIM_USAGE, title: 'Claim', path: '/agents/claim',
+  offer: info => {
+    const { changes, refusal } = claimOffer(info)
+    if (refusal) throw new Error(info.reviewed ? refusal : `${refusal} See: adf review`)
+    return { changes, remaining: [], lines: changes.length > 0 ? changes.map(change => `- ${change}`) : [NOTHING_TO_CLAIM] }
+  },
+})

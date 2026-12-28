@@ -680,6 +680,10 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.FILE_LIMITED_ACCESS_CHECK),
   limitAgentAccess: (args: { expectedPath: string }) =>
     ipcRenderer.invoke(IPC.FILE_LIMIT_ACCESS, args),
+  checkAcceptedClaim: () =>
+    ipcRenderer.invoke(IPC.FILE_CLAIM_CHECK),
+  claimAcceptedAgent: (args: { expectedPath: string }) =>
+    ipcRenderer.invoke(IPC.FILE_CLAIM, args),
 
   // ChatGPT Subscription Auth
   chatgptAuthStart: () =>

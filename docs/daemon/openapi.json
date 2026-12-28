@@ -838,6 +838,95 @@
         }
       }
     },
+    "/agents/claim": {
+      "post": {
+        "tags": [
+          "Agents"
+        ],
+        "summary": "Claim an accepted agent",
+        "description": "The claim of POST /agents/review/accept, for an agent that was accepted without one and is not the owner's: a new identity under the local owner. It also removes the authorization of all code files, and deletes credentials that only the previous owner can open. `summary.claim.changes` of GET /agents/review lists what it changes for this agent. All of it is written, or nothing. It writes nothing when the agent is the owner's already. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `claim`), `password_required` while the file password is not entered, `identity_not_ready` without owner keys, `agent_leased` while another runtime runs the file, `read_only` when the file cannot be written.",
+        "operationId": "claimAcceptedAgent",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "filePath"
+                ],
+                "properties": {
+                  "filePath": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Claimed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "agentId",
+                    "filePath",
+                    "did",
+                    "changes"
+                  ],
+                  "properties": {
+                    "agentId": {
+                      "type": "string"
+                    },
+                    "filePath": {
+                      "type": "string"
+                    },
+                    "did": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The agent's DID after the claim"
+                    },
+                    "changes": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "What changed, one sentence each"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/AgentFileRefused"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
     "/agents/review/accept": {
       "post": {
         "tags": [
@@ -27059,6 +27148,22 @@
               }
             },
             "description": "Limited access for this agent. Not part of `digest` while the agent runs"
+          },
+          "claim": {
+            "type": "object",
+            "required": [
+              "changes"
+            ],
+            "properties": {
+              "changes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "What POST /agents/claim would change, one sentence each"
+              }
+            },
+            "description": "Only for an accepted agent that is not the owner's"
           },
           "messaging": {
             "type": "object",

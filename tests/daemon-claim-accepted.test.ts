@@ -1,0 +1,369 @@
+/**
+ * Claiming an agent that the owner accepted before and that still has the keys
+ * of a previous owner. ADF 0.8 accepted such an agent without a claim.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
+
+const h = vi.hoisted(() => ({ userDataDir: '' }))
+vi.mock('electron', () => ({
+  app: { getPath: () => h.userDataDir, on: () => {}, getName: () => 't', getVersion: () => '0' },
+  safeStorage: { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(s, 'utf-8'), decryptString: (b: Buffer) => b.toString('utf-8') },
+  shell: { openExternal: async () => {} },
+  ipcMain: { handle: () => {}, on: () => {}, removeHandler: () => {}, removeAllListeners: () => {} },
+  BrowserWindow: class {},
+  dialog: {},
+}))
+
+import { AdfWorkspace } from '../src/main/adf/adf-workspace'
+import { runCli, type CliIo } from '../src/main/cli'
+import { extractRawX25519PublicKey, generateX25519KeyPair } from '../src/main/crypto/envelope-crypto'
+import { extractRawPublicKey, generateEd25519KeyPair, publicKeyToDid } from '../src/main/crypto/identity-crypto'
+import { DaemonAgentFactory } from '../src/main/daemon/daemon-agent-factory'
+import { ensureDaemonEncKey } from '../src/main/daemon/daemon-enc-key'
+import { DaemonIdentity } from '../src/main/daemon/daemon-identity'
+import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
+import { createDaemonHttpApi } from '../src/main/daemon/http-api'
+import { clearPeekCache } from '../src/main/daemon/tracked-dirs'
+import { AgentLeaseRegistry, processAgentLeases } from '../src/main/runtime/agent-lease'
+import { MockLLMProvider } from '../src/main/runtime/headless'
+import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
+import { RuntimeGate } from '../src/main/runtime/runtime-gate'
+import { RuntimeService } from '../src/main/runtime/runtime-service'
+import { AgentNetworks } from '../src/main/services/agent-network'
+import { readAdfAttestations } from '../src/main/services/attestation.service'
+import { KeychainSecretBackend } from '../src/main/services/owner-secret-store'
+import { CLAIM_OLDER_RUNTIME_TEXT, claimOffer } from '../src/shared/utils/claim-agent'
+import type { AgentConfigSummary } from '../src/shared/types/ipc.types'
+
+const HOLDER = '00000000-0000-4000-8000-000000000001'
+const OTHER_OWNER = publicKeyToDid(extractRawPublicKey(generateEd25519KeyPair().publicKey))
+const KEY = 'provider:own:apiKey'
+let root: string
+let dir: string
+const closers: Array<() => Promise<unknown> | unknown> = []
+
+beforeEach(() => {
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-claim-accepted-')))
+  h.userDataDir = join(root, 'userData')
+  dir = join(root, 'agents')
+  mkdirSync(h.userDataDir, { recursive: true })
+  mkdirSync(dir)
+  process.env.ADF_USER_DATA_DIR = h.userDataDir
+})
+afterEach(async () => {
+  for (const close of closers.splice(0).reverse()) {
+    try { await close() } catch { /* best effort */ }
+  }
+  vi.restoreAllMocks()
+  setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {} })
+  RuntimeGate._resetForTests()
+  clearPeekCache()
+  delete process.env.ADF_USER_DATA_DIR
+  rmSync(root, { recursive: true, force: true })
+})
+
+interface Body { filePath: string; code?: string; error?: string; did: string; reviewed: boolean; changes: string[]; summary: AgentConfigSummary }
+
+function fakeKeychain() {
+  const store = new Map<string, string>()
+  class Entry {
+    constructor(private service: string, private account: string) {}
+    getPassword() { return store.get(`${this.service}/${this.account}`) ?? null }
+    setPassword(p: string) { store.set(`${this.service}/${this.account}`, p) }
+    deleteCredential() { return store.delete(`${this.service}/${this.account}`) }
+  }
+  return new KeychainSecretBackend(Entry)
+}
+
+async function makeDaemon(opts: { owner?: boolean } = {}) {
+  const settingsPath = join(h.userDataDir, 'adf-settings.json')
+  const settings = new FileSettingsStore(settingsPath)
+  settings.set('providerChecksEnabled', false)
+  settings.set('trackedDirectories', [dir])
+  const identity = new DaemonIdentity({ settings, settingsPath, encKey: ensureDaemonEncKey(h.userDataDir), backend: fakeKeychain() })
+  setWorkspaceIdentityHooks(identity.workspaceHooks())
+  const runtime = new RuntimeService({ networks: new AgentNetworks(), settings, providerFactory: () => new MockLLMProvider() })
+  const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory: new DaemonAgentFactory({ settings, identity, runtime }) })
+  closers.push(() => server.close())
+  closers.push(async () => {
+    for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' })
+    for (const d of runtime.listOpenDocuments()) runtime.closeDocument(d.filePath, 'released')
+  })
+  const call = async (method: 'GET' | 'POST', url: string, payload?: unknown) => {
+    const res = await server.inject({ method, url, ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}) })
+    return { status: res.statusCode, body: res.json() as Body }
+  }
+  if (opts.owner !== false) expect((await call('POST', '/identity/create', {})).status).toBeLessThan(300)
+  const review = async (filePath: string) => (await call('GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`)).body
+  const claim = (filePath: string) => call('POST', '/agents/claim', { filePath })
+  /** Records the agents as ADF 0.8 did: by id, with nothing of the file changed. */
+  const accepted = (...files: string[]) => settings.set('reviewedAgents', Object.fromEntries(files.map(f => [state(f).id, 'accepted'])))
+  const cli = async (...args: string[]) => {
+    let out = ''
+    const io: CliIo = {
+      stdout: (t) => { out += t }, stderr: (t) => { out += t }, env: {},
+      fetch: (async (url: string | URL, init?: RequestInit) => {
+        const { pathname, search } = new URL(String(url))
+        const res = await server.inject({ method: (init?.method ?? 'GET') as 'GET', url: pathname + search, headers: init?.headers as Record<string, string>, ...(init?.body ? { payload: String(init.body) } : {}) })
+        return new Response(res.body, { status: res.statusCode, headers: { 'content-type': 'application/json' } })
+      }) as typeof fetch,
+    } as CliIo
+    const code = await runCli(['--url', 'http://127.0.0.1:7999', ...args], io)
+    return { code, out }
+  }
+  return { settings, identity, runtime, call, review, claim, accepted, cli }
+}
+
+/** An agent of another owner: identity and credentials sealed to keys that only they hold. */
+function foreign(name: string, opts: { sharePassword?: string; filePassword?: string } = {}): string {
+  const filePath = join(dir, `${name}.adf`)
+  const ws = AdfWorkspace.create(filePath, { name })
+  try {
+    ws.setAgentConfig({ ...ws.getAgentConfig(), mcp: { servers: [] }, compute: undefined })
+    if (!opts.filePassword) {
+      const pub = extractRawX25519PublicKey(generateX25519KeyPair().publicKey)
+      ws.provisionEnvelopes({ ownerDid: OTHER_OWNER, ownerEncPublicKey: pub, runtimeDid: OTHER_OWNER, runtimeEncPublicKey: pub })
+    }
+    ws.generateIdentityKeys(null)
+    ws.setIdentity(KEY, 'secret-1')
+    if (opts.sharePassword) ws.replaceSharePassword(opts.sharePassword)
+    if (opts.filePassword) ws.setPassword(opts.filePassword)
+    ws.setMeta('adf_owner_did', OTHER_OWNER, 'readonly')
+    ws.writeFile('lib/job.ts', 'export {}')
+    ws.setFileAuthorized('lib/job.ts', true)
+  } finally {
+    ws.close()
+  }
+  return filePath
+}
+function read<T>(filePath: string, fn: (ws: AdfWorkspace) => T): T {
+  const ws = AdfWorkspace.open(filePath)
+  try { return fn(ws) } finally { ws.close() }
+}
+const state = (filePath: string) => read(filePath, ws => ({
+  id: ws.getAgentConfig().id, config: ws.getAgentConfig(), did: ws.getDid(), owner: ws.getMeta('adf_owner_did'),
+  authorized: ws.listFiles().filter(f => f.authorized).map(f => f.path),
+  identity: ws.getDatabase().getAllIdentityRaw().map(row => [row.purpose, row.encryption_algo, row.value.toString('base64')]),
+}))
+
+describe('an accepted agent with the keys of a previous owner', () => {
+  it.each([false, true])('is claimed afterwards (open document: %s)', async (open) => {
+    const { settings, identity, runtime, review, claim, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1')
+    accepted(filePath)
+    const before = state(filePath)
+    const opened = open ? await runtime.openDocument(filePath, { holder: HOLDER }) : null
+    const shown = await review(filePath)
+    expect(shown).toMatchObject({ reviewed: true, summary: { identity: { scenario: 'foreign', needsClaim: true } } })
+    expect(shown.summary.claim!.changes).toEqual([
+      expect.stringMatching(/^Claiming gives this agent a fresh identity under your ownership\./),
+      'Code no longer authorized: lib/job.ts',
+      `Credentials deleted, because only the previous owner can open them: ${KEY}`,
+    ])
+    const { status, body } = await claim(filePath)
+    expect(status).toBe(200)
+    expect(body.changes).toEqual(shown.summary.claim!.changes)
+
+    const after = state(filePath)
+    expect(after).toMatchObject({ id: before.id, config: before.config, did: body.did, owner: identity.service.getOwnerDid(), authorized: [] })
+    expect(after.did).not.toBe(before.did)
+    expect(after.identity.map(([purpose]) => purpose)).not.toContain(KEY)
+    expect(identity.service.ownershipOf(filePath)).toBe('held')
+    expect(read(filePath, ws => ({ history: ws.getDidHistory(), clone: readAdfAttestations(ws).find(a => a.role === 'clone')?.scope }))).toEqual({ history: [before.did], clone: before.did })
+    expect(settings.get('reviewedAgents')).toEqual({ [before.id]: after.did })
+    const now = await review(filePath)
+    expect(now).toMatchObject({ reviewed: true, summary: { identity: { scenario: 'mine', needsClaim: false } } })
+    expect(now.summary).not.toHaveProperty('claim')
+    if (opened) {
+      const { workspace } = runtime.getAgentWorkspace(opened.agentId)!
+      workspace.setIdentity(KEY, 'secret-2')
+      expect(read(filePath, ws => ws.getIdentityRow(KEY)?.encryption_algo)).toBe('env:credentials')
+    }
+    const { id } = await runtime.loadAgent(filePath, { enforceReviewGate: true })
+    expect(runtime.getAgentWorkspace(id)!.workspace.getDid()).toBe(after.did)
+  })
+
+  it('changes nothing, and says why, when it runs, runs elsewhere, is written by another program, or was not accepted', async () => {
+    const { runtime, claim, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1')
+    const before = state(filePath)
+    expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'review_required', error: expect.stringContaining('Its review offers the claim') } })
+    accepted(filePath)
+
+    const { id } = await runtime.loadAgent(filePath, { enforceReviewGate: true })
+    expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'agent_running', error: expect.stringContaining('Stop the agent') } })
+    await runtime.unloadAgent(id, { mode: 'immediate' })
+
+    const other = new AgentLeaseRegistry({ dir: processAgentLeases().dir, kind: 'studio-embedded', settingsPath: join(dir, 'other-settings.json') })
+    closers.push(() => other.close())
+    expect((await other.acquire(filePath, { agentId: before.id })).ok).toBe(true)
+    expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'agent_leased' } })
+    await other.close()
+
+    const holder = new Database(filePath)
+    holder.exec('BEGIN IMMEDIATE')
+    try {
+      expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'agent_file_busy' } })
+    } finally {
+      holder.exec('ROLLBACK')
+      holder.close()
+    }
+    expect(state(filePath)).toMatchObject({ did: before.did, owner: before.owner, authorized: before.authorized, identity: before.identity })
+    expect((await claim(filePath)).status).toBe(200)
+  })
+
+  it('changes nothing of a read-only file', async () => {
+    const { settings, claim, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1')
+    accepted(filePath)
+    const before = state(filePath)
+    const records = settings.get('reviewedAgents')
+    chmodSync(filePath, 0o444)
+    const refused = await claim(filePath)
+    chmodSync(filePath, 0o644)
+    expect(refused).toMatchObject({ status: 409, body: { code: 'read_only', error: expect.stringContaining('read-only') } })
+    expect(state(filePath)).toEqual(before)
+    expect(settings.get('reviewedAgents')).toEqual(records)
+  })
+
+  it.each([
+    ['claim', false], ['claim', true], ['authorization', false], ['authorization', true],
+  ])('changes nothing when the %s fails (open document: %s)', async (step, open) => {
+    const { settings, identity, runtime, review, claim, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1')
+    accepted(filePath)
+    const before = state(filePath)
+    const records = settings.get('reviewedAgents')
+    if (open) await runtime.openDocument(filePath, { holder: HOLDER })
+    const fail = () => { throw new Error('disk full') }
+    const failing = step === 'claim'
+      ? vi.spyOn(identity.service as unknown as { adoptCredentialsEnvelope: () => void }, 'adoptCredentialsEnvelope').mockImplementationOnce(fail)
+      : vi.spyOn(AdfWorkspace.prototype, 'setFileAuthorized').mockImplementationOnce(fail)
+    expect((await claim(filePath)).status).toBe(500)
+    expect(failing).toHaveBeenCalled()
+    failing.mockRestore()
+    expect(state(filePath)).toEqual(before)
+    expect(settings.get('reviewedAgents')).toEqual(records)
+    expect((await review(filePath)).summary.claim!.changes).toHaveLength(3)
+    expect((await claim(filePath)).status).toBe(200)
+  })
+
+  it('has nothing to claim on an own agent, and writes nothing', async () => {
+    const { call, review, claim, cli } = await makeDaemon()
+    const { filePath } = (await call('POST', '/agents/create', { name: 'agent-1', directory: dir, load: false })).body
+    read(filePath, ws => { ws.writeFile('lib/job.ts', 'export {}'); ws.setFileAuthorized('lib/job.ts', true) })
+    const before = state(filePath)
+    expect((await review(filePath)).summary).not.toHaveProperty('claim')
+    expect(await claim(filePath)).toMatchObject({ status: 200, body: { changes: [], did: before.did } })
+    expect(state(filePath)).toEqual(before)
+    expect(before.authorized).toEqual(['lib/job.ts'])
+    expect(await cli('claim', filePath, '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('Nothing to claim: this agent is yours.') })
+  })
+
+  it('needs an owner identity on this computer first', async () => {
+    const { call, claim, accepted } = await makeDaemon({ owner: false })
+    const filePath = foreign('agent-1')
+    accepted(filePath)
+    const before = state(filePath)
+    expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'identity_not_ready', error: expect.stringContaining('Set up or unlock your owner identity') } })
+    expect(state(filePath)).toEqual(before)
+    await call('POST', '/identity/create', {})
+    expect((await claim(filePath)).status).toBe(200)
+  })
+
+  it('keeps credentials with a share password, which it still opens', async () => {
+    const { review, claim, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1', { sharePassword: 'share-password' })
+    accepted(filePath)
+    const { changes } = (await review(filePath)).summary.claim!
+    expect(changes).toContainEqual(expect.stringContaining('stay locked until you enter the sender\'s password'))
+    expect(changes.join()).not.toContain('Credentials deleted')
+    expect((await claim(filePath)).status).toBe(200)
+    read(filePath, (ws) => {
+      expect(ws.unlockEnvelopeWithPassword('credentials', 'share-password')).toBe(true)
+      expect(ws.getIdentity(KEY)).toBe('secret-1')
+    })
+  })
+
+  it('takes a file password only from the open document, and removes it', async () => {
+    const { runtime, call, review, claim, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1', { filePassword: 'file-password' })
+    accepted(filePath)
+    const before = state(filePath)
+    expect((await review(filePath)).summary.claim!.changes).toContainEqual(expect.stringContaining('The file password is removed.'))
+    const { agentId } = await runtime.openDocument(filePath, { holder: HOLDER })
+    expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'password_required', error: expect.stringContaining('enter its password') } })
+    expect(state(filePath)).toEqual(before)
+    expect((await call('POST', `/agents/${agentId}/identity/password/unlock`, { password: 'file-password' })).status).toBe(200)
+    expect((await claim(filePath)).status).toBe(200)
+    const { workspace } = runtime.getAgentWorkspace(agentId)!
+    expect(workspace.isPasswordProtected()).toBe(false)
+    expect(workspace.getIdentity(KEY)).toBe('secret-1')
+  })
+
+  it('claims one copy: another with the same agent id then needs its own review', async () => {
+    const { review, claim, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1')
+    const copy = join(dir, 'agent-1-copy.adf')
+    copyFileSync(filePath, copy)
+    accepted(filePath)
+    const before = state(copy)
+    expect((await claim(filePath)).status).toBe(200)
+    expect(state(copy)).toEqual(before)
+    expect((await review(copy)).reviewed).toBe(false)
+    expect((await review(filePath)).reviewed).toBe(true)
+  })
+
+  it('goes with limited access, before and after', async () => {
+    const { call, review, claim, accepted } = await makeDaemon()
+    const [first, second] = [foreign('agent-1'), foreign('agent-2')]
+    accepted(first, second)
+    expect((await call('POST', '/agents/limit-access', { filePath: first })).status).toBe(200)
+    const limited = state(first)
+    const shown = (await review(first)).summary.claim!.changes
+    expect(shown.join()).not.toContain('Code no longer authorized')
+    expect((await claim(first)).body.changes).toEqual(shown)
+    expect(state(first).config).toEqual(limited.config)
+
+    expect((await claim(second)).status).toBe(200)
+    expect((await call('POST', '/agents/limit-access', { filePath: second })).status).toBe(200)
+    expect(state(second).config.tools).toEqual(limited.config.tools)
+    for (const filePath of [first, second]) expect(await review(filePath)).toMatchObject({ reviewed: true, summary: { limitedAccess: { changes: [] }, identity: { scenario: 'mine' } } })
+  })
+
+  it('the review of an agent that is not accepted offers no second claim', async () => {
+    const { review } = await makeDaemon()
+    const shown = await review(foreign('agent-1'))
+    expect(shown).toMatchObject({ reviewed: false, summary: { identity: { needsClaim: true } } })
+    expect(shown.summary).not.toHaveProperty('claim')
+  })
+})
+
+describe('adf claim', () => {
+  it('shows the changes first and makes them with --yes', async () => {
+    const { cli, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1')
+    expect(await cli('claim', filePath)).toMatchObject({ code: 1, out: expect.stringContaining('Its review offers the claim. See: adf review') })
+    accepted(filePath)
+    const before = state(filePath)
+    const reviewed = (await cli('review', 'agent-1')).out
+    expect(reviewed).toContain('Reviewed already. To claim it: adf claim')
+    expect(reviewed).not.toContain('accepting claims it for you')
+    const shown = await cli('claim', 'agent-1')
+    expect(shown.code).toBe(1)
+    for (const text of ['Code no longer authorized: lib/job.ts', `only the previous owner can open them: ${KEY}`, 'Run it again with --yes']) expect(shown.out).toContain(text)
+    expect(state(filePath)).toEqual(before)
+    expect(await cli('claim', 'agent-1', '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('done.') })
+    expect(state(filePath)).toMatchObject({ authorized: [] })
+    expect((await cli('review', 'agent-1')).out).toContain('Owner: yours')
+  })
+
+  it('says what an older daemon does not offer', () => {
+    const summary = { identity: { needsClaim: true } } as AgentConfigSummary
+    expect(claimOffer({ reviewed: true, summary })).toEqual({ changes: [], refusal: CLAIM_OLDER_RUNTIME_TEXT })
+  })
+})

@@ -199,12 +199,13 @@ describe('401 re-read', () => {
 })
 
 describe('timeouts', () => {
-  it('waits longer for limited access than the daemon waits for an agent that is loading', async () => {
+  it('waits longer for limited access and a claim than the daemon waits for an agent that is loading', async () => {
     const client = new SharedDaemonClient({ baseUrl: 'http://127.0.0.1:7385', fetch: async () => Response.json({}) })
     const request = vi.spyOn(client, 'request')
     await client.limitAccess('/a/agent-1.adf')
+    await client.claimAgent('/a/agent-1.adf')
     await client.acceptReview('/a/agent-1.adf', { digest: 'd1', limitAccess: true })
-    expect(request).toHaveBeenCalledTimes(2)
+    expect(request).toHaveBeenCalledTimes(3)
     for (const [, , options] of request.mock.calls) expect(options?.timeoutMs).toBeGreaterThan(LOAD_WAIT_MS)
   })
 

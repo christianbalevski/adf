@@ -364,6 +364,33 @@ describe('fleet view', () => {
     expect(stopped).toBeLessThan(fleetMock.calls.indexOf('POST /agents/limit-access'))
   }, 10000)
 
+  it('claims an accepted agent after it showed the changes, and stops it first', async () => {
+    const tui = await mount({ reviewIdentity: { scenario: 'foreign', needsClaim: true }, claimChanges: ['Code no longer authorized: lib/job.ts'] })
+    await typePrompt(tui, '/claim agent-1')
+    await until(tui, f => f.includes('Claim: agent-1') && f.includes('- Code no longer authorized: lib/job.ts') && f.includes('The agent stops first') && f.includes('stop + claim'))
+    await tui.press('n')
+    expect(fleetMock.sent).toEqual([])
+    await typePrompt(tui, '/claim agent-1')
+    await until(tui, 'stop + claim')
+    await tui.press('y')
+    await until(tui, 'has a new identity under your ownership now')
+    expect(fleetMock.sent).toHaveLength(1)
+    const stopped = fleetMock.calls.findIndex(c => /^POST .*\/(stop|unload)/.test(c))
+    expect(stopped).toBeGreaterThan(-1)
+    expect(stopped).toBeLessThan(fleetMock.calls.indexOf('POST /agents/claim'))
+  }, 10000)
+
+  it.each([
+    ['an own agent', {}, 'Nothing to claim: this agent is yours.'],
+    ['an older daemon', { reviewIdentity: { scenario: 'foreign', needsClaim: true } }, 'This runtime is older'],
+  ])('/claim changes nothing and says why: %s', async (_what, options, text) => {
+    const tui = await mount(options)
+    await typePrompt(tui, '/claim agent-1')
+    await until(tui, text)
+    expect(fleetMock.sent).toEqual([])
+    expect(fleetMock.calls.some(c => /^POST .*\/(stop|unload)/.test(c))).toBe(false)
+  }, 10000)
+
   it.each([[60, 20], [50, 16]])('at %i x %i a review shown again fits, and starts with why', async (columns, rows) => {
     const file = join(tmpdir(), 'agent-3.adf')
     const tui = await mount({

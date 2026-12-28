@@ -275,6 +275,7 @@ has passed review on this machine.
 | Hard stop a turn | `POST /agents/:id/abort[?loop=]`: that loop's executor stays `stopped` until the agent is reloaded |
 | Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath, digest, claim}` (`digest`: the `summary.digest` of the review you showed, else 409 `review_changed`: show the new review; `claim: true` when the summary's `identity.needsClaim` is set, else 409 `claim_required`). Optional: `limitAccess: true` accepts the agent with limited access, `model {provider, model_id}` sets its model |
 | Limit an accepted agent | `POST /agents/limit-access {filePath}`: the agent must be stopped (409 `agent_running` otherwise) |
+| Claim an accepted agent | `POST /agents/claim {filePath}`: a new identity under the local owner, and no authorized code. `summary.claim.changes` of the review lists the changes. The agent must be stopped (409 `agent_running` otherwise) |
 
 Agents a folder scan skips are listed in the autostart report (`skipped` with
 a `reason`, `failed` with an `error`), and `GET /tracked-dirs/agents/all` keeps

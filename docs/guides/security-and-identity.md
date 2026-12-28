@@ -228,6 +228,17 @@ Limited access does not turn off the agent's own web pages and API routes, or it
 
 For an agent you accepted before, stop it and choose **Config → Security → Limited access → Show changes…**, run `/limit-access` in the terminal app, or run `adf limit-access <agent>`. Each shows the changes first. The terminal app and the CLI cannot loosen every one of these settings again; for the others, use Studio or `PUT /agents/:id/config`.
 
+### Claiming an agent you accepted before
+
+Versions of ADF before 0.9 could accept an agent from another owner without a claim. Such an agent still has the keys of that owner. To claim it, stop it and choose **Agent → Identity → Claim agent → Show changes…**, run `/claim` in the terminal app, or run `adf claim <agent>`. Each shows the changes first:
+
+- The agent gets a new identity under your ownership, as in the review.
+- All its code loses its authorization. Authorize the files again that you trust.
+- Credentials that only the previous owner can open are deleted. The list names them. Credentials with a share password stay locked until you enter it.
+- A file password is removed. For this the agent must be open in Studio with the password entered.
+
+The settings, files and history of the agent stay as they are. [Limited access](#limited-access) is a separate change, which you can make before or after the claim. After the claim, another file with the same agent id, such as a copy from the previous owner, needs its own review.
+
 An agent is claimed only when you confirm it.
 
 ## Attestations

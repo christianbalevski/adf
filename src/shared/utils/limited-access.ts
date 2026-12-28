@@ -57,10 +57,12 @@ const textOr = (value: unknown, none: string): string => (typeof value === 'stri
 const nameOf = (server: { name?: unknown }): string => textOr(server.name, 'unnamed')
 const NAMED_AT_ONCE = 10
 /** The first ones, and how many more. */
-const listed = (values: readonly string[]): string => {
+export const listed = (values: readonly string[]): string => {
   const more = values.length - NAMED_AT_ONCE
   return `${shownList([...values]).slice(0, NAMED_AT_ONCE).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
+/** What limited access and a claim both change. */
+export const deauthorizedText = (files: readonly string[]): string => `Code no longer authorized: ${listed(files)}`
 const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`
 
 /** The config with limited access. Clearing the authorizations and the held calls is the caller's (limitWorkspaceAccess). */
@@ -69,7 +71,7 @@ export function limitAccess(before: AgentConfig, input: LimitedAccessInput): Lim
   const changes: string[] = []
   const remaining: string[] = []
 
-  if (input.authorizedFiles.length > 0) changes.push(`Code no longer authorized: ${listed(input.authorizedFiles)}`)
+  if (input.authorizedFiles.length > 0) changes.push(deauthorizedText(input.authorizedFiles))
   if (input.openTasks > 0) changes.push(`${count(input.openTasks, 'unfinished tool call')} in the file cancelled`)
   limitTools(config, changes)
   limitServers(config, input, changes, remaining)

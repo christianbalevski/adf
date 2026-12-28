@@ -3,6 +3,7 @@ import { Dialog } from '../common/Dialog'
 import { Tooltip } from '../common/Tooltip'
 import { DocsLink, InfoHint } from '../common/DocsLink'
 import { FreshnessStamp } from '../common/FreshnessStamp'
+import { AgentClaim } from '../common/LimitedAccess'
 import { DOCS } from '../../../shared/constants/docs-links'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -121,6 +122,8 @@ export function IdentityPanel() {
   const [unlockPassword, setUnlockPassword] = useState('')
   const [unlockError, setUnlockError] = useState('')
   const [fetchedAt, setFetchedAt] = useState<number | null>(null)
+  /** Accepted, but not the owner's. Read once, so that the dialog stays after the claim. */
+  const [offersClaim, setOffersClaim] = useState(false)
   // Typed secrets go away with the panel; only that they were not saved is said.
   useDraft(addKeyOpen && addKeyValue ? 'new key' : null)
   useDraft(shareOpen && sharePassword ? 'share password' : null)
@@ -168,7 +171,11 @@ export function IdentityPanel() {
 
   useEffect(() => {
     refresh()
-  }, [filePath, refresh])
+    let current = true
+    setOffersClaim(false)
+    if (!needsReview) void openApi().checkAcceptedClaim().then(({ reviewed, changes, error }) => { if (current) setOffersClaim(reviewed && (changes.length > 0 || !!error)) }, () => {})
+    return () => { current = false }
+  }, [filePath, needsReview, refresh])
 
   const handleReveal = useCallback(async (purpose: string) => {
     if (revealed[purpose] !== undefined) {
@@ -320,6 +327,8 @@ export function IdentityPanel() {
         )}
       </section>
 
+      {offersClaim && <AgentClaim onDone={() => { void refresh() }} />}
+
       {/* Envelope protection */}
       {envelope && envelope.identity !== 'absent' && (
         <section>
@@ -353,8 +362,9 @@ export function IdentityPanel() {
               <p className="text-[11px] text-red-600 dark:text-red-400">
                 This file&apos;s identity keys are sealed to another owner.{' '}
                 {needsReview
-                  ? 'To claim the agent, choose Review in the bar at the top of the window. A claim gives it new keys and a new DID under your ownership. Its history and files are kept.'
-                  : 'This runtime can open them only with that owner’s seed phrase (Settings → Identity → Import identity).'}
+                  ? 'To claim the agent, choose Review in the bar at the top of the window.'
+                  : 'This runtime can open them only with that owner’s seed phrase (Settings → Identity → Import identity). To use the agent as yours, claim it.'}{' '}
+                A claim gives it new keys and a new DID under your ownership. Its history and files are kept.
               </p>
             )}
 

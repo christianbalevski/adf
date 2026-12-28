@@ -752,6 +752,10 @@ export interface AdfApi {
   checkLimitedAccess: () => Promise<{ reviewed: boolean; changes: string[]; remaining: string[]; error?: string }>
   /** Limited access for the open agent. It must be stopped. */
   limitAgentAccess: (args: { expectedPath: string }) => Promise<{ success: boolean; error?: string }>
+  /** What a claim would change on the open agent, accepted already. None when it is the owner's. */
+  checkAcceptedClaim: () => Promise<{ reviewed: boolean; changes: string[]; error?: string }>
+  /** Claim the open agent, accepted already. It must be stopped. */
+  claimAcceptedAgent: (args: { expectedPath: string }) => Promise<{ success: boolean; error?: string }>
 
   // ChatGPT Subscription Auth
   chatgptAuthStart: () => Promise<{ success: boolean; error?: string }>

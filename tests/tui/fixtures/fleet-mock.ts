@@ -17,6 +17,8 @@ export interface FleetMockOptions {
   authorizedFiles?: string[]
   /** What it would leave. */
   limitRemaining?: string[]
+  /** What a claim would change on an accepted agent. */
+  claimChanges?: string[]
   /** How long limit-access takes to answer. */
   limitDelayMs?: number
   /** The daemon's sentence when it refuses to accept a review. */
@@ -86,7 +88,8 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
       const filePath = url.searchParams.get('filePath') ?? ''
       return json(200, { agentId: AGENT_3_ID, filePath, reviewed: reviewed.has(filePath) || !unreviewed.has(filePath), summary: { digest: `v${version}`, name: 'agent-3', description: `Version ${version}`, identity: options.reviewIdentity ?? { scenario: 'mine', needsClaim: false }, computeTier: 'shared', autostart: false,
         tools: [], mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' }, network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
-        ...(options.limitChanges ? { authorizedFiles: options.authorizedFiles ?? [], limitedAccess: { changes: options.limitChanges, remaining: options.limitRemaining ?? [] } } : {}) } })
+        ...(options.limitChanges ? { authorizedFiles: options.authorizedFiles ?? [], limitedAccess: { changes: options.limitChanges, remaining: options.limitRemaining ?? [] } } : {}),
+        ...(options.claimChanges ? { claim: { changes: options.claimChanges } } : {}) } })
     }
     if (method === 'POST' && path === '/agents/review/accept') {
       const filePath = String(body.filePath ?? '')
@@ -101,6 +104,10 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
       sent.push(body)
       if (options.limitDelayMs) await new Promise(resolve => setTimeout(resolve, options.limitDelayMs))
       return json(200, { agentId: AGENT_1_ID, filePath: body.filePath, changes: options.limitChanges ?? [] })
+    }
+    if (method === 'POST' && path === '/agents/claim') {
+      sent.push(body)
+      return json(200, { agentId: AGENT_1_ID, filePath: body.filePath, did: 'did:key:z1', changes: options.claimChanges ?? [] })
     }
     if (method === 'POST' && path === '/agents/load') {
       const filePath = String(body.filePath ?? '')

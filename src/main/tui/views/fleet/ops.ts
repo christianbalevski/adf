@@ -6,14 +6,16 @@ import { DaemonError, isReviewChanged, MAIN_LOOP, type AgentRef, type ReviewInfo
 import { transcriptKey, type AgentEntry, type ToastLevel } from '../../state/types'
 import type { TuiStore } from '../../state/store'
 import { cjs } from '../../interop'
+import * as claimAgentNs from '../../../../shared/utils/claim-agent'
 import * as limitedAccessNs from '../../../../shared/utils/limited-access'
 import { findTracked, isTrackedKey } from '../../state/tracked'
 import { agentName, describeAgent, lockedNote } from './model'
 import { refreshFleetData } from './data'
 import { acceptReview } from './folders'
-import { LIMIT_ACCESS_OVERLAY, REVIEW_OVERLAY, type LimitAccessOverlayProps, type ReviewOverlayProps } from './review'
+import { AGENT_CHANGE_OVERLAY, REVIEW_OVERLAY, type AgentChangeOverlayProps, type ReviewOverlayProps } from './review'
 
-const { choiceResetText, LIMITED_ACCESS, NOT_REVIEWED_TEXT, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT } = cjs(limitedAccessNs)
+const { CLAIMED_TEXT, claimOffer, NOTHING_TO_CLAIM } = cjs(claimAgentNs)
+const { choiceResetText, LIMITED_ACCESS, NOT_REVIEWED_TEXT, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT, TERMINAL_LIMITED_ACCESS_NOTE } = cjs(limitedAccessNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
   const agent = store.getState().agents[agentId]
@@ -201,21 +203,40 @@ async function reviewAndAccept(store: TuiStore, filePath: string, notice?: strin
   }
 }
 
-/** Limited access for an agent that is accepted already: shows what it changes, and stops the agent first when it runs. */
-export async function limitAgentAccess(store: TuiStore, agentId: string): Promise<boolean> {
+interface AcceptedAgentChange extends Pick<AgentChangeOverlayProps, 'title' | 'action' | 'nothing' | 'note'> {
+  offer: (info: ReviewInfo) => { changes: string[]; remaining?: string[]; refusal?: string }
+  apply: (filePath: string) => Promise<unknown>
+  /** What is true of the agent then. */
+  done: string
+}
+
+/** Limited access for an agent that is accepted already. */
+export const limitAgentAccess = (store: TuiStore, agentId: string): Promise<boolean> => changeAcceptedAgent(store, agentId, {
+  title: LIMITED_ACCESS, action: 'limit access', nothing: NOTHING_TO_LIMIT, note: TERMINAL_LIMITED_ACCESS_NOTE, done: 'has limited access now',
+  offer: ({ reviewed, summary }) => summary.limitedAccess && reviewed ? summary.limitedAccess : { changes: [], refusal: reviewed ? OLDER_RUNTIME_TEXT : NOT_REVIEWED_TEXT },
+  apply: filePath => store.client.limitAccess(filePath),
+})
+
+/** The claim of an agent that was accepted without one. */
+export const claimAgent = (store: TuiStore, agentId: string): Promise<boolean> => changeAcceptedAgent(store, agentId, {
+  title: 'Claim', action: 'claim', nothing: NOTHING_TO_CLAIM, done: CLAIMED_TEXT, offer: claimOffer,
+  apply: filePath => store.client.claimAgent(filePath),
+})
+
+/** Shows what the change does, and stops the agent first when it runs. */
+async function changeAcceptedAgent(store: TuiStore, agentId: string, change: AcceptedAgentChange): Promise<boolean> {
   const tracked = findTracked(store.getState(), agentId)
   const filePath = tracked?.agent.filePath ?? store.getState().agents[agentId]?.summary.filePath
   const name = tracked?.agent.name ?? labelOf(store, agentId)
   if (!filePath) { store.actions.toast(`${name} has no file`, 'warn'); return false }
   try {
-    const { reviewed, summary } = await store.client.review(filePath)
-    if (!reviewed) { store.actions.toast(`${name}: ${NOT_REVIEWED_TEXT}`, 'warn', 5000); return false }
-    if (!summary.limitedAccess) { store.actions.toast(OLDER_RUNTIME_TEXT, 'warn', 5000); return false }
-    const { changes, remaining } = summary.limitedAccess
-    if (changes.length === 0 && remaining.length === 0) { store.actions.toast(`${name}: ${NOTHING_TO_LIMIT}`, 'info', 4000); return false }
+    const { title, action, nothing, note } = change
+    const { changes, remaining = [], refusal } = change.offer(await store.client.review(filePath))
+    if (refusal) { store.actions.toast(`${name}: ${refusal}`, 'warn', 5000); return false }
+    if (changes.length === 0 && remaining.length === 0) { store.actions.toast(`${name}: ${nothing}`, 'info', 4000); return false }
     const ok = await new Promise<boolean>(onResolve => {
-      const props: LimitAccessOverlayProps = { name, changes, remaining, stops: !tracked, onResolve }
-      store.actions.pushOverlay({ kind: LIMIT_ACCESS_OVERLAY, props: props as unknown as Record<string, unknown> })
+      const props: AgentChangeOverlayProps = { title, action, name, changes, nothing, remaining, note, stops: !tracked, onResolve }
+      store.actions.pushOverlay({ kind: AGENT_CHANGE_OVERLAY, props: props as unknown as Record<string, unknown> })
     })
     if (!ok) return false
     if (!tracked && !(await stopAgent(store, agentId, { confirm: false }))) return false
@@ -223,16 +244,16 @@ export async function limitAgentAccess(store: TuiStore, agentId: string): Promis
     const text = `Waiting for ${name}: it may still be starting`
     const waiting = setTimeout(() => store.actions.toast(text, 'info', 60_000), 1000)
     try {
-      await store.client.limitAccess(filePath)
+      await change.apply(filePath)
     } finally {
       clearTimeout(waiting)
       for (const toast of store.getState().toasts) if (toast.text === text) store.actions.dismissToast(toast.id)
     }
-    store.actions.toast(`${name} has limited access now`, 'success', 5000)
+    store.actions.toast(`${name} ${change.done}`, 'success', 5000)
     void store.actions.refreshTracked()
     return true
   } catch (err) {
-    failure(store, null, `${LIMITED_ACCESS} for ${name}`, err)
+    failure(store, null, `${change.title} for ${name}`, err)
     return false
   }
 }

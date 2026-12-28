@@ -395,6 +395,8 @@ export const IPC = {
   FILE_REVIEW_ACCEPT: 'adf:file:review-accept',
   FILE_LIMITED_ACCESS_CHECK: 'adf:file:limited-access-check',
   FILE_LIMIT_ACCESS: 'adf:file:limit-access',
+  FILE_CLAIM_CHECK: 'adf:file:claim-check',
+  FILE_CLAIM: 'adf:file:claim',
 
   // Open file request (main -> renderer)
   OPEN_FILE_REQUEST: 'adf:open-file-request',

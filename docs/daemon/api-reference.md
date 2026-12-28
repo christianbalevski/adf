@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 362 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 363 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -29,7 +29,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Health](#tag-health) (1)
 - [Daemon](#tag-daemon) (3)
 - [Events](#tag-events) (2)
-- [Agents](#tag-agents) (34)
+- [Agents](#tag-agents) (35)
 - [Loops](#tag-loops) (9)
 - [Chat](#tag-chat) (9)
 - [Files](#tag-files) (16)
@@ -317,6 +317,7 @@ Load, start, stop and inspect agents: status, config, tools, metadata, local tab
 | POST | [`/agents/autostart`](#op-autostartagents) | Scan folders and autostart their reviewed agents |
 | GET | [`/agents/review`](#op-getagentreview) | Review information for an .adf file |
 | POST | [`/agents/limit-access`](#op-limitagentaccess) | Limit the access of an accepted agent |
+| POST | [`/agents/claim`](#op-claimacceptedagent) | Claim an accepted agent |
 | POST | [`/agents/review/accept`](#op-acceptagentreview) | Mark an .adf file's agent as reviewed |
 | GET | [`/agents/{id}`](#op-getagent) | A running agent's or open document's reference (id, file, config) |
 | GET | [`/agents/{id}/status`](#op-getagentstatus) | Agent runtime status |
@@ -727,6 +728,11 @@ Example 200 (`application/json`):
         "string"
       ]
     },
+    "claim": {
+      "changes": [
+        "string"
+      ]
+    },
     "messaging": {
       "mode": "string"
     },
@@ -868,6 +874,54 @@ Example 200 (`application/json`):
 }
 ```
 
+<a id="op-claimacceptedagent"></a>
+
+### POST `/agents/claim`
+
+**Claim an accepted agent**
+
+The claim of POST /agents/review/accept, for an agent that was accepted without one and is not the owner's: a new identity under the local owner. It also removes the authorization of all code files, and deletes credentials that only the previous owner can open. `summary.claim.changes` of GET /agents/review lists what it changes for this agent. All of it is written, or nothing. It writes nothing when the agent is the owner's already. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `claim`), `password_required` while the file password is not entered, `identity_not_ready` without owner keys, `agent_leased` while another runtime runs the file, `read_only` when the file cannot be written.
+
+Operation `claimAcceptedAgent` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `filePath` | string | yes |  |
+
+```json
+{
+  "filePath": "string"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | object | Claimed |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`), or its config cannot be read (`config_unreadable`). Every route that opens an agent file can answer this |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "agentId": "string",
+  "filePath": "string",
+  "did": "string",
+  "changes": [
+    "string"
+  ]
+}
+```
+
 <a id="op-acceptagentreview"></a>
 
 ### POST `/agents/review/accept`
@@ -977,6 +1031,11 @@ Example 200 (`application/json`):
         "string"
       ],
       "remaining": [
+        "string"
+      ]
+    },
+    "claim": {
+      "changes": [
         "string"
       ]
     },
@@ -10680,6 +10739,11 @@ Example 200 (`application/json`):
         "string"
       ],
       "remaining": [
+        "string"
+      ]
+    },
+    "claim": {
+      "changes": [
         "string"
       ]
     },
@@ -22344,6 +22408,8 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 | `limitedAccess` | object |  | Limited access for this agent. Not part of `digest` while the agent runs |
 | `limitedAccess.changes` | string[] | yes | What limited access would change now, one sentence each; empty when nothing is left to limit |
 | `limitedAccess.remaining` | string[] | yes | What reaches outside all the same, because no setting covers it, such as a remote MCP server |
+| `claim` | object |  | Only for an accepted agent that is not the owner's |
+| `claim.changes` | string[] | yes | What POST /agents/claim would change, one sentence each |
 | `messaging` | object | yes |  |
 | `messaging.mode` | string | yes |  |
 | `network` | object | yes |  |

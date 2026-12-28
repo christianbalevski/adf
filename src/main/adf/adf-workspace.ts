@@ -1030,17 +1030,23 @@ export class AdfWorkspace {
    * rows so a fresh envelope can be provisioned. Returns true when dropped.
    */
   dropDeadCredentialsEnvelope(): boolean {
-    if (this.dekFor('credentials')) return false // unlocked/adopted — keep
-    const slots = this.readEnvelopeSlots('credentials')
-    if (!slots) return false // absent
-    if (slots.some((s) => s.type === 'password')) return false // recoverable via password
-    const algo = envelopeAlgo('credentials')
-    const rows = this.db.getAllIdentityRaw().filter((r) => r.encryption_algo === algo)
+    const dead = this.deadCredentials()
+    if (!dead) return false
     this.db.scrubbed(() => {
-      for (const row of rows) this.db.deleteIdentity(row.purpose)
+      for (const purpose of dead) this.db.deleteIdentity(purpose)
       this.db.deleteIdentity(ENVELOPE_PURPOSE_PREFIX + 'credentials')
     })
     return true
+  }
+
+  /** The credentials in an envelope that is dead here (dropDeadCredentialsEnvelope). Null when it is absent or can still be opened. */
+  deadCredentials(): string[] | null {
+    if (this.dekFor('credentials')) return null // unlocked/adopted
+    const slots = this.readEnvelopeSlots('credentials')
+    if (!slots) return null // absent
+    if (slots.some((s) => s.type === 'password')) return null // recoverable via password
+    const algo = envelopeAlgo('credentials')
+    return this.db.getAllIdentityRaw().filter((r) => r.encryption_algo === algo).map((r) => r.purpose)
   }
 
   /**

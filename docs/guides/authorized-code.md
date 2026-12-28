@@ -193,7 +193,7 @@ These paths **cannot** set the `authorized` flag:
 
 ## Agents From Someone Else
 
-Authorizations are stored in the `.adf` file, so an agent you receive can bring authorized code. Its review names the files. Accepting the agent as it is keeps them authorized; [limited access](security-and-identity.md#limited-access) removes the authorizations. Agents made from a template start with no authorized code.
+Authorizations are stored in the `.adf` file, so an agent you receive can bring authorized code. Its review names the files. Accepting the agent as it is keeps them authorized; [limited access](security-and-identity.md#limited-access) removes the authorizations, and so does [claiming an agent you accepted before](security-and-identity.md#claiming-an-agent-you-accepted-before). Agents made from a template start with no authorized code.
 
 ## Write Deauthorization
 
