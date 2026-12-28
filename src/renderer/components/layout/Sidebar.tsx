@@ -261,11 +261,11 @@ function loadRunningCollapsed(): boolean {
 /**
  * The Running list's height is a cap, not a size: the list is as tall as its
  * rows until it reaches the cap, then scrolls. Dragging the section's bottom
- * edge moves the cap. The default is the old fixed `max-h-36`, about six rows.
+ * edge moves the cap. The default accommodates six desktop rows.
  */
-const RUNNING_CAP_DEFAULT = 144
+const RUNNING_ROW_FALLBACK = 30
+const RUNNING_CAP_DEFAULT = 6 * RUNNING_ROW_FALLBACK
 const RUNNING_CAP_STORED_MAX = 4000
-const RUNNING_ROW_FALLBACK = 22
 /** Height the agent tree always keeps, however far the Running list is dragged. */
 const TREE_MIN_HEIGHT = 120
 
@@ -783,7 +783,7 @@ export function Sidebar({ overlay = false, preview = false, onNavigate }: { over
     <div data-compact-sidebar={overlay || undefined} className="w-full bg-surface-2 border-r border-hairline flex flex-col overflow-hidden">
       {/* Single header row: search · new · open · collapse. The search box
           doubles as the panel's title, so there is no separate label. */}
-      <div className="h-9 px-2.5 flex items-center gap-1 shrink-0">
+      <div className="h-11 px-2.5 flex items-center gap-1 shrink-0">
         <div className="relative flex-1 min-w-0">
           <svg
             width="11"
@@ -806,10 +806,10 @@ export function Sidebar({ overlay = false, preview = false, onNavigate }: { over
             onKeyDown={(e) => {
               if (e.key === 'Escape') setAgentSearch('')
             }}
-            disabled={directories.length === 0}
+            disabled={directories.length === 0 && !remotes.some(r => trackedByRuntime[r.id]?.directories.length)}
             placeholder="Search agents…"
             aria-label="Search agents"
-            className="w-full h-6 text-[11px] pl-6 pr-2 border border-[var(--adf-ui-border)] rounded bg-[var(--adf-ui-surface)] text-[var(--adf-ui-text)] placeholder:text-[var(--adf-ui-text-subtle)] outline-none focus:border-[var(--adf-ui-accent)] min-w-0 disabled:opacity-50 disabled:bg-transparent"
+            className="w-full h-[30px] text-[13px] pl-6 pr-2 border border-[var(--adf-ui-border)] rounded bg-[var(--adf-ui-surface)] text-[var(--adf-ui-text)] placeholder:text-[var(--adf-ui-text-subtle)] outline-none focus:border-[var(--adf-ui-accent)] min-w-0 disabled:opacity-50 disabled:bg-transparent"
           />
         </div>
         <Tooltip tip="New agent" shortcut={formatKey(ACCELERATORS.newAgent, IS_MAC)} className="flex">
@@ -903,7 +903,7 @@ export function Sidebar({ overlay = false, preview = false, onNavigate }: { over
                 />
               </div>
             )) : (
-                    <p className="pl-6 pr-3 py-[3px] text-[11px] leading-4 italic text-[var(--adf-ui-text-subtle)]">No agents</p>
+                    <p className="pl-6 pr-3 py-[3px] text-[13px] leading-[18px] italic text-[var(--adf-ui-text-subtle)]">No agents</p>
                   )
                 ) : (
                   <RemoteRuntimeTree
@@ -986,7 +986,7 @@ function RuntimeGroup({ runtime, onTrack, children }: { runtime: RuntimeView; on
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle() } }}
         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY }) }}
         data-runtime-header=""
-        className="sticky top-0 z-10 w-full pl-3 pr-1.5 pt-[5px] pb-[3px] text-[11px] leading-4 text-left flex items-center gap-1.5 text-[var(--adf-ui-text)] bg-surface-2 hover:bg-[var(--adf-ui-surface-hover)] cursor-pointer select-none"
+        className="sticky top-0 z-10 w-full pl-3 pr-1.5 pt-[5px] pb-[3px] text-[13px] leading-[18px] text-left flex items-center gap-1.5 text-[var(--adf-ui-text)] bg-surface-2 hover:bg-[var(--adf-ui-sidebar-hover)] cursor-pointer select-none"
       >
         <Chevron expanded={expanded} />
         {runtime.kind === 'remote' && <RemoteMark size={11} />}
@@ -1041,7 +1041,7 @@ const RemoteRuntimeTree = memo(function RemoteRuntimeTree({
   const visibleDirectories = searching ? slice.directories.filter((d) => (visibleFilesByDir[d]?.length ?? 0) > 0) : slice.directories
   const down = runtime.state !== 'connected'
   if (slice.directories.length === 0) {
-    return down ? null : <p className="pl-6 pr-3 py-[3px] text-[11px] leading-4 italic text-[var(--adf-ui-text-subtle)]">No agents</p>
+    return down ? null : <p className="pl-6 pr-3 py-[3px] text-[13px] leading-[18px] italic text-[var(--adf-ui-text-subtle)]">No agents</p>
   }
   return (
     <div
@@ -1100,7 +1100,7 @@ function Chevron({ expanded }: { expanded: boolean }) {
  * status dot is the single running indicator, so a row at rest carries no
  * chrome at all and the tree reads as names.
  */
-const RUN_CONTROL_SLOT = 'sidebar-run-control w-4 h-4 shrink-0'
+const RUN_CONTROL_SLOT = 'sidebar-run-control w-6 h-6 shrink-0'
 
 /** Keep the same target while pending, and swallow a second start/stop click. */
 function RunControlPlaceholder() {
@@ -1259,14 +1259,14 @@ const RunningSection = memo(function RunningSection({
         aria-expanded={!collapsed}
         onClick={toggle}
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle() } }}
-        className="w-full shrink-0 px-3 py-[3px] text-[11px] leading-4 text-left flex items-center gap-1.5 text-[var(--adf-ui-text-muted)] hover:bg-[var(--adf-ui-surface-hover)] cursor-pointer select-none"
+        className="w-full shrink-0 px-3 py-[3px] text-[13px] leading-[18px] text-left flex items-center gap-1.5 text-[var(--adf-ui-text-muted)] hover:bg-[var(--adf-ui-sidebar-hover)] cursor-pointer select-none"
       >
         <Chevron expanded={!collapsed} />
         <span className="relative shrink-0 w-2 h-2">
           <span className="absolute inset-0 rounded-full bg-green-400" />
         </span>
         <span className="font-medium flex-1 truncate">Running</span>
-        <span className="text-[10px] tabular-nums text-[var(--adf-ui-text-subtle)]">{rows.length}</span>
+        <span className="text-[12px] tabular-nums text-[var(--adf-ui-text-subtle)]">{rows.length}</span>
       </div>}
       {(fullHeight || !collapsed) && (
         <div ref={listRef} style={fullHeight ? undefined : { maxHeight: cap }} className="scrollbar-autohide min-h-0 overflow-y-auto">
@@ -1389,7 +1389,7 @@ const DirectorySection = memo(function DirectorySection({
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpanded() }
         }}
         onContextMenu={(e) => onDirContextMenu(e, dirPath, runtimeId)}
-        className="group w-full pl-3 pr-1.5 py-[3px] text-[11px] leading-4 text-left flex items-center gap-1.5 text-[var(--adf-ui-text-muted)] hover:bg-[var(--adf-ui-surface-hover)] cursor-pointer select-none"
+        className="group w-full pl-3 pr-1.5 py-[3px] text-[13px] leading-[18px] text-left flex items-center gap-1.5 text-[var(--adf-ui-text-muted)] hover:bg-[var(--adf-ui-sidebar-hover)] cursor-pointer select-none"
       >
         <Chevron expanded={expanded} />
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -1401,7 +1401,7 @@ const DirectorySection = memo(function DirectorySection({
           <span className="block font-medium truncate">{dirName}</span>
         </Tooltip>
         <span className="flex items-center gap-1.5">
-          <span className="text-[10px] tabular-nums text-[var(--adf-ui-text-subtle)]">
+          <span className="text-[12px] tabular-nums text-[var(--adf-ui-text-subtle)]">
             {activeCount > 0 ? `${activeCount}/${totalCount}` : totalCount}
           </span>
           {/* Same empty box as the agent row: the button steps aside while
@@ -1543,7 +1543,7 @@ const TreeNode = memo(function TreeNode({
             if (e.target !== e.currentTarget) return
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpanded() }
           }}
-          className="group flex items-center gap-1.5 py-[3px] text-[11px] leading-4 cursor-pointer text-[var(--adf-ui-text-muted)] hover:bg-[var(--adf-ui-surface-hover)]"
+          className="group flex items-center gap-1.5 py-[3px] text-[13px] leading-[18px] cursor-pointer text-[var(--adf-ui-text-muted)] hover:bg-[var(--adf-ui-surface-hover)]"
           style={{ paddingLeft: `${12 + depth * 16}px`, paddingRight: '6px' }}
         >
           <Chevron expanded={expanded} />
@@ -1553,7 +1553,7 @@ const TreeNode = memo(function TreeNode({
           <span className="font-medium flex-1 truncate">{entry.fileName}</span>
 
           <span className="flex items-center gap-1.5">
-            <span className="text-[10px] tabular-nums text-[var(--adf-ui-text-subtle)]">
+            <span className="text-[12px] tabular-nums text-[var(--adf-ui-text-subtle)]">
               {activeCount > 0 ? `${activeCount}/${totalCount}` : totalCount}
             </span>
             {/* Same empty box as the agent row: the button steps aside while
@@ -1750,9 +1750,11 @@ const AgentFileRow = memo(function AgentFileRow({
       data-active={isActive || undefined}
       data-sidebar-agent-row=""
       data-agent-state={compact ? dotState : undefined}
-      className={`group flex items-center relative gap-1.5 py-[3px] text-[11px] leading-4 cursor-pointer transition-colors ${
+      className={`group flex items-center relative gap-1.5 min-h-[30px] py-[3px] text-[13px] leading-[18px] cursor-pointer transition-colors ${
         isActive
-          ? 'bg-[var(--adf-ui-selection)] text-[var(--adf-ui-text)] [--row-bg:var(--adf-ui-selection)]'
+          ? depth === 0 && !compact
+            ? 'bg-[var(--adf-ui-accent-subtle)] text-[var(--adf-ui-text)] [--row-bg:var(--adf-ui-accent-subtle)]'
+            : 'bg-[var(--adf-ui-selection)] text-[var(--adf-ui-text)] [--row-bg:var(--adf-ui-selection)]'
           : `${isRunning ? 'text-[var(--adf-ui-text)]' : 'text-[var(--adf-ui-text-muted)]'} hover:bg-[var(--adf-ui-sidebar-hover)] [--row-bg:var(--adf-surface-2)] hover:[--row-bg:var(--adf-ui-sidebar-hover)]`
       }`}
       style={{ paddingLeft: `${12 + depth * 16}px`, paddingRight: '6px' }}
@@ -1880,7 +1882,7 @@ const AgentFileRow = memo(function AgentFileRow({
     </div>
     {file.problem && (
       // The avatar's tooltip has the full text.
-      <div data-agent-problem="" onClick={handleOpen} className="cursor-pointer pb-1 pr-1.5 text-[10px] leading-snug text-[var(--adf-ui-warning)]"
+      <div data-agent-problem="" onClick={handleOpen} className="cursor-pointer pb-1 pr-1.5 text-[12px] leading-snug text-[var(--adf-ui-warning)]"
         style={{ paddingLeft: `${34 + depth * 16}px` }}>
         <p className="m-0 line-clamp-2 break-words">{file.problem === OWNER_LOCKED_TEXT ? OWNER_LOCKED_SHORT_TEXT : file.problem}</p>
       </div>

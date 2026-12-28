@@ -326,19 +326,26 @@ body,
   background: rgb(0 0 0 / 0.24);
 }
 
+/* A long file name must leave the dialog's close button reachable. */
+dialog[aria-labelledby] h2[id] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Reusable field input style for config editor */
 .field-input {
   width: 100%;
   padding: 4px 8px;
   font-size: 13px;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
-  outline: none;
-  background: #fafafa;
+  min-height: var(--adf-ui-control-height);
+  border: 1px solid var(--adf-ui-border);
+  border-radius: var(--adf-ui-control-radius);
+  color: var(--adf-ui-text);
+  background: var(--adf-ui-surface-raised);
 }
 
 .field-input:focus {
-  border-color: #93c5fd;
+  border-color: var(--adf-ui-accent);
 }
 
 /* Dark mode body */
@@ -446,17 +453,6 @@ body,
 
 .dark .scrollbar-autohide:hover::-webkit-scrollbar-thumb:hover {
   background: #737373;
-}
-
-/* Dark field input */
-.dark .field-input {
-  background: #262626;
-  border-color: #404040;
-  color: #f5f5f5;
-}
-
-.dark .field-input:focus {
-  border-color: #93c5fd;
 }
 
 /* Subtle pulse animation for mesh indicator. The glow sits on a pseudo-element
@@ -964,87 +960,19 @@ body > canvas {
   max-height: 128px;
 }
 
-/* AgentLoop activity — the latest step glimmers while the agent continues.
-   Painted through the text: the base is the element's own (muted neutral)
-   colour, the highlight is the theme's full text colour, so it reads in both
-   light and dark. text-fill (not `color`) goes transparent so currentColor
-   keeps feeding the gradient. Reduced motion gets plain static text. */
+/* Preserve readable suggestion labels in narrow desktop panes. */
+.home-ideas { container: home-ideas / inline-size; }
+@container home-ideas (max-width: 530px) {
+  .home-ideas > .home-idea:nth-child(3) { display: none; }
+}
+@container home-ideas (max-width: 400px) {
+  .home-ideas:not(.phone-suggestions) > .home-idea:nth-child(2) { display: none; }
+}
+
+/* A new idea fades into its own fixed slot. Keep the button itself stable. */
 @media (prefers-reduced-motion: no-preference) {
-  @keyframes adfShimmerText {
-    from { background-position: 100% 0; }
-    to { background-position: 0 0; }
-  }
-  .adf-shimmer-text {
-    background-image: linear-gradient(
-      90deg,
-      currentColor 0%,
-      currentColor 38%,
-      color-mix(in srgb, currentColor 45%, white) 50%,
-      currentColor 62%,
-      currentColor 100%
-    );
-    background-size: 300% 100%;
-    background-repeat: no-repeat;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: adfShimmerText 2s linear infinite;
-  }
-  /* Live step (chat activity tail, title bar): brand §8 animates opacity
-     only, on --ease. Undo the base sweep (gradient text) and breathe the
-     label's own colour between full and faint. Reduced motion: static. */
-  @keyframes adfActivityPulse {
-    from { opacity: 1; }
-    to { opacity: 0.45; }
-  }
-  .adf-shimmer-text--activity {
-    background-image: none;
-    -webkit-text-fill-color: currentColor;
-    animation: adfActivityPulse 0.9s var(--ease) infinite alternate;
-  }
-  /* Title-bar variant: slower sweep, narrower highlight, so it glimmers
-     rather than flashes on chrome that is always in view. */
-  .adf-shimmer-text--slow {
-    background-image: linear-gradient(
-      90deg,
-      currentColor 0%,
-      currentColor 44%,
-      color-mix(in srgb, currentColor 45%, white) 50%,
-      currentColor 56%,
-      currentColor 100%
-    );
-    animation-duration: 3s;
-  }
-}
-
-
-/* --- Home suggestion rows ----------------------------------------------
-   Rows of chips that stand still, wider than the page, starting centred,
-   the edges faded. A row scrolls sideways by hand (a swipe or Shift+wheel)
-   with no scrollbar. SuggestionRows fades one row out, swaps its chips,
-   and fades it back in: opacity only, smooth on every display. */
-.home-suggestion-row {
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  overscroll-behavior-x: contain;
-  mask-image: linear-gradient(to right, transparent, #000 10%, #000 90%, transparent);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 10%, #000 90%, transparent);
-  transition: opacity 500ms ease-in-out;
-}
-.home-suggestion-row::-webkit-scrollbar {
-  display: none;
-}
-/* Centred when it fits; when wider, its start is reachable by scrolling. */
-.home-suggestion-track {
-  display: flex;
-  gap: 0.5rem;
-  width: max-content;
-  margin-inline: auto;
-}
-.home-suggestion-row[data-fading] {
-  opacity: 0;
-  transition-duration: 300ms;
+  .home-idea > span { animation: homeIdeaIn 280ms ease-out; }
+  @keyframes homeIdeaIn { from { opacity: 0.35; } }
 }
 
 /* Carousel edge fades: only on a side that has more cards behind it, so

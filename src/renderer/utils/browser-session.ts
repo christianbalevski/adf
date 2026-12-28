@@ -7,6 +7,12 @@ export function isStandaloneBrowser(): boolean {
     (globalThis.navigator as Navigator & { standalone?: boolean })?.standalone === true
 }
 
+/** Root zoom would also scale visual viewport offsets, keyboard height and
+ * touch targets. Keep the saved scale for desktop windows and browser tabs. */
+export function supportsUiScale(compact: boolean): boolean {
+  return typeof window === 'undefined' || window.adfApi?.platform !== 'web' || (!compact && !isStandaloneBrowser())
+}
+
 /** Installed Studio leaves agent banners to the OS. Keep the shared preference intact. */
 export function supportsAgentToasts(): boolean {
   return typeof window === 'undefined' || window.adfApi?.platform !== 'web' || !isStandaloneBrowser()

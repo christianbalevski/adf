@@ -33,6 +33,30 @@ describe('dock layout persistence', () => {
     expect(s.logsAutoRefresh).toBe(true)
   })
 
+  it('temporarily folds only Overview beside a center chat and honors a manual open', async () => {
+    const store = await freshStore()
+    const { selectDockCollapsed } = await import('../../../src/renderer/stores/app.store')
+    store.setState({ chatPlacement: 'center', centerChatTabActive: true, overviewCollapsedForWidth: true })
+    const state = store.getState()
+    expect(selectDockCollapsed(state)).toBe(true)
+    expect(selectDockCollapsed({ ...state, centerChatTabActive: false })).toBe(false)
+    expect(selectDockCollapsed({ ...state, rightPanel: 'files' })).toBe(false)
+    expect(selectDockCollapsed({ ...state, chatPlacement: 'side' })).toBe(false)
+    expect(selectDockCollapsed({ ...state, showMeshGraph: true })).toBe(false)
+    expect(storage.has('adf-dock-collapsed')).toBe(false)
+
+    state.toggleRightPanel()
+    expect(selectDockCollapsed(store.getState())).toBe(false)
+    store.setState({ overviewCollapsedForWidth: true })
+    state.expandRightPanelToTab('overview')
+    expect(selectDockCollapsed(store.getState())).toBe(false)
+
+    store.setState({ overviewCollapsedForWidth: true })
+    const restarted = (await freshStore()).getState()
+    expect(restarted.overviewCollapsedForWidth).toBe(false)
+    expect(restarted.rightPanelCollapsed).toBe(false)
+  })
+
   it('every writer persists, and a restart restores it', async () => {
     const store = await freshStore()
     store.getState().expandRightPanelToTab('agent', 'config')

@@ -16,11 +16,11 @@ Studio asks for it the first time you send a task.
 
 Home is the screen Studio shows when no agent is open. Type what you want an agent to do in the message box and press Enter.
 
-The chips on this screen set up the agent before it exists: its name, under the avatar, and in the box the template it is built from, the provider and model it starts on, and the folder its file goes in. The defaults work for a first run. A suggestion above the box fills an empty box when clicked; with text already typed, it is added on a new line below it.
+The chips on this screen set up the agent before it exists: its name, under the avatar, and in the box the template it is built from, the provider and model it starts on, and the folder its file goes in. The defaults work for a first run. A suggestion beside the box (below it on a computer, above it on a phone) fills an empty box when clicked; with text already typed, it is added on a new line below it.
 
 ## 2. Connect a provider when asked
 
-With no provider ready, Home shows a **Model provider** card, and Enter opens the provider sheet instead of making an agent. A provider is ready when it has a key or a sign-in and a default model.
+With no provider ready, Home shows **Connect a provider** in place of the send button. It opens the provider sheet, and so does Enter with a message typed. Your message stays in the box: send it after the setup. A provider is ready when it has a key or a sign-in and a default model.
 
 In Browser Studio, ChatGPT subscription setup requires signing the daemon in
 through desktop Studio or `adf auth login chatgpt` first. Existing daemon

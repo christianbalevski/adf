@@ -10,18 +10,12 @@ import { useMesh } from '../../hooks/useMesh'
 import { useDashboardData } from './useDashboardData'
 import { HomeComposer } from './HomeComposer'
 import { HomeStatusLine } from './HomeStatusLine'
-import { ConnectProviderCard, HomeProvidersProvider } from './HomeProviders'
+import { HomeProvidersProvider } from './HomeProviders'
 import { HomeExplainer, useRerollQuips } from './HomeExplainer'
 import { useHomeCreature, useIdentityDraft } from './NextAgentIdentity'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 
-/**
- * Home, shown when no .adf is open. One face, first run or not: the status
- * line once there is anything to count, a connect-provider card in the
- * middle until one exists, and the composer pinned at the bottom like any
- * chat, carrying its own name, provider and folder chips. A message sent
- * from the composer is a new agent.
- */
+/** A first message on Home creates an agent. Going Home leaves any open agent intact. */
 export function HomeScreen() {
   const { loadDirectories } = useTrackedDirs()
   const { enableMesh } = useMesh()
@@ -75,38 +69,22 @@ function HomeBody({ runtime }: { runtime: RuntimeId }) {
     if (runtime !== LOCAL_RUNTIME) void trackedDirsActions(runtime).loadDirectories().catch(() => {})
   }, [runtime])
 
-  const hasAgents = (data.agentStats?.total ?? 0) > 0
-
   return (
     <HomeProvidersProvider>
-    <div data-compact-home={compact ? '' : undefined} className="relative flex flex-1 flex-col overflow-hidden">
-      <div className="relative flex-1 overflow-y-auto">
-        <div className="relative mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pb-6 pt-8">
-          {hasAgents && <HomeStatusLine data={data} />}
-
-          {/* The middle: three faint beats on what this screen does, and,
-              until a provider exists, the card asking for one. The card goes
-              the moment there is one; the chip in the composer takes over. */}
-          <div className="flex flex-1 flex-col items-center justify-center gap-10 py-10">
+      <div data-compact-home={compact ? '' : undefined} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {/* On a phone only the introduction scrolls, keeping the input above the keyboard. */}
+        <div className={compact ? 'flex min-h-0 flex-1 flex-col overflow-y-auto' : 'contents'}>
+          <div className={`mx-auto w-full max-w-3xl shrink-0 px-4 ${compact ? 'min-h-14 pt-2' : 'min-h-16 pt-8'}`}>
+            <HomeStatusLine data={data} />
+          </div>
+          <div className={compact ? 'my-auto py-4' : 'mt-auto pb-12 pt-5'}>
             <HomeExplainer did={identity.draft?.did ?? null} quip={quips.quip} creature={creature} nameSlot={setNameSlot}>
               <RuntimeSelect runtime={runtime} />
             </HomeExplainer>
-            {!compact && <ConnectProviderCard />}
           </div>
         </div>
-      </div>
-
-      {/* The composer, pinned. No divider: the content above fades out
-          under the suggestion rows instead. */}
-      <div className="relative shrink-0 pb-5 pt-3">
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-x-0 -top-10 h-10"
-          style={{ background: 'linear-gradient(to bottom, transparent, var(--adf-ui-canvas))' }}
-        />
         <HomeComposer runtime={runtime} identity={identity} nameSlot={nameSlot} onReroll={onReroll} onCreated={resetQuips} onSending={onSending} />
       </div>
-    </div>
     </HomeProvidersProvider>
   )
 }
@@ -120,13 +98,13 @@ function RuntimeSelect({ runtime }: { runtime: RuntimeId }) {
   const setHomeRuntime = useAppStore((s) => s.setHomeRuntime)
   if (runtimes.length < 2) return null
   return (
-    <label className="mt-1 inline-flex items-center gap-1 text-[12px] text-[var(--adf-ui-text-subtle)]">
+    <label className="mt-1 inline-flex max-w-full items-center gap-1 text-[13px] text-[var(--adf-ui-text-subtle)]">
       on
       <select
         value={runtime}
         onChange={(e) => setHomeRuntime(e.target.value)}
         aria-label="Runtime the new agent is created on"
-        className="cursor-pointer rounded-sm bg-transparent pr-0.5 font-medium text-[var(--adf-ui-text-muted)] outline-none hover:text-[var(--adf-ui-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus)]"
+        className="min-w-0 cursor-pointer truncate rounded-sm bg-transparent pr-0.5 font-medium text-[var(--adf-ui-text-muted)] outline-none hover:text-[var(--adf-ui-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--focus)]"
       >
         {runtimes.map((r) => (
           <option key={r.id} value={r.id} disabled={r.state !== 'connected'}>

@@ -583,7 +583,7 @@ export function IdentityPanel() {
           <span className="text-amber-500 dark:text-amber-400">Locked</span> = agent code cannot access &nbsp; <span className="text-neutral-500 dark:text-neutral-400">Unlocked</span> = agent code can read via get_identity
         </p>
         {revealNote && (
-          <p className="text-[10px] text-amber-500 dark:text-amber-400 mb-2">{revealNote}</p>
+          <p role="status" className="mb-2 text-[13px] text-[var(--adf-ui-warning)] [overflow-wrap:anywhere]">{revealNote}</p>
         )}
         {entries.length === 0 ? (
           <p className="text-xs text-[var(--adf-ui-text-subtle)]">No identity entries</p>
@@ -592,11 +592,12 @@ export function IdentityPanel() {
             {entries.map((entry) => (
               <div
                 key={entry.purpose}
-                className="group flex items-center gap-2 px-2 py-1.5 rounded hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                className="flex flex-wrap items-center gap-x-2 rounded px-2 py-1.5 hover:bg-[var(--adf-ui-surface-hover)]"
               >
                 <button
                   onClick={() => handleToggleCodeAccess(entry.purpose, entry.code_access)}
-                  className={`shrink-0 transition-colors ${
+                  aria-label={`${entry.code_access ? 'Block' : 'Allow'} agent code access to ${entry.purpose}`}
+                  className={`flex min-h-[var(--adf-ui-control-height)] shrink-0 items-center justify-center pointer-coarse:min-w-11 transition-colors ${
                     entry.code_access
                       ? 'text-[var(--adf-ui-icon-muted)] hover:text-[var(--adf-ui-text-subtle)]'
                       : 'text-amber-500 dark:text-amber-400'
@@ -617,26 +618,30 @@ export function IdentityPanel() {
                     </svg>
                   )}
                 </button>
-                <span className="flex-1 text-[11px] font-mono text-neutral-700 dark:text-neutral-300 truncate" title={entry.purpose}>
+                <span className="flex-1 text-xs font-mono text-[var(--adf-ui-text)] [overflow-wrap:anywhere]" title={entry.purpose}>
                   {entry.purpose}
                 </span>
-                <span className="text-[11px] text-[var(--adf-ui-text-subtle)] truncate max-w-[100px]">
+                <span className="max-w-[100px] truncate text-xs text-[var(--adf-ui-text-subtle)]">
                   {revealed[entry.purpose] !== undefined
                     ? revealed[entry.purpose]
                     : '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022'}
                 </span>
-                <button
-                  onClick={() => handleReveal(entry.purpose)}
-                  className="shrink-0 text-[10px] text-blue-600 dark:text-blue-400 hover:underline opacity-0 group-hover:opacity-100 transition-opacity"
-                >
-                  {revealed[entry.purpose] !== undefined ? 'Hide' : 'Reveal'}
-                </button>
-                <button
-                  onClick={() => handleDeleteEntry(entry.purpose)}
-                  className="shrink-0 text-[10px] text-red-500 hover:underline opacity-0 group-hover:opacity-100 transition-opacity"
-                >
-                  Delete
-                </button>
+                <div className="ml-auto flex items-center gap-3">
+                  <button
+                    aria-label={`${revealed[entry.purpose] !== undefined ? 'Hide' : 'Reveal'} ${entry.purpose}`}
+                    onClick={() => handleReveal(entry.purpose)}
+                    className="min-h-[var(--adf-ui-control-height)] text-xs text-[var(--adf-ui-accent)] hover:underline pointer-coarse:min-w-11"
+                  >
+                    {revealed[entry.purpose] !== undefined ? 'Hide' : 'Reveal'}
+                  </button>
+                  <button
+                    aria-label={`Delete ${entry.purpose}`}
+                    onClick={() => handleDeleteEntry(entry.purpose)}
+                    className="min-h-[var(--adf-ui-control-height)] text-xs text-[var(--adf-ui-danger)] hover:underline pointer-coarse:min-w-11"
+                  >
+                    Delete
+                  </button>
+                </div>
               </div>
             ))}
           </div>

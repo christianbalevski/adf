@@ -143,6 +143,9 @@ describe('save status', () => {
     expect(html).toContain('Not saved: No workspace open')
     expect(html).toContain('role="alert"')
     expect(html).toContain('>Retry<')
+    expect(html).toContain('>Discard<')
+    expect(html).not.toContain('truncate')
+    expect(html).toContain('overflow-wrap:anywhere')
     expect(renderToStaticMarkup(<SaveStatusLine status={{ kind: 'idle' }} onRetry={() => {}} onDiscard={() => {}} />)).toBe('')
   })
 

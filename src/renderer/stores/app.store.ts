@@ -235,6 +235,8 @@ export interface AppState {
   /** Expanded width in px, committed when a drag is released. SidebarFrame mirrors it into a CSS variable. */
   sidebarWidth: number
   rightPanelCollapsed: boolean
+  /** Temporary Overview rail in a narrow window. Never saved with the user's choice. */
+  overviewCollapsedForWidth: boolean
   theme: 'light' | 'dark' | 'system'
   uiFont: UiFont
   uiFontCustom: string
@@ -424,6 +426,10 @@ export const selectActiveDockPanel = (s: AppState): RightPanel => {
   return s.rightPanel
 }
 
+export const selectDockCollapsed = (s: AppState): boolean =>
+  s.rightPanelCollapsed || (s.overviewCollapsedForWidth && selectChatInCenter(s)
+    && s.centerChatTabActive && selectActiveDockPanel(s) === 'overview')
+
 /**
  * Whether the "promote chat to the center stage" affordance should be offered.
  * Only the dock offers it, and never while the fleet map holds the stage —
@@ -450,6 +456,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sidebarCollapsed: false,
   sidebarWidth: loadStoredSize(SIDEBAR_WIDTH_KEY, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX),
   rightPanelCollapsed: loadFlag(DOCK_COLLAPSED_KEY, false),
+  overviewCollapsedForWidth: false,
   theme: 'system',
   uiFont: UI_FONT_DEFAULT,
   uiFontCustom: '',
@@ -512,7 +519,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setRightPanel: (panel) => {
     if (isCompactWebLayout()) { get().expandRightPanelToTab(panel); return }
-    set({ rightPanel: panel })
+    set({ rightPanel: panel, overviewCollapsedForWidth: false })
   },
   setAgentSubTab: (tab) => {
     if (isCompactWebLayout()) { useCompactNavigationStore.setState({ agentSubTab: tab }); return }
@@ -576,7 +583,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       useCompactNavigationStore.setState(s => ({ panel: s.panel === 'details' ? null : 'details' }))
       return
     }
-    set((s) => ({ rightPanelCollapsed: !s.rightPanelCollapsed }))
+    set((s) => ({ rightPanelCollapsed: !selectDockCollapsed(s), overviewCollapsedForWidth: false }))
   },
   setTheme: (theme) => set({ theme }),
   setUiFont: (uiFont) => set({ uiFont }),
@@ -641,6 +648,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return {
         rightPanelCollapsed: false,
+        overviewCollapsedForWidth: false,
         rightPanel: panel,
         ...(subTab ? { agentSubTab: subTab } : {})
       }

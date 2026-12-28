@@ -533,7 +533,8 @@ See [Saving](#saving). **Back to app** closes Settings.
 - **Theme**: **Light**, **Dark** or **System**.
 - **Agent avatars**: **Orbital** or **Emoji**, in lists, the title bar and the Mesh view.
 - **Chat width**: **Comfortable** or **Full**, for the chat when it is in the center.
-- **Font family** and **UI scale**.
+- **Font family**.
+- **UI scale**, in desktop Studio and in a browser tab of a computer. The phone layout and an installed web app have none.
 
 ## Usage
 

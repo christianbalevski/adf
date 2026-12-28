@@ -149,8 +149,8 @@ export async function connectPwa(): Promise<void> {
     badge()
   }
   const updateTheme = () => {
-    const theme = document.querySelector('meta[name="theme-color"]')
-    theme?.setAttribute('content', document.documentElement.classList.contains('dark') ? '#0c0e13' : '#ffffff')
+    const color = document.documentElement.classList.contains('dark') ? '#0c0e13' : '#ffffff'
+    document.querySelectorAll('meta[name="theme-color"]').forEach(tag => tag.setAttribute('content', color))
   }
   new MutationObserver(updateTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   updateTheme()

@@ -34,7 +34,7 @@ export function useConfigNavEntry(title: unknown, ref: RefObject<HTMLElement | n
 }
 
 /** The space the sticky header covers; sections scroll to just below it. */
-export const CONFIG_NAV_OFFSET_CLASS = 'scroll-mt-11'
+export const CONFIG_NAV_OFFSET_CLASS = 'scroll-mt-[var(--config-nav-height,2.75rem)]'
 
 export function ConfigNavProvider({ scrollRef, status, notice, children }: {
   scrollRef: RefObject<HTMLElement | null>
@@ -123,7 +123,11 @@ function ConfigNavBar({ scrollRef, entries, layoutTick, status, notice }: {
     scroller.addEventListener('keydown', unpin)
     scroller.addEventListener('pointerdown', unpin)
     // Sections collapsing or expanding move everything below them.
-    const ro = new ResizeObserver(onScroll)
+    // A save refusal can wrap to several lines. Keep jump targets below it.
+    const ro = new ResizeObserver(() => {
+      if (barRef.current) scroller.style.setProperty('--config-nav-height', `${barRef.current.offsetHeight + 8}px`)
+      onScroll()
+    })
     for (const child of Array.from(scroller.children)) ro.observe(child)
     onScroll()
     return () => {
@@ -212,7 +216,7 @@ function ConfigNavBar({ scrollRef, entries, layoutTick, status, notice }: {
       </button>
       {status}
       </div>
-      {notice}
+      <div className="max-h-[35dvh] overflow-y-auto">{notice}</div>
       {open && (
         <div className="absolute inset-x-2 top-full mt-1 rounded-lg border border-hairline bg-surface-0 shadow-lg">
           <input

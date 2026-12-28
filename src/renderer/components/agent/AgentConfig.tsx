@@ -1467,6 +1467,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
     .sort(([a], [b]) => a.localeCompare(b)) as Array<[string, Exclude<TableProtectionLevel, 'none'>]>
   const protectedTableNames = new Set(tableProtectionEntries.map(([table]) => table))
   const availableTablesForProtection = localTableNames.filter((name) => !protectedTableNames.has(name))
+  const saveLine = <SaveStatusLine status={saveStatus} onRetry={retrySave} onDiscard={discardFailedSave} />
 
   return (
     <DraftScopeContext.Provider value={drafts}>
@@ -1477,32 +1478,36 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
       <MaybeConfigNav
         enabled={!template}
         scrollRef={scrollRef}
-        status={<SaveStatusLine status={saveStatus} onRetry={retrySave} onDiscard={discardFailedSave} />}
-        notice={<><ModelNotInEffectLine onRetry={configConflict || saveStatus.kind === 'saving' || saveStatus.kind === 'error' ? undefined : () => save(local)} />{configConflict && configConflict.owner === filePath ? (
-          <ChangedElsewhereNotice
-            what="The config"
-            writer={configConflict.writer}
-            onReload={() => {
-              const theirs = configConflict.theirs
-              setConfigConflict(null)
-              if (theirs) {
-                useAgentStore.getState().setConfigRevision(configConflict.revision)
-                setConfig(theirs)
-              } else {
-                reloadConfig()
-              }
-            }}
-            onKeep={() => {
-              const { mine, revision } = configConflict
-              setConfigConflict(null)
-              setSaveStatus({ kind: 'saving' })
-              savingRef.current = true
-              setLocal(mine)
-              setConfig(mine)
-              persistConfig(mine, revision)
-            }}
-          />
-        ) : null}</>}
+        status={saveStatus.kind !== 'error' && saveLine}
+        notice={<>
+          {saveStatus.kind === 'error' && saveLine}
+          <ModelNotInEffectLine onRetry={configConflict || saveStatus.kind === 'saving' || saveStatus.kind === 'error' ? undefined : () => save(local)} />
+          {configConflict && configConflict.owner === filePath ? (
+            <ChangedElsewhereNotice
+              what="The config"
+              writer={configConflict.writer}
+              onReload={() => {
+                const theirs = configConflict.theirs
+                setConfigConflict(null)
+                if (theirs) {
+                  useAgentStore.getState().setConfigRevision(configConflict.revision)
+                  setConfig(theirs)
+                } else {
+                  reloadConfig()
+                }
+              }}
+              onKeep={() => {
+                const { mine, revision } = configConflict
+                setConfigConflict(null)
+                setSaveStatus({ kind: 'saving' })
+                savingRef.current = true
+                setLocal(mine)
+                setConfig(mine)
+                persistConfig(mine, revision)
+              }}
+            />
+          ) : null}
+        </>}
       >
       <div className={template ? 'space-y-4' : 'p-3 space-y-4'}>
         {/* Identity */}
@@ -1511,6 +1516,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           <Field label="Name">
             <input
               ref={nameInputRef}
+              aria-label="Name"
+              aria-invalid={!!nameError}
               type="text"
               value={editingName !== null ? editingName : local.name}
               onChange={(e) => {
@@ -1532,15 +1539,16 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               className="field-input"
             />
             {nameError ? (
-              <p className="text-[10px] text-red-400 mt-0.5">{nameError}</p>
+              <p role="alert" className="mt-1 text-[13px] text-[var(--adf-ui-danger)] [overflow-wrap:anywhere]">{nameError}</p>
             ) : (
-              <p className="text-[10px] text-[var(--adf-ui-text-subtle)] mt-0.5">Press Enter to rename.</p>
+              <p className="mt-1 text-xs text-[var(--adf-ui-text-subtle)]">Press Enter to rename.</p>
             )}
             <HiddenTextNote value={local.name} />
           </Field>
           <Field label="Description">
             <input
               type="text"
+              aria-label="Description"
               value={local.description}
               onChange={(e) => save({ ...local, description: e.target.value })}
               className="field-input"
@@ -1561,6 +1569,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           </Field>
           <Field label="Start in state" hint="State the agent boots into on startup. Runtime state is not persisted.">
             <select
+              aria-label="Start in state"
               value={local.start_in_state ?? 'active'}
               onChange={(e) => {
                 const val = e.target.value as StartInState
@@ -6060,34 +6069,37 @@ function Section({
     return () => cancelAnimationFrame(raf)
   }, [isTarget])
   return (
-    <div ref={rootRef} tabIndex={-1} data-testid={testId} className={`${CONFIG_NAV_OFFSET_CLASS} bg-white dark:bg-neutral-800 rounded-lg border ${locked ? 'border-amber-300 dark:border-amber-600' : 'border-neutral-200 dark:border-neutral-700'} ${collapsed ? 'p-2.5' : 'p-3'}`}>
-      <h4
-        className="text-xs font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider flex items-center gap-1.5 cursor-pointer select-none"
-        onClick={() => setCollapsed(!collapsed)}
-      >
-        <svg
-          width={10} height={10} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"
-          className={`shrink-0 transition-transform ${collapsed ? '' : 'rotate-90'}`}
-        >
-          <polyline points="9 18 15 12 9 6" />
-        </svg>
-        {title}
+    <div ref={rootRef} tabIndex={-1} data-testid={testId} className={`${CONFIG_NAV_OFFSET_CLASS} rounded-lg border bg-[var(--adf-ui-surface)] px-3 py-2 ${locked ? 'border-[var(--adf-ui-warning)]/50' : 'border-hairline'}`}>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+        <h4 className="min-w-0 grow">
+          <button
+            type="button"
+            aria-expanded={!collapsed}
+            className="flex w-full min-h-[var(--adf-ui-control-height)] items-center gap-1.5 rounded text-left text-[13px] font-semibold text-[var(--adf-ui-text)] hover:text-[var(--adf-ui-accent)]"
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            <svg
+              aria-hidden width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
+              className={`shrink-0 transition-transform ${collapsed ? '' : 'rotate-90'}`}
+            >
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+            {title}
+          </button>
+        </h4>
         {hint && <InfoHint tip={hint} />}
-        {onToggleLock && (
-          <LockBadge locked={!!locked} onClick={onToggleLock} />
-        )}
+        {onToggleLock && <LockBadge size="section" locked={!!locked} onClick={onToggleLock} />}
+        {action}
+        {docs && <DocsLink href={docs} className="min-h-[var(--adf-ui-control-height)] !text-xs" />}
         {collapsed && summary && (
-          <span className="ml-auto font-normal normal-case tracking-normal text-[10px] text-[var(--adf-ui-text-subtle)] truncate">{summary}</span>
+          <span className="basis-full truncate pl-[18px] text-xs text-[var(--adf-ui-text-subtle)]">{summary}</span>
         )}
-        {action && (
-          <span className={`flex items-center ${collapsed && summary ? 'ml-2' : 'ml-auto'}`} onClick={(e) => e.stopPropagation()}>{action}</span>
-        )}
-        {docs && <DocsLink href={docs} className={(collapsed && summary) || action ? 'ml-2' : 'ml-auto'} />}
-      </h4>
+      </div>
       {!collapsed && (
-        // Locked means the agent's own config edits are refused here; the
-        // owner still edits. The header badge says so — nothing is disabled.
-        <div className="space-y-2 mt-2">{children}</div>
+        <div className="space-y-3 mt-2 pb-1">
+          {locked && <p className="text-xs text-[var(--adf-ui-warning)]">Locked for the agent. You can still edit this section.</p>}
+          {children}
+        </div>
       )}
     </div>
   )
@@ -6175,7 +6187,7 @@ function Field({
 }) {
   return (
     <div>
-      <label className="block text-xs text-neutral-500 dark:text-neutral-400 mb-0.5">
+      <label className="mb-1 block text-[13px] font-medium text-[var(--adf-ui-text)]">
         {label}
         {hint && <InfoHint tip={hint} />}
       </label>

@@ -1,107 +1,102 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Dialog } from '../common/Dialog'
+import { usePrefersReducedMotion } from '../orbital/orbital-env'
 import { pickSuggestions } from './suggestions'
 
-/** How often one row changes; the rows take turns, so each changes every SWAP_MS × rows. */
-const SWAP_MS = 5000
-/** The fade out, then the fade in (globals.css .home-suggestion-row). */
-const FADE_OUT_MS = 300
+// Keep the labels short enough to read in place. Picking one fills the
+// draft with a concrete, editable task. More ideas draws from the full pool.
+const IDEAS = [
+  ['Organize my notes', 'Keep an index of the notes I send you by topic. Link related notes and flag open questions.'],
+  ['Plan my week', 'Every Monday, help me pick three priorities and plan my week around them.'],
+  ['Build a tracker', 'Build a page for my projects. Show the next step, owner and deadline for each one, and update it as I send you news.'],
+  ['Watch a website', 'Watch a website I give you and tell me when its content changes. Include a short summary of what changed.'],
+  ['Track receipts', 'Turn the receipts I send you into a spreadsheet and total the expenses by category each month.'],
+  ['Quiz me daily', 'Make a short daily quiz from the notes I send you. Revisit questions I missed.'],
+  ['Draft replies', 'Draft a reply to each email I forward you and ask me to review it.'],
+  ['Follow a topic', 'Send me a weekly digest of new research on a topic I choose. Include links to the sources.'],
+  ['Find duplicates', 'Whenever I give you a folder, list duplicate files and how much space they take. Leave the files alone.'],
+  ['Make a trip plan', 'Turn the travel confirmations I forward you into a day-by-day itinerary and flag any gaps.'],
+  ['Track prices', 'Track prices for the products I send you and alert me when one drops below my budget.'],
+  ['Summarize PDFs', 'Keep an index of the PDFs I give you with a short summary and the key dates in each one.'],
+] as const
 
-/**
- * Rows of suggestion chips that stand still. Every few seconds one row,
- * in turn, fades to chips not on screen. Nothing slides: text moving a few
- * pixels a second judders on a standard-density monitor however it is
- * drawn, while an opacity fade is smooth everywhere. A row is wider than
- * the page and starts centred; a sideways swipe (or Shift+wheel) scrolls it
- * by hand, the up/down wheel stays the page's. Hovering or focusing the
- * rows holds them so a chip can be clicked. "Hide suggestions" is the
- * opt-out.
- */
+const ROTATE_MS = 12_000
 
-/** Scroll a row so its middle is in the middle. */
-function centre(row: HTMLElement | null): void {
-  if (row) row.scrollLeft = (row.scrollWidth - row.clientWidth) / 2
-}
-export function SuggestionRows({ rowCount, perRow, onPick, disabled }: {
-  rowCount: number
-  perRow: number
-  onPick: (s: string) => void
+/** Replace one label per idle interval. A pointer, keyboard focus or a draft
+ * holds every target still. Starting again always gives a full reading interval. */
+export function SuggestionRow({ compact, paused, disabled, onPick, onHide }: {
+  compact: boolean
+  paused: boolean
   disabled: boolean
+  onPick: (s: string) => void
+  onHide: () => void
 }) {
-  const [rows, setRows] = useState(() => {
-    const picks = pickSuggestions(rowCount * perRow)
-    return Array.from({ length: rowCount }, (_, i) => picks.slice(i * perRow, (i + 1) * perRow))
-  })
-  const [fading, setFading] = useState<number | null>(null)
-  const fadingRef = useRef<number | null>(null)
-  const held = useRef(false)
-  const next = useRef(0)
-  const rowEls = useRef<Array<HTMLDivElement | null>>([])
-  // The row whose chips just changed starts centred again; null centres every row.
-  const recentre = useRef<number | null>(null)
-
-  useLayoutEffect(() => {
-    if (recentre.current === null) rowEls.current.forEach(centre)
-    else centre(rowEls.current[recentre.current] ?? null)
-  }, [rows])
-
-  // A resize (or the chip font arriving) centres the rows again, unless one is in use.
+  const reduce = usePrefersReducedMotion()
+  const [hover, setHover] = useState(false)
+  const [focus, setFocus] = useState(false)
+  const [more, setMore] = useState<string[]>([])
+  const [step, setStep] = useState(0)
+  const held = disabled || paused || reduce || hover || focus || more.length > 0
   useEffect(() => {
-    const ro = new ResizeObserver(() => { if (!held.current) rowEls.current.forEach(centre) })
-    rowEls.current.forEach((el) => el && ro.observe(el))
-    return () => ro.disconnect()
-  }, [rowCount])
-
-  useEffect(() => {
-    let fadeTimer: ReturnType<typeof setTimeout> | null = null
-    const swap = setInterval(() => {
-      if (held.current || document.hidden || fadingRef.current !== null) return
-      const index = next.current % rowCount
-      next.current = index + 1
-      fadingRef.current = index
-      setFading(index)
-      fadeTimer = setTimeout(() => {
-        recentre.current = index
-        setRows((current) => {
-          const shown = new Set(current.flat())
-          const fresh = pickSuggestions(perRow, Math.random, shown)
-          return current.map((row, i) => (i === index && fresh.length > 0 ? fresh : row))
-        })
-        fadingRef.current = null
-        setFading(null)
-      }, FADE_OUT_MS)
-    }, SWAP_MS)
-    return () => {
-      clearInterval(swap)
-      if (fadeTimer) clearTimeout(fadeTimer)
+    if (held) return
+    let timer: ReturnType<typeof setInterval> | undefined
+    const resume = () => {
+      clearInterval(timer)
+      if (!document.hidden) timer = setInterval(() => setStep(n => n + 1), ROTATE_MS)
     }
-  }, [rowCount, perRow])
+    resume()
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [held])
 
+  const count = compact ? 2 : 3
   return (
     <div
-      className="space-y-2"
+      role="group"
       aria-label="Suggestions"
-      onMouseEnter={() => { held.current = true }}
-      onMouseLeave={() => { held.current = false }}
-      onFocus={() => { held.current = true }}
-      onBlur={() => { held.current = false }}
+      className={`home-ideas flex items-center justify-center gap-1.5 text-[13px] text-[var(--ink-muted)] ${compact ? 'phone-suggestions' : 'mt-4'}`}
+      onPointerEnter={() => setHover(true)}
+      onPointerLeave={() => setHover(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={() => setFocus(false)}
     >
-      {rows.map((row, i) => (
-        <div key={i} ref={(el) => { rowEls.current[i] = el }} className="home-suggestion-row" data-fading={fading === i ? '' : undefined}>
-          <div className="home-suggestion-track">
-          {row.map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => onPick(s)}
-              disabled={disabled}
-              className="shrink-0 whitespace-nowrap rounded-full border border-[var(--adf-ui-border)] bg-[var(--adf-ui-surface)] px-3 py-1 text-[12px] text-[var(--adf-ui-text-muted)] transition-colors hover:border-[var(--adf-ui-accent)] hover:text-[var(--adf-ui-text)] disabled:opacity-60"
-            >
-              {s}
-            </button>
-          ))}
+      {Array.from({ length: count }, (_, slot) => {
+        // At step 1 only slot 0 advances, at step 2 only slot 1, etc.
+        const index = slot + count * Math.ceil((step - slot) / count)
+        const [label, prompt] = IDEAS[index % IDEAS.length]
+        return (
+          <button key={slot} type="button" disabled={disabled} onClick={() => onPick(prompt)}
+            className="home-idea h-8 w-[136px] min-w-0 truncate rounded-lg bg-[var(--paper-sunken)] px-1 transition-colors hover:bg-[var(--adf-ui-surface-hover)] hover:text-[var(--ink)]">
+            <span key={label}>{label}</span>
+          </button>
+        )
+      })}
+      <button type="button" aria-haspopup="dialog" disabled={disabled} onClick={() => setMore(pickSuggestions(6))}
+        className="h-8 shrink-0 rounded-md px-2 text-[var(--adf-ui-accent)] hover:bg-[var(--adf-ui-accent-subtle)]">
+        {compact ? 'More' : 'More ideas'} <span aria-hidden>›</span>
+      </button>
+      {!compact && <button type="button" aria-label="Hide suggestions" onClick={onHide}
+        className="h-8 w-8 shrink-0 rounded-md text-[var(--ink-faint)] hover:bg-[var(--adf-ui-surface-hover)]">×</button>}
+      {more.length > 0 && (
+        <Dialog title="More ideas" open onClose={() => setMore([])}>
+          <p className="mb-2 text-[var(--ink-muted)]">Choose an idea to add it to your draft.</p>
+          <div className="divide-y divide-[var(--rule)]">
+            {more.map(prompt => (
+              <button key={prompt} type="button" onClick={() => { setMore([]); onPick(prompt) }}
+                className="block min-h-11 w-full rounded-md px-2 py-2 text-left text-[14px] hover:bg-[var(--adf-ui-surface-hover)]">
+                {prompt}
+              </button>
+            ))}
           </div>
-        </div>
-      ))}
+          <button type="button" onClick={() => setMore(pickSuggestions(6, Math.random, new Set(more)))}
+            className="mt-2 min-h-11 rounded-md px-2 text-[var(--adf-ui-accent)] hover:bg-[var(--adf-ui-accent-subtle)]">
+            Show other ideas
+          </button>
+        </Dialog>
+      )}
     </div>
   )
 }

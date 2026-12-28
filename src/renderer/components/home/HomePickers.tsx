@@ -48,7 +48,7 @@ function Popover({ open, onClose, children, align = 'left' }: {
     <div
       ref={ref}
       role="menu"
-      className={`absolute bottom-full z-20 mb-1.5 min-w-[220px] max-w-[340px] max-h-[min(70vh,520px)] overflow-y-auto rounded-lg border border-[var(--adf-ui-border)] bg-[var(--adf-ui-surface)] p-1 shadow-float ${align === 'right' ? 'right-0' : 'left-0'}`}
+      className={`absolute bottom-full z-20 mb-1.5 min-w-[220px] max-w-[340px] max-h-[min(50vh,520px)] overflow-y-auto rounded-lg border border-[var(--adf-ui-border)] bg-[var(--adf-ui-surface)] p-1 shadow-float ${align === 'right' ? 'right-0' : 'left-0'}`}
     >
       {children}
     </div>
@@ -78,7 +78,7 @@ function MenuRule() {
   return <div className="my-1 border-t border-[var(--adf-ui-separator)]" />
 }
 
-const chipClass = 'inline-flex h-6 min-w-0 max-w-[200px] items-center gap-1 rounded-full border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] pl-1 pr-2 text-[11.5px] text-[var(--adf-ui-text)] transition-colors hover:border-[var(--adf-ui-accent)]'
+const chipClass = 'inline-flex h-8 w-full min-w-0 items-center gap-1 rounded-md px-1.5 text-[13px] text-[var(--adf-ui-text-muted)] transition-colors hover:bg-[var(--adf-ui-surface-hover)] hover:text-[var(--ink)]'
 
 function Caret() {
   return (
@@ -143,8 +143,8 @@ export function TemplatePickerChip({ runtime }: { runtime: RuntimeId }) {
   // The template's own note when it has one, else the agent's description,
   // else what picking it does. A warning follows on its own line.
   return (
-    <div className="relative">
-      <Tooltip tip="Select agent template">
+    <div className="relative min-w-0 max-w-[220px]">
+      <Tooltip tip={`Template: ${current.name}`} className="flex">
         <button
           type="button"
           onClick={() => setMenuOpen((v) => !v)}
@@ -197,9 +197,7 @@ export function TemplatePickerChip({ runtime }: { runtime: RuntimeId }) {
  * Then "Add provider…" (the provider sheet, in place) and a gear that opens
  * Settings → Providers. A provider's models are fetched the first time it is
  * expanded; until they arrive the group offers the default model alone. The
- * list belongs to HomeProvidersProvider, shared with the connect card. With
- * nothing configured the chip reads "Connect a provider" and opens the sheet
- * straight away.
+ * list belongs to HomeProvidersProvider, shared with the setup action.
  */
 export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
   const openSettingsAt = useAppStore((s) => s.openSettingsAt)
@@ -242,20 +240,7 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
     return <span className="inline-block h-7 w-28 animate-pulse rounded-full bg-[var(--adf-ui-surface-raised)]" aria-busy="true" />
   }
 
-  if (!selected) {
-    return (
-      <>
-        <button
-          type="button"
-          onClick={() => { void openPicker() }}
-          className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--adf-ui-accent)] bg-[var(--adf-ui-accent-subtle)] px-2 text-[11.5px] font-medium text-[var(--adf-ui-accent)] transition-colors hover:bg-[var(--adf-ui-accent)] hover:text-[var(--adf-ui-on-accent)]"
-        >
-          <PlusIcon />
-          Connect a provider
-        </button>
-      </>
-    )
-  }
+  if (!selected) return null
 
   const entry = catalogEntryForProvider(selected)
   const label = selected.name || entry?.label || selected.type
@@ -263,8 +248,8 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
   const model = homeModelId ?? selected.defaultModel ?? null
 
   return (
-    <div className="relative">
-      <Tooltip tip={`${providerStatusLabel(st)}${model ? ` · ${model}` : ''}`}>
+    <div className="relative min-w-0 max-w-[220px]">
+      <Tooltip className="flex" tip={`${providerStatusLabel(st)}${model ? ` · ${model}` : ''}`}>
         <button
           type="button"
           onClick={() => setMenuOpen((v) => !v)}
@@ -475,8 +460,8 @@ export function FolderPickerChip({ runtime }: { runtime: RuntimeId }) {
   }
 
   return (
-    <div className="relative">
-      <Tooltip tip={current ?? 'Agents folder'}>
+    <div className="relative min-w-0 max-w-[220px]">
+      <Tooltip tip={current ?? 'Agents folder'} className="flex">
         <button
           type="button"
           onClick={() => setMenuOpen((v) => !v)}
@@ -490,7 +475,7 @@ export function FolderPickerChip({ runtime }: { runtime: RuntimeId }) {
           <Caret />
         </button>
       </Tooltip>
-      <Popover open={menuOpen} onClose={closeMenu}>
+      <Popover open={menuOpen} onClose={closeMenu} align="right">
         {options.map((dir) => (
           <MenuItem key={dir} selected={dir === current} onClick={() => { setHomeFolder(dir === defaultFolder ? null : dir); closeMenu() }}>
             <FolderIcon />

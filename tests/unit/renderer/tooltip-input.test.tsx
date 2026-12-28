@@ -1,6 +1,7 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { InfoHint } from '../../../src/renderer/components/common/DocsLink'
 import { Tooltip } from '../../../src/renderer/components/common/Tooltip'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -41,6 +42,18 @@ describe('tooltip input methods', () => {
     handlers.onMouseEnter()
     handlers.onFocus({ target: { matches: () => false } })
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('allows a tap on a dedicated hint without toggling its enclosing label', () => {
+    anchor()
+    const html = renderToStaticMarkup(<InfoHint tip="Explain this setting" />)
+    expect(html).toContain('role="button"')
+    expect(html).toContain('tabindex="0"')
+    const event = { preventDefault: vi.fn(), stopPropagation: vi.fn() }
+    recorder.anchor!.onClick(event)
+    expect(event.preventDefault).toHaveBeenCalled()
+    expect(event.stopPropagation).toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(1)
   })
 
   it('still supports a mouse connected to a compact touch browser', () => {

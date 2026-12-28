@@ -5,6 +5,7 @@ import { SidebarFrame } from './SidebarFrame'
 import { StatusBar } from './StatusBar'
 import { MeshTrafficBar } from './MeshTrafficBar'
 import { RightDock, RightDockIconBar } from './RightDock'
+import { overviewFolds } from './overview-fold'
 import { HomeScreen } from '../home/HomeScreen'
 import { PasswordDialog } from '../common/PasswordDialog'
 import { OnDemandDialogs } from '../common/OnDemandDialogs'
@@ -16,14 +17,14 @@ import { NetworkNoticeBanner } from '../common/NetworkNoticeBanner'
 import { ShutdownOverlay } from '../common/ShutdownOverlay'
 import { ApprovalToasts } from './ApprovalsMenu'
 import { FailureNotices } from '../common/FailureNotices'
-import { useAppStore } from '../../stores/app.store'
+import { selectChatInCenter, selectDockCollapsed, useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useInboxStore } from '../../stores/inbox.store'
 import { openApi, useOpenRuntime } from '../../utils/runtime-api'
 import { useMeshStore } from '../../stores/mesh.store'
 import { useDragResize } from '../../hooks/useDragResize'
 import { RIGHT_PANEL_WIDTH_KEY, loadStoredSize, saveStoredSize } from '../../utils/stored-size'
-import { useEffect, useState, useCallback, useRef, lazy, Suspense } from 'react'
+import { useEffect, useLayoutEffect, useState, useCallback, useRef, lazy, Suspense } from 'react'
 import { isAgentWindow } from '../../utils/window-kind'
 import { AgentWindowStatus } from './AgentWindowStatus'
 import { isCompactWebLayout, useCompactWebLayout } from '../../hooks/useCompactWebLayout'
@@ -54,9 +55,10 @@ const BottomPanel = lazy(() => import('./BottomPanel').then((m) => ({ default: m
 /** The app's spinner, centred in whatever area the pending view will fill. */
 function ViewFallback() {
   return (
-    <div className="h-full w-full flex items-center justify-center">
+    <div role="status" className="h-full w-full flex items-center justify-center">
+      <span className="sr-only motion-reduce:not-sr-only">Loading…</span>
       <svg
-        className="h-8 w-8 animate-spin text-[var(--adf-ui-text-subtle)]"
+        className="h-8 w-8 animate-spin motion-reduce:hidden text-[var(--adf-ui-text-subtle)]"
         xmlns="http://www.w3.org/2000/svg"
         fill="none"
         viewBox="0 0 24 24"
@@ -80,7 +82,8 @@ export function AppShell() {
   const openAgentList = useCallback(() => setCompactPanel('agents'), [setCompactPanel])
   const openAgentOverview = useCallback(() => useCompactNavigationStore.setState({ panel: 'details', rightPanel: 'overview' }), [])
   const closeCompactPanel = useCallback(() => setCompactPanel(null), [setCompactPanel])
-  const rightPanelCollapsed = useAppStore((s) => s.rightPanelCollapsed)
+  const rightPanelCollapsed = useAppStore(selectDockCollapsed)
+  const readingChat = useAppStore(s => selectChatInCenter(s) && s.centerChatTabActive)
   // An agent window (agent-windows.md) shows its agent only: no Settings, no fleet map, no sidebar.
   const showSettings = useAppStore((s) => s.showSettings) && !isAgentWindow
   const showMeshGraph = useAppStore((s) => s.showMeshGraph) && !isAgentWindow
@@ -93,6 +96,34 @@ export function AppShell() {
   const [rightPanelWidth, setRightPanelWidth] = useState(() =>
     loadStoredSize(RIGHT_PANEL_WIDTH_KEY, RIGHT_PANEL_DEFAULT, RIGHT_PANEL_MIN, RIGHT_PANEL_STORED_MAX)
   )
+  // Observe the space to the right of the tree, independent of dock visibility.
+  // Only react to crossing a threshold so an explicit open sticks while narrow.
+  const workspaceRef = useRef<HTMLDivElement>(null)
+  // Dragging the open dock is an explicit choice. Recheck its new width
+  // on the next workspace resize, without folding it on mouseup.
+  const dockWidth = useRef(rightPanelWidth)
+  useLayoutEffect(() => { dockWidth.current = rightPanelWidth }, [rightPanelWidth])
+  const protectChat = !compact && agentOnStage && !showSettings && readingChat
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current
+    if (!protectChat || !workspace || typeof ResizeObserver === 'undefined') return
+    let narrow = false
+    const measure = () => {
+      if (!workspace.clientWidth) return
+      const next = overviewFolds(workspace.clientWidth, Math.min(dockWidth.current, rightPanelMax()), narrow)
+      if (next === narrow) return
+      narrow = next
+      useAppStore.setState({ overviewCollapsedForWidth: narrow })
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(workspace)
+    return () => {
+      observer.disconnect()
+      if (narrow) useAppStore.setState({ overviewCollapsedForWidth: false })
+    }
+  }, [protectChat])
+
   // The drag writes the width straight to the panel element and only commits
   // to state on mouseup — a setState per mousemove re-renders the whole shell
   // at pointer rate.
@@ -191,7 +222,7 @@ export function AppShell() {
             edge as the titlebar's agent name. With no tree (collapsed, fleet
             map) the column is the whole width and so is the bar. */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-          <div className="flex-1 flex overflow-hidden">
+          <div ref={workspaceRef} className="flex-1 flex overflow-hidden">
             {showMeshGraph ? (
               <div className="flex-1 flex flex-col overflow-hidden bg-surface-1">
                 <div className="flex-1 overflow-hidden">

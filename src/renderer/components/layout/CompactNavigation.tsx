@@ -1,3 +1,4 @@
+import { useDocumentStore } from '../../stores/document.store'
 import { useAppStore } from '../../stores/app.store'
 import { unreadFinished, useApprovalsStore } from '../../stores/approvals.store'
 import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
@@ -33,7 +34,8 @@ const endScreenLockOnUnmount = () => () => useCompactNavigationStore.getState().
 export function CompactNavigation() {
   const settings = useAppStore(s => s.showSettings)
   const mesh = useAppStore(s => s.showMeshGraph)
-  const home = useAppStore(s => s.showHome)
+  const filePath = useDocumentStore(s => s.filePath)
+  const home = useAppStore(s => s.showHome) || !filePath
   const app = useAppStore.getState()
   const active = settings ? 'Settings' : mesh ? 'Mesh' : home ? 'Home' : null
   const tabs = [

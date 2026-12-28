@@ -23,6 +23,13 @@ import '@fontsource-variable/inter-tight/wght.css'
 import '../renderer/styles/globals.css'
 import './web.css'
 
+// The login screen and wordmark render before Studio applies its saved theme.
+const scheme = matchMedia('(prefers-color-scheme: dark)')
+const syncLaunchTheme = () => document.documentElement.classList.toggle('dark', scheme.matches)
+syncLaunchTheme()
+scheme.addEventListener('change', syncLaunchTheme)
+if (import.meta.hot) import.meta.hot.dispose(() => scheme.removeEventListener('change', syncLaunchTheme))
+
 const disposeViewport = installWebViewport()
 if (import.meta.hot) import.meta.hot.dispose(disposeViewport)
 
@@ -61,7 +68,7 @@ async function mountStudio(storageScope: string, recoveryScope: string, onState:
     if (!api) {
       api = {
         ...createAdfApi(createRuntimeIpc(ipc, id, new Set(RUNTIME_PUSH_CHANNELS), new Set(STUDIO_CALL_CHANNELS)), {
-          platform: 'web', setZoomFactor: (factor) => { document.documentElement.style.zoom = String(factor) },
+          platform: 'web', setZoomFactor: (factor) => { document.documentElement.style.zoom = factor === 1 ? '' : String(factor) },
         }),
         runtimeId: id, runtime: apiFor,
         getPendingOpenFile: async () => {
@@ -102,6 +109,7 @@ async function mountStudio(storageScope: string, recoveryScope: string, onState:
   transport.connect()
   // Renderer modules read adfApi during initialization: load only after the
   // shared facade exists, exactly as Electron's preload runs before the page.
+  scheme.removeEventListener('change', syncLaunchTheme)
   await import('../renderer/main')
   await connectPwa()
 }
@@ -114,6 +122,7 @@ function WebSession() {
   const [error, setError] = useState('')
   const [pairing, setPairing] = useState<Extract<BrowserPairing, { state: 'pending' }> | null>(null)
   const [state, setState] = useState<WebConnectionState>('connecting')
+  const [wasConnected, setWasConnected] = useState(false)
   const renewal = useRef(new BrowserSessionRenewal())
   const signingOut = useRef(false)
   const preserveEdits = useCallback(async (includeQueues = true) => {
@@ -146,6 +155,7 @@ function WebSession() {
   const onState = (next: WebConnectionState) => {
     if (signingOut.current) return
     setState(next)
+    if (next === 'connected') setWasConnected(true)
     if (next === 'reset') { void reset(); return }
     if (next === 'unauthorized') {
       void renewal.current.run(preserveEdits, async (signal) => {
@@ -258,8 +268,14 @@ function WebSession() {
     })
   }, [authenticated, busy, logout])
 
+  if (checking && !authenticated && !error) return <main className="web-login">
+    <div className="web-login-card web-checking">
+      <Wordmark height={compact ? 40 : 56} />
+      <p role="status">{launchTicket !== null ? 'Signing you in…' : 'Checking your session…'}</p>
+    </div>
+  </main>
   if (authenticated) return state === 'connected' && !error ? null : <div className="web-session-bar">
-    {state !== 'connected' && <span role="status">{state === 'reset' ? 'Restoring Studio connection…' : 'Reconnecting to daemon…'}</span>}
+    {state !== 'connected' && <span role="status">{state === 'reset' ? 'Restoring Studio connection…' : wasConnected ? 'Reconnecting to Studio…' : 'Connecting to Studio…'}</span>}
     {error && <span role="alert">{error}</span>}
   </div>
   return <main className="web-login">
@@ -268,16 +284,17 @@ function WebSession() {
       <h1>{compact ? 'Connect to Studio' : 'Studio in your browser'}</h1>
       {!compact && <p>Connect to Studio to work with your agents.</p>}
       <div className="web-login-host">{location.host}</div>
-      {checking ? <p role="status">{launchTicket !== null ? 'Signing you in…' : 'Checking your session…'}</p> : pairing ? <>
+      {pairing ? <>
         <h2>Approve on the host computer</h2>
-        <p role="status">Waiting for approval. Approve this browser in the host terminal running adf daemon pair, or in Studio. This page will open automatically.</p>
+        <p role="status">Approve this device in Studio or in the terminal where you started pairing. This page will open automatically.</p>
+        <p className="web-login-help">Request expires at <time dateTime={pairing.expiresAt}>{new Date(pairing.expiresAt).toLocaleTimeString()}</time>.</p>
       </> : <>
         {compact ? <>
           {appleMobile && !installed && <aside className="web-install">
             <strong>Install ADF Studio</strong>
             <p>In Safari, tap Share → Add to Home Screen. Open the app from its icon to pair and receive notifications{location.protocol === 'https:' ? '.' : ' over HTTPS.'}</p>
           </aside>}
-          <p>On the host computer, open Studio’s Share settings and start pairing. Enter the code below, then approve the request on the host.</p>
+          <p>On your computer, start pairing in Studio’s Share settings. Enter the code here, then approve this device on your computer.</p>
         </> : <>
         <div className="web-login-local">
           <h2>On the same computer?</h2>

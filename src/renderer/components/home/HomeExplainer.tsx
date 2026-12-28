@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../stores/app.store'
+import { useHomeProviders } from './HomeProviders'
+import { keyProblemText } from '../providers/provider-ready'
 import { usePrefersReducedMotion } from '../orbital/orbital-env'
 import { NextAgentOrbital } from './NextAgentIdentity'
 import type { OrbitalCreature } from '../orbital/orbital-creature'
@@ -44,7 +46,8 @@ export function useRerollQuips(): { quip: Quip | null; spin: () => void; reset: 
 }
 
 /**
- * A small speech bubble to the right of the orbital, tail pointing at it.
+ * Sit beside the 112px orbital only when there is room on its right for the
+ * 12px gap, the full 220px bubble and a margin. Otherwise sit above it.
  * Types in, holds, fades; under reduced motion it shows whole and hides
  * without a fade. Never takes pointer events. Screen readers get the whole
  * line once, politely.
@@ -74,7 +77,8 @@ function QuipBubble({ quip }: { quip: Quip | null }) {
       <span className="sr-only" aria-live="polite">{on ? text : ''}</span>
       {quip && (
         <SpeechBubble
-          className="pointer-events-none absolute left-full top-3 ml-3 w-max max-w-[220px]"
+          tail="responsive"
+          className="pointer-events-none absolute z-10 w-max max-w-[220px] @max-[600px]:bottom-full @max-[600px]:left-1/2 @max-[600px]:mb-2 @max-[600px]:-translate-x-1/2 @min-[600px]:left-full @min-[600px]:top-3 @min-[600px]:ml-3"
           style={{ opacity: on ? 1 : 0, transition: reduce ? 'none' : `opacity ${FADE_MS}ms ease` }}
         >
           {/* The full line holds the size so the bubble does not grow while typing. */}
@@ -89,8 +93,7 @@ function QuipBubble({ quip }: { quip: Quip | null }) {
 }
 
 /**
- * One faint beat in the empty middle of home: the next agent's orbital, from
- * the identity it will be created with, and a hello in its name. The name is
+ * The orbital uses the identity the created agent will adopt. The name is
  * the composer's name chip (roll or type), rendered into `nameSlot`; below it
  * `children` (where the agent will be created). The orbital is alive
  * (NextAgentOrbital), turns as the name is typed and says something after a
@@ -104,16 +107,24 @@ export function HomeExplainer({ did, quip, creature, nameSlot, children }: {
   children?: React.ReactNode
 }) {
   const name = useAppStore((s) => s.homeName)?.trim() ?? ''
+  const { loaded, loadFailed, selected, selectedReady, selectedKeyProblem } = useHomeProviders()
+  const intro = loadFailed ? 'Could not load provider settings. Your draft is still here.'
+    : !loaded || selectedReady
+    ? 'Your first message creates a new agent.'
+    : selectedKeyProblem ? keyProblemText(selectedKeyProblem)
+    : selected ? 'Finish setting up your provider to send your first message.'
+    : 'Connect a provider with a subscription, API key or local model.'
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col items-center px-2 text-center text-[var(--adf-ui-text-subtle)]">
-      <div className="mb-3">
+    <div className="@container mx-auto flex w-full max-w-2xl flex-col items-center px-2 text-center text-[var(--adf-ui-text-subtle)]">
+      <div className="home-orbital mb-3">
         <NextAgentOrbital did={did} spinImpulse={name.length} creature={creature}>
           <QuipBubble quip={quip} />
         </NextAgentOrbital>
       </div>
-      <p className="flex max-w-full flex-wrap items-center justify-center gap-1.5 text-[13px] font-medium text-[var(--adf-ui-text-muted)]">
-        Hi, I&apos;m <span ref={nameSlot} className="inline-flex" />
+      <p className="flex max-w-full items-center justify-center gap-1.5 whitespace-nowrap text-[24px] font-medium leading-8 tracking-tight text-[var(--ink)]">
+        Hi, I&apos;m <span ref={nameSlot} className="inline-flex min-h-8 min-w-0" />
       </p>
+      <p className="mt-2 text-[14px] leading-5 text-[var(--ink-muted)]">{intro}</p>
       {children}
     </div>
   )

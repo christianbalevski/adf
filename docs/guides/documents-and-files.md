@@ -80,7 +80,7 @@ Every file in the virtual filesystem has a protection level that controls what o
 
 `README.md`, `mind.md`, `mind/log.md` and `soul.md` are created with `no_delete`. Studio does not offer to change the protection of `README.md` and `mind.md`. Other files default to `none`.
 
-In the UI, open the file's preview and click **Protection** to cycle the level: `none` → `no_delete` → `read_only` → `none`. The file list shows a badge for protected files: red for `read_only`, amber for `no_delete`.
+In the UI, open the file's preview and select a level under **Access → Protection**: **None** (`none`), **No deletion** (`no_delete`) or **Read-only** (`read_only`). The file list shows a badge for protected files.
 
 Tool enforcement:
 - `fs_read` — not affected by protection
@@ -120,7 +120,7 @@ From here you can:
 - **Open files in the editor** — Double-click a file to open it in the tabbed code editor (see below)
 - **Create files** — Click **New file** and enter a path
 - **Upload files** — Click **Upload files or folders**, or drag and drop files or folders into the panel. Uploads keep existing files: different content with the same path gets a numbered name, such as `README-2.md`. The upload checks names in order and stops at an identical file or the first available name. Dropped folders retain their directory structure. Files with unrecognized extensions (e.g., `.adf`, `.db`, `.dat`) are stored as binary with `application/octet-stream` MIME type
-- **Rename, delete, protect, authorize** — Click a file to open its preview, which has buttons for these actions and for download. **Delete** is available only at protection `none`. `README.md` and `mind.md` have only **Download**
+- **Rename, delete, protect, authorize** — Click a file to open its preview, which has these actions and **Download**. **Delete** is available only at protection `none`. `README.md` and `mind.md` have only **Open in editor** and **Download**
 - **View metadata** — The preview shows size, MIME type, protection level, authorization, and created/modified timestamps
 
 ![The file preview modal for reports/ridge-survey.md: Open in editor and Rename links, a metadata row (size, MIME type, protection, authorized, created and modified timestamps), a content preview, and footer buttons for the Unauthorized toggle, the Protection cycle, Download, Delete, and Close.](../assets/screenshots/file-preview-modal.png)

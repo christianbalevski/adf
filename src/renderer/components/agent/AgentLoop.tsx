@@ -6,6 +6,7 @@ import { agentNameOf } from '../../stores/failure-notices.store'
 import { useMessageQueueStore, selectQueue, MAX_AUTOMATIC_SENDS } from '../../stores/message-queue.store'
 import { useAppStore, selectChatColumnCapped, selectCanPromoteChat, type AppState } from '../../stores/app.store'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
+import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
 import { lacksSeq, pickOldestSeq } from '../../hooks/live-seq'
 import { rebindPendingRequests } from '../../hooks/approval-target'
 import { captureAgentView, isCurrentAgentView } from '../../utils/agent-view'
@@ -507,9 +508,19 @@ export const LogEntryRow = memo(({
     ? toolInputRecord.value.trim()
     : ''
   const showStatusChange = entry.type === 'tool_call' && statusValue.length > 0 && toolResultIsError === false
+  // Only replace the JSON fallback for an ordinary, completed whole-file read.
+  // Keep the full path (two directories can contain a notes.md) and inspector.
+  const readPath = toolName === 'fs_read' && toolResultIsError === false && !continuing
+    && !pendingApprovalRequestId && !pendingApprovalMeta && !pendingAsk && !approvalStatus
+    && !entry.metadata?.outOfBand && !overrideOutcome && !approvalEndedBy && !entry.metadata?.interrupted
+    && typeof toolInputRecord?.path === 'string' && toolInputRecord.path.length <= 100 && toolInputRecord.path.trim()
+    && Object.keys(toolInputRecord).length === 1
+    ? writeOut(toolInputRecord.path) : null
+  const message = entry.type === 'user' || entry.type === 'text' || (entry.type === 'tool_call' && toolName === 'say')
 
   return (
-    <div data-agent-continuing={continuing || undefined} className={`text-sm ${compact ? 'px-1' : 'px-3'}`}>
+    <div data-agent-continuing={continuing || undefined} data-chat-message={message || undefined}
+      className={`${message ? 'text-[15px] leading-[23px] py-0.5' : 'text-sm'} ${compact ? 'px-1' : 'px-3'}`}>
       {continuing && <span className="sr-only">Agent continuing</span>}
       {entry.type === 'user' && (
         <div className="flex flex-col items-end gap-0.5">
@@ -557,7 +568,7 @@ export const LogEntryRow = memo(({
             onClick={() => onToggleThinking(entry.id)}
             className={`flex w-full items-center gap-1.5 px-1.5 py-1 font-mono text-xs text-[var(--ink-muted)] ${LOG_ROW_HOVER}`}
           >
-            <span className={continuing ? 'adf-shimmer-text adf-shimmer-text--activity' : undefined}>Thinking{encrypted ? ' (encrypted)' : ''}</span>
+            <span>Thinking{encrypted ? ' (encrypted)' : ''}</span>
             <span className="ml-auto flex items-center gap-2 text-[var(--ink-faint)]">
               {hasText
                 ? thinkingSize
@@ -624,12 +635,21 @@ export const LogEntryRow = memo(({
       )}
       {showStatusChange && (
         <div className="px-1.5 py-1 font-mono text-xs leading-5 text-[var(--ink-muted)]">
-          <span className={continuing ? 'adf-shimmer-text adf-shimmer-text--activity' : undefined}>{statusValue}</span>
+          <span>{statusValue}</span>
         </div>
       )}
       {entry.type === 'tool_call' && toolName !== 'say' && !showStatusChange && (
         <>
-          <div
+          {readPath ? (
+            <button type="button" data-file-read aria-haspopup="dialog" title="Show call and result"
+              onClick={() => onToolClick(entry)}
+              className={`flex max-w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[13px] leading-5 text-[var(--ink-muted)] ${LOG_ROW_HOVER}`}>
+              <svg aria-hidden="true" className="shrink-0" width="10" height="10" viewBox="0 0 10 10" fill="none">
+                <path d="m3.5 2 3 3-3 3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              Read <bdi className="min-w-0 whitespace-pre-wrap font-mono text-xs text-[var(--ink)] [overflow-wrap:anywhere]">{readPath}</bdi>
+            </button>
+          ) : <div
             className={`group cursor-pointer overflow-hidden ${
               compact ? `rounded border-l ${toolRail}` : `rounded-lg border ${toolRail === 'border-transparent' ? 'border-[var(--rule)]' : toolRail}`
             } transition-colors duration-[var(--dur-fast)] ease-[var(--ease)] ${
@@ -656,7 +676,7 @@ export const LogEntryRow = memo(({
                 className="min-w-0 flex-1 truncate font-mono text-xs leading-5 text-[var(--ink-muted)]"
                 title={toolSummary}
               >
-                <span className={continuing ? 'inline-block max-w-full truncate align-bottom adf-shimmer-text adf-shimmer-text--activity' : undefined}>
+                <span className={continuing ? 'inline-block max-w-full truncate align-bottom' : undefined}>
                   {toolSummary}
                 </span>
               </span>
@@ -724,7 +744,7 @@ export const LogEntryRow = memo(({
                 )}
               </div>
             )}
-          </div>
+          </div>}
           {entry.metadata?.name === 'ask' && askCard && <div className="mt-1">{askCard}</div>}
           {entry.metadata?.name !== 'ask' && toolResultImageUrl && (
             <div className="mt-1">
@@ -988,7 +1008,7 @@ function LoopStream({ loop }: { loop: string }) {
   // cap is a width on an inner wrapper, not on the scroller, so the scrollbar
   // stays at the panel edge and code blocks keep their own overflow scroll.
   const capColumn = useAppStore(selectChatColumnCapped)
-  const columnClass = capColumn ? 'mx-auto w-full max-w-4xl' : 'w-full'
+  const columnClass = capColumn ? 'mx-auto w-full max-w-3xl' : 'w-full'
 
   // Per-request decision state: in flight, or why it did not land. The card
   // stays up until main confirms, so a refused decision is never hidden.
@@ -2373,7 +2393,7 @@ function LoopStream({ loop }: { loop: string }) {
                           className="min-w-0 flex-1 truncate text-left"
                           title={activitySummary?.label}
                         >
-                          <span className={isLiveTail ? 'inline-block max-w-full truncate align-bottom adf-shimmer-text adf-shimmer-text--activity' : undefined}>
+                          <span className={isLiveTail ? 'inline-block max-w-full truncate align-bottom' : undefined}>
                             {activitySummary?.label}
                           </span>
                           {isLiveTail && <span className="sr-only"> — agent continuing</span>}
@@ -2394,7 +2414,7 @@ function LoopStream({ loop }: { loop: string }) {
         )}
         {activity.phase && (
           <div className="px-4 py-2 font-mono text-xs text-[var(--ink-muted)]" role="status">
-            <span className="adf-shimmer-text adf-shimmer-text--activity">{activity.phase}</span>
+            {activity.phase}
           </div>
         )}
       </div>
@@ -2486,38 +2506,37 @@ function LoopStream({ loop }: { loop: string }) {
           >
             {messageQueue.length > 0 && (
               <div className="mb-1 px-1 space-y-0.5">
-                <span className="text-[10px] font-medium text-[var(--ink-muted)]">
+                <span className="text-xs font-medium text-[var(--ink-muted)]">
                   Queued ({messageQueue.length})
                 </span>
                 <div className="max-h-[6.5rem] overflow-y-auto space-y-0.5">
-                  {messageQueue.map((msg) => (
-                    <div key={msg.id} className="flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--rule)] bg-[var(--paper-sunken)] px-1.5 py-0.5 text-xs">
-                      <span className="flex-1 truncate text-[var(--ink)]">{msg.text}</span>
-                      {msg.error && (
-                        <span
-                          className="shrink-0 text-[10px] text-[var(--status-deprecated)]"
-                          title={(msg.failures ?? 0) >= MAX_AUTOMATIC_SENDS
-                            ? `Not sent: ${msg.error}. Automatic retries stopped after ${msg.failures} attempts. Use Send now to try again.`
-                            : `Not sent: ${msg.error}. It stays queued for the next turn.`}
-                        >
-                          Not sent
-                        </span>
-                      )}
+                  {messageQueue.map((msg, index) => (
+                    <div key={msg.id} data-queued-message className="flex flex-wrap items-center gap-x-1 rounded-[var(--radius-sm)] border border-[var(--rule)] bg-[var(--paper-sunken)] px-1.5 py-0.5 text-xs">
+                      <span className="min-w-0 flex-1 truncate text-[var(--ink)]">{msg.text}</span>
                       <button
                         type="button"
                         onClick={() => handleInterruptSend(msg.id)}
                         title="Delivered at the agent's next step without stopping its work. Use Stop to interrupt."
-                        className="text-[10px] text-[var(--blue)] hover:underline"
+                        className="min-h-7 px-1 font-medium text-[var(--blue)] hover:underline"
                       >
                         Send now
                       </button>
                       <button
                         type="button"
+                        aria-label={`Remove queued message ${index + 1}`}
                         onClick={() => handleCancelQueued(msg.id)}
-                        className="text-[10px] text-[var(--ink-faint)] hover:text-[var(--ink)]"
+                        className="size-7 text-base text-[var(--ink-faint)] hover:text-[var(--ink)]"
                       >
                         &times;
                       </button>
+                      {msg.error && (
+                        <div role="status" className="min-w-0 basis-full pb-1 text-[13px] leading-5 text-[var(--adf-ui-danger)] [overflow-wrap:anywhere]">
+                          Not sent: {msg.error}{' '}
+                          {(msg.failures ?? 0) >= MAX_AUTOMATIC_SENDS
+                            ? `Automatic retries stopped after ${msg.failures} attempts. Use Send now to try again.`
+                            : 'It stays queued for the next turn.'}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2544,10 +2563,10 @@ function LoopStream({ loop }: { loop: string }) {
                 }}
               />
             )}
-            {/* Brand §10 input: paper, --rule-strong hairline, radius 3. The
+            {/* Brand §10 input: paper, --rule-strong hairline. The
                 textarea's own outline is suppressed (globals.css), so the box
                 draws the one global focus outline (2px --focus, 2px offset). */}
-            <div className={`loop-composer relative overflow-hidden rounded-[var(--radius-sm)] border bg-[var(--paper)] focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus)] ${
+            <div className={`loop-composer relative overflow-hidden rounded-[10px] border bg-[var(--paper)] focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus)] ${
               draggingOverInput
                 ? 'border-[var(--blue)] outline outline-2 outline-offset-2 outline-[var(--focus)]'
                 : 'border-[var(--rule-strong)]'
@@ -2656,7 +2675,7 @@ function LoopStream({ loop }: { loop: string }) {
               )}
               {/* Single-row composer: "+" | textarea | actions. items-end keeps the
                   buttons pinned to the bottom corners as the textarea grows. */}
-              <div className="flex items-end gap-1.5 px-2 py-1.5">
+              <div className="flex items-end gap-1.5 px-2.5 py-2.5">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -2689,14 +2708,10 @@ function LoopStream({ loop }: { loop: string }) {
                   aria-activedescendant={slashOpen && slashRows.length > 0 ? `loop-slash-palette-${slashIndex}` : undefined}
                   disabled={askPending}
                   title={askPending ? 'Answer the questions above' : undefined}
-                  placeholder={
-                    askPending ? 'Answer the questions above'
-                    : compactComposer ? 'Message'
-                    : isActive ? `Message ${agentName}`
-                    : `What should ${agentName} do?`
-                  }
+                  aria-label={askPending ? 'Answer the questions above' : `Message ${agentName}`}
+                  placeholder={askPending ? 'Answer the questions above' : `Message ${agentName}`}
                   rows={1}
-                  className="loop-composer-input block min-h-[2.5rem] min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1.5 py-2.5 text-sm leading-5 text-[var(--ink)] placeholder:text-[var(--ink-faint)] disabled:cursor-not-allowed"
+                  className="loop-composer-input block min-h-[2.5rem] min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-1.5 py-2 text-[15px] leading-6 text-[var(--ink)] placeholder:truncate placeholder:text-[var(--ink-faint)] disabled:cursor-not-allowed"
                 />
                 {turnRunning && (
                   <Tooltip tip="Stop" shortcut="Esc" className="mb-1 flex shrink-0">
@@ -3004,14 +3019,14 @@ async function changeLoops(what: string, change: (loops: LoopConfig[] | undefine
  * config panel takes. The name and the cap are decided on the config it just
  * read, not on this render's copy, so two quick clicks make two loops.
  */
-function NewLoopButton({ onCreated }: { onCreated: (name: string) => void }) {
+function useNewLoop(onCreated: (name: string) => void, inActions: boolean) {
   const hasConfig = useAgentStore((s) => !!s.config)
   const loops = useAgentStore((s) => s.config?.loops)
   const [busy, setBusy] = useState(false)
   const blocker = !hasConfig ? 'The agent config has not loaded yet.' : newLoopBlocker(loops)
   const unavailable = blocker !== null || busy
 
-  const create = async () => {
+  const create = useCallback(async () => {
     if (unavailable) return
     setBusy(true)
     let created: string | null = null
@@ -3036,8 +3051,19 @@ function NewLoopButton({ onCreated }: { onCreated: (name: string) => void }) {
     // The store already holds the saved config here, so the new tab exists
     // and the dead-tab fallback in AgentLoop leaves it selected.
     if (created) onCreated(created)
-  }
+  }, [unavailable, onCreated])
 
+  // The phone menu and + button share the same save and local tab selection.
+  // Unregister before another view can show this chat's action.
+  useLayoutEffect(() => {
+    if (!inActions || unavailable) return
+    useCompactNavigationStore.setState({ addInnerLoop: create })
+    return () => useCompactNavigationStore.setState({ addInnerLoop: undefined })
+  }, [inActions, unavailable, create])
+  return { create, blocker, unavailable }
+}
+
+function NewLoopButton({ create, blocker, unavailable }: ReturnType<typeof useNewLoop>) {
   // aria-disabled, not disabled: a disabled button gets no pointer events, and
   // then the tooltip saying why could never show.
   return (
@@ -3169,6 +3195,8 @@ export function AgentLoop({ files }: { files?: React.ReactNode } = {}) {
   // there would send the chat to a stage the map is covering, and it would
   // vanish. selectCanPromoteChat = dock placement AND not on the map.
   const compactWeb = useCompactWebLayout()
+  const showPhoneToolbar = sideLoops.length > 0 || !!files
+  const addLoop = useNewLoop(setActiveLoop, compactWeb && !showPhoneToolbar)
   const desktopCanPromote = useAppStore(selectCanPromoteChat)
   const canPromote = desktopCanPromote && !compactWeb
 
@@ -3211,16 +3239,16 @@ export function AgentLoop({ files }: { files?: React.ReactNode } = {}) {
   if (compactWeb) {
     const snapshot = useAgentStore.getState()
     return <div className="flex h-full flex-col">
-      <div className="phone-workspace">
+      {showPhoneToolbar && <div className="phone-workspace">
         {sideLoops.length ? <button type="button" className="phone-picker" aria-label={`Select loop, ${current}`} aria-haspopup="menu" aria-expanded={!!picker}
           onClick={event => setPicker({ x: event.clientX, y: event.clientY })}>
           <span>{current}</span>⌄
         </button> : <span className="flex-1 px-2">Main loop</span>}
         {current !== MAIN_LOOP && <button type="button" aria-label="Loop actions" aria-haspopup="menu"
           onClick={event => openMenu(current, { x: event.clientX, y: event.clientY })}>•••</button>}
-        <NewLoopButton onCreated={setActiveLoop} />
+        <NewLoopButton {...addLoop} />
         {files}
-      </div>
+      </div>}
       <div className="min-h-0 flex-1"><LoopStream key={current} loop={current} /></div>
       <ContextMenu position={picker} label="Agent loops" onClose={() => setPicker(null)}
         items={picker ? [{ name: MAIN_LOOP, enabled: true }, ...sideLoops].map(({ name, enabled }) => {
@@ -3242,7 +3270,7 @@ export function AgentLoop({ files }: { files?: React.ReactNode } = {}) {
     return (
       <div className="flex h-full flex-col">
         <div className="flex shrink-0 items-center justify-end px-1 py-0.5">
-          <NewLoopButton onCreated={setActiveLoop} />
+          <NewLoopButton {...addLoop} />
           {canPromote && <PromoteChatToCenter />}
         </div>
         <div className="min-h-0 flex-1">
@@ -3296,7 +3324,7 @@ export function AgentLoop({ files }: { files?: React.ReactNode } = {}) {
         </div>
         {/* Outside the scroller (and the tablist: it is not a loop), so it
             stays at the strip's right end however many loops there are. */}
-        <NewLoopButton onCreated={setActiveLoop} />
+        <NewLoopButton {...addLoop} />
         {canPromote && <PromoteChatToCenter />}
       </div>
       {/* Remount per tab so the virtualiser measures the stream it is showing. */}

@@ -7,26 +7,13 @@ import { openAgentKey, useOpenAgentKey } from '../../utils/runtime-api'
 import { useBackgroundAgentsStore } from '../../stores/background-agents.store'
 import { useTrackedDirsStore } from '../../stores/tracked-dirs.store'
 import { useAdfFile } from '../../hooks/useAdfFile'
-import { reportFailure } from '../../stores/failure-notices.store'
+import { useDocumentStore } from '../../stores/document.store'
+import { agentNameOf, reportFailure } from '../../stores/failure-notices.store'
 import { collectRunningAgents, type RunningAgentRow } from '../../utils/running-agents'
-import type { TrackedDirEntry } from '../../../shared/types/ipc.types'
-
 import { formatTokenCount as formatTokens } from '../../utils/token-estimate'
 import type { DashboardData } from './useDashboardData'
 import { HostBindingsWaiting } from '../common/HostBindings'
 import { McpAccessWaiting } from '../mcp/McpAccess'
-
-function trackedFilePaths(filesByDir: Record<string, TrackedDirEntry[]>): Set<string> {
-  const out = new Set<string>()
-  const walk = (entries: TrackedDirEntry[]) => {
-    for (const e of entries) {
-      if (e.isDirectory) walk(e.children ?? [])
-      else out.add(e.filePath)
-    }
-  }
-  for (const entries of Object.values(filesByDir)) walk(entries)
-  return out
-}
 
 type Detail = 'running' | 'failing'
 
@@ -39,6 +26,8 @@ type Detail = 'running' | 'failing'
  */
 export function HomeStatusLine({ data }: { data: DashboardData }) {
   const compact = useCompactWebLayout()
+  const openPath = useDocumentStore(s => s.filePath)
+  const setShowHome = useAppStore(s => s.setShowHome)
   const { quick, providerTests, agentStats, loading } = data
   const openSettingsAt = useAppStore((s) => s.openSettingsAt)
   const setShowMeshGraph = useAppStore((s) => s.setShowMeshGraph)
@@ -50,38 +39,39 @@ export function HomeStatusLine({ data }: { data: DashboardData }) {
   const foregroundState = useAgentStore((s) => s.state)
   const [detail, setDetail] = useState<Detail | null>(null)
 
-  // Same population as the sidebar's Running list: agents the manager
-  // holds AND that still exist under a tracked folder (the store keeps
-  // entries for files that were deleted or untracked until they stop).
-  // Errored agents are held too, but "running" is not what they are doing.
-  const { running, failing } = useMemo(() => {
-    const tracked = trackedFilePaths(filesByDir)
-    let running = 0
-    let failing = 0
-    for (const a of backgroundAgents) {
-      if (!tracked.has(a.filePath)) continue
-      if (a.state === 'off' || a.state === 'not_participating') continue
-      if (a.state === 'error') failing += 1
-      else running += 1
-    }
-    return { running, failing }
-  }, [backgroundAgents, filesByDir])
-
-  const rows = useMemo<RunningAgentRow[]>(() => {
-    if (!detail) return []
-    const byPath = new Map(backgroundAgents.map((a) => [a.filePath, a.state] as const))
-    const wanted = (state: string | undefined) =>
-      detail === 'failing' ? state === 'error' : !!state && state !== 'off' && state !== 'not_participating' && state !== 'error'
-    return collectRunningAgents({
+  // Use the same tracked rows for the counts and their detail views.
+  // The foreground state supersedes any stale background entry.
+  const { runningRows, failingRows } = useMemo(() => {
+    const byPath = new Map(backgroundAgents.map(a => [a.filePath, a.state]))
+    const active = (state?: string) => !!state && state !== 'off' && state !== 'not_participating'
+    const rows = collectRunningAgents({
       directories,
       filesByDir,
       currentFilePath: filePath,
-      foregroundRunning: detail === 'failing' ? foregroundState === 'error' : foregroundState !== 'off' && foregroundState !== 'error',
-      isBackgroundRunning: (fp) => wanted(byPath.get(fp)),
+      foregroundRunning: active(foregroundState),
+      isBackgroundRunning: fp => active(byPath.get(fp)),
     })
-  }, [detail, backgroundAgents, directories, filesByDir, filePath, foregroundState])
+    const runningRows: RunningAgentRow[] = []
+    const failingRows: RunningAgentRow[] = []
+    for (const row of rows) {
+      const path = row.file.filePath
+      const state = path === filePath ? foregroundState : byPath.get(path)
+      if (state === 'error') failingRows.push(row)
+      else runningRows.push(row)
+    }
+    return { runningRows, failingRows }
+  }, [backgroundAgents, directories, filesByDir, filePath, foregroundState])
+  const running = runningRows.length
+  const failing = failingRows.length
 
+  const back = openPath && (
+    <button type="button" className="max-w-full truncate rounded-md px-2 py-1 text-[13px] text-[var(--adf-ui-accent)] hover:bg-[var(--adf-ui-surface-hover)]"
+      onClick={() => setShowHome(false)}>
+      Back to {agentNameOf(openPath)}
+    </button>
+  )
   const total = agentStats?.total ?? 0
+  if (!total) return back && <div data-home-stats={compact || undefined} className="flex justify-end">{back}</div>
   const todayTokens = quick ? quick.tokens.today.input + quick.tokens.today.output : 0
   const failedProviders = providerTests?.failed ?? 0
   const offlineProviders = providerTests?.offline ?? 0
@@ -149,7 +139,7 @@ export function HomeStatusLine({ data }: { data: DashboardData }) {
         <HostBindingsWaiting onOpen={() => openSettingsAt('compute')} />
         <McpAccessWaiting onOpen={() => openSettingsAt('mcps')} />
         <span className="flex-1" />
-        <button
+        {back || <button
           type="button"
           data-home-mesh
           onClick={() => setShowMeshGraph(true)}
@@ -160,9 +150,9 @@ export function HomeStatusLine({ data }: { data: DashboardData }) {
             <path d="M8.3 7 15.6 8.5M7.5 8.2l3.2 7.6M16.6 10.2l-3.2 5.6" />
           </svg>
           Mesh
-        </button>
+        </button>}
       </div>
-      {detail && <AgentList rows={rows} kind={detail} />}
+      {detail && <AgentList rows={detail === 'running' ? runningRows : failingRows} kind={detail} />}
     </div>
   )
 }

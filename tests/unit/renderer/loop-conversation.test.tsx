@@ -1,0 +1,147 @@
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, expect, it, vi } from 'vitest'
+import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
+import { useAgentStore, type AgentLogEntry } from '../../../src/renderer/stores/agent.store'
+import { useDocumentStore } from '../../../src/renderer/stores/document.store'
+import { useMessageQueueStore, MAX_AUTOMATIC_SENDS } from '../../../src/renderer/stores/message-queue.store'
+import { useCompactNavigationStore } from '../../../src/renderer/stores/compact-navigation.store'
+import { AgentLoop, LogEntryRow } from '../../../src/renderer/components/agent/AgentLoop'
+import { ELEMENT_METHODS, mount, settle } from './support/host-render'
+import { stubPanelWindow } from './support/panel-window'
+
+// Render the surrounding turn, without the DOM markdown highlighter.
+vi.mock('../../../src/renderer/components/agent/MarkdownEntry', () => ({ MarkdownEntry: ({ content }: { content: string }) => content }))
+;(globalThis as { React?: typeof React }).React = React
+
+afterEach(() => {
+  useAgentStore.getState().reset()
+  useDocumentStore.getState().reset()
+  useMessageQueueStore.setState({ queues: {} })
+  Reflect.deleteProperty(ELEMENT_METHODS, 'style')
+  vi.unstubAllGlobals()
+})
+
+function stubComposer(api: Record<string, unknown>) {
+  stubPanelWindow(api)
+  vi.stubGlobal('getComputedStyle', () => ({ lineHeight: '24px' }))
+  Object.assign(ELEMENT_METHODS, { style: {} })
+}
+
+it('the phone offers Add in Agent actions only while there are no files or loops to switch', async () => {
+  const config = structuredClone(DEFAULT_AGENT_CONFIG)
+  const save = vi.fn(async () => ({ success: true }))
+  stubComposer({ platform: 'web', getAgentConfigWithRevision: async () => ({ config, revision: 2 }), setAgentConfig: save })
+  window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList)
+  useDocumentStore.getState().setFilePath('/agents/Atlas.adf', 'local')
+  useAgentStore.getState().setConfig(config)
+  const chat = mount(<AgentLoop />)
+  const add = () => useCompactNavigationStore.getState().addInnerLoop
+  const toolbar = () => chat.find(node => node.props.className === 'phone-workspace')
+  try {
+    await settle()
+    expect(chat.errors).toEqual([])
+    expect(toolbar()).toHaveLength(0)
+    expect(add()).toBeTypeOf('function')
+    chat.rerender(<AgentLoop files={<button>Files</button>} />)
+    expect(toolbar()).toHaveLength(1)
+    expect(chat.text()).toContain('Files')
+    expect(add()).toBeUndefined()
+
+    chat.rerender(<AgentLoop />)
+    const createLoop = add()
+    expect(createLoop).toBeTypeOf('function')
+    await createLoop?.()
+    await settle()
+    expect(chat.errors).toEqual([])
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({
+      loops: [expect.objectContaining({ name: 'loop-1' })],
+    }), { baseRevision: 2 })
+    expect(toolbar()).toHaveLength(1)
+    expect(add()).toBeUndefined()
+    expect(useAgentStore.getState().viewedLoop).toBe('loop-1')
+    useAgentStore.getState().setConfig(config)
+    await settle()
+    expect(add()).toBeTypeOf('function')
+  } finally {
+    chat.unmount()
+  }
+  expect(add()).toBeUndefined()
+})
+
+const path = '/drafts/notes.md'
+const call: AgentLogEntry = {
+  id: 'read', type: 'tool_call', content: '', timestamp: 1,
+  metadata: { name: 'fs_read', input: { path }, tool_id: 't1' },
+}
+const rowProps = {
+  entry: call, toolResultIsError: false, onToolClick: vi.fn(),
+  expandedThinking: new Set<string>(), onToggleThinking: vi.fn(),
+  expandedContexts: new Set<string>(), onToggleContext: vi.fn(),
+  expandedTriggers: new Set<string>(), onToggleTrigger: vi.fn(),
+}
+
+it('a successful read keeps its path and opens the original inspector', () => {
+  const row = mount(<LogEntryRow {...rowProps} />)
+  try {
+    expect(row.errors).toEqual([])
+    expect(row.text()).toBe('Read /drafts/notes.md')
+    const [inspect] = row.find(n => n.type === 'button' && n.props['aria-haspopup'] === 'dialog')
+    ;(inspect.props.onClick as () => void)()
+    expect(rowProps.onToolClick).toHaveBeenCalledWith(call)
+  } finally {
+    row.unmount()
+  }
+})
+
+it('keeps details for live, ranged, reasoned, interrupted, failed or gated calls', () => {
+  const withMeta = (meta: Record<string, unknown>) => ({ entry: { ...call, metadata: { ...call.metadata, ...meta } } })
+  for (const change of [
+    { toolResultIsError: null }, { toolResultIsError: true }, { continuing: true },
+    { pendingApprovalRequestId: 'p' }, withMeta({ overrideOutcome: 'denied' }),
+    withMeta({ interrupted: true }), withMeta({ outOfBand: true }), withMeta({ approvalEndedBy: 'stop' }),
+    withMeta({ input: { path, start_line: 2 } }), withMeta({ input: { path, _reason: 'Find launch details' } }),
+    withMeta({ name: 'unknown' }),
+  ]) {
+    const html = renderToStaticMarkup(<LogEntryRow {...rowProps} {...change} />)
+    expect(html).not.toContain('data-file-read')
+    expect(html).toContain('role="button"')
+  }
+})
+
+it('a pending read with an oversized argument requires full review even if a result arrives', () => {
+  const html = renderToStaticMarkup(<LogEntryRow {...rowProps}
+    pendingApprovalRequestId="p"
+    pendingApprovalMeta={{ requestId: 'p', reason: 'restricted', input: { path: 'a'.repeat(900) } }}
+    onApprovalRespond={vi.fn()}
+  />)
+  expect(html).toContain('data-approval-text="clipped"')
+  expect(html).toContain('Awaiting approval')
+  expect(html).not.toContain('data-file-read')
+})
+
+it('puts send failures in the queue itself and names the remove action', () => {
+  stubComposer({})
+  const file = '/agents/Atlas.adf'
+  useDocumentStore.getState().setFilePath(file, 'local')
+  useMessageQueueStore.getState().enqueue(file, 'main', {
+    text: 'Review the draft', error: 'The agent stopped.', failures: MAX_AUTOMATIC_SENDS,
+  })
+  const chat = mount(<AgentLoop />)
+  try {
+    expect(chat.errors).toEqual([])
+    expect(chat.text()).toContain('Not sent: The agent stopped. Automatic retries stopped')
+    expect(chat.find(n => n.props['aria-label'] === 'Remove queued message 1')).toHaveLength(1)
+  } finally {
+    chat.unmount()
+  }
+})
+
+it('keeps the time visible on both sides of each exchange', () => {
+  const timestamp = Date.now()
+  const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(timestamp)
+  for (const type of ['user', 'text'] as const) {
+    const html = renderToStaticMarkup(<LogEntryRow {...rowProps} entry={{ id: type, type, timestamp, content: 'Hello' }} />)
+    expect(html).toContain(`>${time}</span>`)
+  }
+})

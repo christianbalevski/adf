@@ -4,6 +4,7 @@ import { useDocumentStore } from '../../stores/document.store'
 import { quoted, useDraft, writeDraft } from '../../hooks/useDraft'
 import { agentIsSettled, captureAgentView } from '../../utils/agent-view'
 import { useEditorTabsStore } from '../../stores/editor-tabs.store'
+import { Button } from '../ui/Button'
 import { Dialog } from '../common/Dialog'
 import { DocsLink } from '../common/DocsLink'
 import { DOCS } from '../../../shared/constants/docs-links'
@@ -42,8 +43,14 @@ type FileNode = FileTreeNode<FileEntry>
 
 /** Refetches after change signals run at most this often. */
 const REFRESH_MS = 300
-/** A list row's height before it is measured (py-1 text-xs plus the gap). */
-const ROW_HEIGHT = 26
+/** The compact desktop control height plus the row gap, before measurement. */
+const ROW_HEIGHT = 30
+
+const PROTECTION_OPTIONS = [
+  { value: 'none', label: 'None' },
+  { value: 'no_delete', label: 'No deletion' },
+  { value: 'read_only', label: 'Read-only' },
+] as const
 
 /** The previous value while the refetched one has the same content, so an unchanged list re-renders nothing. */
 function keepIfSame<T>(prev: T, next: T): T {
@@ -104,7 +111,7 @@ function FileTime({ updatedAt }: { updatedAt: string }) {
   const now = useNow(60_000)
   const at = toEpochMs(updatedAt)
   return (
-    <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0 tabular-nums" title={`Modified ${absoluteTime(at)}`}>
+    <span className="text-xs text-[var(--adf-ui-text-subtle)] shrink-0 tabular-nums" title={`Modified ${absoluteTime(at)}`}>
       {relativeTime(at, now)}
     </span>
   )
@@ -118,8 +125,11 @@ const FileRow = memo(function FileRow({ file, name, depth, onClick, onDoubleClic
   onDoubleClick: (path: string) => void
 }) {
   return (
-    <div
-      className="flex items-center gap-2 px-2 py-1 rounded hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      aria-label={`Preview ${file.path}`}
+      className="flex min-h-[var(--adf-ui-control-height-compact)] w-full flex-wrap items-center gap-x-2 gap-y-1 rounded px-2 py-1 text-left hover:bg-[var(--adf-ui-surface-hover)] focus-visible:!-outline-offset-2"
       style={{ paddingLeft: `${8 + depth * 16}px` }}
       onClick={() => onClick(file)}
       onDoubleClick={(e) => {
@@ -128,32 +138,37 @@ const FileRow = memo(function FileRow({ file, name, depth, onClick, onDoubleClic
       }}
       title={`Click to preview, double-click to open in editor: ${file.path}`}
     >
-      <span className="text-xs truncate flex-1 min-w-0 text-neutral-700 dark:text-neutral-300">
+      <span className="min-w-[min(6rem,100%)] flex-1 truncate text-[13px] text-[var(--adf-ui-text)]">
         {name}
       </span>
-      <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0">
+      <span className="text-xs tabular-nums text-[var(--adf-ui-text-subtle)] shrink-0">
         {formatSize(file.size)}
       </span>
       <FileTime updatedAt={file.updated_at} />
       {file.authorized && (
-        <span className="shrink-0 px-1.5 py-0.5 text-[10px] rounded bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400">
+        <span className="shrink-0 px-1.5 py-0.5 text-[11px] rounded bg-[var(--adf-ui-success-subtle)] text-[var(--adf-ui-success)]">
           authorized
         </span>
       )}
       {file.protection !== 'none' && (
         <span
-          className={`shrink-0 px-1.5 py-0.5 text-[10px] rounded ${
-            file.protection === 'read_only'
-              ? 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400'
-              : 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400'
-          }`}
+          className="shrink-0 rounded bg-[var(--adf-ui-warning-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--adf-ui-warning)]"
         >
           {file.protection === 'read_only' ? 'read-only' : 'no-delete'}
         </span>
       )}
-    </div>
+    </button>
   )
 })
+
+function FolderIcon({ collapsed }: { collapsed: boolean }) {
+  return (
+    <svg aria-hidden width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" className="shrink-0 text-[var(--adf-ui-text-muted)]">
+      <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z" />
+      {!collapsed && <path d="M3 19l3-8h17l-2 8" fill="var(--adf-ui-surface)" />}
+    </svg>
+  )
+}
 
 const FolderRow = memo(function FolderRow({ node, depth, collapsed, onToggle, onNameClick, onNameDoubleClick }: {
   node: FileNode
@@ -168,7 +183,7 @@ const FolderRow = memo(function FolderRow({ node, depth, collapsed, onToggle, on
       type="button"
       onClick={() => onToggle(node.path)}
       aria-expanded={!collapsed}
-      className="flex items-center gap-1.5 w-full px-2 py-1 rounded text-left hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
+      className="flex min-h-[var(--adf-ui-control-height-compact)] w-full items-center gap-1.5 rounded px-2 py-1 text-left hover:bg-[var(--adf-ui-surface-hover)] focus-visible:!-outline-offset-2"
       style={{ paddingLeft: `${8 + depth * 16}px` }}
     >
       <span className="text-[10px] text-[var(--adf-ui-text-subtle)] w-3 text-center shrink-0">
@@ -183,10 +198,8 @@ const FolderRow = memo(function FolderRow({ node, depth, collapsed, onToggle, on
         onDoubleClick={() => onNameDoubleClick(node.path)}
         title="Double-click to rename folder"
       >
-        <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0">
-          {collapsed ? '\uD83D\uDCC1' : '\uD83D\uDCC2'}
-        </span>
-        <span className="text-xs font-medium text-neutral-600 dark:text-neutral-400 truncate">
+        <FolderIcon collapsed={collapsed} />
+        <span className="text-[13px] font-medium text-[var(--adf-ui-text-muted)] truncate">
           {node.name}
         </span>
       </span>
@@ -210,6 +223,8 @@ export function AgentFiles() {
   const [expandedTable, setExpandedTable] = useState<string | null>(null)
   const [tableData, setTableData] = useState<{ columns: string[]; rows: Record<string, unknown>[] }>({ columns: [], rows: [] })
   const [viewingFile, setViewingFile] = useState<{ path: string; content: string; binary: boolean; meta: FileEntry } | null>(null)
+  const [accessPending, setAccessPending] = useState(false)
+  const [accessError, setAccessError] = useState<{ path: string; message: string } | null>(null)
   // Per agent, kept across tab switches (the dock unmounts this panel).
   // Folders start collapsed; this holds the ones the user opened.
   const [expandedDirs, setExpandedDirs] = useDockPanelState<Set<string>>('files', 'expanded', new Set())
@@ -432,6 +447,7 @@ export function AgentFiles() {
   const handleViewFile = useCallback(async (meta: FileEntry) => {
     const result = await openApi()?.readInternalFile(meta.path)
     if (result?.content != null) {
+      setAccessError(null)
       setViewingFile({ path: meta.path, content: result.content, binary: result.binary, meta })
     }
   }, [])
@@ -456,17 +472,23 @@ export function AgentFiles() {
     fetchFiles()
   }
 
-  const handleCycleProtection = async (path: string, current: FileProtectionLevel) => {
-    const next: FileProtectionLevel = current === 'none' ? 'no_delete' : current === 'no_delete' ? 'read_only' : 'none'
-    await openApi()?.setFileProtection(path, next)
-    fetchFiles()
-    setViewingFile((prev) => prev && prev.path === path ? { ...prev, meta: { ...prev.meta, protection: next } } : prev)
-  }
-
-  const handleToggleAuthorized = async (path: string, current: boolean) => {
-    await openApi()?.setFileAuthorized(path, !current)
-    fetchFiles()
-    setViewingFile((prev) => prev && prev.path === path ? { ...prev, meta: { ...prev.meta, authorized: !current } } : prev)
+  // The controls stay enabled during a change, or the focused one loses the keyboard focus.
+  const changeAccess = async (path: string, change: { protection: FileProtectionLevel } | { authorized: boolean }) => {
+    if (accessPending || CORE_FILES.has(path)) return
+    setAccessPending(true)
+    setAccessError(null)
+    try {
+      const result = 'protection' in change
+        ? await openApi()?.setFileProtection(path, change.protection)
+        : await openApi()?.setFileAuthorized(path, change.authorized)
+      if (!result?.success) throw new Error('The change was refused.')
+      setViewingFile((prev) => prev && prev.path === path ? { ...prev, meta: { ...prev.meta, ...change } } : prev)
+      fetchFiles()
+    } catch (error) {
+      setAccessError({ path, message: `Access to ${path} was not changed. ${error instanceof Error ? error.message : String(error)}` })
+    } finally {
+      setAccessPending(false)
+    }
   }
 
   const startRename = (path: string) => {
@@ -616,12 +638,12 @@ export function AgentFiles() {
         </div>
       )}
 
-      {/* Single header row: title · search · actions */}
-      <div className="shrink-0 flex items-center gap-2 px-3 pt-2 pb-2">
-        <div className="shrink-0 text-[10px] uppercase tracking-wider text-[var(--adf-ui-text-subtle)] font-medium">
+      {/* Search takes the second row when the dock is narrow or the controls are touch-sized. */}
+      <div className="@container flex shrink-0 flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <div className="shrink-0 text-[13px] font-semibold tabular-nums text-[var(--adf-ui-text)]">
           Files ({filtering ? `${visibleFiles.length}/${files.length}` : files.length})
         </div>
-        <div className="relative flex-1 min-w-0">
+        <div className="relative order-last min-w-0 basis-full @min-[21rem]:order-none @min-[21rem]:flex-1">
           <svg
             width="11"
             height="11"
@@ -644,7 +666,7 @@ export function AgentFiles() {
             }}
             placeholder="Search…"
             aria-label="Search files"
-            className="w-full h-6 text-xs pl-6 pr-2 border border-neutral-200 dark:border-neutral-700 rounded bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 placeholder:text-[var(--adf-ui-text-subtle)] outline-none focus:border-blue-400 min-w-0"
+            className="h-[var(--adf-ui-control-height-compact)] w-full min-w-0 rounded border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] pl-6 pr-2 text-[13px] text-[var(--adf-ui-text)] placeholder:text-[var(--adf-ui-text-subtle)]"
           />
         </div>
         <div className="flex items-center shrink-0">
@@ -652,7 +674,7 @@ export function AgentFiles() {
             onClick={() => setSort(sort === 'name' ? 'recent' : 'name')}
             title={sort === 'name' ? 'Sorted by name. Click to sort by most recent.' : 'Sorted by most recent. Click to sort by name.'}
             aria-label={`Sort: ${sort === 'name' ? 'Name' : 'Recent'}`}
-            className="h-6 px-1.5 flex items-center rounded text-[10px] font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
+            className="h-[var(--adf-ui-control-height-compact)] px-1.5 flex items-center rounded text-xs font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
           >
             {sort === 'name' ? 'Name' : 'Recent'}
           </button>
@@ -665,7 +687,7 @@ export function AgentFiles() {
               }}
               title="Collapse all folders"
               aria-label="Collapse all folders"
-              className="w-6 h-6 flex items-center justify-center rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
+              className="size-[var(--adf-ui-control-height-compact)] flex items-center justify-center rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
             >
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <polyline points="7 20 12 15 17 20" />
@@ -680,7 +702,7 @@ export function AgentFiles() {
             }}
             title="Upload files or folders"
             aria-label="Upload files or folders"
-            className="w-6 h-6 flex items-center justify-center rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
+            className="size-[var(--adf-ui-control-height-compact)] flex items-center justify-center rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -693,7 +715,7 @@ export function AgentFiles() {
             disabled={creatingFile}
             title="New file"
             aria-label="New file"
-            className="w-6 h-6 flex items-center justify-center rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
+            className="size-[var(--adf-ui-control-height-compact)] flex items-center justify-center rounded text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-100 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
           >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -747,9 +769,7 @@ export function AgentFiles() {
                     <span className="text-[10px] text-[var(--adf-ui-text-subtle)] w-3 text-center shrink-0">
                       {collapsed ? '\u25B6' : '\u25BC'}
                     </span>
-                    <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0">
-                      {collapsed ? '\uD83D\uDCC1' : '\uD83D\uDCC2'}
-                    </span>
+                    <FolderIcon collapsed={collapsed} />
                     <input
                       ref={folderRenameRef}
                       value={folderRenameValue}
@@ -822,7 +842,8 @@ export function AgentFiles() {
                   {table.name.startsWith('local_') && (
                   <button
                     onClick={() => handleDropTable(table.name)}
-                    className="shrink-0 px-1.5 py-0.5 text-[10px] rounded opacity-0 group-hover:opacity-100 transition-opacity text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 cursor-pointer"
+                    className="min-h-[var(--adf-ui-control-height-compact)] shrink-0 rounded px-2 text-xs text-[var(--adf-ui-danger)] hover:bg-[var(--adf-ui-danger-subtle)] pointer-fine:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+                    aria-label={`Drop table ${table.name}`}
                     title={`Drop table ${table.name}`}
                   >
                     Drop
@@ -890,11 +911,11 @@ export function AgentFiles() {
       >
         {viewingFile && (
           <>
-            {/* Open in editor + rename (below title) */}
-            <div className="mb-3 flex items-center gap-3">
+            <div className="mb-3 flex flex-wrap items-center gap-2">
               {editingPath === viewingFile.path ? (
                 <input
                   ref={inputRef}
+                  aria-label="File name"
                   value={editValue}
                   onChange={(e) => setEditValue(e.target.value)}
                   onBlur={commitRename}
@@ -903,35 +924,22 @@ export function AgentFiles() {
                 />
               ) : (
                 <>
-                  <button
-                      type="button"
-                      onClick={() => {
-                        handleOpenInEditor(viewingFile.path)
-                        setViewingFile(null)
-                      }}
-                      aria-label="Open in editor"
-                      className="flex items-center gap-1 text-[11px] text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
-                    >
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M12 20h9" />
-                        <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-                      </svg>
-                      Open in editor
-                    </button>
+                  <Button variant="primary" onClick={() => {
+                    void handleOpenInEditor(viewingFile.path)
+                    setViewingFile(null)
+                  }}>
+                    Open in editor
+                  </Button>
+                  <Button onClick={() => { void downloadAgentFile(viewingFile.path) }}>Download</Button>
                   {!CORE_FILES.has(viewingFile.path) && (
-                    <button
-                      onClick={() => startRename(viewingFile.path)}
-                      className="text-[11px] text-blue-500 dark:text-blue-400 hover:underline cursor-pointer"
-                    >
-                      Rename
-                    </button>
+                    <Button variant="ghost" disabled={accessPending} onClick={() => startRename(viewingFile.path)}>Rename</Button>
                   )}
                 </>
               )}
             </div>
 
             {/* Metadata bar */}
-            <div className="flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-neutral-500 dark:text-neutral-400 mb-3 pb-3 border-b border-neutral-200 dark:border-neutral-700">
+            <div className="mb-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-[var(--adf-ui-text-muted)] [overflow-wrap:anywhere]">
               <span>
                 <span className="text-[var(--adf-ui-text-subtle)]">Size</span>{' '}
                 <span className="text-neutral-700 dark:text-neutral-300">{formatSize(viewingFile.meta.size)}</span>
@@ -942,22 +950,6 @@ export function AgentFiles() {
                   <span className="text-neutral-700 dark:text-neutral-300 font-mono">{viewingFile.meta.mime_type}</span>
                 </span>
               )}
-              <span>
-                <span className="text-[var(--adf-ui-text-subtle)]">Protection</span>{' '}
-                <span className={
-                  viewingFile.meta.protection === 'read_only'
-                    ? 'text-red-600 dark:text-red-400'
-                    : viewingFile.meta.protection === 'no_delete'
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-neutral-700 dark:text-neutral-300'
-                }>{viewingFile.meta.protection === 'read_only' ? 'read-only' : viewingFile.meta.protection === 'no_delete' ? 'no-delete' : 'none'}</span>
-              </span>
-              <span>
-                <span className="text-[var(--adf-ui-text-subtle)]">Authorized</span>{' '}
-                <span className={viewingFile.meta.authorized ? 'text-green-600 dark:text-green-400' : 'text-neutral-700 dark:text-neutral-300'}>
-                  {viewingFile.meta.authorized ? 'yes' : 'no'}
-                </span>
-              </span>
               <span>
                 <span className="text-[var(--adf-ui-text-subtle)]">Created</span>{' '}
                 <span className="text-neutral-700 dark:text-neutral-300">{formatDate(viewingFile.meta.created_at)}</span>
@@ -984,71 +976,51 @@ export function AgentFiles() {
               </pre>
             )}
 
-            {/* Actions */}
-            <div className="flex items-center gap-2 mt-4 pt-3 border-t border-neutral-200 dark:border-neutral-700">
-              {!CORE_FILES.has(viewingFile.path) && (
-                <button
-                  onClick={() => handleToggleAuthorized(viewingFile.path, viewingFile.meta.authorized)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-                    viewingFile.meta.authorized
-                      ? 'bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400 border border-green-200 dark:border-green-800'
-                      : 'text-neutral-700 dark:text-neutral-300 border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-50 dark:hover:bg-neutral-800'
-                  }`}
-                  title={viewingFile.meta.authorized ? 'Click to deauthorize' : 'Click to authorize'}
-                >
-                  {viewingFile.meta.authorized ? 'Authorized' : 'Unauthorized'}
-                </button>
+            <section className="mt-4 space-y-2 text-[13px] text-[var(--adf-ui-text)]">
+              <h3 className="font-semibold">Access</h3>
+              {CORE_FILES.has(viewingFile.path) ? (
+                <p className="text-[var(--adf-ui-text-muted)]">
+                  Protection: {PROTECTION_OPTIONS.find((option) => option.value === viewingFile.meta.protection)?.label}
+                  {' · '}{viewingFile.meta.authorized ? 'Authorized' : 'Unauthorized'}
+                </p>
+              ) : (
+                <fieldset className="flex min-w-0 flex-wrap items-center justify-between gap-x-6 gap-y-1" disabled={editingPath !== null}>
+                  <label className="flex min-h-[var(--adf-ui-control-height)] items-center gap-2">
+                    <input type="checkbox" checked={viewingFile.meta.authorized}
+                      onChange={(event) => void changeAccess(viewingFile.path, { authorized: event.target.checked })} />
+                    Authorized
+                  </label>
+                  <fieldset className="min-w-0">
+                    <legend className="text-xs text-[var(--adf-ui-text-muted)]">Protection</legend>
+                    <div className="flex flex-wrap gap-x-4">
+                      {PROTECTION_OPTIONS.map(({ value, label }) => (
+                        <label key={value} className="flex min-h-[var(--adf-ui-control-height)] items-center gap-1.5">
+                          <input type="radio" name="file-protection" value={value} checked={viewingFile.meta.protection === value}
+                            onChange={() => void changeAccess(viewingFile.path, { protection: value })} />
+                          {label}
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                </fieldset>
               )}
+              {accessError?.path === viewingFile.path && <p role="alert" className="text-[var(--adf-ui-danger)] [overflow-wrap:anywhere]">{accessError.message}</p>}
+            </section>
+            <div className="mt-4 flex items-center gap-2 border-t border-hairline pt-3">
               {!CORE_FILES.has(viewingFile.path) && (
-                <button
-                  onClick={() => handleCycleProtection(viewingFile.path, viewingFile.meta.protection)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg cursor-pointer ${
-                    viewingFile.meta.protection === 'read_only'
-                      ? 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800'
-                      : viewingFile.meta.protection === 'no_delete'
-                      ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800'
-                      : 'text-neutral-700 dark:text-neutral-300 border border-neutral-300 dark:border-neutral-600 hover:bg-neutral-50 dark:hover:bg-neutral-800'
-                  }`}
-                  title={`Click to cycle protection (current: ${viewingFile.meta.protection})`}
-                >
-                  Protection: {viewingFile.meta.protection === 'read_only' ? 'read-only' : viewingFile.meta.protection === 'no_delete' ? 'no-delete' : 'none'}
-                </button>
-              )}
-
-              <div className="flex-1" />
-
-              <button
-                onClick={() => { void downloadAgentFile(viewingFile.path) }}
-                className="px-3 py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 border border-neutral-300 dark:border-neutral-600 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
-                title="Download file to disk"
-              >
-                Download
-              </button>
-
-              {!CORE_FILES.has(viewingFile.path) && (
-                <button
+                <Button
+                  variant="danger"
                   onClick={() => {
-                    handleDelete(viewingFile.path)
+                    void handleDelete(viewingFile.path)
                     setViewingFile(null)
                   }}
-                  disabled={viewingFile.meta.protection !== 'none'}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg ${
-                    viewingFile.meta.protection !== 'none'
-                      ? 'text-[var(--adf-ui-text-disabled)] border border-neutral-200 dark:border-neutral-700 cursor-not-allowed'
-                      : 'text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 hover:bg-red-50 dark:hover:bg-red-900/30 cursor-pointer'
-                  }`}
+                  disabled={accessPending || editingPath !== null || viewingFile.meta.protection !== 'none'}
                   title={viewingFile.meta.protection !== 'none' ? 'Cannot delete protected files' : 'Delete file'}
                 >
                   Delete
-                </button>
+                </Button>
               )}
-
-              <button
-                onClick={() => setViewingFile(null)}
-                className="px-4 py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 border border-neutral-300 dark:border-neutral-600 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
-              >
-                Close
-              </button>
+              <Button className="ml-auto" onClick={() => setViewingFile(null)}>Close</Button>
             </div>
           </>
         )}

@@ -43,6 +43,22 @@ it('keys of another owner: names the review while the agent waits for one, and t
   expect(reviewed).not.toContain('choose Review')
 })
 
+it('names entry actions and fetches a value only on an explicit reveal', async () => {
+  const revealIdentity = vi.fn(async () => ({ value: 'example-only' }))
+  await show({ identity: 'unlocked', credentials: 'unlocked', sharePasswordSet: false }, 'work', false, {
+    listIdentityEntries: async () => ({ entries: [{ purpose: 'work', code_access: false }] }), revealIdentity,
+  })
+  const action = (name: string) => panel.find((n) => n.type === 'button' && n.props['aria-label'] === name)[0]
+  expect(action('Delete work')).toBeDefined()
+  expect(revealIdentity).not.toHaveBeenCalled()
+  expect(panel.text()).not.toContain('example-only')
+  await (action('Reveal work').props.onClick as () => Promise<void>)()
+  await vi.waitFor(() => expect(panel.text()).toContain('example-only'))
+  await (action('Hide work').props.onClick as () => Promise<void>)()
+  await vi.waitFor(() => expect(panel.text()).not.toContain('example-only'))
+  expect(revealIdentity.mock.calls).toHaveLength(1)
+})
+
 it('unlocking with a share password keeps the password', async () => {
   const text = await show({ identity: 'unlocked', credentials: 'locked', sharePasswordSet: true }, 'The share password stays set')
   expect(text).not.toContain('removes the password')

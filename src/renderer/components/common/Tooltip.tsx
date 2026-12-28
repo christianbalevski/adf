@@ -16,7 +16,7 @@ const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tab
  * leave it up), hides on Escape. While shown it is `role="tooltip"` and the
  * control inside the anchor names it in `aria-describedby`.
  */
-export function Tooltip({ tip, shortcut, children, className, style, delay = 500, disabled = false, placement = 'top', appearance = 'hint' }: {
+export function Tooltip({ tip, shortcut, children, className, style, delay = 500, disabled = false, placement = 'top', appearance = 'hint', activateHint = false }: {
   tip: string
   /** Key combination shown after the text, e.g. "Ctrl+,". */
   shortcut?: string
@@ -31,6 +31,8 @@ export function Tooltip({ tip, shortcut, children, className, style, delay = 500
   placement?: Placement
   /** Compact identity label, or the usual explanatory hint. */
   appearance?: 'hint' | 'label'
+  /** Only for dedicated help icons. Tapping an ordinary control must still perform its action. */
+  activateHint?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ x: number; y: number; hidden: boolean; side: string; arrowX?: number; arrowY?: number } | null>(null)
@@ -96,6 +98,16 @@ export function Tooltip({ tip, shortcut, children, className, style, delay = 500
     return () => window.removeEventListener('keydown', onKey, true)
   }, [open, hide])
 
+  // A tap on a hint may not move focus, so blur alone cannot dismiss it.
+  useEffect(() => {
+    if (!activateHint || !open) return
+    const outside = (e: PointerEvent) => {
+      if (!anchorRef.current?.contains(e.target as Node)) hide()
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => document.removeEventListener('pointerdown', outside, true)
+  }, [activateHint, open, hide])
+
   // While shown, the control inside the anchor is described by the tip.
   useEffect(() => {
     if (!open) return
@@ -118,7 +130,13 @@ export function Tooltip({ tip, shortcut, children, className, style, delay = 500
       onMouseLeave={hide}
       onPointerEnter={(e) => { if (isCompactWebLayout() && e.pointerType === 'mouse') show() }}
       onPointerLeave={(e) => { if (isCompactWebLayout() && e.pointerType === 'mouse') hide() }}
-      onPointerDown={(e) => { if (isCompactWebLayout() && e.pointerType === 'touch') hide() }}
+      onPointerDown={(e) => { if (!activateHint && isCompactWebLayout() && e.pointerType === 'touch') hide() }}
+      onClick={activateHint ? (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        if (open) hide()
+        else show(0)
+      } : undefined}
       onFocus={onFocus}
       onBlur={hide}
       className={className}
@@ -133,7 +151,7 @@ export function Tooltip({ tip, shortcut, children, className, style, delay = 500
             role="tooltip"
             className={`fixed z-[1000] w-max max-w-[min(264px,calc(100vw-16px))] pointer-events-none bg-[var(--adf-ui-surface)] text-[var(--adf-ui-text)] border [overflow-wrap:anywhere] ${appearance === 'label'
               ? 'px-2 py-1 font-sans text-[11px] font-medium leading-4 rounded-[var(--adf-ui-control-radius)] border-hairline shadow-sm'
-              : 'px-2 py-1.5 text-[10px] leading-snug whitespace-pre-line rounded-md border-[var(--adf-ui-border)] shadow-float'}`}
+              : 'px-2.5 py-2 text-xs leading-snug whitespace-pre-line rounded-md border-[var(--adf-ui-border)] shadow-float'}`}
             style={{ left: pos?.x ?? 0, top: pos?.y ?? 0, visibility: pos && !pos.hidden ? 'visible' : 'hidden' }}
           >
             {appearance === 'label' && (

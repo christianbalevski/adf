@@ -29,6 +29,8 @@
  * was Inside Studio (legacy), which is removed.
  * approvals-panel.html was updated on 2026-12-24: a row shows the whole call,
  * or leads to it, before it can be approved.
+ * The Studio refresh updates sidebar.html (density), settings.html (Appearance
+ * and focus styling) and networking.html (keyboard-accessible help and focus).
  * Every other baseline is d00491a0's.
  *
  * Normalization: React's useId ids (`:R…:` / `«r…»`) are replaced by their

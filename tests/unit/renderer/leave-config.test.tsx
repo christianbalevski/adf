@@ -69,8 +69,8 @@ const node = (match: (n: HostNode) => boolean): HostNode => shell.find(match)[0]
 const allowlist = () => node((n) => n.type === 'textarea' && String(n.props.placeholder).startsWith('127.0.0.1:9000'))
 const type = async (n: HostNode, value: string) => { (n.props.onChange as (e: unknown) => void)({ target: { value } }); await settle() }
 const section = async (title: string) => {
-  const header = node((n) => n.type === 'h4' && n.children.some((c) => c.text === title))
-  if (header.parent!.children.length === 1) { (header.props.onClick as () => void)(); await settle() }
+  const header = node((n) => n.type === 'button' && n.props['aria-expanded'] !== undefined && n.children.some((c) => c.text === title))
+  if (!header.props['aria-expanded']) { (header.props.onClick as () => void)(); await settle() }
 }
 
 function Files() { file = useAdfFile(); useAgentEvents(); return null }

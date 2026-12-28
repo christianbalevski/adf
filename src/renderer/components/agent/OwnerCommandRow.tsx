@@ -18,7 +18,7 @@ export function OwnerCommandRow({ entry }: { entry: AgentLogEntry }) {
   const deniedHint = 'Run again with !authorize to allow restricted calls for this one run.'
   return <div className="min-w-0 rounded-lg border border-[var(--rule)] bg-[var(--paper-sunken)] px-2.5 py-2 text-xs text-[var(--ink)]">
     <div className="flex flex-wrap items-center gap-1.5">
-      <span className={`min-w-0 break-words font-mono ${status === 'running' ? 'adf-shimmer-text adf-shimmer-text--activity' : 'text-[var(--ink-muted)]'}`}>You ran {header.command}</span>
+      <span className={`min-w-0 break-words font-mono ${status === 'running' ? '' : 'text-[var(--ink-muted)]'}`}>You ran {header.command}</span>
       <Tooltip tip={status === 'denied' ? deniedHint : label} disabled={status !== 'denied'}>
         <span tabIndex={status === 'denied' ? 0 : undefined} aria-label={status === 'denied' ? `Permission denied. ${deniedHint}` : undefined} className={`rounded-full px-1.5 py-px text-[10px] font-medium ${status === 'error' || status === 'denied' ? 'bg-[var(--adf-ui-danger-subtle)] text-[var(--adf-ui-danger)]' : 'bg-[var(--adf-ui-surface-hover)] text-[var(--ink-muted)]'}`}>{label}</span>
       </Tooltip>

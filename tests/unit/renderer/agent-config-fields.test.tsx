@@ -101,8 +101,8 @@ const agent = (id: string, port: number) => config(id, {
 
 /** Open a section that starts closed. */
 async function showSection(title: string) {
-  const header = form.find((n) => n.type === 'h4' && n.children.some((c) => c.text === title))[0]
-  if (header.parent!.children.length > 1) return
+  const header = form.find((n) => n.type === 'button' && n.props['aria-expanded'] !== undefined && n.children.some((c) => c.text === title))[0]
+  if (header.props['aria-expanded']) return
   ;(header.props.onClick as () => void)()
   await settle()
 }

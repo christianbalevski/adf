@@ -12,6 +12,8 @@ export const useCompactNavigationStore = create<{
   agentSubTab: AgentSubTab
   awake: boolean
   chatTabActive: boolean
+  /** Offered by the open chat when there is nothing to switch in its toolbar. */
+  addInnerLoop?: () => void
   setPanel: (panel: 'agents' | 'details' | null) => void
   /** Keep the screen on, until turned off or the browser releases the lock. */
   setAwake: (awake: boolean) => void
