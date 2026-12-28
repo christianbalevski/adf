@@ -194,6 +194,8 @@ export interface AssembledAgentBase<P extends AgentProfileName> {
    */
   dispatchTo(loop: string | undefined, dispatch: AdfEventDispatch | AdfBatchDispatch, options?: DispatchOptions): Promise<void>
   dispatchStartup(options?: { hasUserMessage?: boolean }): Promise<boolean>
+  /** dispatchStartup ran: false for an agent that is only loaded. */
+  wasStarted(): boolean
   /**
    * THE config-change choke point. Every path that changes this agent's config
    * — `sys_update_config`, the runtime service (client saves), the loop pool's
@@ -1185,6 +1187,7 @@ export function assembleAgent<P extends AgentProfileName>(
     dispatch,
     dispatchTo,
     dispatchStartup,
+    wasStarted: () => startupEvaluated,
     applyConfigChange,
     modelNotInEffect,
     replaceProvider,

@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from 'node:path'
 import type { ReviewInfo } from '../../shared/daemon-client/types'
-import { claimOffer, NOTHING_TO_CLAIM } from '../../shared/utils/claim-agent'
+import { claimOffer, nothingToClaim } from '../../shared/utils/claim-agent'
 import { authorizedCodeText, LIMITED_ACCESS, limitedAccessChoice, NOT_REVIEWED_TEXT, OLDER_RUNTIME_TEXT } from '../../shared/utils/limited-access'
 import { limitedAccessLines, reviewLines } from '../../shared/utils/review-lines'
 import { cleanText } from '../../shared/utils/review-text'
@@ -125,6 +125,6 @@ export const runClaim = (argv: string[], request: Request, local = true): Promis
   offer: info => {
     const { changes, refusal } = claimOffer(info)
     if (refusal) throw new Error(info.reviewed ? refusal : `${refusal} See: adf review`)
-    return { changes, remaining: [], lines: changes.length > 0 ? changes.map(change => `- ${change}`) : [NOTHING_TO_CLAIM] }
+    return { changes, remaining: [], lines: changes.length > 0 ? changes.map(change => `- ${change}`) : [nothingToClaim(info.summary.identity)] }
   },
 })

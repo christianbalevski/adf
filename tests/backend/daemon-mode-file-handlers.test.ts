@@ -258,8 +258,10 @@ describe('review of the open file', () => {
     expect(daemon.requests.some((r) => r.path === '/agents/claim')).toBe(false)
 
     ctx.session.noteUnlocked(agent1, AGENT_1)
-    daemon.routes.set('POST /agents/claim', () => ({ status: 409, body: { error: 'Stop the agent first.', code: 'agent_running' } }))
-    expect(await call(IPC.FILE_CLAIM, { expectedPath: agent1 })).toEqual({ success: false, error: 'Stop the agent first.' })
+    for (const [code, error] of [['agent_running', 'Stop the agent first.'], ['agent_leased', 'It runs elsewhere. Stop it there first.']]) {
+      daemon.routes.set('POST /agents/claim', () => ({ status: 409, body: { error, code } }))
+      expect(await call(IPC.FILE_CLAIM, { expectedPath: agent1 })).toEqual({ success: false, error })
+    }
     expect(ctx.session.isUnlocked(agent1)).toBe(true)
     daemon.routes.set('POST /agents/claim', () => ({ agentId: AGENT_1, filePath: agent1, did: 'did:key:z', changes: ['a'] }))
     expect(await call(IPC.FILE_CLAIM, { expectedPath: agent1 })).toEqual({ success: true, changes: ['a'] })

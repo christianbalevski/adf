@@ -5,6 +5,7 @@ import { IdentityPanel } from '../../../src/renderer/components/agent/IdentityPa
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import { useAppStore } from '../../../src/renderer/stores/app.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
+import type { AgentConfigSummary } from '../../../src/shared/types/ipc.types'
 import { mount, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
@@ -14,7 +15,7 @@ import { stubPanelWindow } from './support/panel-window'
 let panel: Mounted
 afterEach(() => {
   panel?.unmount()
-  useAppStore.setState({ agentNeedsReview: false })
+  useAppStore.setState({ agentNeedsReview: false, agentReviewSummary: null })
   useAgentStore.getState().reset()
   useDocumentStore.getState().reset()
   vi.unstubAllGlobals()
@@ -117,9 +118,12 @@ describe('the claim of an accepted agent', () => {
   })
 
   it.each([
-    ['the owner', [], 'Unlock to convert this to a share password.'],
-    ['a previous owner', ['a'], 'If you claim the agent, its file password is removed.'],
-  ])('says what happens to the file password of an agent of %s', async (_whose, changes, text) => {
-    await show({ identity: 'absent', credentials: 'absent', sharePasswordSet: false }, text, false, { checkPassword: async () => ({ needsPassword: true }), checkAgentClaim: offer(changes) })
+    ['the owner', false, 'Unlock to convert this to a share password.'],
+    ['a previous owner', false, 'If you claim the agent, its file password is removed.', ['a']],
+    ['the owner, in review', true, 'Unlock to convert this to a share password.', [], false],
+    ['a previous owner, in review', true, 'If you claim the agent, its file password is removed.', [], true],
+  ] as const)('says what happens to the file password of an agent of %s', async (_whose, needsReview, text, changes = [], needsClaim = false) => {
+    useAppStore.setState({ agentReviewSummary: { identity: { needsClaim } } as AgentConfigSummary })
+    await show({ identity: 'absent', credentials: 'absent', sharePasswordSet: false }, text, needsReview, { checkPassword: async () => ({ needsPassword: true }), checkAgentClaim: offer([...changes]) })
   })
 })

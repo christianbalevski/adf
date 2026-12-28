@@ -381,7 +381,8 @@ describe('fleet view', () => {
   }, 10000)
 
   it.each([
-    ['an own agent', { claimChanges: [] }, 'Nothing to claim: this agent has no keys of a recorded previous owner.'],
+    ['an own agent', { claimChanges: [] }, 'Nothing to claim: this agent is yours.'],
+    ['no keys of a recorded previous owner', { claimChanges: [], reviewIdentity: { scenario: 'foreign', needsClaim: true } }, 'Nothing to claim: this agent has no keys of a recorded previous owner.'],
     ['an older daemon', { reviewIdentity: { scenario: 'foreign', needsClaim: true } }, 'This runtime is older'],
     ['a refusal known in advance', { claimChanges: ['a'], claimRefusal: 'Enter its password first.' }, 'Enter its password first.'],
   ])('/claim changes nothing and says why: %s', async (_what, options, text) => {
@@ -404,6 +405,16 @@ describe('fleet view', () => {
     await until(tui, f => f.includes('Another program writes the file.') && f.replace(/\s+/g, ' ').includes(text))
     const order = fleetMock.calls.filter(c => /^POST .*\/(stop|claim|limit-access|start)$/.test(c)).map(c => c.split('/').at(-1))
     expect(order).toEqual(['stop', command.slice(1), 'start'])
+  }, 10000)
+
+  it.each([['aborted', { state: 'stopped' }], ['suspended', { state: 'suspended' }], ['in error', { state: 'error' }], ['loaded and not started', { started: false }]])('a claim refused after the stop leaves an agent stopped that was %s', async (_what, before) => {
+    Object.assign(mock.agents.get(AGENT_1_ID)!, before)
+    const tui = await mount({ claimChanges: ['a'], refuseChange: 'Another program writes the file.' })
+    await typePrompt(tui, '/claim agent-1')
+    await until(tui, 'stop + claim')
+    await tui.press('y')
+    await until(tui, f => f.includes('Another program writes the file.') && f.includes('agent-1 is stopped'))
+    expect(fleetMock.calls.some(c => c.startsWith('POST') && c.endsWith('/start'))).toBe(false)
   }, 10000)
 
   it('claims a stopped agent without a stop or a start', async () => {

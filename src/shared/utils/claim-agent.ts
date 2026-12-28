@@ -10,6 +10,10 @@ export const CLAIM_NOT_REVIEWED_TEXT = 'This agent is not reviewed yet. Its revi
 /** For a client that is newer than its daemon. */
 export const CLAIM_OLDER_RUNTIME_TEXT = 'This runtime is older: it cannot claim an agent that is already accepted. Update it first.'
 
+/** Why there is nothing to claim. */
+export const nothingToClaim = (identity: ReviewIdentitySummary | undefined): string =>
+  identity?.needsClaim === false ? 'Nothing to claim: this agent is yours.' : NOTHING_TO_CLAIM
+
 /** What the claim changes, one sentence each. `lostCredentials`: those that nobody here can open. */
 export function claimChanges(identity: ReviewIdentitySummary, file: { authorizedFiles: readonly string[]; lostCredentials: readonly string[] }): string[] {
   const changes = [claimEffect(identity)]

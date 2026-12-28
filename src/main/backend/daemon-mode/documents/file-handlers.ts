@@ -227,7 +227,7 @@ async function trackedList(client: DaemonClient): Promise<string[]> {
 
 /** Refusals of an accept whose sentence is shown as it is. */
 const PLAIN_REFUSALS: ReadonlySet<string> = new Set([
-  'agent_running', 'agent_starting', 'agent_file_busy', 'agent_file_read_only', 'read_only',
+  'agent_running', 'agent_starting', 'agent_leased', 'agent_file_busy', 'agent_file_read_only', 'read_only',
   'provider_unknown', 'password_required', 'identity_not_ready', 'review_changed',
 ])
 

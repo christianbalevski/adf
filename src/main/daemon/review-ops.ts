@@ -47,6 +47,7 @@ import { claimChanges, CLAIM_NOT_REVIEWED_TEXT } from '../../shared/utils/claim-
 import { leaseHolderElsewhere, resolveAgentsFolderSync } from './file-ops'
 import { LOAD_WAIT_MS } from './path-agent-ops'
 import { AGENT_LEASED_CODE } from '../runtime/agent-lease'
+import { readFileIdentity } from '../runtime/identity-provisioner'
 
 export interface ReviewSettings {
   get(key: string): unknown
@@ -255,7 +256,11 @@ export async function checkAgentReview(runtime: RuntimeService, filePath: string
     requireOwnerKey(config, canonicalPath, deps)
     const reviewed = new AgentReviews(deps.settings).covers(config, canonicalPath)
     const parts = summaryParts(workspace, canonicalPath, deps, { relocatable: true, open: runtime.getAgentWorkspaceByPath(canonicalPath), reviewed })
-    if (reviewed) parts.base.claim = claimPreview(workspace, keyCell?.current ?? null, parts.base.identity, deps)
+    if (reviewed) {
+      // The claim needs a stop, and a stop drops the file's key unless a document is open.
+      const keptKey = runtime.documentHolders(canonicalPath).length > 0 ? keyCell?.current : null
+      parts.base.claim = claimPreview(workspace, keptKey ?? null, parts.base.identity, deps)
+    }
     return { agentId: config.id, filePath: canonicalPath, reviewed, parts }
   }))
   return { agentId: read.agentId, filePath: read.filePath, reviewed: read.reviewed, needsReview: !read.reviewed, summary: await finishSummary(read.parts, deps) }
@@ -330,9 +335,10 @@ export function acceptAtomically<T>(workspace: AdfWorkspace, accept: () => T): T
 }
 
 /**
- * Whether an accepted agent has the keys of a recorded previous owner. Opening
- * it gives an agent without keys new ones, stamps one without an owner, and
- * replaces a former DID of this owner: none of these is to be claimed, open or not.
+ * Whether an accepted agent has the keys of a recorded previous owner. Not one
+ * without keys, without an owner, or with a former DID of this owner: ADF gives
+ * it the keys and the owner itself. Opening the file as a document replaces a
+ * former DID; a load, the review and the boot sweep do not.
  */
 function keysOfPreviousOwner(workspace: AdfWorkspace, identity: ReviewIdentitySummary, deps: ReviewDeps): boolean {
   const recorded = workspace.getMeta('adf_owner_did')
@@ -497,7 +503,10 @@ export async function claimAgent(runtime: RuntimeService, filePath: string, deps
       // the agent needs its review again. The other way round, a file with the
       // keys of the previous owner would stay accepted.
       const before = reviews.recordOf(config.id)!
-      undoRecord = () => reviews.record(config.id, before)
+      undoRecord = () => {
+        // An error after the commit: the file has the new DID, and the new record is its own.
+        if (readFileIdentity(path)?.did !== did) reviews.record(config.id, before)
+      }
       reviews.record(config.id, did)
       return { did, changes }
     }).catch((err: unknown) => {

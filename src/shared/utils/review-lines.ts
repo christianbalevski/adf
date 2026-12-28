@@ -22,6 +22,12 @@ export function hostCommandTexts(summary: AgentConfigSummary): string[] {
   return hostCommands(summary, true).flatMap(c => [c, ...c.facts.map(f => ({ ...f, label: `  ${f.label}` }))]).map(c => `${c.label}: ${JSON.stringify(c.text)}`)
 }
 
+/** An accepted agent without a claim to offer may be the owner's, from before a change of the owner identity. */
+function foreignOwner({ reviewed, summary }: Reviewed): string {
+  if (!reviewed || summary.claim?.changes.length !== 0) return 'someone else’s'
+  return summary.identity.fileOwnerDid ? 'another DID than your current one' : 'not recorded in the file'
+}
+
 /** The review summary as short lines: what the agent can do on this machine. */
 export function reviewLines(info: Reviewed, allFiles = false): string[] {
   const s = shownSummary(info.summary)
@@ -29,7 +35,7 @@ export function reviewLines(info: Reviewed, allFiles = false): string[] {
   lines.push(s.description ? `${s.name}: ${s.description}` : s.name)
   const owner = s.identity?.scenario === 'mine' || s.identity?.scenario === 'recognized'
     ? 'yours'
-    : s.identity?.scenario === 'foreign' ? 'someone else’s' : 'no owner (unclaimed)'
+    : s.identity?.scenario === 'foreign' ? foreignOwner(info) : 'no owner (unclaimed)'
   lines.push(`Owner: ${owner}${s.identity?.needsClaim && !info.reviewed ? '; accepting claims it for you' : ''}`, ...(info.reviewed ? [] : claimLines(s.identity)))
   lines.push(`Autostart: ${s.autostart ? 'yes, loads at every daemon start' : 'no'}`)
   if (s.computeTargets?.length) for (const t of s.computeTargets) lines.push(...computeTargetText(t).map((text, i) => i === 0 ? `Compute: ${text}` : text))

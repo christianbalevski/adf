@@ -101,6 +101,7 @@ const PEER_ROLE_TIP =
 export function IdentityPanel() {
   const filePath = useDocumentStore((s) => s.filePath)
   const needsReview = useAppStore((s) => s.agentNeedsReview)
+  const reviewNeedsClaim = useAppStore((s) => !!s.agentReviewSummary?.identity?.needsClaim)
   /** The opened document this panel is for. */
   const [view] = useState(captureAgentView)
   const [did, setDid] = useState<string | null>(null)
@@ -554,7 +555,7 @@ export function IdentityPanel() {
             <DocsLink href={DOCS.sharingAgents} />
           </div>
           <p className="text-[10px] text-[var(--adf-ui-text-subtle)] mb-1">
-            {needsReview || offersClaim ? 'If you claim the agent, its file password is removed.' : 'Unlock to convert this to a share password.'}
+            {(needsReview ? reviewNeedsClaim : offersClaim) ? 'If you claim the agent, its file password is removed.' : 'Unlock to convert this to a share password.'}
           </p>
           <button
             onClick={handleRemovePassword}

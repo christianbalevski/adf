@@ -14,7 +14,7 @@ import { refreshFleetData } from './data'
 import { acceptReview } from './folders'
 import { AGENT_CHANGE_OVERLAY, REVIEW_OVERLAY, type AgentChangeOverlayProps, type ReviewOverlayProps } from './review'
 
-const { CLAIMED_TEXT, claimOffer, NOTHING_TO_CLAIM } = cjs(claimAgentNs)
+const { CLAIMED_TEXT, claimOffer, nothingToClaim } = cjs(claimAgentNs)
 const { choiceResetText, LIMITED_ACCESS, NOT_REVIEWED_TEXT, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT, TERMINAL_LIMITED_ACCESS_NOTE } = cjs(limitedAccessNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
@@ -203,7 +203,8 @@ async function reviewAndAccept(store: TuiStore, filePath: string, notice?: strin
   }
 }
 
-interface AcceptedAgentChange extends Pick<AgentChangeOverlayProps, 'title' | 'action' | 'nothing' | 'note'> {
+interface AcceptedAgentChange extends Pick<AgentChangeOverlayProps, 'title' | 'action' | 'note'> {
+  nothing: (info: ReviewInfo) => string
   offer: (info: ReviewInfo) => { changes: string[]; remaining?: string[]; refusal?: string }
   apply: (filePath: string) => Promise<unknown>
   /** What is true of the agent then. */
@@ -212,16 +213,22 @@ interface AcceptedAgentChange extends Pick<AgentChangeOverlayProps, 'title' | 'a
 
 /** Limited access for an agent that is accepted already. */
 export const limitAgentAccess = (store: TuiStore, agentId: string): Promise<boolean> => changeAcceptedAgent(store, agentId, {
-  title: LIMITED_ACCESS, action: 'limit access', nothing: NOTHING_TO_LIMIT, note: TERMINAL_LIMITED_ACCESS_NOTE, done: 'has limited access now',
+  title: LIMITED_ACCESS, action: 'limit access', nothing: () => NOTHING_TO_LIMIT, note: TERMINAL_LIMITED_ACCESS_NOTE, done: 'has limited access now',
   offer: ({ reviewed, summary }) => summary.limitedAccess && reviewed ? summary.limitedAccess : { changes: [], refusal: reviewed ? OLDER_RUNTIME_TEXT : NOT_REVIEWED_TEXT },
   apply: filePath => store.client.limitAccess(filePath),
 })
 
 /** The claim of an agent that was accepted without one. */
 export const claimAgent = (store: TuiStore, agentId: string): Promise<boolean> => changeAcceptedAgent(store, agentId, {
-  title: 'Claim', action: 'claim', nothing: NOTHING_TO_CLAIM, done: CLAIMED_TEXT, offer: claimOffer,
+  title: 'Claim', action: 'claim', nothing: ({ summary }) => nothingToClaim(summary.identity), done: CLAIMED_TEXT, offer: claimOffer,
   apply: filePath => store.client.claimAgent(filePath),
 })
+
+/** Whether the agent works on its own: started, and not aborted, suspended or in error. */
+async function isActive(store: TuiStore, agentId: string): Promise<boolean> {
+  const { started, runtimeState } = await store.client.status(agentId)
+  return started !== false && !['off', 'stopped', 'suspended', 'error'].includes(runtimeState)
+}
 
 /** For an agent that was stopped for a change which then failed. */
 async function startAgain(store: TuiStore, agentId: string, filePath: string, name: string): Promise<void> {
@@ -242,8 +249,10 @@ async function changeAcceptedAgent(store: TuiStore, agentId: string, change: Acc
   const name = tracked?.agent.name ?? labelOf(store, agentId)
   if (!filePath) { store.actions.toast(`${name} has no file`, 'warn'); return false }
   try {
-    const { title, action, nothing, note } = change
-    const { changes, remaining = [], refusal } = change.offer(await store.client.review(filePath))
+    const { title, action, note } = change
+    const info = await store.client.review(filePath)
+    const { changes, remaining = [], refusal } = change.offer(info)
+    const nothing = change.nothing(info)
     if (refusal) { store.actions.toast(`${name}: ${refusal}`, 'warn', 5000); return false }
     if (changes.length === 0 && remaining.length === 0) { store.actions.toast(`${name}: ${nothing}`, 'info', 4000); return false }
     const ok = await new Promise<boolean>(onResolve => {
@@ -251,6 +260,7 @@ async function changeAcceptedAgent(store: TuiStore, agentId: string, change: Acc
       store.actions.pushOverlay({ kind: AGENT_CHANGE_OVERLAY, props: props as unknown as Record<string, unknown> })
     })
     if (!ok) return false
+    const wasActive = !tracked && await isActive(store, agentId)
     if (!tracked && !(await stopAgent(store, agentId, { confirm: false }))) return false
     // The daemon waits for an agent that is starting before it answers.
     const text = `Waiting for ${name}: it may still be starting`
@@ -259,7 +269,8 @@ async function changeAcceptedAgent(store: TuiStore, agentId: string, change: Acc
       await change.apply(filePath)
     } catch (err) {
       failure(store, null, `${change.title} for ${name}`, err)
-      if (!tracked) await startAgain(store, agentId, filePath, name)
+      if (wasActive) await startAgain(store, agentId, filePath, name)
+      else if (!tracked) store.actions.toast(`${name} is stopped`, 'info', 8000)
       return false
     } finally {
       clearTimeout(waiting)

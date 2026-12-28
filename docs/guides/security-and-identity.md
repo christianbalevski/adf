@@ -237,7 +237,7 @@ Versions of ADF before 0.9 could accept an agent from another owner without a cl
 - Credentials that only the previous owner can open are deleted. The list names them. Credentials with a share password stay locked until you enter it.
 - A file password is removed. For this the agent must be open in Studio with the password entered.
 
-This claim is offered only for an agent whose file has keys and records a previous owner: a file that records no owner is not recognized as an agent of someone else.
+This claim is offered only for an agent whose file has keys and records a previous owner: a file that records no owner is not recognized as an agent of someone else. It is also not offered for a file that names a former DID of yours, which you had before you changed your seed phrase.
 
 The settings, files and history of the agent stay as they are. [Limited access](#limited-access) is a separate change, which you can make before or after the claim. After the claim, another file with the same agent id, such as a copy from the previous owner, needs its own review.
 

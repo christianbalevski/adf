@@ -20422,6 +20422,7 @@ A provider carried in the agent's own config. Its API key is a credential (PUT â
 | `runtimeState` | string | yes | Executor state: idle, thinking, tool_use, awaiting_approval, awaiting_ask, suspended, error, stopped â€” or a display state (active, hibernate, off) |
 | `targetState` | string \| null | yes |  |
 | `loopCount` | integer | yes | Persisted entries in main's loop stream |
+| `started` | boolean |  | Running agent only: false when it is loaded and was not started |
 | `degraded` | string |  | Set when the agent loaded but cannot fully function (CREDENTIALS_LOCKED: its credentials envelope is locked); cleared once the owner identity unlocks it |
 | `modelNotInEffect` | [ModelNotInEffect](#schema-modelnotineffect)[] |  | Running agent only: the loops that do not run their saved model. Absent when all do |
 | `running` | boolean |  | GET /agents/{id}/status: false for an open document that is not running (runtimeState `stopped`). |

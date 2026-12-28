@@ -279,6 +279,21 @@ describe('an accepted agent with the keys of a previous owner', () => {
     expect(settings.get('reviewedAgents')).toEqual({ [id]: body.did })
   })
 
+  it('keeps the review of the new identity when an error follows the commit', async () => {
+    const { settings, claim, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1')
+    accepted(filePath)
+    const transaction = AdfWorkspace.prototype.immediateTransaction
+    vi.spyOn(AdfWorkspace.prototype, 'immediateTransaction').mockImplementationOnce(function (this: AdfWorkspace, fn, busyTimeoutMs) {
+      transaction.call(this, fn, busyTimeoutMs)
+      throw new Error('disk full')
+    })
+    expect((await claim(filePath)).status).toBe(500)
+    const { id, did, owner } = state(filePath)
+    expect(owner).not.toBe(OTHER_OWNER)
+    expect(settings.get('reviewedAgents')).toEqual({ [id]: did })
+  })
+
   it('changes nothing when the settings store cannot record it', async () => {
     const { settings, identity, runtime, accepted } = await makeDaemon()
     const filePath = foreign('agent-1')
@@ -297,7 +312,7 @@ describe('an accepted agent with the keys of a previous owner', () => {
     expect(await claim(filePath)).toMatchObject({ status: 200, body: { changes: [], did: before.did } })
     expect(state(filePath)).toEqual(before)
     expect(before.authorized).toEqual(['lib/job.ts'])
-    expect(await cli('claim', filePath, '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('Nothing to claim: this agent has no keys of a recorded previous owner.') })
+    expect(await cli('claim', filePath, '--yes')).toMatchObject({ code: 0, out: expect.stringContaining('Nothing to claim: this agent is yours.') })
   })
 
   /** The same agent as a closed file, and as a document that is open. */
@@ -311,7 +326,7 @@ describe('an accepted agent with the keys of a previous owner', () => {
 
   it.each(['the owner had another seed phrase', 'no owner is recorded', 'the owner deleted its identity', 'the previous identity was deleted', 'it never had an identity'])('offers no claim when %s, closed or open', async (what) => {
     const daemon = await makeDaemon()
-    const { settings, identity, runtime, call, claim, accepted } = daemon
+    const { settings, identity, runtime, call, claim, accepted, cli } = daemon
     const own = async () => (await call('POST', '/agents/create', { name: 'agent-1', directory: dir, load: false })).body.filePath
     let filePath: string
     if (what === 'the owner had another seed phrase') {
@@ -335,6 +350,8 @@ describe('an accepted agent with the keys of a previous owner', () => {
     }
     read(filePath, ws => { ws.writeFile('lib/job.ts', 'export {}'); ws.setFileAuthorized('lib/job.ts', true) })
     const before = state(filePath)
+    const owner = what === 'the owner had another seed phrase' ? 'another DID than your current one' : what === 'no owner is recorded' ? 'not recorded in the file' : 'no owner (unclaimed)'
+    expect((await cli('review', filePath)).out).toContain(`Owner: ${owner}\n`)
     expect(await claim(filePath)).toMatchObject({ status: 200, body: { changes: [], did: before.did } })
     expect(state(filePath)).toEqual(before)
     for (const shown of await closedAndOpen(daemon, filePath)) expect(shown).toMatchObject({ reviewed: true, summary: { claim: { changes: [] } } })
@@ -410,6 +427,21 @@ describe('an accepted agent with the keys of a previous owner', () => {
       expect(ws.isPasswordProtected()).toBe(false)
       expect([KEY, 'app:new'].map(purpose => ws.getIdentityDecrypted(purpose, null))).toEqual(['secret-1', 'secret-2'])
     })
+  })
+
+  it('asks for the file password in advance when the stop would drop its key', async () => {
+    const { runtime, call, review, claim, accepted } = await makeDaemon()
+    const filePath = foreign('agent-1', { filePassword: 'file-password' })
+    accepted(filePath)
+    const { agentId } = await runtime.openDocument(filePath, { holder: HOLDER })
+    await call('POST', `/agents/${agentId}/identity/password/unlock`, { password: 'file-password' })
+    await runtime.startOrLoadAgent(filePath)
+    expect((await review(filePath)).summary.claim).not.toHaveProperty('refusal')
+    await runtime.releaseDocument(agentId, HOLDER)
+    expect(runtime.getAgentWorkspaceByPath(filePath)).toMatchObject({ running: true })
+    expect((await review(filePath)).summary.claim).toMatchObject({ refusal: expect.stringContaining('enter its password') })
+    await runtime.stopAgent(agentId)
+    expect(await claim(filePath)).toMatchObject({ status: 409, body: { code: 'password_required' } })
   })
 
   it('claims one copy: another with the same agent id then needs its own review', async () => {

@@ -21383,6 +21383,10 @@
                 "type": "integer",
                 "description": "Persisted entries in main's loop stream"
               },
+              "started": {
+                "type": "boolean",
+                "description": "Running agent only: false when it is loaded and was not started"
+              },
               "degraded": {
                 "type": "string",
                 "description": "Set when the agent loaded but cannot fully function (CREDENTIALS_LOCKED: its credentials envelope is locked); cleared once the owner identity unlocks it"
