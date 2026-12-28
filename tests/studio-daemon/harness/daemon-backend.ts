@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { vi } from 'vitest'
 import { createRunResources, installEnvironmentStubs, releaseRunResources, srcPath, type BootedBackend, type Backend, type RunResources } from './backend'
-import { DAEMON_BUNDLE, ELECTRON, daemonEnv, daemonSettled, keepLog, killTree, prepareDaemon, startDaemon, trackChild, writeStdlibManifest, type DaemonSpec } from './daemon-child'
+import { DAEMON_BUNDLE, ELECTRON, daemonEnv, daemonSettled, keepLog, killTree, prepareDaemon, startDaemon, trackChild, waitForClientSession, writeStdlibManifest, type DaemonSpec } from './daemon-child'
 import type { FakeElectron } from './electron-fake'
 import { FENCE_PATH, removeTreeWithoutLinks, type TestEnv } from './env'
 import { RELAY_HOST } from './relay-host'
@@ -181,6 +181,7 @@ export function daemonBackend(options: DaemonBackendOptions = {}): DaemonBackend
         if (proxy) answerRemotePicker(electron)
         electron.openWindow()
         if (!(await handle.ready)) throw new Error('studio-daemon harness: Studio daemon mode could not connect to the daemon child')
+        await waitForClientSession(spec)
       } catch (err) {
         await stop()
         throw err
