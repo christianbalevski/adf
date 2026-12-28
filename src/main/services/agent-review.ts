@@ -83,8 +83,8 @@ export class AgentReviews {
     this.record(config.id, (identity?.opensWith !== 'owner' && identity?.did) || 'accepted')
   }
 
-  /** Nothing is kept in a read-only store. */
-  private record(id: string, how: string): void {
+  /** `how`: a DID, or 'accepted'. Nothing is kept in a read-only store. */
+  record(id: string, how: string): void {
     const raw = this.settings?.get('reviewedAgents')
     const existing = Array.isArray(raw) ? Object.fromEntries(raw.map((id) => [String(id), 'accepted'])) : raw
     this.settings?.set?.('reviewedAgents', { ...(existing as object | undefined), [id]: how })

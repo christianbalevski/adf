@@ -602,7 +602,7 @@ export function ClaimContent({
 
       {!showPassword && identity.filePasswordProtected && (
         <p className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-3 py-2 text-[11px] text-[var(--adf-ui-text-muted)]">
-          The password becomes a share password when you claim.
+          Claiming removes the file password.
         </p>
       )}
 

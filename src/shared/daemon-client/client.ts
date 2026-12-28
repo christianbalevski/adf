@@ -646,6 +646,11 @@ export class DaemonClient {
     return this.request('POST', '/agents/limit-access', { body: { filePath }, timeoutMs: LIMIT_ACCESS_TIMEOUT_MS })
   }
 
+  /** Claim an agent that is already accepted and is not the owner's. It must not run (409 agent_running). */
+  claimAgent(filePath: string): Promise<{ agentId: string; filePath: string; did: string | null; changes: string[] }> {
+    return this.request('POST', '/agents/claim', { body: { filePath }, timeoutMs: LIMIT_ACCESS_TIMEOUT_MS })
+  }
+
   start(agentId: string): Promise<StartAgentResult> {
     return this.post(`/agents/${enc(agentId)}/start`)
   }

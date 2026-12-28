@@ -1184,6 +1184,7 @@ describe('daemon HTTP API', () => {
       providerFactory: () => new MockLLMProvider({ tokensPerResponse: 120 }),
     })
     const loaded = await runtime.loadAgent(filePath)
+    expect(runtime.getAgentStatus(loaded.id)).toMatchObject({ started: false })
     await runtime.unloadAgent(loaded.id)
     const server = createDaemonHttpApi(runtime)
     servers.push(server)
@@ -1195,7 +1196,7 @@ describe('daemon HTTP API', () => {
       success: true,
       loaded: true,
       startupTriggered: true,
-      agent: expect.objectContaining({ id: agentId, handle: 'agent-1' }),
+      agent: expect.objectContaining({ id: agentId, handle: 'agent-1', started: true }),
     }))
   })
 

@@ -65,7 +65,7 @@ describe('adf_did_history (ADF_IDENTITY_SPEC D3)', () => {
   })
 
   it('covers the claim sequence: delete keys, regenerate — old DID survives', () => {
-    // Mirrors IPC.IDENTITY_CLAIM: signing keys deleted, then generateIdentityKeys.
+    // Mirrors OwnerIdentityService.claimWorkspace: signing keys deleted, then generateIdentityKeys.
     const ws = makeWorkspace('claim')
     try {
       const original = ws.generateIdentityKeys(null).did

@@ -306,9 +306,10 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return result.unconfirmed || result.failed ? 1 : 0
       }
       case 'review':
-      case 'limit-access': {
-        const { runLimitAccess, runReview } = await import('./review')
-        const result = await (command === 'review' ? runReview : runLimitAccess)(args, (method, path, body) => requestJson(io, options, path, {
+      case 'limit-access':
+      case 'claim': {
+        const { runClaim, runLimitAccess, runReview } = await import('./review')
+        const result = await { review: runReview, 'limit-access': runLimitAccess, claim: runClaim }[command](args, (method, path, body) => requestJson(io, options, path, {
           method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
         }), isLocalDaemonUrl(options.daemonUrl, options.env))
         io.stdout((options.json ? JSON.stringify(result.data, null, 2) : result.text) + '\n')
@@ -1858,6 +1859,11 @@ Commands:
                                   for tools that reach outside, no host access,
                                   no authorized code. Shows the changes; --yes
                                   makes them. Stop the agent first
+  claim <file|agent> [--yes]
+                                  Claim an accepted agent that has the keys of a
+                                  recorded previous owner: a new identity under
+                                  your ownership, no authorized code. Shows the
+                                  changes; --yes makes them. Stop the agent first
   loops <agent>                  List the agent's loops: main plus its inner
                                   (side) loops, parallel threads with their own
                                   history, e.g. a memory consolidator on a timer

@@ -184,6 +184,16 @@ adf limit-access agent-1 --yes
 
 The first command shows the changes, the second makes them.
 
+An agent that you accepted before and that has the keys of a recorded previous
+owner can be
+[claimed](../guides/security-and-identity.md#claiming-an-agent-you-accepted-before)
+in the same way, with `/claim` or:
+
+```bash
+adf claim agent-1
+adf claim agent-1 --yes
+```
+
 Two uses of an accepted agent need a separate approval: an MCP server of your
 settings that runs on the host or holds your credentials
 ([`adf mcp-access`](mcp.md#allow-an-agent-to-use-a-settings-server)), and a

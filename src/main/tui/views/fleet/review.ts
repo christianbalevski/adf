@@ -2,14 +2,21 @@
 
 import type { ReviewInfo } from '../../api/types'
 
-export const LIMIT_ACCESS_OVERLAY = 'fleet.limit-access'
+export const AGENT_CHANGE_OVERLAY = 'fleet.agent-change'
 
-export interface LimitAccessOverlayProps {
+/** Limited access or a claim, for an agent that is accepted already. */
+export interface AgentChangeOverlayProps {
+  title: string
+  /** The verb of its key. */
+  action: string
   name: string
   /** Empty: it only says so, and nothing is asked. */
   changes: string[]
-  /** What limited access leaves as it is. */
+  /** Shown instead of the changes when there are none. */
+  nothing: string
+  /** What it leaves as it is. */
   remaining: string[]
+  note?: string
   /** It runs: it stops first. */
   stops: boolean
   onResolve: (confirmed: boolean) => void

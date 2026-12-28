@@ -73,10 +73,10 @@ const SAVES: Record<string, (args: Args, result: { alreadyAttached?: boolean }) 
 /** Saves whose stored result does not follow from what was sent; their scenarios assert it. */
 const ASSERTED: readonly string[] = [
   IPC.FILE_OPEN, // the recent files, and a file moved out of the temp folder
-  IPC.IDENTITY_PASSWORD_UNLOCK, IPC.IDENTITY_CLAIM, // the keystore is sealed again
+  IPC.IDENTITY_PASSWORD_UNLOCK, IPC.FILE_CLAIM, // the keystore is sealed again
   IPC.IDENTITY_ENVELOPE_SHARE_SET_PASSWORD, IPC.IDENTITY_ENVELOPE_SHARE_REMOVE_PASSWORD, IPC.IDENTITY_ENVELOPE_UNLOCK_PASSWORD, // key slots
 ]
-const SAVE_ROUTE = /^(PUT|PATCH|POST|DELETE) (\/settings$|\/agents\/:id\/(config|identity|envelope|claim)|\/files\/agent\/(config|model|providers|mcp|adapters))(?!.*\/reveal$)/
+const SAVE_ROUTE = /^(PUT|PATCH|POST|DELETE) (\/settings$|\/agents\/claim$|\/agents\/:id\/(config|identity|envelope)|\/files\/agent\/(config|model|providers|mcp|adapters))(?!.*\/reveal$)/
 /** Whether the daemon routes of a channel save settings, an agent's config or its keystore. */
 export const savesByRoute = (channel: string) => !!(CHANNEL_MAP as Record<string, { routes: readonly string[] } | undefined>)[channel]?.routes.some((route) => SAVE_ROUTE.test(route))
 export const SAVE_CHANNELS = [...Object.keys(SAVES), ...ASSERTED]

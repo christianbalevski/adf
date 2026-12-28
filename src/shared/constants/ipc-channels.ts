@@ -318,7 +318,6 @@ export const IPC = {
   IDENTITY_WIPE_ALL: 'adf:identity:wipe-all',
   IDENTITY_GET_DID: 'adf:identity:get-did',
   IDENTITY_GENERATE_KEYS: 'adf:identity:generate-keys',
-  IDENTITY_CLAIM: 'adf:identity:claim',
   IDENTITY_SET_CODE_ACCESS: 'adf:identity:set-code-access',
 
   // Owner identity (app-level mnemonic-backed identity)
@@ -395,6 +394,8 @@ export const IPC = {
   FILE_REVIEW_ACCEPT: 'adf:file:review-accept',
   FILE_LIMITED_ACCESS_CHECK: 'adf:file:limited-access-check',
   FILE_LIMIT_ACCESS: 'adf:file:limit-access',
+  FILE_CLAIM_CHECK: 'adf:file:claim-check',
+  FILE_CLAIM: 'adf:file:claim',
 
   // Open file request (main -> renderer)
   OPEN_FILE_REQUEST: 'adf:open-file-request',

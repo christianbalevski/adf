@@ -481,6 +481,8 @@ export interface RuntimeAgentStatus extends RuntimeAgentSummary {
   runtimeState: AgentState
   targetState: string | null
   loopCount: number
+  /** Running agent only: false when it is loaded and was not started. */
+  started?: boolean
   /** Set when the agent loaded but cannot function fully (e.g. envelope-sealed credentials remain locked). */
   degraded?: string
   modelNotInEffect?: ModelNotInEffect[]
@@ -4711,6 +4713,7 @@ export class RuntimeService extends EventEmitter {
       runtimeState: managed.agent.executor.getState(),
       targetState: managed.agent.executor.getLastTargetState(),
       loopCount: managed.agent.workspace.getLoopCount(),
+      started: managed.agent.wasStarted(),
       ...(managed.degraded ? { degraded: managed.degraded } : {}),
       modelNotInEffect: managed.agent.modelNotInEffect(),
     }

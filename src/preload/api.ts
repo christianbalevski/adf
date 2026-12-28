@@ -688,7 +688,6 @@ export interface AdfApi {
   wipeAllIdentity: () => Promise<{ success: boolean }>
   getDid: () => Promise<{ did: string | null }>
   generateIdentityKeys: () => Promise<{ success: boolean; did?: string; error?: string }>
-  claimAgent: () => Promise<{ success: boolean; did?: string; error?: string }>
 
   // Owner identity (app-level, mnemonic-backed)
   getOwnerIdentityStatus: () => Promise<{
@@ -751,7 +750,11 @@ export interface AdfApi {
   /** What limited access would change on the open agent, accepted already. */
   checkLimitedAccess: () => Promise<{ reviewed: boolean; changes: string[]; remaining: string[]; error?: string }>
   /** Limited access for the open agent. It must be stopped. */
-  limitAgentAccess: (args: { expectedPath: string }) => Promise<{ success: boolean; error?: string }>
+  limitAgentAccess: (args: { expectedPath: string }) => Promise<{ success: boolean; changes?: string[]; error?: string }>
+  /** What a claim would change on the open agent, accepted already: nothing without keys of a recorded previous owner. `error`: why it cannot be claimed now. */
+  checkAgentClaim: () => Promise<{ reviewed: boolean; changes: string[]; error?: string }>
+  /** Claim the open agent, accepted already. It must be stopped. */
+  claimAgent: (args: { expectedPath: string }) => Promise<{ success: boolean; changes?: string[]; error?: string }>
 
   // ChatGPT Subscription Auth
   chatgptAuthStart: () => Promise<{ success: boolean; error?: string }>
