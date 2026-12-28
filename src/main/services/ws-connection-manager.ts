@@ -45,6 +45,7 @@ import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { withAuthorization } from '../runtime/authorization-context'
 import { loadLambdaSource, type LambdaSource } from '../runtime/ts-transpiler'
 import { liveExecutionTimeout } from '../runtime/live-execution-timeout'
+import { outsideToolCall } from '../tools/tool-registry'
 import { addressCheck, daemonGuardPort, guardedLookup } from '../utils/guarded-fetch'
 import { checkLiteralConnectTarget, type FetchGuardOptions } from '../utils/ssrf-guard'
 
@@ -1424,13 +1425,13 @@ export class WsConnectionManager {
         source: `lambda:${filePath}:${fnName}`,
         payload: { lambda_path: filePath, function_name: fnName, kind: 'ws', connection_id: conn.id }
       })
-      const result = await withSource(`lambda:${filePath}:${fnName}`, agentId, () =>
+      const result = await outsideToolCall(() => withSource(`lambda:${filePath}:${fnName}`, agentId, () =>
         codeSandbox.execute(sandboxId, code, liveExecutionTimeout(workspace)(), onAdfCall, { ...toolConfig, isAuthorized: fileAuthorized }, {
           handlerAuthorized: fileAuthorized,
           agent: conn.agentFilePath,
           call: { fn: fnName, arg: event, missing: `WS lambda function ${fnName} not found in ${filePath}` },
         })
-      )
+      ))
       const durationMs = +(performance.now() - t0).toFixed(2)
       if (result.error) {
         emitUmbilicalEvent({

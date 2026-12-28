@@ -74,7 +74,10 @@ export async function untilAborted<T>(signal: AbortSignal, run: Promise<T>): Pro
 /**
  * Run `fn` outside any tool call. A turn is never part of the call that set
  * it off (a msg_send to a local agent, an fs_write that fires a trigger), so
- * the turn's own calls must not inherit that call's signal or task.
+ * the turn's own calls must not inherit that call's signal, task or app. The
+ * same holds for the functions the owner bound to an event: message filters,
+ * triggers, taps and WebSocket handlers. A filter that stopped with the call
+ * it checks would let the message through.
  */
 export function outsideToolCall<T>(fn: () => T): T {
   return callContext.exit(fn)

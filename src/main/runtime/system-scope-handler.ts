@@ -9,6 +9,7 @@ import { withSource } from './execution-context'
 import { withAuthorization } from './authorization-context'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { dispatchTimeoutMs } from './system-dispatch-limits'
+import { outsideToolCall } from '../tools/tool-registry'
 
 /**
  * Handles system scope triggers by loading and executing lambda functions
@@ -43,7 +44,11 @@ export class SystemScopeHandler {
    * Execute the lambda or shell command specified by the dispatch routing.
    * Lambda receives the AdfEvent directly — no transformation needed.
    */
-  async execute(dispatch: AdfEventDispatch): Promise<string | undefined> {
+  execute(dispatch: AdfEventDispatch): Promise<string | undefined> {
+    return outsideToolCall(() => this.run(dispatch))
+  }
+
+  private async run(dispatch: AdfEventDispatch): Promise<string | undefined> {
     const { event, lambda, command, warm: warmFlag } = dispatch
     const triggerName = `on_${event.type}` in TRIGGER_TO_EVENT_TYPE
       ? `on_${event.type}`

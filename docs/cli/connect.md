@@ -92,8 +92,8 @@ its settings, or use its tools, accounts and channels. With `--tools`, it can ru
 the agent's code. Code can read the stored keys and credentials that are
 unlocked for agent code in the agent's identity settings, and no others.
 
-Read-only files stay read-only. If you turned `fs_read` or `fs_write` off for the agent, or made it ask you first,
-the app cannot use it either.
+Read-only files stay read-only. If you turned `fs_read` or `fs_write` off for
+the agent, or made it ask you first, the app cannot use it either.
 
 ## Limits
 

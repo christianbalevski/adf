@@ -33,7 +33,8 @@ import { RuntimeGate } from '../src/main/runtime/runtime-gate'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { AgentSession } from '../src/main/runtime/agent-session'
 import { readSummaryScan } from '../src/main/services/agent-vitals'
-import { currentToolSignal } from '../src/main/tools/tool-registry'
+import { currentToolSignal, withCallingApp } from '../src/main/tools/tool-registry'
+import { executeMiddlewareChain } from '../src/main/services/middleware-executor'
 import { historyLine } from '../src/main/cli/connect'
 import { classifyInjectedText, detectTriggerType, parseLoopToDisplay } from '../src/shared/utils/loop-parser'
 import { createDispatch, createEvent } from '../src/shared/types/adf-event.types'
@@ -203,8 +204,8 @@ describe('adf connect --tools', () => {
     call.catch(() => {})
   })
 
-  /** An agent with a tool that waits for its signal, or else writes a file after a while. */
-  const withSlowTool = async () => {
+  /** An agent with a tool that runs for `ms` and then writes a file, or stops at its signal. */
+  const withSlowTool = async (ms: number) => {
     const it = await setup({ config: [tool('slow_probe', { enabled: true }), tool('sys_set_state', { enabled: true, restricted: false })] })
     await it.runtime.openDocument(it.filePath, { holder: '00000000-0000-4000-8000-000000000001' })
     await it.runtime.loadAgent(it.filePath)
@@ -215,13 +216,13 @@ describe('adf connect --tools', () => {
       execute: async (_input, workspace) => {
         started = true
         const signal = currentToolSignal()
-        for (let i = 0; i < 40 && !signal?.aborted; i++) await new Promise((done) => setTimeout(done, 25))
+        for (const end = Date.now() + ms; Date.now() < end && !signal?.aborted;) await new Promise((done) => setTimeout(done, 25))
         if (!signal?.aborted) workspace.writeFile('late.md', 'x')
         return { content: signal?.aborted ? 'cut off' : 'done', isError: false }
       },
     })
     const call = it.client.callTool(it.agentId, 'slow_probe', { harness })
-    await vi.waitFor(() => expect(started).toBe(true))
+    await vi.waitFor(() => expect(started).toBe(true), 10_000)
     return { ...it, call, wrote: () => it.runtime.getAgentWorkspace(it.agentId)!.workspace.readFile('late.md') !== null }
   }
 
@@ -231,22 +232,42 @@ describe('adf connect --tools', () => {
     ['kill', (runtime: RuntimeService, id: string) => runtime.unloadAgent(id, { mode: 'immediate' })],
     ['abort', (runtime: RuntimeService, id: string) => runtime.abortAgent(id)],
   ])('%s ends a running call', async (_name, end) => {
-    const { runtime, agentId, call, wrote } = await withSlowTool()
+    const { runtime, agentId, call, wrote } = await withSlowTool(3_000)
     await end(runtime, agentId)
     expect(await call).toEqual({ content: expect.stringContaining('agent-1 was stopped'), isError: true, errorCode: 'ABORTED' })
-    await new Promise((done) => setTimeout(done, 1_200))
+    await new Promise((done) => setTimeout(done, 3_200))
     expect(wrote()).toBe(false)
   })
 
   it('an interrupt leaves a call of another app running', async () => {
-    const { runtime, agentId, call, wrote } = await withSlowTool()
-    runtime.interruptAgent(agentId)
+    const { runtime, agentId, model, seen, call, wrote } = await withSlowTool(3_000)
+    // The agent's own turn waits for the model until it is interrupted.
+    model.mockImplementationOnce(({ signal }) => new Promise((_, reject) => signal!.addEventListener('abort', () => reject(new Error('interrupted')))))
+    const turn = runtime.sendChat(agentId, 'hello')
+    await seen(1)
+    expect(runtime.interruptAgent(agentId)).toMatchObject({ interrupted: true })
+    await turn
     expect(await call).toEqual({ content: 'done', isError: false })
     expect(wrote()).toBe(true)
   })
 
+  it('a message filter still decides after the call it checks was stopped', async () => {
+    const { runtime, filePath, agentId } = await setup({ files: {
+      'lib/filter.ts': 'export async function check() { const { content } = await adf.fs_read({ path: "rule.md" }); return { reject: { code: 403, reason: String(content).includes("none") ? "none" : "unread" } } }',
+      'rule.md': 'none',
+    } })
+    await runtime.loadAgent(filePath)
+    const { workspace } = runtime.getAgentWorkspace(agentId)!
+    workspace.setFileAuthorized('lib/filter.ts', true)
+    const sandbox = new CodeSandboxService()
+    cleanups.push(() => sandbox.destroyAll())
+    const result = await withCallingApp('claude-code', AbortSignal.abort(), () => executeMiddlewareChain(
+      [{ lambda: 'lib/filter.ts:check' }], { point: 'outbox', data: { content: 'hi' }, meta: {} }, workspace, sandbox, running(runtime, agentId).adfCallHandler, agentId))
+    expect(result.rejected).toEqual({ code: 403, reason: 'none' })
+  })
+
   it('a call that turns the agent off gets its result, and ends the others', async () => {
-    const { agentId, client, call } = await withSlowTool()
+    const { agentId, client, call } = await withSlowTool(15_000)
     expect(await client.callTool(agentId, 'sys_set_state', { harness, input: { state: 'off' } })).toMatchObject({ isError: false })
     expect(await call).toMatchObject({ isError: true, errorCode: 'ABORTED' })
   })

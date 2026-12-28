@@ -34,6 +34,7 @@ import { emitUmbilicalEvent } from './emit-umbilical'
 import { compileUmbilicalFilter, type UmbilicalEventFilter } from './umbilical-filter'
 import { MAX_QUEUE_DEPTH } from './system-dispatch-limits'
 import { liveExecutionTimeout } from './live-execution-timeout'
+import { outsideToolCall } from '../tools/tool-registry'
 
 interface ActiveTap {
   config: UmbilicalTapConfig
@@ -169,7 +170,7 @@ export class TapManager {
       return
     }
     tap.running = true
-    void this.drain(tap, event)
+    void outsideToolCall(() => this.drain(tap, event))
   }
 
   /** Run `event`, then everything queued behind it, one at a time. */
