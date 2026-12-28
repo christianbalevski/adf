@@ -1783,7 +1783,8 @@ export class AgentExecutor extends EventEmitter {
     protection: ProtectionDenial,
     opts?: { timeoutMs?: number | null }
   ): Promise<{ approved: boolean; modifiedArgs?: Record<string, unknown>; feedback?: string }> {
-    if (currentToolSignal()?.aborted) return STOPPED_CALL_DENIAL
+    // The owner's functions do not stop with the call that caused them (outsideToolCall): the state tells them.
+    if (currentToolSignal()?.aborted || this.getState() === 'stopped') return STOPPED_CALL_DENIAL
     const meta = this.buildApprovalMeta(name, withAskingApp(protection))
     const priorState = this.state
     // Another app's call is part of no turn, also while one runs.
