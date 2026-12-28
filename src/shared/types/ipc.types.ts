@@ -1248,8 +1248,8 @@ export interface AgentConfigSummary {
   authorizedFiles?: string[]
   /** What limited access would change, one sentence each, and what it would leave. Absent for a template and from an older daemon. */
   limitedAccess?: { changes: string[]; remaining: string[] }
-  /** What a claim would change, one sentence each. Only for an accepted agent that is not the owner's; absent from an older daemon. */
-  claim?: { changes: string[] }
+  /** What a claim would change on an accepted agent, one sentence each: nothing without keys of a recorded previous owner. `refusal`: why it cannot be claimed now. Absent before the accept and from an older daemon. */
+  claim?: { changes: string[]; refusal?: string }
   messaging: { mode: string }
   network: {
     wsConnections: { url: string; did?: string; id: string }[]

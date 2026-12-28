@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 363 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 362 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -33,7 +33,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Loops](#tag-loops) (9)
 - [Chat](#tag-chat) (9)
 - [Files](#tag-files) (16)
-- [Identity (agent)](#tag-identity-agent) (23)
+- [Identity (agent)](#tag-identity-agent) (22)
 - [Owner identity](#tag-owner-identity) (11)
 - [Credentials](#tag-credentials) (10)
 - [Channels](#tag-channels) (5)
@@ -317,7 +317,7 @@ Load, start, stop and inspect agents: status, config, tools, metadata, local tab
 | POST | [`/agents/autostart`](#op-autostartagents) | Scan folders and autostart their reviewed agents |
 | GET | [`/agents/review`](#op-getagentreview) | Review information for an .adf file |
 | POST | [`/agents/limit-access`](#op-limitagentaccess) | Limit the access of an accepted agent |
-| POST | [`/agents/claim`](#op-claimacceptedagent) | Claim an accepted agent |
+| POST | [`/agents/claim`](#op-claimagent) | Claim an accepted agent |
 | POST | [`/agents/review/accept`](#op-acceptagentreview) | Mark an .adf file's agent as reviewed |
 | GET | [`/agents/{id}`](#op-getagent) | A running agent's or open document's reference (id, file, config) |
 | GET | [`/agents/{id}/status`](#op-getagentstatus) | Agent runtime status |
@@ -731,7 +731,8 @@ Example 200 (`application/json`):
     "claim": {
       "changes": [
         "string"
-      ]
+      ],
+      "refusal": "string"
     },
     "messaging": {
       "mode": "string"
@@ -833,7 +834,7 @@ Example 200 (`application/json`):
 
 **Limit the access of an accepted agent**
 
-A one-time change to the agent's file, with settings it already has: approval for tools that reach outside or change the agent, no access to this computer, no authorized code, unfinished tool calls cancelled, WebSocket connections and channels off. `summary.limitedAccess.changes` of GET /agents/review lists what it changes for this agent. The owner can change each setting afterwards. It writes nothing when there is nothing to change. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `limitAccess`), `agent_leased` while another runtime runs the file.
+A one-time change to the agent's file, with settings it already has: approval for tools that reach outside or change the agent, no access to this computer, no authorized code, unfinished tool calls cancelled, WebSocket connections and channels off. `summary.limitedAccess.changes` of GET /agents/review lists what it changes for this agent. The owner can change each setting afterwards. It writes nothing when there is nothing to change. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `limitAccess`), `agent_leased` while another runtime runs the file, `agent_file_busy` while another program writes it, `agent_file_read_only` when it cannot be written.
 
 Operation `limitAgentAccess` · bearer token
 
@@ -874,15 +875,15 @@ Example 200 (`application/json`):
 }
 ```
 
-<a id="op-claimacceptedagent"></a>
+<a id="op-claimagent"></a>
 
 ### POST `/agents/claim`
 
 **Claim an accepted agent**
 
-The claim of POST /agents/review/accept, for an agent that was accepted without one and is not the owner's: a new identity under the local owner. It also removes the authorization of all code files, and deletes credentials that only the previous owner can open. `summary.claim.changes` of GET /agents/review lists what it changes for this agent. All of it is written, or nothing. It writes nothing when the agent is the owner's already. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `claim`), `password_required` while the file password is not entered, `identity_not_ready` without owner keys, `agent_leased` while another runtime runs the file, `read_only` when the file cannot be written.
+The claim of POST /agents/review/accept, for an agent that was accepted without one and has the keys of a recorded previous owner: a new identity under the local owner. It also removes the authorization of all code files, and deletes credentials that only the previous owner can open. `summary.claim.changes` of GET /agents/review lists what it changes for this agent. All of it is written, or nothing. It writes nothing when there is nothing to claim: the agent is the owner's, records no owner, or has no keys. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `claim`), `password_required` while the file password is not entered, `identity_not_ready` without owner keys, `agent_leased` while another runtime runs the file, `agent_file_busy` while another program writes it, `agent_file_read_only` when it cannot be written, `read_only` when the settings store cannot be.
 
-Operation `claimAcceptedAgent` · bearer token
+Operation `claimAgent` · bearer token
 
 **Request body** (required): object
 
@@ -928,7 +929,7 @@ Example 200 (`application/json`):
 
 **Mark an .adf file's agent as reviewed**
 
-Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more; show its review again. Refused with 409 `agent_leased` while another runtime runs the file.
+Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more; show its review again. Refused with 409 `agent_leased` while another runtime runs the file, `agent_file_busy` while another program writes it, `agent_file_read_only` when it cannot be written, and `read_only` when the settings store cannot be.
 
 Operation `acceptAgentReview` · bearer token
 
@@ -1037,7 +1038,8 @@ Example 200 (`application/json`):
     "claim": {
       "changes": [
         "string"
-      ]
+      ],
+      "refusal": "string"
     },
     "messaging": {
       "mode": "string"
@@ -4830,7 +4832,6 @@ An agent's own identity store: DID, keys, password and stored values (metadata o
 | PUT | [`/agents/{id}/envelope/share-password`](#op-setagentsharepassword) | Set the credentials share password |
 | DELETE | [`/agents/{id}/envelope/share-password`](#op-removeagentsharepassword) | Remove the credentials share password |
 | POST | [`/agents/{id}/envelope/unlock-password`](#op-unlockagentenvelopepassword) | Unlock foreign credentials with the share password |
-| POST | [`/agents/{id}/claim`](#op-claimagent) | Claim an agent file under the local owner |
 
 <a id="op-getagentidentities"></a>
 
@@ -5700,42 +5701,6 @@ Example 200 (`application/json`):
   "adopted": true,
   "credentials": "string",
   "warning": "string",
-  "error": "string"
-}
-```
-
-<a id="op-claimagent"></a>
-
-### POST `/agents/{id}/claim`
-
-**Claim an agent file under the local owner**
-
-Fresh identity under this owner (clone attestation when it had a DID). A whole-file-password file is refused.
-
-Operation `claimAgent` · bearer token
-
-**Parameters**
-
-| Name | In | Type | Required | Description |
-|---|---|---|---|---|
-| `id` | path | string | yes | Loaded agent: its id, handle or name. |
-
-**Responses**
-
-| Status | Body | Description |
-|---|---|---|
-| 200 | [ClaimResponse](#schema-claimresponse) | OK |
-| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
-| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
-| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
-| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
-
-Example 200 (`application/json`):
-
-```json
-{
-  "success": true,
-  "did": "string",
   "error": "string"
 }
 ```
@@ -10745,7 +10710,8 @@ Example 200 (`application/json`):
     "claim": {
       "changes": [
         "string"
-      ]
+      ],
+      "refusal": "string"
     },
     "messaging": {
       "mode": "string"
@@ -22408,8 +22374,9 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 | `limitedAccess` | object |  | Limited access for this agent. Not part of `digest` while the agent runs |
 | `limitedAccess.changes` | string[] | yes | What limited access would change now, one sentence each; empty when nothing is left to limit |
 | `limitedAccess.remaining` | string[] | yes | What reaches outside all the same, because no setting covers it, such as a remote MCP server |
-| `claim` | object |  | Only for an accepted agent that is not the owner's |
-| `claim.changes` | string[] | yes | What POST /agents/claim would change, one sentence each |
+| `claim` | object |  | Only for an accepted agent |
+| `claim.changes` | string[] | yes | What POST /agents/claim would change, one sentence each; empty when there is nothing to claim |
+| `claim.refusal` | string |  | Why it cannot be claimed now: the file password is not entered, or there are no owner keys |
 | `messaging` | object | yes |  |
 | `messaging.mode` | string | yes |  |
 | `network` | object | yes |  |
@@ -24090,16 +24057,6 @@ Curated MCP registry, remote-first with cached and bundled fallback (McpRegistry
 | `adopted` | boolean |  |  |
 | `credentials` | string |  |  |
 | `warning` | string |  |  |
-| `error` | string |  |  |
-
-<a id="schema-claimresponse"></a>
-
-### ClaimResponse
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `success` | boolean | yes |  |
-| `did` | string \| null |  |  |
 | `error` | string |  |  |
 
 <a id="schema-identitydraft"></a>

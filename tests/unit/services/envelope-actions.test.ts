@@ -1,8 +1,7 @@
-// Characterization of Studio's per-file envelope, attestation and claim
-// handlers (IDENTITY_ENVELOPE_STATUS, _SHARE_SET_PASSWORD,
-// _SHARE_REMOVE_PASSWORD, _UNLOCK_PASSWORD, IDENTITY_ATTESTATIONS_GET,
-// _REISSUE, IDENTITY_CLAIM): services/envelope-actions.ts, which the daemon's
-// owner-envelope routes call.
+// Characterization of Studio's per-file envelope and attestation handlers
+// (IDENTITY_ENVELOPE_STATUS, _SHARE_SET_PASSWORD, _SHARE_REMOVE_PASSWORD,
+// _UNLOCK_PASSWORD, IDENTITY_ATTESTATIONS_GET, _REISSUE):
+// services/envelope-actions.ts, which the daemon's owner-envelope routes call.
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,7 +23,6 @@ import { AdfDatabase } from '../../../src/main/adf/adf-database'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { extractRawX25519PublicKey, generateX25519KeyPair } from '../../../src/main/crypto/envelope-crypto'
 import {
-  claimAgentWorkspace,
   envelopeSlotKeys,
   readAttestations,
   readEnvelopeStatus,
@@ -197,7 +195,7 @@ describe('a shared copy with a share password', () => {
       recipient.unlockWorkspaceEnvelopes(ws)
       expect(ws.getIdentity('app:token')).toBeNull()
       expect(unlockWithSharePassword(ws, 'correct horse', false, recipient)).toMatchObject({ success: true })
-      expect(claimAgentWorkspace(ws, { derivedKey: null, svc: recipient, ensureRuntimeIdentity: () => {}, onPasswordRemoved: () => {} })).toMatchObject({ success: true })
+      expect(recipient.claimWorkspace(ws)).toEqual({ did: expect.any(String) })
       const holders = ws.readEnvelopeSlots('credentials')!.map((s) => (s.type === 'password' ? 'password' : s.recipient_did))
       expect(holders.sort()).toEqual([recipient.getOwnerDid(), recipient.getRuntimeDid(), 'password'].sort())
     } finally {
@@ -246,61 +244,6 @@ describe('attestations', () => {
       expect(readAttestations(bare)).toEqual({ attestations: [], did: null })
     } finally {
       bare.close()
-    }
-  })
-})
-
-describe('claimAgentWorkspace', () => {
-  it('claims an identity-less file under the local owner', () => {
-    const ws = AdfWorkspace.create(join(rootDir, 'agent-5.adf'), { name: 'agent-5' })
-    try {
-      const svc = settings.getOwnerIdentity()
-      const ensureRuntimeIdentity = vi.fn(() => settings.ensureRuntimeIdentity())
-      const result = claimAgentWorkspace(ws, { derivedKey: null, svc, ensureRuntimeIdentity, onPasswordRemoved: () => {} })
-      expect(result).toEqual({ success: true, did: ws.getDid() })
-      expect(ensureRuntimeIdentity).toHaveBeenCalled()
-      expect(ws.getMeta('adf_owner_did')).toBe(svc.getOwnerDid())
-    } finally {
-      ws.close()
-    }
-  })
-
-  it('refuses a password-protected file without the derived key, and without recipients', () => {
-    const ws = AdfWorkspace.create(join(rootDir, 'agent-6.adf'), { name: 'agent-6' })
-    try {
-      ws.generateIdentityKeys(null)
-      ws.setPassword('hunter22')
-      const svc = settings.getOwnerIdentity()
-      expect(claimAgentWorkspace(ws, { derivedKey: null, svc, ensureRuntimeIdentity: () => {}, onPasswordRemoved: () => {} }))
-        .toEqual({ success: false, error: 'File is password-protected — enter the password before claiming' })
-    } finally {
-      ws.close()
-    }
-    const ws2 = AdfWorkspace.create(join(rootDir, 'agent-7.adf'), { name: 'agent-7' })
-    try {
-      const noKeys = Object.assign(Object.create(settings.getOwnerIdentity()), { getEnvelopeRecipients: () => null }) as Parameters<typeof claimAgentWorkspace>[1]['svc']
-      expect(claimAgentWorkspace(ws2, { derivedKey: null, svc: noKeys, ensureRuntimeIdentity: () => {}, onPasswordRemoved: () => {} }))
-        .toEqual({ success: false, error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the template cannot be claimed securely.' })
-      expect(claimAgentWorkspace(ws2, { derivedKey: null, svc: settings.getOwnerIdentity(), ensureRuntimeIdentity: () => { throw new Error('no owner') }, onPasswordRemoved: () => {} }))
-        .toEqual({ success: false, error: 'Error: no owner' })
-    } finally {
-      ws2.close()
-    }
-  })
-
-  it('removes a password first when the derived key is known', () => {
-    const ws = AdfWorkspace.create(join(rootDir, 'agent-8.adf'), { name: 'agent-8' })
-    try {
-      ws.generateIdentityKeys(null)
-      ws.setPassword('hunter22')
-      const key = ws.unlockWithPassword('hunter22')
-      const onPasswordRemoved = vi.fn()
-      const result = claimAgentWorkspace(ws, { derivedKey: key, svc: settings.getOwnerIdentity(), ensureRuntimeIdentity: () => {}, onPasswordRemoved })
-      expect(result.success).toBe(true)
-      expect(onPasswordRemoved).toHaveBeenCalledTimes(1)
-      expect(ws.isPasswordProtected()).toBe(false)
-    } finally {
-      ws.close()
     }
   })
 })

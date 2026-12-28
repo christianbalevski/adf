@@ -4,7 +4,7 @@ import { activePolicy } from '../services/compute-policy'
 import { CHAT_BODY_LIMIT_BYTES } from '../../shared/constants/chat-limits'
 import { InvalidSettingError } from '../../shared/utils/settings-migrations'
 import { usableParams } from '../../shared/utils/agent-config-problem'
-import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify'
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import {
@@ -71,7 +71,7 @@ import { readFileProviderConfig } from './path-agent-ops'
 import { parseBaseRevision } from '../runtime/resource-revisions'
 import { FILE_BATCH_BODY_LIMIT } from '../runtime/file-batch'
 import { agentFileLister, pickAgentFiles } from './routes/agent-files'
-import { acceptAgentReview, checkAgentReview, claimAcceptedAgent, limitAgentAccess, ReviewError } from './review-ops'
+import { acceptAgentReview, checkAgentReview, claimAgent, limitAgentAccess, ReviewError } from './review-ops'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
 import { MCP_ACCESS_KEY } from '../services/mcp-access-grants'
@@ -2635,8 +2635,8 @@ export function createDaemonHttpApi(
     }
   })
 
-  for (const [path, change] of [['/agents/limit-access', limitAgentAccess], ['/agents/claim', claimAcceptedAgent]] as const) {
-    server.post<{ Body: { filePath?: string } }>(path, async (request, reply) => {
+  const changeAcceptedAgent = (change: typeof limitAgentAccess | typeof claimAgent) =>
+    async (request: FastifyRequest<{ Body: { filePath?: string } }>, reply: FastifyReply) => {
       const filePath = request.body?.filePath
       if (typeof filePath !== 'string' || !filePath) return badRequest(reply, 'filePath is required')
       try {
@@ -2644,8 +2644,9 @@ export function createDaemonHttpApi(
       } catch (err) {
         return reviewError(reply, err)
       }
-    })
-  }
+    }
+  server.post('/agents/limit-access', changeAcceptedAgent(limitAgentAccess))
+  server.post('/agents/claim', changeAcceptedAgent(claimAgent))
 
   // --- Tracked agent folders (Studio's TRACKED_DIRS_*) ----------------------
   // settings.trackedDirectories is written through the internal store (it is

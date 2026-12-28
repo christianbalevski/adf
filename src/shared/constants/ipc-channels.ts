@@ -318,7 +318,6 @@ export const IPC = {
   IDENTITY_WIPE_ALL: 'adf:identity:wipe-all',
   IDENTITY_GET_DID: 'adf:identity:get-did',
   IDENTITY_GENERATE_KEYS: 'adf:identity:generate-keys',
-  IDENTITY_CLAIM: 'adf:identity:claim',
   IDENTITY_SET_CODE_ACCESS: 'adf:identity:set-code-access',
 
   // Owner identity (app-level mnemonic-backed identity)

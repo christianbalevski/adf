@@ -19,6 +19,12 @@ export interface FleetMockOptions {
   limitRemaining?: string[]
   /** What a claim would change on an accepted agent. */
   claimChanges?: string[]
+  /** The daemon's sentence in the preview when the agent cannot be claimed now. */
+  claimRefusal?: string
+  /** The daemon's sentence when it refuses the claim or limited access itself. */
+  refuseChange?: string
+  /** The daemon's sentence when it cannot start a stopped agent. */
+  refuseStart?: string
   /** How long limit-access takes to answer. */
   limitDelayMs?: number
   /** The daemon's sentence when it refuses to accept a review. */
@@ -89,7 +95,7 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
       return json(200, { agentId: AGENT_3_ID, filePath, reviewed: reviewed.has(filePath) || !unreviewed.has(filePath), summary: { digest: `v${version}`, name: 'agent-3', description: `Version ${version}`, identity: options.reviewIdentity ?? { scenario: 'mine', needsClaim: false }, computeTier: 'shared', autostart: false,
         tools: [], mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' }, network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
         ...(options.limitChanges ? { authorizedFiles: options.authorizedFiles ?? [], limitedAccess: { changes: options.limitChanges, remaining: options.limitRemaining ?? [] } } : {}),
-        ...(options.claimChanges ? { claim: { changes: options.claimChanges } } : {}) } })
+        ...(options.claimChanges ? { claim: { changes: options.claimChanges, ...(options.claimRefusal ? { refusal: options.claimRefusal } : {}) } } : {}) } })
     }
     if (method === 'POST' && path === '/agents/review/accept') {
       const filePath = String(body.filePath ?? '')
@@ -99,6 +105,12 @@ export function createFleetFetch(mock: MockDaemon, options: FleetMockOptions = {
       if (body.digest !== `v${version}`) return json(409, { error: 'The file changed.', code: 'review_changed' })
       reviewed.add(filePath)
       return json(200, { agentId: AGENT_3_ID, filePath, reviewed: true, summary: { name: 'agent-3' }, ...(body.limitAccess ? { accessLimited: { changes: options.limitChanges } } : {}) })
+    }
+    if (method === 'POST' && options.refuseChange && (path === '/agents/limit-access' || path === '/agents/claim')) {
+      return json(409, { error: options.refuseChange, code: 'agent_file_busy' })
+    }
+    if (method === 'POST' && parts[0] === 'agents' && parts[1]?.endsWith('.adf') && parts[2] === 'start') {
+      return options.refuseStart ? json(500, { error: options.refuseStart }) : json(200, { success: true, loaded: true, startupTriggered: false })
     }
     if (method === 'POST' && path === '/agents/limit-access') {
       sent.push(body)

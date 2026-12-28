@@ -184,7 +184,7 @@ adf limit-access agent-1 --yes
 
 The first command shows the changes, the second makes them.
 
-An agent that you accepted before and that still has the keys of a previous
+An agent that you accepted before and that has the keys of a recorded previous
 owner can be
 [claimed](../guides/security-and-identity.md#claiming-an-agent-you-accepted-before)
 in the same way, with `/claim` or:

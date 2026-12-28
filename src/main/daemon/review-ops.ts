@@ -18,7 +18,7 @@
  * - Limited access is applied in the accept's transaction, or later to an
  *   accepted agent (POST /agents/limit-access). The review lists its changes.
  * - So is the claim: in the accept, or later (POST /agents/claim) for an
- *   accepted agent that still has the keys of a previous owner.
+ *   accepted agent that has the keys of a recorded previous owner.
  *
  * Files open here (running or an open document, D4) are read and written
  * through their own workspace; a closed file is opened for the call.
@@ -250,12 +250,12 @@ export interface AgentReviewCheck {
 
 /** GET /agents/review: Studio's FILE_CHECK_REVIEW payload for an agent file. */
 export async function checkAgentReview(runtime: RuntimeService, filePath: string, deps: ReviewDeps): Promise<AgentReviewCheck> {
-  const read = runtime.withAgentFile(filePath, (workspace, canonicalPath) => workspace.transaction(() => {
+  const read = runtime.withAgentFile(filePath, (workspace, canonicalPath, keyCell) => workspace.transaction(() => {
     const config = workspace.getAgentConfig()
     requireOwnerKey(config, canonicalPath, deps)
     const reviewed = new AgentReviews(deps.settings).covers(config, canonicalPath)
     const parts = summaryParts(workspace, canonicalPath, deps, { relocatable: true, open: runtime.getAgentWorkspaceByPath(canonicalPath), reviewed })
-    if (reviewed && parts.base.identity.needsClaim) parts.base.claim = { changes: claimChangesOf(workspace, parts.base.identity) }
+    if (reviewed) parts.base.claim = claimPreview(workspace, keyCell?.current ?? null, parts.base.identity, deps)
     return { agentId: config.id, filePath: canonicalPath, reviewed, parts }
   }))
   return { agentId: read.agentId, filePath: read.filePath, reviewed: read.reviewed, needsReview: !read.reviewed, summary: await finishSummary(read.parts, deps) }
@@ -315,7 +315,7 @@ export function withBusyAsReviewError<T>(filePath: string, fn: () => T): T {
   } catch (err) {
     const busy = agentFileBusy(err, filePath)
     if (busy) throw new ReviewError(busy.message, 409, busy.code)
-    if (String((err as { code?: unknown } | null)?.code).startsWith('SQLITE_READONLY')) throw new ReviewError(`${basename(filePath)} is read-only, so it was not changed. Allow writing to it, then try again.`, 409, 'read_only')
+    if (String((err as { code?: unknown } | null)?.code).startsWith('SQLITE_READONLY')) throw new ReviewError(`${basename(filePath)} is read-only, so it was not changed. Allow writing to it, then try again.`, 409, 'agent_file_read_only')
     throw err
   }
 }
@@ -329,29 +329,53 @@ export function acceptAtomically<T>(workspace: AdfWorkspace, accept: () => T): T
   return workspace.immediateTransaction(accept, PROVISION_BUSY_TIMEOUT_MS)
 }
 
-const claimChangesOf = (workspace: AdfWorkspace, identity: ReviewIdentitySummary): string[] =>
-  claimChanges(identity, { authorizedFiles: authorizedFiles(workspace), lostCredentials: workspace.deadCredentials() ?? [] })
-
 /**
- * A fresh identity under the local owner, in the caller's transaction. A
- * legacy whole-file password goes first; without its key the claim would wipe
- * the signing keys and then fail at provisioning.
+ * Whether an accepted agent has the keys of a recorded previous owner. Opening
+ * it gives an agent without keys new ones, stamps one without an owner, and
+ * replaces a former DID of this owner: none of these is to be claimed, open or not.
  */
-function claimFile(workspace: AdfWorkspace, derivedKey: Buffer | null, identity: ReviewDeps['identity']): void {
+function keysOfPreviousOwner(workspace: AdfWorkspace, identity: ReviewIdentitySummary, deps: ReviewDeps): boolean {
+  const recorded = workspace.getMeta('adf_owner_did')
+  const former = (deps.settings?.get('legacyOwnerDids') as string[] | undefined) ?? []
+  return identity.needsClaim && !!recorded && !former.includes(recorded) && workspace.getIdentityRow('crypto:signing:private_key') !== null
+}
+
+function claimPreview(workspace: AdfWorkspace, derivedKey: Buffer | null, identity: ReviewIdentitySummary, deps: ReviewDeps): NonNullable<AgentConfigSummary['claim']> {
+  if (!keysOfPreviousOwner(workspace, identity, deps)) return { changes: [] }
+  const refusal = claimRefusal(workspace, derivedKey, deps.identity)?.message
+  return {
+    changes: claimChanges(identity, { authorizedFiles: authorizedFiles(workspace), lostCredentials: workspace.deadCredentials() ?? [] }),
+    ...(refusal ? { refusal } : {}),
+  }
+}
+
+/** Without the key of a legacy whole-file password the claim would wipe the signing keys and then fail at provisioning. */
+function claimRefusal(workspace: AdfWorkspace, derivedKey: Buffer | null, identity: ReviewDeps['identity']): ReviewError | null {
   if (workspace.isPasswordProtected() && !derivedKey) {
-    throw new ReviewError('This file is password-protected, so it cannot be claimed yet. Open it in ADF Studio, enter its password, then try again.', 409, 'password_required')
+    return new ReviewError('This file is password-protected, so it cannot be claimed yet. Open it in ADF Studio, enter its password, then try again.', 409, 'password_required')
   }
   if (!identity?.isReady() || !identity.service.getEnvelopeRecipients()) {
-    throw new ReviewError('Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely. Set up or unlock your owner identity, then try again.', 409, 'identity_not_ready')
+    return new ReviewError('Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely. Set up or unlock your owner identity, then try again.', 409, 'identity_not_ready')
   }
+  return null
+}
+
+/** A fresh identity under the local owner, in the caller's transaction. A legacy whole-file password goes first. */
+function claimFile(workspace: AdfWorkspace, derivedKey: Buffer | null, identity: ReviewDeps['identity']): void {
+  const refusal = claimRefusal(workspace, derivedKey, identity)
+  if (refusal) throw refusal
   if (workspace.isPasswordProtected() && derivedKey) workspace.removePassword(derivedKey)
-  identity.service.claimWorkspace(workspace)
+  identity!.service.claimWorkspace(workspace)
+}
+
+function requireReviewStore(settings: ReviewSettings | undefined): asserts settings is ReviewSettings {
+  if (!settings?.set) throw new ReviewError('The settings store is read-only; the review cannot be recorded.', 409, 'read_only')
 }
 
 /** POST /agents/review/accept: Studio's FILE_REVIEW_ACCEPT, without the relocate (POST /files/relocate). */
 export async function acceptAgentReview(runtime: RuntimeService, filePath: string, input: AgentReviewAcceptInput, deps: ReviewDeps): Promise<AgentReviewAccepted> {
   const settings = deps.settings
-  if (!settings?.set) throw new ReviewError('The settings store is read-only; the review cannot be recorded.', 409, 'read_only')
+  requireReviewStore(settings)
   const stopped = input.limitAccess ? await requireLoaded(runtime, filePath, RUNNING_LIMIT) : null
   // Accept writes the file (identity, model, locked fields; a claim re-keys
   // it): never while another runtime runs it.
@@ -458,21 +482,30 @@ export interface AgentClaimed {
 }
 
 /** POST /agents/claim: the claim of the review, for an agent accepted before without one. Its code loses its authorizations: the previous owner gave them. */
-export async function claimAcceptedAgent(runtime: RuntimeService, filePath: string, deps: ReviewDeps): Promise<AgentClaimed> {
+export async function claimAgent(runtime: RuntimeService, filePath: string, deps: ReviewDeps): Promise<AgentClaimed> {
+  requireReviewStore(deps.settings)
+  const reviews = new AgentReviews(deps.settings)
+  let undoRecord = () => {}
   const { canonicalPath, config, did, changes } = await changeAcceptedAgent(runtime, filePath, deps, { running: RUNNING_CLAIM, unreviewed: CLAIM_NOT_REVIEWED_TEXT },
-    (workspace, _config, path, derivedKey) => {
-      const identity = reviewIdentity(workspace, path, deps)
-      const changes = identity.needsClaim ? claimChangesOf(workspace, identity) : []
-      if (identity.needsClaim) {
-        claimFile(workspace, derivedKey, deps.identity)
-        clearAuthorizations(workspace)
-      }
-      return { did: workspace.getDid(), changes }
-    })
+    (workspace, config, path, derivedKey) => {
+      const { changes } = claimPreview(workspace, derivedKey, reviewIdentity(workspace, path, deps), deps)
+      if (changes.length === 0) return { did: workspace.getDid(), changes }
+      claimFile(workspace, derivedKey, deps.identity)
+      clearAuthorizations(workspace)
+      const did = workspace.getDid()!
+      // Recorded before the file is committed: if the daemon ends in between,
+      // the agent needs its review again. The other way round, a file with the
+      // keys of the previous owner would stay accepted.
+      const before = reviews.recordOf(config.id)!
+      undoRecord = () => reviews.record(config.id, before)
+      reviews.record(config.id, did)
+      return { did, changes }
+    }).catch((err: unknown) => {
+    undoRecord()
+    throw err
+  })
   if (changes.length > 0) {
     runtime.forgetFileDerivedKey(canonicalPath)
-    // The review is of this identity from now on, not of the one the previous owner has too.
-    new AgentReviews(deps.settings).accept(config, canonicalPath)
     console.log(`[ADF Daemon] Claimed ${canonicalPath} under the local owner: ${did}`)
   }
   return { agentId: config.id, filePath: canonicalPath, did, changes }

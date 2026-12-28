@@ -763,7 +763,7 @@
           "Agents"
         ],
         "summary": "Limit the access of an accepted agent",
-        "description": "A one-time change to the agent's file, with settings it already has: approval for tools that reach outside or change the agent, no access to this computer, no authorized code, unfinished tool calls cancelled, WebSocket connections and channels off. `summary.limitedAccess.changes` of GET /agents/review lists what it changes for this agent. The owner can change each setting afterwards. It writes nothing when there is nothing to change. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `limitAccess`), `agent_leased` while another runtime runs the file.",
+        "description": "A one-time change to the agent's file, with settings it already has: approval for tools that reach outside or change the agent, no access to this computer, no authorized code, unfinished tool calls cancelled, WebSocket connections and channels off. `summary.limitedAccess.changes` of GET /agents/review lists what it changes for this agent. The owner can change each setting afterwards. It writes nothing when there is nothing to change. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `limitAccess`), `agent_leased` while another runtime runs the file, `agent_file_busy` while another program writes it, `agent_file_read_only` when it cannot be written.",
         "operationId": "limitAgentAccess",
         "requestBody": {
           "required": true,
@@ -844,8 +844,8 @@
           "Agents"
         ],
         "summary": "Claim an accepted agent",
-        "description": "The claim of POST /agents/review/accept, for an agent that was accepted without one and is not the owner's: a new identity under the local owner. It also removes the authorization of all code files, and deletes credentials that only the previous owner can open. `summary.claim.changes` of GET /agents/review lists what it changes for this agent. All of it is written, or nothing. It writes nothing when the agent is the owner's already. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `claim`), `password_required` while the file password is not entered, `identity_not_ready` without owner keys, `agent_leased` while another runtime runs the file, `read_only` when the file cannot be written.",
-        "operationId": "claimAcceptedAgent",
+        "description": "The claim of POST /agents/review/accept, for an agent that was accepted without one and has the keys of a recorded previous owner: a new identity under the local owner. It also removes the authorization of all code files, and deletes credentials that only the previous owner can open. `summary.claim.changes` of GET /agents/review lists what it changes for this agent. All of it is written, or nothing. It writes nothing when there is nothing to claim: the agent is the owner's, records no owner, or has no keys. 409 `agent_running` while the agent runs, `agent_starting` when it is still starting after 30 s, `review_required` when it is not accepted yet (accept it with `claim`), `password_required` while the file password is not entered, `identity_not_ready` without owner keys, `agent_leased` while another runtime runs the file, `agent_file_busy` while another program writes it, `agent_file_read_only` when it cannot be written, `read_only` when the settings store cannot be.",
+        "operationId": "claimAgent",
         "requestBody": {
           "required": true,
           "content": {
@@ -974,7 +974,7 @@
             "$ref": "#/components/responses/ServerError"
           }
         },
-        "description": "Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more; show its review again. Refused with 409 `agent_leased` while another runtime runs the file."
+        "description": "Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more; show its review again. Refused with 409 `agent_leased` while another runtime runs the file, `agent_file_busy` while another program writes it, `agent_file_read_only` when it cannot be written, and `read_only` when the settings store cannot be."
       }
     },
     "/agents/{id}": {
@@ -13054,45 +13054,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UnlockPasswordResponse"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          }
-        }
-      }
-    },
-    "/agents/{id}/claim": {
-      "post": {
-        "tags": [
-          "Identity (agent)"
-        ],
-        "summary": "Claim an agent file under the local owner",
-        "description": "Fresh identity under this owner (clone attestation when it had a DID). A whole-file-password file is refused.",
-        "operationId": "claimAgent",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/AgentIdPath"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ClaimResponse"
                 }
               }
             }
@@ -27160,10 +27121,14 @@
                 "items": {
                   "type": "string"
                 },
-                "description": "What POST /agents/claim would change, one sentence each"
+                "description": "What POST /agents/claim would change, one sentence each; empty when there is nothing to claim"
+              },
+              "refusal": {
+                "type": "string",
+                "description": "Why it cannot be claimed now: the file password is not entered, or there are no owner keys"
               }
             },
-            "description": "Only for an accepted agent that is not the owner's"
+            "description": "Only for an accepted agent"
           },
           "messaging": {
             "type": "object",
@@ -31799,26 +31764,6 @@
           },
           "warning": {
             "type": "string"
-          },
-          "error": {
-            "type": "string"
-          }
-        }
-      },
-      "ClaimResponse": {
-        "type": "object",
-        "required": [
-          "success"
-        ],
-        "properties": {
-          "success": {
-            "type": "boolean"
-          },
-          "did": {
-            "type": [
-              "string",
-              "null"
-            ]
           },
           "error": {
             "type": "string"

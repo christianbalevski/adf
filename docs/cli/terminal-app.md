@@ -146,7 +146,7 @@ stopped agents. Track a folder with `f` on the Fleet or `/track [dir]`;
 `/untrack <dir>` stops tracking (the files are not changed). `/limit-access`
 gives an agent you already accepted
 [limited access](identity-and-security.md#review-and-trust), and `/claim` claims
-one that still has the keys of a previous owner.
+one that has the keys of a recorded previous owner.
 
 ## Chat
 

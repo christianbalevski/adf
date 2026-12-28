@@ -1,14 +1,8 @@
 import { useRef, useState } from 'react'
 import type { AgentConfigSummary } from '../../../shared/types/ipc.types'
-import { CLAIM_AGENT, CLAIMED_TEXT, NOTHING_TO_CLAIM } from '../../../shared/utils/claim-agent'
-import { authorizedCodeText, LIMITED_ACCESS, LIMITED_ACCESS_NOTE, limitedAccessChoice, NOT_REVIEWED_TEXT, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT } from '../../../shared/utils/limited-access'
+import { authorizedCodeText, LIMITED_ACCESS, LIMITED_ACCESS_NOTE, limitedAccessChoice, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT } from '../../../shared/utils/limited-access'
 import { cleanText } from '../../../shared/utils/review-text'
-import { useAgentStore } from '../../stores/agent.store'
-import { useDocumentStore } from '../../stores/document.store'
-import { firstClick } from '../../utils/first-click'
-import { openApi } from '../../utils/runtime-api'
 import { Button, Switch } from '../ui'
-import { Dialog } from './Dialog'
 
 /** A shown text of the file. It may break anywhere, the note about its length may not. */
 function ShownFile({ text }: { text: string }) {
@@ -39,7 +33,7 @@ export function AuthorizedCode({ files }: { files: AgentConfigSummary['authorize
   )
 }
 
-function Changes({ changes, remaining, nothing = NOTHING_TO_LIMIT, note = LIMITED_ACCESS_NOTE }: { changes: string[]; remaining: string[]; nothing?: string; note?: string }) {
+export function Changes({ changes, remaining, nothing, note }: { changes: string[]; remaining: string[]; nothing: string; note?: string }) {
   const left = remaining.length > 0 && (
     <ul className="space-y-0.5 text-[11px] text-[var(--adf-ui-warning)] break-words">
       {remaining.map((text, i) => <li key={i}>{text}</li>)}
@@ -68,120 +62,7 @@ export function LimitedAccessChoice({ summary, on, onChange }: { summary: AgentC
         <span className="text-[12px] font-medium text-[var(--adf-ui-text)]">{LIMITED_ACCESS}</span>
         <Switch checked={checked} onChange={onChange} label={LIMITED_ACCESS} />
       </div>
-      {checked || choice.changes.length === 0 ? <Changes changes={choice.changes} remaining={choice.remaining} /> : <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{summary.authorizedFiles?.length ? 'Off: the agent keeps the settings and the authorized code of its file.' : 'Off: the agent keeps the settings of its file.'}</p>}
+      {checked || choice.changes.length === 0 ? <Changes changes={choice.changes} remaining={choice.remaining} nothing={NOTHING_TO_LIMIT} note={LIMITED_ACCESS_NOTE} /> : <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{summary.authorizedFiles?.length ? 'Off: the agent keeps the settings and the authorized code of its file.' : 'Off: the agent keeps the settings of its file.'}</p>}
     </div>
-  )
-}
-
-/** For a result as it appears: the button that asked for it is gone or was disabled. */
-const takeFocus = (el: HTMLElement | null) => el?.focus()
-
-interface AcceptedAgentChangeProps {
-  title: string
-  /** The verb of the button that makes the change. */
-  action: string
-  /** `error`: why it cannot be changed. */
-  check: () => Promise<{ reviewed: boolean; changes: string[]; remaining?: string[]; error?: string }>
-  apply: (args: { expectedPath: string }) => Promise<{ success: boolean; error?: string }>
-  nothing: string
-  note: string
-  whileRunning: string
-  done: string
-  onDone: () => void
-}
-
-/** A change to the open agent, accepted already: shown first, then made on one confirmation. */
-function AcceptedAgentChange({ title, action, check, apply: change, nothing, note, whileRunning, done, onDone }: AcceptedAgentChangeProps) {
-  const running = useAgentStore((s) => s.state !== 'off')
-  const [shown, setShown] = useState<{ filePath: string; changes: string[]; remaining: string[]; error?: string; done?: true; unreviewed?: true } | null>(null)
-  const [busy, setBusy] = useState(false)
-
-  const show = async () => {
-    const filePath = useDocumentStore.getState().filePath
-    if (!filePath) return
-    setBusy(true)
-    try {
-      const { reviewed, changes, remaining = [], error } = await check()
-      setShown({ filePath, changes, remaining, error, ...(reviewed ? {} : { unreviewed: true as const }) })
-    } catch (err) {
-      setShown({ filePath, changes: [], remaining: [], error: err instanceof Error ? err.message : String(err) })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const apply = async () => {
-    if (!shown) return
-    setBusy(true)
-    setShown({ ...shown, error: undefined })
-    try {
-      const result = await change({ expectedPath: shown.filePath })
-      if (!result.success) { setShown({ ...shown, error: result.error ?? 'It could not be changed.' }); return }
-      setShown({ ...shown, error: undefined, done: true })
-      onDone()
-    } catch (err) {
-      setShown({ ...shown, error: err instanceof Error ? err.message : String(err) })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const canChange = !!shown && !shown.done && !shown.unreviewed && shown.changes.length > 0
-  return (
-    <div className="flex items-center justify-between gap-3 mb-3">
-      <span className="text-xs text-neutral-500 dark:text-neutral-400">{title}</span>
-      <Button size="compact" disabled={busy} onClick={() => void show()}>Show changes…</Button>
-      <Dialog open={shown !== null} onClose={() => setShown(null)} title={title} preventClose={busy}>
-        {shown && (
-          <div className="space-y-3">
-            {shown.done && <p ref={takeFocus} tabIndex={-1} role="status" className="outline-none text-[12px] text-[var(--adf-ui-text)]">{`Done. The agent ${done}.`}</p>}
-            {!shown.done && (!shown.error || shown.changes.length > 0) && <Changes changes={shown.changes} remaining={shown.remaining} nothing={nothing} note={note} />}
-            {running && canChange && <p className="text-[11px] text-[var(--adf-ui-warning)]">{whileRunning}</p>}
-            {shown.error && <p ref={takeFocus} tabIndex={-1} role="alert" className="outline-none text-[11px] text-[var(--adf-ui-danger)]">{shown.error}</p>}
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" disabled={busy} onClick={() => setShown(null)}>Close</Button>
-              {canChange && <Button variant="primary" disabled={busy || running} loading={busy} onClick={firstClick(apply)}>{action}</Button>}
-            </div>
-          </div>
-        )}
-      </Dialog>
-    </div>
-  )
-}
-
-/** Limited access for the open agent, accepted already. */
-export function AgentLimitedAccess({ onDone }: { onDone: () => void }) {
-  return (
-    <AcceptedAgentChange
-      title={LIMITED_ACCESS}
-      action="Limit access"
-      check={async () => {
-        const found = await openApi().checkLimitedAccess()
-        return { ...found, error: found.error ?? (found.reviewed ? undefined : NOT_REVIEWED_TEXT) }
-      }}
-      apply={(args) => openApi().limitAgentAccess(args)}
-      nothing={NOTHING_TO_LIMIT}
-      note={LIMITED_ACCESS_NOTE}
-      whileRunning="Stop the agent first: what already runs keeps its old settings."
-      done="has limited access now"
-      onDone={onDone}
-    />
-  )
-}
-
-/** The claim of the open agent, accepted before without one. */
-export function AgentClaim({ onDone }: { onDone: () => void }) {
-  return (
-    <AcceptedAgentChange
-      title={CLAIM_AGENT}
-      action="Claim"
-      check={() => openApi().checkAcceptedClaim()}
-      apply={(args) => openApi().claimAcceptedAgent(args)}
-      nothing={NOTHING_TO_CLAIM}
-      note=""
-      whileRunning="Stop the agent first: a claim gives it a new identity."
-      done={CLAIMED_TEXT}
-      onDone={onDone}
-    />
   )
 }

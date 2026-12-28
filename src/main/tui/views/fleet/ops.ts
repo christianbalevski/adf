@@ -223,6 +223,18 @@ export const claimAgent = (store: TuiStore, agentId: string): Promise<boolean> =
   apply: filePath => store.client.claimAgent(filePath),
 })
 
+/** For an agent that was stopped for a change which then failed. */
+async function startAgain(store: TuiStore, agentId: string, filePath: string, name: string): Promise<void> {
+  try {
+    await store.client.start(filePath)
+    store.actions.toast(`${name} was started again`, 'info', 5000)
+  } catch (err) {
+    store.actions.toast(`${name} is stopped. Starting it again failed: ${err instanceof Error ? err.message : String(err)}`, 'error', 8000)
+  }
+  await store.actions.refreshAgents([agentId])
+  void store.actions.refreshTracked()
+}
+
 /** Shows what the change does, and stops the agent first when it runs. */
 async function changeAcceptedAgent(store: TuiStore, agentId: string, change: AcceptedAgentChange): Promise<boolean> {
   const tracked = findTracked(store.getState(), agentId)
@@ -245,6 +257,10 @@ async function changeAcceptedAgent(store: TuiStore, agentId: string, change: Acc
     const waiting = setTimeout(() => store.actions.toast(text, 'info', 60_000), 1000)
     try {
       await change.apply(filePath)
+    } catch (err) {
+      failure(store, null, `${change.title} for ${name}`, err)
+      if (!tracked) await startAgain(store, agentId, filePath, name)
+      return false
     } finally {
       clearTimeout(waiting)
       for (const toast of store.getState().toasts) if (toast.text === text) store.actions.dismissToast(toast.id)

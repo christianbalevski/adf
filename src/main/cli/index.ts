@@ -1860,9 +1860,9 @@ Commands:
                                   no authorized code. Shows the changes; --yes
                                   makes them. Stop the agent first
   claim <file|agent> [--yes]
-                                  Claim an accepted agent that still has the keys
-                                  of a previous owner: a new identity under your
-                                  ownership, no authorized code. Shows the
+                                  Claim an accepted agent that has the keys of a
+                                  recorded previous owner: a new identity under
+                                  your ownership, no authorized code. Shows the
                                   changes; --yes makes them. Stop the agent first
   loops <agent>                  List the agent's loops: main plus its inner
                                   (side) loops, parallel threads with their own

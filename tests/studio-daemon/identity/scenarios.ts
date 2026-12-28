@@ -1,4 +1,5 @@
 import { expect } from 'vitest'
+import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import { appSettings, storedKeys } from '../harness/checks'
 import { IDENTITY, LEGACY_SECRET } from '../harness/fixtures'
@@ -150,20 +151,29 @@ export const ownerImportScenario: Scenario = {
   },
 }
 
-/** Claim a running agent under the local owner (fresh identity), then store a value: the write survives the claim. */
+/** Claim an accepted agent of another owner (fresh identity), start it, then store a value: the write survives the claim. */
 export const agentClaimScenario: Scenario = {
   name: 'agent-claim',
-  description: 'Open and start agent-1; claim it; store app:token and reveal it; DID and attestations.',
+  description: 'Open agent-1, which has the keys of another owner; claim and start it; store app:token and reveal it; DID and attestations.',
   fixtures: [{ name: 'agent-1' }],
   quietMs: 1000,
   reveals: (remote) => (remote ? [] : [[IPC.IDENTITY_REVEAL, 'after-claim']]),
   held: ['agent-1'],
   async run(ctx) {
     const { filePath } = ctx.agent('agent-1')
+    const ws = AdfWorkspace.open(filePath)
+    try {
+      ws.generateIdentityKeys(null)
+      ws.setMeta('adf_owner_did', 'did:key:z6MkforeignOwnerForTheW1dClaimScenario000000000', 'readonly')
+    } finally {
+      ws.close()
+    }
     await ctx.invoke(IPC.FILE_OPEN, { filePath })
-    await ctx.invoke(IPC.AGENT_START, { filePath, hasUserMessage: false })
     const before = await ctx.invoke<{ did: string }>(IPC.IDENTITY_GET_DID)
-    const { did } = await ctx.invoke<{ did: string }>(IPC.IDENTITY_CLAIM)
+    expect(await ctx.invoke(IPC.FILE_CLAIM_CHECK)).toMatchObject({ reviewed: true, changes: [expect.any(String)] })
+    expect(await ctx.invoke(IPC.FILE_CLAIM, { expectedPath: filePath })).toMatchObject({ success: true, changes: [expect.any(String)] })
+    await ctx.invoke(IPC.AGENT_START, { filePath, hasUserMessage: false })
+    const { did } = await ctx.invoke<{ did: string }>(IPC.IDENTITY_GET_DID)
     expect(did).toMatch(/^did:key:/)
     expect(did).not.toBe(before.did)
     await ctx.invoke(IPC.IDENTITY_SET, { purpose: 'app:token', value: 'after-claim' })

@@ -52,46 +52,74 @@ describe('the claim of an accepted agent', () => {
   const FOREIGN = { identity: 'foreign', credentials: 'foreign', sharePasswordSet: false }
   const textOf = (node: HostNode): string => (node.text ?? '') + node.children.map(textOf).join('')
   const button = (label: string) => panel.find(n => n.type === 'button' && textOf(n) === label)[0]
-  const click = async (label: string) => {
+  const click = async (label: string, expected: string) => {
     ;(button(label).props.onClick as (e: unknown) => void)({ detail: 1, preventDefault() {}, stopPropagation() {} })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await vi.waitFor(() => expect(panel.text()).toContain(expected))
   }
+  const offer = (changes: string[], error?: string) => async () => ({ reviewed: true, changes, ...(error ? { error } : {}) })
 
-  it('shows what it changes, then claims, and says so', async () => {
+  it('shows what it changes, then claims, and shows what the runtime changed', async () => {
     let claimed = false
-    const claim = vi.fn(async () => { claimed = true; return { success: true } })
+    const claim = vi.fn(async () => { claimed = true; return { success: true, changes: ['Code no longer authorized: lib/job.ts, lib/new.ts'] } })
     const getDid = vi.fn(async () => ({ did: 'did:key:z1' }))
     useDocumentStore.getState().setFilePath(FILE, 'local')
-    await show(FOREIGN, 'Claim agent', false, { getDid, claimAcceptedAgent: claim, checkAcceptedClaim: async () => ({ reviewed: true, changes: claimed ? [] : ['Code no longer authorized: lib/job.ts'] }) })
-    await click('Show changes…')
-    expect(panel.text()).toContain('Code no longer authorized: lib/job.ts')
+    await show(FOREIGN, 'Claim agent', false, { getDid, claimAgent: claim, checkAgentClaim: async () => ({ reviewed: true, changes: claimed ? [] : ['Code no longer authorized: lib/job.ts'] }) })
+    expect(panel.text()).toContain('To use the agent as yours, claim it.')
+    await click('Show changes…', 'Code no longer authorized: lib/job.ts')
     expect(claim).not.toHaveBeenCalled()
     const reads = getDid.mock.calls.length
-    await click('Claim')
+    await click('Claim', 'Done. The agent has a new identity under your ownership now.')
     expect(claim.mock.calls).toEqual([[{ expectedPath: FILE }]])
-    expect(panel.text()).toContain('Done. The agent has a new identity under your ownership now.')
+    expect(panel.text()).toContain('lib/job.ts, lib/new.ts')
     expect(getDid.mock.calls.length).toBe(reads + 1)
-    await click('Close')
-    await click('Show changes…')
-    expect(panel.text()).toContain('Nothing to claim: this agent is yours.')
+    ;(button('Close').props.onClick as () => void)()
+    await click('Show changes…', 'Nothing to claim: this agent has no keys of a recorded previous owner.')
+  })
+
+  it('keeps the changes and says why when the claim fails', async () => {
+    useDocumentStore.getState().setFilePath(FILE, 'local')
+    await show(FOREIGN, 'Claim agent', false, { checkAgentClaim: offer(['The file password is removed.']), claimAgent: async () => ({ success: false, error: 'Another program writes the file.' }) })
+    await click('Show changes…', 'The file password is removed.')
+    await click('Claim', 'Another program writes the file.')
+    expect(panel.text()).toContain('The file password is removed.')
+    expect(panel.text()).not.toContain('Done.')
+    expect(button('Claim').props.disabled).toBe(false)
+  })
+
+  it('shows a refusal known in advance with the changes, and no button to claim', async () => {
+    useDocumentStore.getState().setFilePath(FILE, 'local')
+    await show(FOREIGN, 'Claim agent', false, { checkAgentClaim: offer(['The file password is removed.'], 'Enter its password.') })
+    await click('Show changes…', 'Enter its password.')
+    expect(panel.text()).toContain('The file password is removed.')
+    expect(button('Claim')).toBeUndefined()
   })
 
   it('asks to stop a running agent first', async () => {
     useDocumentStore.getState().setFilePath(FILE, 'local')
     useAgentStore.setState({ state: 'idle' } as never)
-    await show(FOREIGN, 'Claim agent', false, { checkAcceptedClaim: async () => ({ reviewed: true, changes: ['a'] }) })
-    await click('Show changes…')
-    expect(panel.text()).toContain('Stop the agent first: a claim gives it a new identity.')
+    await show(FOREIGN, 'Claim agent', false, { checkAgentClaim: offer(['a']) })
+    await click('Show changes…', 'Stop the agent first: a claim gives it a new identity.')
     expect(button('Claim').props.disabled).toBe(true)
   })
 
   it.each([
-    ['of the owner', { reviewed: true, changes: [] }, false],
+    ['without keys of a recorded previous owner', { reviewed: true, changes: [] }, false],
     ['that waits for its review', { reviewed: false, changes: [], error: 'not reviewed' }, true],
-  ])('is not offered for an agent %s', async (_what, check, needsReview) => {
-    const text = await show({ identity: 'unlocked', credentials: 'unlocked', sharePasswordSet: false }, 'Protected', needsReview, { checkAcceptedClaim: async () => check })
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect(text).not.toContain('Claim agent')
+  ])('is not offered for an agent %s', async (_what, answer, needsReview) => {
+    const check = vi.fn(async () => answer)
+    await show(FOREIGN, 'sealed to another owner', needsReview, { checkAgentClaim: check })
+    if (!needsReview) await vi.waitFor(() => expect(check).toHaveBeenCalled())
+    // The answer has been handled: every promise that waited for it ran.
+    await new Promise(resolve => setImmediate(resolve))
     expect(panel.text()).not.toContain('Claim agent')
+    expect(panel.text()).not.toContain('claim it.')
+    expect(panel.text().includes('A claim gives it new keys')).toBe(needsReview)
+  })
+
+  it.each([
+    ['the owner', [], 'Unlock to convert this to a share password.'],
+    ['a previous owner', ['a'], 'If you claim the agent, its file password is removed.'],
+  ])('says what happens to the file password of an agent of %s', async (_whose, changes, text) => {
+    await show({ identity: 'absent', credentials: 'absent', sharePasswordSet: false }, text, false, { checkPassword: async () => ({ needsPassword: true }), checkAgentClaim: offer(changes) })
   })
 })

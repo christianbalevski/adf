@@ -59,7 +59,7 @@ export async function runReview(argv: string[], request: Request, local = true):
   const choice = limitedAccessChoice(info.summary)
 
   if (op === 'accept') {
-    if (info.reviewed) return { data: info, text: `${cleanText(info.filePath)} is reviewed already. For limited access: adf limit-access${info.summary.identity?.needsClaim ? '. To claim it: adf claim' : ''}` }
+    if (info.reviewed) return { data: info, text: `${cleanText(info.filePath)} is reviewed already. For limited access: adf limit-access${info.summary.claim?.changes.length ? '. To claim it: adf claim' : ''}` }
     if (given.length === 0) throw new Error('Say how to accept it: --limited (with limited access) or --as-is.')
     const limitAccess = given[0] === '--limited'
     if (limitAccess && !choice) throw new Error(OLDER_RUNTIME_TEXT)
@@ -76,7 +76,7 @@ export async function runReview(argv: string[], request: Request, local = true):
     ...(authorizedCodeText(info.summary.authorizedFiles)?.more ? [`  All files with authorized code: adf --json review ${file}`] : []),
     '', ...limitedAccessLines(info),
   ]
-  if (info.reviewed) return { data: info, text: [...lines, '', `Reviewed already.${info.summary.identity?.needsClaim ? ` To claim it: adf claim ${file}` : ''}`].join('\n') }
+  if (info.reviewed) return { data: info, text: [...lines, '', `Reviewed already.${info.summary.claim?.changes.length ? ` To claim it: adf claim ${file}` : ''}`].join('\n') }
   const accept = (flag: string) => `adf review ${file} accept ${info.summary.digest} ${flag}`
   const limited = `  With limited access:  ${accept('--limited')}`
   const asIs = `  As it is:             ${accept('--as-is')}`

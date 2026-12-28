@@ -225,16 +225,22 @@ async function trackedList(client: DaemonClient): Promise<string[]> {
   return list.directories.map((d) => d.path)
 }
 
+/** Refusals of an accept whose sentence is shown as it is. */
+const PLAIN_REFUSALS: ReadonlySet<string> = new Set([
+  'agent_running', 'agent_starting', 'agent_file_busy', 'agent_file_read_only', 'read_only',
+  'provider_unknown', 'password_required', 'identity_not_ready', 'review_changed',
+])
+
 /** Limited access or the claim of the open agent, accepted already. */
-async function changeAcceptedAgent(ctx: DaemonModeContext, args: { expectedPath?: string } | undefined, path: string, done?: (filePath: string) => void): Promise<{ success: boolean; error?: string }> {
+async function changeAcceptedAgent(ctx: DaemonModeContext, args: { expectedPath?: string } | undefined, path: string, done?: (filePath: string) => void): Promise<{ success: boolean; changes?: string[]; error?: string }> {
   const filePath = ctx.session.filePath
   if (!filePath) return { success: false, error: 'No workspace open' }
   if (!args?.expectedPath || !samePath(args.expectedPath, filePath, ctx.mode === 'remote')) return { success: false, error: 'Another file is open now. Open the agent again.' }
   try {
     const client = await ctx.ready()
-    await client.request('POST', path, { body: { filePath }, timeoutMs: 60_000 })
+    const { changes } = await client.request<{ changes: string[] }>('POST', path, { body: { filePath }, timeoutMs: 60_000 })
     done?.(filePath)
-    return { success: true }
+    return { success: true, changes }
   } catch (err) {
     return { success: false, error: errorMessage(err) }
   }
@@ -513,7 +519,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     } catch (err) {
       const code = daemonCode(err)
       // These refusals answer the daemon's plain sentence; anything else answers String(err).
-      if (code === 'agent_running' || code === 'agent_starting' || code === 'provider_unknown' || code === 'password_required' || code === 'identity_not_ready' || code === 'review_changed') return { success: false, error: errorMessage(err) }
+      if (code && PLAIN_REFUSALS.has(code)) return { success: false, error: errorMessage(err) }
       ctx.log.warn('[IPC] FILE_REVIEW_ACCEPT error:', err)
       return { success: false, error: errorString(err) }
     }

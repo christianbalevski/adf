@@ -129,7 +129,7 @@ const agentChangeCommand = (name: string, description: string, change: typeof cl
 })
 
 export const limitAccessCommand = agentChangeCommand('limit-access', 'Limited access for an accepted agent: shows what changes in its settings, then asks', limitAgentAccess)
-export const claimCommand = agentChangeCommand('claim', 'Claim an accepted agent that still has the keys of a previous owner: shows what changes, then asks', claimAgent)
+export const claimCommand = agentChangeCommand('claim', 'Claim an accepted agent that has the keys of a recorded previous owner: shows what changes, then asks', claimAgent)
 
 export const switchCommand: SlashCommand = {
   name: 'switch',
