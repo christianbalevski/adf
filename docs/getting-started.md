@@ -20,7 +20,7 @@ The chips on this screen set up the agent before it exists: its name, under the 
 
 ## 2. Connect a provider when asked
 
-With no provider ready, Home shows **Connect a provider** in place of the send button. It opens the provider sheet, and so does Enter with a message typed. Your message stays in the box: send it after the setup. A provider is ready when it has a key or a sign-in and a default model.
+With no provider ready, Home shows a setup button, such as **Connect a provider**, in place of the send button. It opens the provider setup, and so does Enter with a message typed. Your message stays in the box: send it after the setup. A provider is ready when it has a key or a sign-in and a default model.
 
 In Browser Studio, ChatGPT subscription setup requires signing the daemon in
 through desktop Studio or `adf auth login chatgpt` first. Existing daemon
