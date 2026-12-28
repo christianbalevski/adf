@@ -25,6 +25,12 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
+/**
+ * Where the next server looks for a port. No two servers here share one: fetch
+ * keeps connections per address, and a request on one of the server before is lost.
+ */
+let nextPort = 41_000 + Math.floor(Math.random() * 7_000)
+
 /** One served agent with a warm and a cold route on the same counter, in a real sandbox. */
 async function serve(opts: { maxWorkers?: number; timeout?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-warm-routes-'))
@@ -33,7 +39,8 @@ async function serve(opts: { maxWorkers?: number; timeout?: number } = {}) {
   const sandbox = new CodeSandboxService()
   sandbox.setMaxWorkers(opts.maxWorkers)
   cleanups.push(() => sandbox.destroyAll())
-  const meshPort = await findAvailablePort(41000 + Math.floor(Math.random() * 8000), '127.0.0.1')
+  const meshPort = await findAvailablePort(nextPort, '127.0.0.1')
+  nextPort = meshPort + 25
   let finished = 0
   const handler = {
     getEnabledToolNames: () => [], getHilToolNames: () => [], setAuthorizationContext: () => {},
