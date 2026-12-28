@@ -158,9 +158,13 @@ export async function executeMiddlewareChain(
       })
 
       if (result.error) {
-        workspace.insertLog('error', 'middleware', 'execute', ref.lambda,
+        const log = () => workspace.insertLog('error', 'middleware', 'execute', ref.lambda,
           `Error in ${ref.lambda}`, { error: result.error, stdout: result.stdout || undefined })
-        if (result.errorCode === 'SANDBOX_TERMINATED') return { data: currentData, meta: currentMeta, rejected: STOPPED }
+        if (result.errorCode === 'SANDBOX_TERMINATED') {
+          try { log() } catch { /* Stop and Kill can close the file first */ }
+          return { data: currentData, meta: currentMeta, rejected: STOPPED }
+        }
+        log()
         continue
       }
 

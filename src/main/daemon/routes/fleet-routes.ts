@@ -295,6 +295,10 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
       if (mesh.disableMesh) mesh.disableMesh()
       else skipped.push('mesh')
     })
+    // Before the unloads, which disconnect MCP servers: a middleware waiting for
+    // one would fail and be skipped, and its message would pass unchecked. The
+    // step below ends what started since, and reports a failure.
+    try { deps.codeSandboxService?.destroyAll() } catch { /* tried again below */ }
     // A load already in flight when the Kill began is refused registration
     // while the Kill runs; the second pass, once those loads settle, unloads
     // any that got in. One still loading at the deadline is reported: it

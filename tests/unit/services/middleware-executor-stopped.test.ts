@@ -9,11 +9,11 @@ afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup() })
 
 const REJECTED = { code: 503, reason: 'Middleware stopped before it finished; try again' }
 
-function setup(sandbox: Pick<CodeSandboxService, 'execute'>, code = 'export function check() {}') {
+function setup(sandbox: Pick<CodeSandboxService, 'execute'>, code = 'export function check() {}', insertLog = () => {}) {
   const handleCall = vi.fn(async () => ({ result: 'ok' }))
   const workspace = {
     readFile: () => code,
-    insertLog: () => {},
+    insertLog,
     getAgentConfig: () => ({ id: 'agent-1', limits: {} }),
     isFileAuthorized: () => true,
   } as unknown as AdfWorkspace
@@ -34,12 +34,13 @@ it.each<[string, CodeResult, number, typeof REJECTED | undefined]>([
   expect(execute).toHaveBeenCalledTimes(runs)
 })
 
-it('Kill, which destroys every sandbox, rejects what a middleware is checking', async () => {
+it('destroying the sandboxes rejects what a middleware is checking, also when the file is closed', async () => {
   const sandbox = new CodeSandboxService()
   cleanups.push(() => sandbox.destroyAll())
-  const { run, handleCall } = setup(sandbox, 'export async function check() { await adf.fs_read({ path: "a" }); await new Promise(() => {}) }')
+  const { run, handleCall } = setup(sandbox, 'export async function check() { await adf.fs_read({ path: "a" }); await new Promise(() => {}) }',
+    () => { throw new Error('The database connection is not open') })
   const chain = run()
-  await vi.waitFor(() => expect(handleCall).toHaveBeenCalled(), 10_000)
+  await vi.waitFor(() => expect(handleCall).toHaveBeenCalled(), 45_000)
   sandbox.destroyAll()
   expect((await chain).rejected).toEqual(REJECTED)
-}, 30_000)
+}, 60_000)

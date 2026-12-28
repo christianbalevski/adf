@@ -168,9 +168,9 @@ Middleware lambdas run in the agent's [sandbox environment](code-execution.md) w
 
 ### Error Handling
 
-If a middleware lambda throws an error or the referenced file/function is not found, the error is logged and the middleware is skipped — the chain continues with the next middleware. This prevents a broken middleware from blocking all traffic.
+If a middleware lambda throws an error or exceeds the execution time limit, or the referenced file/function is not found, the error is logged and the middleware is skipped — the chain continues with the next middleware. This prevents a broken middleware from blocking all traffic.
 
-If the sandbox ends before the middleware returns, the middleware rejects with code `503` and the message or request can be sent again. This happens when you press **KILL** or when the sandbox crashes or cannot start.
+If the sandbox crashes, cannot start, or is ended by **KILL** before the middleware returns, the middleware rejects with code `503`. The message or request can be sent again.
 
 ### Rejection Behavior
 
