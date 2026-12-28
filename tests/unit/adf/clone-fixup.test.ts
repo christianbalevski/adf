@@ -929,13 +929,17 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       const path = makeLargeSource()
       const tables = tablesOf(path)
       const listening = process.listeners('exit')
-      onWorker.fn = () => {
-        setTimeout(() => {
+      onWorker.fn = (_worker, data) => {
+        onWorker.fn = null
+        const during = setInterval(() => {
+          // Slot 3 is 1 while the worker reads the source.
+          if (Atomics.load(data.state as Int32Array, 3) !== 1) return
+          clearInterval(during)
           const added = process.listeners('exit').filter((fn) => !listening.includes(fn))
           expect(added).toHaveLength(1)
           added[0].call(process, 0)
           expect(folder(path).filter((name) => name.includes('clone'))).toEqual([])
-        }, 60)
+        }, 1)
       }
       await expect(cloneAdfFile(path, tables, deps)).rejects.toThrow('The copy was stopped')
       expect(process.listeners('exit')).toEqual(listening)

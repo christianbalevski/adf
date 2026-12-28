@@ -7,11 +7,10 @@ import { HostBindingItem, HostBindingToggle, HostBindingsSettings, hostBindingSt
 import { ApprovalRow } from '../../../src/renderer/components/layout/ApprovalsMenu'
 import type { HostBindingRow } from '../../../src/shared/types/host-bindings.types'
 import type { StreamBindingDeclaration } from '../../../src/shared/types/adf-v02.types'
-import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
+import { ELEMENT_METHODS, mount, type HostNode, type Mounted, settle } from './support/host-render'
 
 ;(globalThis as { React?: typeof React }).React = React
 
-const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(resolve => setTimeout(resolve, 0)) }
 const row = (over: Partial<HostBindingRow> = {}): HostBindingRow => ({
   agentId: 'id-1', agentName: 'agent', filePath: '/a/agent.adf', bindingId: 'pipe', allowed: false, changed: false, requested: true, status: 'waiting',
   details: [{ label: 'Command', value: 'tail -f /var/log/x' }, { label: 'Folder', value: '/work' }, { label: 'Sends to', value: 'TCP 127.0.0.1:9000' }],

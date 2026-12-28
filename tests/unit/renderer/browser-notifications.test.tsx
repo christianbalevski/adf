@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { BrowserPushStatus } from '../../../src/shared/push-alerts'
 import { BrowserNotifications } from '../../../src/renderer/components/settings/BrowserNotifications'
 import { installBrowserSessionControls } from '../../../src/renderer/utils/browser-session'
-import { mount, type Mounted } from './support/host-render'
+import { mount, type Mounted, settle } from './support/host-render'
 
 ;(globalThis as { React?: typeof React }).React = React
 
@@ -15,7 +15,6 @@ beforeEach(() => {
 })
 afterEach(() => { mounted?.unmount(); mounted = undefined; uninstall(); vi.unstubAllGlobals() })
 
-const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(resolve => setTimeout(resolve, 0)) }
 const switches = () => mounted!.find(n => n.props.role === 'switch')
 const labels = () => switches().map(n => n.props['aria-label'])
 
