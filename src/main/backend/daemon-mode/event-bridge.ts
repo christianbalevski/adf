@@ -26,9 +26,9 @@ import type { DaemonModeSession } from './session'
  *   `daemon_orphan_hold`: a notice).
  * - `stream.gap`: frames were lost, so the bridge resyncs: `chat_updated`
  *   (full uiLog) for the focused agent, DOC_AGENT_CONFIG_CHANGED,
- *   TRACKED_DIRS_CHANGED, a fresh approvals snapshot, and one batch with
- *   `agent_started` + `agent_state_changed` for every running agent. A loop
- *   still mid-turn gets its `chat_updated` when the turn's state change
+ *   TRACKED_DIRS_CHANGED, TEMPLATES_CHANGED, a fresh approvals snapshot, and
+ *   one batch with `agent_started` + `agent_state_changed` for every running
+ *   agent. A loop still mid-turn gets its `chat_updated` when the turn's state change
  *   arrives, so the chat ends complete.
  *
  * Mapping state is kept for the focused agent as well (its events are folded

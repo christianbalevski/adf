@@ -89,7 +89,7 @@ export function writeStdlibManifest(userDataDir: string): string {
 export async function waitForClientSession(spec: DaemonSpec, timeoutMs = 60_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    const res = await fetch(`${spec.url}/client/sessions`, { headers: { Authorization: `Bearer ${spec.token}` } })
+    const res = await fetch(`${spec.url}/client/sessions`, { headers: { Authorization: `Bearer ${spec.token}` }, signal: AbortSignal.timeout(30_000) })
     if (!res.ok) throw new Error(`studio-daemon harness: GET /client/sessions answered ${res.status}`)
     if (((await res.json()) as { sessions: unknown[] }).sessions.length > 0) return
     if (Date.now() > deadline) throw new Error('studio-daemon harness: Studio opened no client session')

@@ -166,6 +166,9 @@ export function AgentTemplatesTab({ providers, defaultProviderId, onOpenProvider
   // editor.
   const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; run: () => void }>())
   const dirty = useRef(false)
+  // Counts local edits, so a re-read can tell that one was made while it was in flight.
+  const edits = useRef(0)
+  const markEdited = () => { dirty.current = true; edits.current++ }
   // Writes sent and not yet answered; "Saved" shows once none are queued or in flight.
   const inFlight = useRef(0)
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle')
@@ -199,11 +202,13 @@ export function AgentTemplatesTab({ providers, defaultProviderId, onOpenProvider
   selectedIdRef.current = selectedId
 
   const refreshContents = useCallback(async (id: string) => {
+    const seen = edits.current
     try {
       const res = await api.getTemplateContents(id)
       // The selection may have moved while this was in flight; a stale answer
-      // must not replace what is on screen.
-      if (selectedIdRef.current !== id) return
+      // must not replace what is on screen. Nor an edit made meanwhile: its
+      // own write reads the template again.
+      if (selectedIdRef.current !== id || edits.current !== seen) return
       if (res?.success && res.contents) {
         setContents(res.contents)
         setContentsError(null)
@@ -295,7 +300,7 @@ export function AgentTemplatesTab({ providers, defaultProviderId, onOpenProvider
 
   // --- editor writes --------------------------------------------------------
   const setSeedFile = (id: string, key: SeedKey, path: string, content: string) => {
-    dirty.current = true
+    markEdited()
     setContents((prev) => (prev ? { ...prev, files: { ...prev.files, [key]: content } } : prev))
     schedule(`file:${path}`, () => {
       void runWrite(id, () => api.setTemplateFile({ id, path, content }))
@@ -330,7 +335,7 @@ export function AgentTemplatesTab({ providers, defaultProviderId, onOpenProvider
 
   const setConfig = (id: string, next: AgentConfigType) => {
     // Text of the form that is left can arrive after another template was selected.
-    if (selectedIdRef.current === id) dirty.current = true
+    if (selectedIdRef.current === id) markEdited()
     setContents((prev) => (prev ? { ...prev, config: next } : prev))
     schedule('config', () => {
       void runWrite(id, () => api.setTemplateConfig({ id, config: next }))
