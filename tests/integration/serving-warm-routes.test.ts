@@ -155,19 +155,22 @@ describe('many requests to routes that are not warm', () => {
   it('a disconnect ends a running GET, and a waiting POST, and lets a running POST finish', async () => {
     const { request, sandbox, finished, logs } = await serve({ maxWorkers: 2, timeout: 20_000 })
     const cold = () => sandbox.getResourceStats().cold
+    // What became of each request, for the message when none runs.
+    const ends: string[] = []
+    const running = () => vi.waitFor(() => expect(cold(), `${ends.join('; ') || 'no answer'}; log: ${logs().join('; ')}`).toBe(1), 5000)
     const start = (method: string) => {
       const client = new AbortController()
-      void request('work', { method, signal: client.signal }).catch(() => {})
+      void request('work', { method, signal: client.signal }).then((r) => ends.push(`${method} ${r.status}`), (e: Error) => ends.push(`${method} ${e} ${e.cause ?? ''}`))
       return () => client.abort()
     }
     const leaveGet = start('GET')
-    await vi.waitFor(() => expect(cold()).toBe(1), 5000)
+    await running()
     leaveGet()
     await vi.waitFor(() => expect(cold()).toBe(0), 800)
     expect(finished()).toBe(0)
 
     const leavePost = start('POST')
-    await vi.waitFor(() => expect(cold()).toBe(1), 5000)
+    await running()
     const leaveWaitingPost = start('POST')
     await new Promise(done => setTimeout(done, 200))
     leavePost()
