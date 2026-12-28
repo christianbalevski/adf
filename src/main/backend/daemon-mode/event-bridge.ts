@@ -1049,6 +1049,9 @@ export class EventBridge {
       }
     })
 
+    // The renderer reads the list itself.
+    this.deps.output.send(IPC.TEMPLATES_CHANGED)
+
     await this.resyncStep('approvals', async () => {
       const snapshot = await client.request<NotificationsSnapshot>('GET', '/approvals')
       this.deps.onApprovals?.(snapshot)

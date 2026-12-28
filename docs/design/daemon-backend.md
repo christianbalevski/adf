@@ -230,7 +230,7 @@ Rationale: revisions derived from content need no hook in every write path (agen
 - focused agent: `executor` frames → `AGENT_EVENT` unchanged; `host` trigger/startup errors → synthetic `error` on `AGENT_EVENT` (as `ipc/index.ts:3729, 4834, 4997`);
 - other agents: `executor` and `host` frames → the BAM mapping (`background-agent-manager.ts:1035-1071`) → `BackgroundEventBatcher` (`ipc/background-event-batch.ts`) → `BACKGROUND_AGENT_EVENT_BATCH`;
 - `push` frames → the matching push channel;
-- `stream.gap` → resync: one `chat_updated` (full `uiLog`) for the focused agent, `DOC_AGENT_CONFIG_CHANGED`, `TRACKED_DIRS_CHANGED`, a fresh approvals snapshot, and an `agent_started`/`agent_state_changed` batch for every running agent.
+- `stream.gap` → resync: one `chat_updated` (full `uiLog`) for the focused agent, `DOC_AGENT_CONFIG_CHANGED`, `TRACKED_DIRS_CHANGED`, `TEMPLATES_CHANGED`, a fresh approvals snapshot, and an `agent_started`/`agent_state_changed` batch for every running agent.
 
 The BAM mapping MUST be extracted into a pure function shared by both modes (Rule E1, §3.2). The renderer-side consumers are listed in §7.
 
