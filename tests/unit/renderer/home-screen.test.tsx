@@ -6,7 +6,7 @@ import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import { useRerollQuips } from '../../../src/renderer/components/home/HomeExplainer'
 import { SuggestionRow } from '../../../src/renderer/components/home/SuggestionRows'
 import { useAppStore } from '../../../src/renderer/stores/app.store'
-import { ELEMENT_METHODS, mount, type Mounted } from './support/host-render'
+import { ELEMENT_METHODS, mount, settle, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -21,10 +21,6 @@ vi.mock('../../../src/renderer/components/home/HomeProviders', () => ({
   useHomeProviders: () => ({ loaded: !loadFailed, loadFailed, reload, selectedReady: ready, selectedId: ready ? 'provider' : null, openPicker: connect })
 }))
 
-const settle = async () => {
-  await new Promise(resolve => setTimeout(resolve, 10))
-  await new Promise(resolve => setImmediate(resolve))
-}
 let ui: Mounted
 const row = () => ui.find(n => n.props['aria-label'] === 'Suggestions')[0]
 const labels = () => ui.find(n => n.type === 'button' && String(n.props.className).startsWith('home-idea ')).map(n => n.children[0].children[0].text)

@@ -174,7 +174,7 @@ export function AgentTitleCluster({ onActivate, avatar = true }: { onActivate?: 
           className="min-w-0 flex-1 text-[var(--ink-muted)] truncate"
           title="Attaching the running agent — rebuilding its runtime if the previous one errored"
         >
-          <span className="inline-block max-w-full truncate align-bottom adf-shimmer-text adf-shimmer-text--activity">
+          <span className="inline-block max-w-full truncate align-bottom">
             Starting&hellip;
           </span>
         </span>
@@ -186,7 +186,7 @@ export function AgentTitleCluster({ onActivate, avatar = true }: { onActivate?: 
           {/* Between calls keep the last reason visible in secondary ink. */}
           <span className={heldText === liveText && !liveRunning
             ? 'inline-block max-w-full truncate align-bottom text-[var(--adf-ui-text-subtle)]'
-            : 'inline-block max-w-full truncate align-bottom adf-shimmer-text adf-shimmer-text--activity'}>
+            : 'inline-block max-w-full truncate align-bottom'}>
             {heldText ?? 'Thinking\u2026'}
           </span>
         </span>

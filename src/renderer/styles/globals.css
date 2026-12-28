@@ -960,54 +960,6 @@ body > canvas {
   max-height: 128px;
 }
 
-/* AgentLoop activity — the latest step glimmers while the agent continues.
-   Painted through the text: the base is the element's own (muted neutral)
-   colour, the highlight is the theme's full text colour, so it reads in both
-   light and dark. text-fill (not `color`) goes transparent so currentColor
-   keeps feeding the gradient. Reduced motion gets plain static text. */
-@media (prefers-reduced-motion: no-preference) {
-  @keyframes adfShimmerText {
-    from { background-position: 100% 0; }
-    to { background-position: 0 0; }
-  }
-  .adf-shimmer-text {
-    background-image: linear-gradient(
-      90deg,
-      currentColor 0%,
-      currentColor 38%,
-      color-mix(in srgb, currentColor 45%, white) 50%,
-      currentColor 62%,
-      currentColor 100%
-    );
-    background-size: 300% 100%;
-    background-repeat: no-repeat;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: adfShimmerText 2s linear infinite;
-  }
-  /* Let the orbital convey activity while the current step stays readable. */
-  .adf-shimmer-text--activity {
-    background-image: none;
-    -webkit-text-fill-color: currentColor;
-    animation: none;
-  }
-  /* Title-bar variant: slower sweep, narrower highlight, so it glimmers
-     rather than flashes on chrome that is always in view. */
-  .adf-shimmer-text--slow {
-    background-image: linear-gradient(
-      90deg,
-      currentColor 0%,
-      currentColor 44%,
-      color-mix(in srgb, currentColor 45%, white) 50%,
-      currentColor 56%,
-      currentColor 100%
-    );
-    animation-duration: 3s;
-  }
-}
-
-
 /* Preserve readable suggestion labels in narrow desktop panes. */
 .home-ideas { container: home-ideas / inline-size; }
 @container home-ideas (max-width: 530px) {

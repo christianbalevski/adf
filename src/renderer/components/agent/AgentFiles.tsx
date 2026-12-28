@@ -472,6 +472,7 @@ export function AgentFiles() {
     fetchFiles()
   }
 
+  // The controls stay enabled during a change, or the focused one loses the keyboard focus.
   const changeAccess = async (path: string, change: { protection: FileProtectionLevel } | { authorized: boolean }) => {
     if (accessPending || CORE_FILES.has(path)) return
     setAccessPending(true)
@@ -983,7 +984,7 @@ export function AgentFiles() {
                   {' · '}{viewingFile.meta.authorized ? 'Authorized' : 'Unauthorized'}
                 </p>
               ) : (
-                <fieldset className="flex min-w-0 flex-wrap items-center justify-between gap-x-6 gap-y-1" disabled={accessPending || editingPath !== null}>
+                <fieldset className="flex min-w-0 flex-wrap items-center justify-between gap-x-6 gap-y-1" disabled={editingPath !== null}>
                   <label className="flex min-h-[var(--adf-ui-control-height)] items-center gap-2">
                     <input type="checkbox" checked={viewingFile.meta.authorized}
                       onChange={(event) => void changeAccess(viewingFile.path, { authorized: event.target.checked })} />

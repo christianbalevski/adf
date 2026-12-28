@@ -77,6 +77,19 @@ it('selects protection directly and leaves Delete unavailable for a protected fi
   expect(setFileAuthorized).toHaveBeenCalledWith('notes.md', true)
 })
 
+it('leaves the controls enabled during a change, so the keyboard focus stays', async () => {
+  const { setFileProtection } = await preview('notes.md')
+  let finish = (): void => {}
+  setFileProtection.mockImplementationOnce(() => new Promise(done => { finish = () => done({ success: true }) }))
+  ;(protection('no_delete').props.onChange as () => void)()
+  await vi.waitFor(() => expect(button('Rename').props.disabled).toBe(true))
+  expect(panel.find((n) => n.type === 'fieldset' && n.props.disabled === true)).toEqual([])
+  ;(protection('read_only').props.onChange as () => void)()
+  expect(setFileProtection).toHaveBeenCalledTimes(1)
+  finish()
+  await vi.waitFor(() => expect(protection('no_delete').props.checked).toBe(true))
+})
+
 it('keeps the last confirmed choice after a refusal', async () => {
   await preview('notes.md', false)
   ;(protection('no_delete').props.onChange as () => void)()

@@ -13,6 +13,7 @@ type Manager = ReturnType<typeof useProviderManager>
 export interface HomeProviders {
   providers: ProviderConfig[]
   loaded: boolean
+  /** The first load failed. A failed refresh keeps the list that is there. */
   loadFailed: boolean
   reload: () => Promise<void>
   status: Manager['status']
@@ -131,7 +132,7 @@ export function HomeProvidersProvider({ children }: { children: React.ReactNode 
   const selectedReady = !!selected && providerReady(selected, status[selected.id])
 
   return (
-    <Ctx.Provider value={{ providers, loaded, loadFailed, reload, status, selectedId, selected, selectedReady, selectedKeyProblem, setHomeProviderId: pickProvider, models: m.models, fetchModels: m.fetchModels, openPicker }}>
+    <Ctx.Provider value={{ providers, loaded, loadFailed: loadFailed && !loaded, reload, status, selectedId, selected, selectedReady, selectedKeyProblem, setHomeProviderId: pickProvider, models: m.models, fetchModels: m.fetchModels, openPicker }}>
       {children}
     </Ctx.Provider>
   )

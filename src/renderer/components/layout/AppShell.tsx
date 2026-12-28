@@ -5,6 +5,7 @@ import { SidebarFrame } from './SidebarFrame'
 import { StatusBar } from './StatusBar'
 import { MeshTrafficBar } from './MeshTrafficBar'
 import { RightDock, RightDockIconBar } from './RightDock'
+import { overviewFolds } from './overview-fold'
 import { HomeScreen } from '../home/HomeScreen'
 import { PasswordDialog } from '../common/PasswordDialog'
 import { OnDemandDialogs } from '../common/OnDemandDialogs'
@@ -109,8 +110,7 @@ export function AppShell() {
     let narrow = false
     const measure = () => {
       if (!workspace.clientWidth) return
-      const remaining = workspace.clientWidth - Math.min(dockWidth.current, rightPanelMax()) - 4
-      const next = remaining < (narrow ? 552 : 520)
+      const next = overviewFolds(workspace.clientWidth, Math.min(dockWidth.current, rightPanelMax()), narrow)
       if (next === narrow) return
       narrow = next
       useAppStore.setState({ overviewCollapsedForWidth: narrow })

@@ -103,10 +103,9 @@ Right-click an agent row, or press `Shift + F10` on it, for **Start**/**Stop**, 
 
 Home is what the center shows with no agent open, or after **Home**. It has:
 
-- once agents exist, a status line: the agent count (opens the Mesh view), **running** and, when any, **failing** (each unfolds a list with **Stop** on each row), tokens today (opens Settings → Usage), any failing providers (opens Settings → Providers), and a **Mesh** button;
-- a **Model provider** card while no provider is ready;
+- once agents exist, a status line: the agent count (opens the Mesh view), **running** and, when any, **failing** (each unfolds a list with **Stop** on each row), tokens today (opens Settings → Usage), any failing providers (opens Settings → Providers), and a **Mesh** button, which is **Back to** the agent while one is open;
 - the new agent's avatar, with a chip for its name;
-- the composer, pinned at the bottom, with chips for the template, the provider and model, and the folder.
+- the composer, with chips for the template, the provider and model, and the folder. While no provider is ready, **Connect a provider** replaces the send button.
 
 Every message sent from Home creates a new agent, which opens with its loop in the center. [Getting Started](getting-started.md) describes each step.
 
@@ -130,7 +129,7 @@ The dock has five tabs:
 | **Files** | The agent's files (`adf_files`), with search, upload and **New file**. It updates as the agent writes. |
 | **Agent** | Four sub-tabs: **Timers**, **Identity**, **Skills** and **Config**. |
 
-**Collapse panel** (`Cmd/Ctrl + J`) shrinks the dock to a rail with one icon per tab and sub-tab; clicking one opens the dock on it. Drag the dock's left edge to resize it; double-click the edge to reset the width. The dock keeps its tab, sub-tab, width and collapsed state across launches. Opening another agent keeps the tab you are on. Each panel's scroll position, and the Inbox filter and search, are kept per agent while Studio runs.
+**Collapse panel** (`Cmd/Ctrl + J`) shrinks the dock to a rail with one icon per tab and sub-tab; clicking one opens the dock on it. Drag the dock's left edge to resize it; double-click the edge to reset the width. In a narrow window, the Overview folds to the rail while it would crowd the chat; opening it yourself keeps it open. The dock keeps its tab, sub-tab, width and collapsed state across launches. Opening another agent keeps the tab you are on. Each panel's scroll position, and the Inbox filter and search, are kept per agent while Studio runs.
 
 ### Bottom panel
 

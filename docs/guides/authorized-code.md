@@ -158,7 +158,7 @@ When `false`, all middleware runs regardless of authorization status, but the au
 
 ### Via Studio UI
 
-Click the file in the **Files** panel to open its preview. Click the **Unauthorized** button to toggle it to **Authorized**. A green **authorized** badge appears in the file list. `README.md` and `mind.md` cannot be authorized.
+Click the file in the **Files** panel to open its preview. Select **Authorized** under **Access**. A green **authorized** badge appears in the file list. `README.md` and `mind.md` cannot be authorized.
 
 ### Via Authorized Code (Gateway Pattern)
 

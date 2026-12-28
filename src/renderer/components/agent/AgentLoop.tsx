@@ -568,7 +568,7 @@ export const LogEntryRow = memo(({
             onClick={() => onToggleThinking(entry.id)}
             className={`flex w-full items-center gap-1.5 px-1.5 py-1 font-mono text-xs text-[var(--ink-muted)] ${LOG_ROW_HOVER}`}
           >
-            <span className={continuing ? 'adf-shimmer-text adf-shimmer-text--activity' : undefined}>Thinking{encrypted ? ' (encrypted)' : ''}</span>
+            <span>Thinking{encrypted ? ' (encrypted)' : ''}</span>
             <span className="ml-auto flex items-center gap-2 text-[var(--ink-faint)]">
               {hasText
                 ? thinkingSize
@@ -635,7 +635,7 @@ export const LogEntryRow = memo(({
       )}
       {showStatusChange && (
         <div className="px-1.5 py-1 font-mono text-xs leading-5 text-[var(--ink-muted)]">
-          <span className={continuing ? 'adf-shimmer-text adf-shimmer-text--activity' : undefined}>{statusValue}</span>
+          <span>{statusValue}</span>
         </div>
       )}
       {entry.type === 'tool_call' && toolName !== 'say' && !showStatusChange && (
@@ -676,7 +676,7 @@ export const LogEntryRow = memo(({
                 className="min-w-0 flex-1 truncate font-mono text-xs leading-5 text-[var(--ink-muted)]"
                 title={toolSummary}
               >
-                <span className={continuing ? 'inline-block max-w-full truncate align-bottom adf-shimmer-text adf-shimmer-text--activity' : undefined}>
+                <span className={continuing ? 'inline-block max-w-full truncate align-bottom' : undefined}>
                   {toolSummary}
                 </span>
               </span>
@@ -2393,7 +2393,7 @@ function LoopStream({ loop }: { loop: string }) {
                           className="min-w-0 flex-1 truncate text-left"
                           title={activitySummary?.label}
                         >
-                          <span className={isLiveTail ? 'inline-block max-w-full truncate align-bottom adf-shimmer-text adf-shimmer-text--activity' : undefined}>
+                          <span className={isLiveTail ? 'inline-block max-w-full truncate align-bottom' : undefined}>
                             {activitySummary?.label}
                           </span>
                           {isLiveTail && <span className="sr-only"> — agent continuing</span>}
@@ -2414,7 +2414,7 @@ function LoopStream({ loop }: { loop: string }) {
         )}
         {activity.phase && (
           <div className="px-4 py-2 font-mono text-xs text-[var(--ink-muted)]" role="status">
-            <span className="adf-shimmer-text adf-shimmer-text--activity">{activity.phase}</span>
+            {activity.phase}
           </div>
         )}
       </div>
