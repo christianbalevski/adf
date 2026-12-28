@@ -101,7 +101,8 @@ export const emergencyStopScenario: Scenario = {
   },
   check(run, ctx) {
     expect(joinedOrLeft(run)).toEqual(['agent-1 agent_joined', 'agent-2 agent_joined', 'agent-1 agent_left', 'agent-2 agent_left'])
-    expect(backgroundEvents(run)).toEqual(['agent-1 started idle', 'agent-1 stopping', 'agent-1 stopped'])
+    // The turns are aborted first, before the agents unload.
+    expect(backgroundEvents(run)).toEqual(['agent-1 started idle', 'agent-1 state off', 'agent-1 stopping', 'agent-1 stopped'])
     // Answered once the agents are down.
     expect(pushedDuring(run, IPC.EMERGENCY_STOP, IPC.BACKGROUND_AGENT_EVENT_BATCH, inBatch('agent_stopped', ctx.agent('agent-1').filePath))).toEqual([true])
   },
