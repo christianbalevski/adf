@@ -1,4 +1,4 @@
-import { parseOwnerCommandRow } from './owner-command-row'
+import { OWNER_COMMAND_MARKER, parseOwnerCommandRow } from './owner-command-row'
 /**
  * Loop Parser
  *
@@ -197,6 +197,18 @@ export function detectTriggerType(text: string): string | null {
   if (text.startsWith('An LLM call completed.')) return 'llm_call'
   if (text.startsWith('You have been triggered. Review the current state')) return 'unknown'
   return null
+}
+
+/**
+ * Whether a reader of the loop takes `text` for an entry of the runtime: the
+ * display below, the session's restore and the history readers, which go by the
+ * start of the text. For text from elsewhere that is stored as a row.
+ */
+export function readsAsRuntimeEntry(text: string): boolean {
+  // Some readers trim first.
+  const start = text.trim()
+  return ['[Context:', '[Loop Compacted', OWNER_COMMAND_MARKER, TURN_ERROR_MARKER].some((marker) => start.startsWith(marker.trim())) ||
+    classifyInjectedText(start) !== null || detectTriggerType(start) !== null
 }
 
 /**

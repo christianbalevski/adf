@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { ZodTypeAny } from 'zod'
 import type { ApprovalSubject, Tool, ToolCallContext } from './tool.interface'
-import type { ToolResult } from '../../shared/types/tool.types'
+import type { ProtectionDenial, ToolResult } from '../../shared/types/tool.types'
 import type { ToolDeclaration } from '../../shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
@@ -33,6 +33,42 @@ export function currentToolSignal(): AbortSignal | undefined {
 export function withToolSignal<T>(signal: AbortSignal, fn: () => T): T {
   const call = callContext.getStore()
   return callContext.run({ ...call, signal: call?.signal ? AbortSignal.any([call.signal, signal]) : signal }, fn)
+}
+
+/** Run `fn` as a call that another app makes beside the agent's turns (runtime/harness.ts). Its tool calls stop at `signal`. */
+export function withCallingApp<T>(app: string, signal: AbortSignal, fn: () => T): T {
+  return callContext.run({ app, signal }, fn)
+}
+
+/** The other app whose call is running now, if any. */
+export function currentCallingApp(): string | undefined {
+  return callContext.getStore()?.app
+}
+
+/** `protection` as the owner's question shows it: names the app that asks, when it is not the agent. */
+export function withAskingApp(protection: ProtectionDenial): ProtectionDenial {
+  const app = currentCallingApp()
+  return app ? { ...protection, description: `Asked by ${app}: ${protection.description ?? protection.target}` } : protection
+}
+
+/**
+ * Wait for `run`, or for `signal` to abort: null then. A tool that ignores
+ * the signal goes on without holding its caller.
+ */
+export async function untilAborted<T>(signal: AbortSignal, run: Promise<T>): Promise<T | null> {
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<null>((resolve) => {
+    // A call that stops the agent itself (sys_set_state off) has its result.
+    onAbort = () => { if (currentToolSignal() !== signal) resolve(null) }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([run, aborted])
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+    // A call left running after the race must not surface as unhandled.
+    run.catch(() => {})
+  }
 }
 
 /**
@@ -253,7 +289,8 @@ export class ToolRegistry {
       done: new Promise<void>((resolve) => { returned = resolve }),
     }
     const signal = enclosing?.signal ? AbortSignal.any([enclosing.signal, inFlight.controller.signal]) : inFlight.controller.signal
-    const inherited: ToolCallContext = { signal, ...(enclosing?.taskId ? { taskId: enclosing.taskId } : {}) }
+    const app = currentCallingApp()
+    const inherited: ToolCallContext = { signal, ...(enclosing?.taskId ? { taskId: enclosing.taskId } : {}), ...(app ? { app } : {}) }
     // `isolated` reaches this tool only; nested calls see the inherited context.
     const call = context?.isolated ? { ...inherited, isolated: true } : inherited
     callsInFlight.add(inFlight)

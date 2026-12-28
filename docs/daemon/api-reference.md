@@ -2960,7 +2960,7 @@ Example 200 (`application/json`):
 
 **Call an agent's tool from another app**
 
-Calls one declared tool of a running agent as the agent's own unauthorized code does, on the main loop. The answer to a refused or failed call is 200 with isError true. Refused: a tool that is off or restricted, a call that would run authorized code, say, ask, loop_compact, loop_clear, and sys_code without _async. A write to a protected file waits for the owner's approval. Never starts the agent: 409 agent_not_running. Writes one adf_logs row (origin harness, event tool_call) without the input or the result. adf connect --tools uses this route.
+Calls one declared tool of a running agent as the agent's own unauthorized code does, on the main loop. The answer to a refused or failed call is 200 with isError true. Refused: a tool that is off or restricted, a call that would run authorized code, say, ask, loop_compact, loop_clear, and sys_code without _async. A restricted tool in an adf_shell command is refused too. A write to a protected file waits for the owner's approval, which names the calling app. Stopping, unloading or aborting the agent ends the call (errorCode ABORTED); interrupting its turn does not, nor does closing the connection. Never starts the agent: 409 agent_not_running. Writes one adf_logs row (origin harness, event tool_call) that does not hold the input or the result. The rows that calls of agent code write (for example call_error, with the start of the error) can hold a part of them. adf connect --tools uses this route.
 
 Operation `callAgentTool` · bearer token
 
@@ -3589,7 +3589,7 @@ Example 200 (`application/json`):
 
 **Add a turn held in another app to a loop's history**
 
-Adds the texts as ordinary rows of the loop and one adf_logs row (origin harness, event turn_recorded, target the key), in one transaction. Runs no model turn and fires no trigger. Works for a running agent and for an open document. Waits up to 30 seconds for the loop's own turn to end, then answers 409 loop_busy. A key that the agent's log holds adds nothing. An agent whose logging settings drop the row, or whose log was cleared, does not recognize the key again. adf connect --record uses this route.
+Adds the texts as ordinary rows of the loop and one adf_logs row (origin harness, event turn_recorded, target the key), in one transaction. Runs no model turn and fires no trigger. Works for a running agent and for an open document. An open document that is not reviewed is refused (403 AGENT_REVIEW_REQUIRED). Text that starts like an entry of the runtime, for example [System], is stored as "From <harness name>: <text>". Waits up to 30 seconds for the loop's own turn to end, then answers 409 loop_busy. A key that the agent's log holds adds nothing. An agent whose logging settings drop the row, or whose log was cleared, does not recognize the key again. adf connect --record uses this route.
 
 Operation `recordAgentTurn` · bearer token
 

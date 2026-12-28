@@ -1,11 +1,11 @@
 // What `adf connect` needs beyond files and history: calls to the agent's own
 // tools, and turns held in another app (docs/design/harness-attach.md).
 
-import type { FastifyInstance, FastifyReply } from 'fastify'
-import { RuntimeLoopError, type RuntimeService } from '../../runtime/runtime-service'
+import type { FastifyInstance } from 'fastify'
+import type { RuntimeService } from '../../runtime/runtime-service'
 import type { HarnessInfo, HarnessTurn } from '../../../shared/types/harness.types'
 import type { DaemonRouteContext } from './index'
-import { badRequest, notFound, serverError } from './route-helpers'
+import { badRequest, handleRuntimeError, notFound } from './route-helpers'
 
 const MAX_MESSAGES = 200
 
@@ -37,11 +37,6 @@ function readTurn(body: unknown): HarnessTurn | string {
   return { key: body.key, harness, messages: read, ...(body.loop ? { loop: body.loop } : {}), ...(body.model ? { model: body.model } : {}) }
 }
 
-function runtimeError(reply: FastifyReply, err: unknown) {
-  if (!(err instanceof RuntimeLoopError)) return serverError(reply, err)
-  return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message, code: err.code ?? (err.statusCode === 404 ? 'not_found' : 'conflict') })
-}
-
 const known = (runtime: RuntimeService, id: string): boolean => !!runtime.getAgentOrDocument(id)
 
 export function registerHarnessRoutes(server: FastifyInstance, { runtime }: DaemonRouteContext): void {
@@ -55,7 +50,7 @@ export function registerHarnessRoutes(server: FastifyInstance, { runtime }: Daem
     try {
       return await runtime.callAgentTool(id, name, body.input ?? {}, harness)
     } catch (err) {
-      return runtimeError(reply, err)
+      return handleRuntimeError(reply, err)
     }
   })
 
@@ -68,7 +63,7 @@ export function registerHarnessRoutes(server: FastifyInstance, { runtime }: Daem
       const result = await runtime.recordHarnessTurn(id, turn)
       return await reply.code(result.duplicate ? 200 : 201).send(result)
     } catch (err) {
-      return runtimeError(reply, err)
+      return handleRuntimeError(reply, err)
     }
   })
 }

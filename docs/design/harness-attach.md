@@ -70,11 +70,14 @@ The call goes through `AdfCallHandler.handleCall` in an unauthorized context, wi
 - A restricted tool is refused. The code path does not ask the owner (`REQUIRES_AUTHORIZED_CODE`). `connect.ts` applies the same rule to `fs_read` and `fs_write` today. Phase 3 adds approval.
 - Authorized code cannot be started.
 - `say`, `ask`, `loop_compact`, `loop_clear` and a foreground `sys_code` are refused.
-- A write to a protected file, table or key follows the existing override request to the owner.
+- A write to a protected file, table or key follows the existing override request to the owner, with its time limit. The request names the harness.
+- The same rules apply to the tools a shell command or a lambda uses. A restricted tool in an `adf_shell` command is refused; no approval is opened.
+
+The call ends with the agent: stop, unload, Kill and `POST /agents/{id}/abort` abort it as they abort a call of a turn, and the answer has `isError: true` and `errorCode: ABORTED`. An interrupt ends the agent's turn. The call is not part of the turn and continues. The call also continues when the client disconnects.
 
 `list_agent_tools` leaves out tools these rules always refuse.
 
-The route MUST write one `adf_logs` row per call: origin `harness`, event `tool_call`, target the tool name, and the harness name in the data. It MUST NOT log the input or the result, which can contain private data.
+The route MUST write one `adf_logs` row per call: origin `harness`, event `tool_call`, target the tool name, and the harness name in the data. This row MUST NOT hold the input or the result, which can contain private data. Rows that the runtime or the tool writes for every call of agent code can hold a part of them: `call_error` has the first 200 characters of the error, and `sys_lambda` logs its arguments and output.
 
 Only declared tools can be called. The methods that code has besides tools, for example `get_identity`, are refused.
 
@@ -113,7 +116,8 @@ POST /agents/{id}/turns/record
 - The rows are ordinary `adf_loop` rows. `model` goes in the `model` column of the assistant row.
 - The rows and one `adf_logs` row (origin `harness`, event `turn_recorded`, target `key`) are written in one transaction. A `key` already in `adf_logs` is a duplicate. The key protects a request that is sent again. It does not work if the agent's logging settings drop the row or the log was cleared.
 - Recording does not run the model and does not evaluate triggers.
-- The rows MUST NOT split a tool call from its result. If the loop has a turn in progress, the route waits up to 30 seconds for it to end, then answers `409 loop_busy`.
+- The runtime tells the kind of a row by the start of its text. Text that starts like a runtime entry (`[Context: …]`, `[Owner command]`, `[Loop Compacted]`, `[System]` and the others that `readsAsRuntimeEntry` recognizes) is stored as `From <harness>: <text>`, for both roles.
+- The rows MUST NOT split a tool call from its result. If the loop has a turn in progress, the route waits up to 30 seconds for it to end, then answers `409 loop_busy`. A system-scope lambda is not a turn of the loop and is not waited for.
 - An interrupted turn has no `Stop` hook. Its user text is recorded with the next turn.
 - If the agent is running, the rows are also added to its `AgentSession`, so its next turn includes them, and an open transcript shows them at once. If it is stopped, an open transcript shows them after it is opened again. Rows for a stopped agent are added through an open document under the existing lease check.
 
@@ -280,17 +284,19 @@ A second adapter, for a different SDK, follows only if this one is used.
 | Tool gates shared by both kinds of turn | Extracted from `executeTurnImpl` in `src/main/runtime/agent-executor.ts` |
 | MCP tools and flags | `src/main/cli/connect.ts`, `connect-apps.ts` |
 | Contract | `docs/daemon/openapi.json` (`tests/openapi-coverage.test.ts` requires it) |
-| Docs | `docs/cli/connect.md`, `docs/cli/reference.md`, `docs/daemon/api-guide.md` |
+| Docs | `docs/cli/connect.md`, `docs/cli/reference.md`, `docs/daemon/api-reference.md` (generated) |
 
 The extraction is the main risk of phase 3. The gates are inline in a method of about 1,800 lines. Move them first, in a change with no behaviour difference, and keep the existing executor tests unmodified. A second copy of the gates is not acceptable, because the copies would drift and the difference would be a permission bypass.
 
-The new routes carry `x-adf-stability: internal` until the first adapter works.
+The routes carry `x-adf-stability: experimental` until the first adapter works.
 
 ## 9. Tests
 
 Phase 1:
 - A tool that is off, a restricted tool and authorized code are each refused.
 - `_authorized` and `_protection_override` in the input have no effect.
+- Stop, unload and Kill end a running call. An interrupt does not.
+- A restricted tool in a shell command is refused and opens no approval.
 - A stopped agent stays stopped.
 - Without `--tools`, the MCP tool list is the same as today.
 
@@ -299,6 +305,8 @@ Phase 2:
 - A record during a tool call does not split the pair.
 - The next ADF turn sees recorded rows, for a running and a stopped agent.
 - A session that did not call `load_agent` records nothing.
+- Text that starts like a runtime entry is not read back as one.
+- An open document that is not reviewed is refused.
 
 Phase 3:
 - One gate test suite runs against an ADF turn and a live turn, with the same results.

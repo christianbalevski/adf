@@ -17,7 +17,7 @@
  */
 
 import type { AgentConfig, ToolDeclaration } from '@shared/types/adf-v02.types'
-import { dedupeToolDeclarations, toolIsRestricted } from '../../../../shared/utils/tool-declarations'
+import { dedupeToolDeclarations, needsApprovalInAdf, toolIsRestricted } from '../../../../shared/utils/tool-declarations'
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import type { ShellNode, PipelineNode, CommandNode } from '../parser/ast'
 import type { CommandGrant, CommandResult, ShellGate } from '../commands/types'
@@ -171,6 +171,7 @@ export async function enforceToolGate(
       if (missing) return err(missing)
     }
     if (evalr.approvalRequired.length > 0) {
+      if (gate.app) return err(evalr.approvalRequired.map(needsApprovalInAdf).join(' '), EXIT.INTERCEPTED)
       if (!gate.onApprovalRequired) {
         return { exit_code: EXIT.INTERCEPTED, stdout: '', stderr: `Tools [${evalr.approvalRequired.join(', ')}] require approval but no approval handler is configured.` }
       }

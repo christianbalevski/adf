@@ -24,6 +24,8 @@ export interface ToolCallContext {
   signal?: AbortSignal
   /** Set when the call runs as an `adf_tasks` row (`_async`); inherited by nested calls. */
   taskId?: string
+  /** The other app that made the call (runtime/harness.ts); inherited by nested calls. Absent for the agent's own work. */
+  app?: string
   /** Run in a sandbox of its own, discarded after the call (the shell's `node`).
    *  Applies to this call only; nested calls do not inherit it. */
   isolated?: boolean

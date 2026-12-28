@@ -1811,7 +1811,7 @@ export class RuntimeService extends EventEmitter {
     const { agent, config } = this.requireAgent(agentId)
     if (agent.executor.getState() === 'stopped') throw new RuntimeLoopError(`${config.name} is off. Start it first.`, 409, AGENT_NOT_RUNNING_CODE)
     if (!agent.adfCallHandler) throw new RuntimeLoopError('This runtime cannot call tools outside a turn.', 409, 'code_execution_unavailable')
-    return callToolForHarness({ workspace: agent.workspace, handler: agent.adfCallHandler }, name, input, harness)
+    return callToolForHarness({ workspace: agent.workspace, handler: agent.adfCallHandler, stopped: agent.executor.getAppCallSignal() }, name, input, harness)
   }
 
   /** Add a turn held in another app to a loop's history. Waits for the loop's own turn to end; starts nothing. */
@@ -1820,10 +1820,12 @@ export class RuntimeService extends EventEmitter {
     for (;;) {
       // Looked up again after each wait: the agent can start or stop meanwhile.
       const target = this.requireTarget(agentId)
+      if (!target.managed && target.filePath) this.assertConfigReviewed(target.config, target.filePath, this.enforceReviewGate)
       const loop = this.targetLoopName(target, turn.loop)
       const running = target.managed?.agent
       const executor = loop === MAIN_LOOP ? running?.executor : running?.loopPool.getRuntime(loop)?.executor
-      if (!executor?.isTurnActive()) {
+      // A system-scope lambda holds no tool call of the loop open, so it is not waited for.
+      if (!executor?.isAgentTurnActive()) {
         const rows = writeHarnessTurn(loop === MAIN_LOOP ? target.workspace : target.workspace.forLoop(loop), turn)
         if (!rows) return { duplicate: true }
         executor?.adoptHarnessRows(rows)

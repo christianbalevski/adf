@@ -42,10 +42,16 @@ use its connected services. These calls act as the agent.
 - The agent MUST be running in ADF. The app does not start it. To run, the
   agent needs a working model provider.
 - A tool that is off stays off. A tool that asks you before each call works
-  only in ADF.
+  only in ADF. This also applies to tools that a shell command or a function of
+  the agent uses.
 - A write to a protected file waits for your approval in ADF. The app stops
-  waiting after 5 minutes. If you approve later, the write is still made.
-- Each call is listed in the agent's log, without its input or result.
+  waiting after 5 minutes. If you approve later, the write is still made. The
+  request names the app.
+- Stopping the agent ends a call that is running. Interrupting the agent's turn
+  does not.
+- Each call is listed in the agent's log. That entry does not hold the input or
+  the result. Other entries can: a failed call adds the start of its error, and
+  a tool can log a part of its input or output, as when the agent uses it.
 
 ## Save the conversation in the agent's history
 
@@ -57,6 +63,8 @@ From the moment Claude Code loads the agent, what you write and the last reply
 of each turn are added to the agent's history. The agent sees them in its next
 chat in ADF. Conversations that do not load the agent are not saved.
 
+- Text that starts like an entry of ADF itself, for example `[System]`, is saved
+  with the app's name before it.
 - Files that you attach, tool calls and replies before the last one are not
   saved.
 - The text is stored in the `.adf` file. Anyone who gets the file can read it.
@@ -79,9 +87,12 @@ is already in Claude Code, first remove it (see [Remove](#remove)).
 | `read_history` | Read the agent's history |
 | `list_agent_tools`, `use_agent_tool` | With `--tools`: list and call the agent's own tools |
 
-The app cannot read the agent's keys or credentials. Without `--tools`, it
-cannot change the agent's settings or use its tools, accounts and channels. Read-only files stay read-only. If you
-turned `fs_read` or `fs_write` off for the agent, or made it ask you first,
+Without `--tools`, the app cannot read the agent's keys or credentials, change
+its settings, or use its tools, accounts and channels. With `--tools`, it can run
+the agent's code. Code can read the stored keys and credentials that are
+unlocked for agent code in the agent's identity settings, and no others.
+
+Read-only files stay read-only. If you turned `fs_read` or `fs_write` off for the agent, or made it ask you first,
 the app cannot use it either.
 
 ## Limits

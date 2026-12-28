@@ -290,6 +290,9 @@ const ROUTES: RouteCase[] = [
   { method: 'POST', path: `${A}/commands/{name}/run`, url: c => `/agents/${c.id}/commands/echo/run`, body: { args: '' }, expect: 'notRunning' },
   { method: 'POST', path: `${A}/compact`, url: c => `/agents/${c.id}/compact`, expect: 'notRunning' },
   { method: 'POST', path: `${A}/trigger`, url: c => `/agents/${c.id}/trigger`, body: { type: 'startup' }, expect: 'notRunning' },
+  { method: 'POST', path: `${A}/tools/{name}/call`, url: c => `/agents/${c.id}/tools/fs_list/call`, body: { harness: { name: 'x' } }, expect: 'notRunning' },
+  // This daemon does not enforce the review; cli-connect-harness.test.ts has the refusal.
+  { method: 'POST', path: `${A}/turns/record`, url: c => `/agents/${c.id}/turns/record`, body: { key: 'k1', harness: { name: 'x' }, messages: [{ role: 'user', text: 'hi' }] }, expect: { ok: 201 } },
   // Stop and unload of a document that is not running: nothing to stop, it stays open.
   { method: 'POST', path: `${A}/stop`, url: c => `/agents/${c.id}/stop`, expect: { ok: 200 } },
   { method: 'POST', path: `${A}/unload`, url: c => `/agents/${c.id}/unload`, expect: { ok: 200 } },

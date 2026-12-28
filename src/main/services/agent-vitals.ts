@@ -280,7 +280,7 @@ export interface SummaryScan {
 }
 
 /**
- * Live compaction summary rows. The LIKE runs over the whole content, so with
+ * Live compaction summary rows, by the start of their text. The LIKE reads each row, so with
  * `prior` (the last scan of this file) only rows above its high-water seq are
  * matched; earlier hits are kept while their rows still exist (a primary-key
  * lookup). seq is AUTOINCREMENT, so rows never appear below the high-water mark.
@@ -290,7 +290,7 @@ export function readSummaryScan(q: Sql, prior?: SummaryScan, upTo = Infinity): S
   const maxSeq = Math.min(upTo, safe(q, 'SELECT MAX(seq) AS n FROM adf_loop', (r) => firstNumber(r), 0))
   const base = prior && prior.lastSeq <= maxSeq ? prior : null
   const sql = (loopCol: string): string =>
-    `SELECT seq, ${loopCol} AS loop FROM adf_loop WHERE seq > ? AND seq <= ? AND role = 'user' AND content_json LIKE '%[Loop Compacted%'`
+    `SELECT seq, ${loopCol} AS loop FROM adf_loop WHERE seq > ? AND seq <= ? AND role = 'user' AND content_json LIKE '[{"type":"text","text":"[Loop Compacted%'`
   type Hit = { seq: number; loop: string | null }
   const params = [base ? base.lastSeq : 0, maxSeq]
   const fresh = safeOr(q, sql('loop'), (r) => r as Hit[], () => safe(q, sql("'main'"), (r) => r as Hit[], [], params), params)

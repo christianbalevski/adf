@@ -30,6 +30,8 @@ export interface ShellGate {
   getConfig?: () => AgentConfig
   /** Why a tool that is on cannot run at all, so that nobody is asked to approve it. */
   missingTool?: (toolName: string, config: AgentConfig) => string | null
+  /** The other app the invocation runs for (ToolCallContext.app): its restricted tools are refused, without a question. */
+  app?: string
   /** HIL approval callback; absent → restricted tools fail closed (exit 130).
    *  `input` is the tool input when the gate knows it (a call that runs
    *  authorized code, or one whose question names where it runs), so the owner
