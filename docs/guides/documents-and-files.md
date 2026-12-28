@@ -112,7 +112,7 @@ These paths are recommended and not enforced:
 
 The **Files** tab shows all files in the agent's virtual filesystem, organized in a **collapsible folder tree**. Files are grouped by directory with expand/collapse toggles, folder icons, and file count badges. Each file row shows the filename, the size, the age, and a badge when the file is protected or authorized.
 
-![The Files tab of an agent: a search field, a sort control, collapse, upload and new-file buttons, a mind folder holding log.md, and file rows with size, age and color-coded protection badges, amber no-delete on log.md, mind.md, README.md and soul.md and red read-only on skills-registry.json, with no badge on decisions.md. A TABLES section below lists the adf_audit table with its row count. mind.md is open in the center editor.](../assets/screenshots/studio-files-mind.png)
+![The Files tab of an agent: the file count, a sort control, collapse, upload and new-file buttons, a search field, a mind folder holding log.md, and file rows with size, age and amber protection badges, no-delete on log.md, mind.md, README.md and soul.md and read-only on skills-registry.json, with no badge on decisions.md. A TABLES section below lists the adf_audit table with its row count. mind.md is open in the center editor.](../assets/screenshots/studio-files-mind.png)
 
 From here you can:
 
@@ -123,7 +123,7 @@ From here you can:
 - **Rename, delete, protect, authorize** — Click a file to open its preview, which has these actions and **Download**. **Delete** is available only at protection `none`. `README.md` and `mind.md` have only **Open in editor** and **Download**
 - **View metadata** — The preview shows size, MIME type, protection level, authorization, and created/modified timestamps
 
-![The file preview modal for reports/ridge-survey.md: Open in editor and Rename links, a metadata row (size, MIME type, protection, authorized, created and modified timestamps), a content preview, and footer buttons for the Unauthorized toggle, the Protection cycle, Download, Delete, and Close.](../assets/screenshots/file-preview-modal.png)
+![The file preview modal for reports/ridge-survey.md: Open in editor, Download and Rename buttons, a metadata row (size, MIME type, created and modified timestamps), a content preview, an Access section with an Authorized checkbox and Protection choices (None, No deletion, Read-only), and Delete and Close buttons.](../assets/screenshots/file-preview-modal.png)
 
 ### Tabbed Code Editor
 

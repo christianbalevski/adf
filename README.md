@@ -94,7 +94,7 @@ Studio and the CLI share the same settings file and owner identity (OS keychain)
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/assets/screenshots/studio-home.png" alt="The Home screen: a new agent's avatar and name, example requests, and the composer with chips for the template, model and folder.">
+      <img src="docs/assets/screenshots/studio-home.png" alt="The Home screen: a new agent's avatar and name, the composer with chips for the template, model and folder, and a row of suggestions.">
       <p align="center"><i>Home</i></p>
     </td>
     <td width="50%">
