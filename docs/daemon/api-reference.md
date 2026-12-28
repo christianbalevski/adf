@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 362 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 364 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -29,8 +29,8 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Health](#tag-health) (1)
 - [Daemon](#tag-daemon) (3)
 - [Events](#tag-events) (2)
-- [Agents](#tag-agents) (34)
-- [Loops](#tag-loops) (9)
+- [Agents](#tag-agents) (35)
+- [Loops](#tag-loops) (10)
 - [Chat](#tag-chat) (9)
 - [Files](#tag-files) (16)
 - [Identity (agent)](#tag-identity-agent) (23)
@@ -345,6 +345,7 @@ Load, start, stop and inspect agents: status, config, tools, metadata, local tab
 | GET | [`/agents/{id}/header`](#op-getagentheader) | Header read: document, config, status text |
 | GET | [`/agents/{id}/batch`](#op-getagentbatch) | Batch read: header, token figures and the last 200 chat entries |
 | POST | [`/agents/{id}/checkpoint`](#op-checkpointagent) | Fold the WAL into the .adf (save) |
+| POST | [`/agents/{id}/tools/{name}/call`](#op-callagenttool) | Call an agent's tool from another app |
 
 <a id="op-listagents"></a>
 
@@ -2892,6 +2893,62 @@ Example 200 (`application/json`):
 }
 ```
 
+<a id="op-callagenttool"></a>
+
+### POST `/agents/{id}/tools/{name}/call`
+
+**Call an agent's tool from another app**
+
+Calls one declared tool of a running agent as the agent's own unauthorized code does, on the main loop. The answer to a refused or failed call is 200 with isError true. Refused: a tool that is off or restricted, a call that would run authorized code, say, ask, loop_compact, loop_clear, and sys_code without _async. A write to a protected file waits for the owner's approval. Never starts the agent: 409 agent_not_running. Writes one adf_logs row (origin harness, event tool_call) without the input or the result. adf connect --tools uses this route.
+
+Operation `callAgentTool` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | string | yes | Loaded agent: its id, handle or name. |
+| `name` | path | string | yes | A tool name from GET /agents/{id}/tools. |
+
+**Request body** (required): [HarnessToolCallBody](#schema-harnesstoolcallbody)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `input` | object |  | The input that the tool's schema asks for. Default {}. |
+| `harness` | [HarnessInfo](#schema-harnessinfo) | yes |  |
+
+```json
+{
+  "input": {},
+  "harness": {
+    "name": "string",
+    "version": "string"
+  }
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [HarnessToolResult](#schema-harnesstoolresult) | What the tool returned, or why it was refused |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "content": "string",
+  "isError": true,
+  "errorCode": "string"
+}
+```
+
 <a id="tag-loops"></a>
 
 ## Loops
@@ -2909,6 +2966,7 @@ Cognition loops: `main` plus an agent's inner loops, their persisted history, co
 | GET | [`/agents/{id}/context`](#op-getagentcontext) | One loop's context usage |
 | POST | [`/agents/{id}/compact`](#op-compactagentloop) | Compact one loop's history now |
 | POST | [`/agents/{id}/commands/{name}/run`](#op-runagentcommand) | Run an owner slash command |
+| POST | [`/agents/{id}/turns/record`](#op-recordagentturn) | Add a turn held in another app to a loop's history |
 
 <a id="op-listagentloops"></a>
 
@@ -3461,6 +3519,75 @@ Example 200 (`application/json`):
   "durationMs": 0,
   "deferred": true,
   "seq": 0
+}
+```
+
+<a id="op-recordagentturn"></a>
+
+### POST `/agents/{id}/turns/record`
+
+**Add a turn held in another app to a loop's history**
+
+Adds the texts as ordinary rows of the loop and one adf_logs row (origin harness, event turn_recorded, target the key), in one transaction. Runs no model turn and fires no trigger. Works for a running agent and for an open document. Waits up to 30 seconds for the loop's own turn to end, then answers 409 loop_busy. A key that the agent's log holds adds nothing. An agent whose logging settings drop the row, or whose log was cleared, does not recognize the key again. adf connect --record uses this route.
+
+Operation `recordAgentTurn` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | string | yes | Loaded agent: its id, handle or name. |
+
+**Request body** (required): [HarnessTurn](#schema-harnessturn)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `key` | string | yes | Unique per turn. |
+| `loop` | string |  | Default main. |
+| `harness` | [HarnessInfo](#schema-harnessinfo) | yes |  |
+| `model` | string |  | Stored with the assistant rows. |
+| `messages` | object[] | yes |  |
+| `messages[].role` | `"user"` \| `"assistant"` | yes |  |
+| `messages[].text` | string | yes |  |
+
+```json
+{
+  "key": "string",
+  "loop": "string",
+  "harness": {
+    "name": "string",
+    "version": "string"
+  },
+  "model": "string",
+  "messages": [
+    {
+      "role": "user",
+      "text": "string"
+    }
+  ]
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [HarnessTurnResult](#schema-harnessturnresult) | The key is known; nothing was added |
+| 201 | [HarnessTurnResult](#schema-harnessturnresult) | Added |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "duplicate": true,
+  "firstSeq": 0,
+  "lastSeq": 0
 }
 ```
 
@@ -25293,3 +25420,57 @@ Type: `"claude-subscription"` \| `"chatgpt-subscription"` \| `"grok-subscription
 | `samples[].provider` | [SubscriptionProviderId](#schema-subscriptionproviderid) | yes |  |
 | `samples[].window` | string | yes |  |
 | `samples[].usedPercent` | number | yes |  |
+
+<a id="schema-harnessinfo"></a>
+
+### HarnessInfo
+
+The app that calls.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | For example claude-code. |
+| `version` | string |  |  |
+
+<a id="schema-harnesstoolcallbody"></a>
+
+### HarnessToolCallBody
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `input` | object |  | The input that the tool's schema asks for. Default {}. |
+| `harness` | [HarnessInfo](#schema-harnessinfo) | yes |  |
+
+<a id="schema-harnesstoolresult"></a>
+
+### HarnessToolResult
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `content` | string | yes |  |
+| `isError` | boolean | yes |  |
+| `errorCode` | string |  | For example DISABLED, REQUIRES_AUTHORIZED_CODE, PROTECTION_DENIED, NOT_FOUND or TOOL_ERROR. |
+
+<a id="schema-harnessturn"></a>
+
+### HarnessTurn
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `key` | string | yes | Unique per turn. |
+| `loop` | string |  | Default main. |
+| `harness` | [HarnessInfo](#schema-harnessinfo) | yes |  |
+| `model` | string |  | Stored with the assistant rows. |
+| `messages` | object[] | yes |  |
+| `messages[].role` | `"user"` \| `"assistant"` | yes |  |
+| `messages[].text` | string | yes |  |
+
+<a id="schema-harnessturnresult"></a>
+
+### HarnessTurnResult
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `duplicate` | boolean | yes |  |
+| `firstSeq` | integer |  | Absent for a duplicate. |
+| `lastSeq` | integer |  | Absent for a duplicate. |

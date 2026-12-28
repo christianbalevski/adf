@@ -39,6 +39,7 @@ import { sliceWellFormed, toWellFormed } from '../../shared/utils/well-formed'
 import { DEFAULT_COMPACTION_PROMPT, DEFAULT_DYNAMIC_PROMPTS, DEFAULT_TOOL_PROMPTS } from '../../shared/constants/adf-defaults'
 import { nanoid } from 'nanoid'
 import { parseLoopToDisplay, formatTurnErrorRow, providerContextCategory } from '../../shared/utils/loop-parser'
+import type { HarnessRow } from './harness'
 // Shared with deriveLoopConfig — both enforcement points must read a duplicated
 // declaration the same way, or a side loop inherits an un-gated copy of a tool
 // the executor treats as restricted.
@@ -5366,6 +5367,24 @@ export class AgentExecutor extends EventEmitter {
     if (this.session.getMessages().length > 0) this.session.addMessage({ role: 'user', content }, undefined, { skipLoop: true, seq })
     this.emitEvent({ type: 'context_injected', payload: { category: 'owner_command', content: text, seq }, timestamp: Date.now() })
     return { deferred: false, seq }
+  }
+
+  /**
+   * Take in rows that another app's turn added to the loop (writeHarnessTurn).
+   * Runs in the same tick as the write, with no turn active. An empty session
+   * stays empty: the next dispatch restores it from the loop.
+   */
+  adoptHarnessRows(rows: HarnessRow[]): void {
+    if (this.session.getMessages().length > 0) {
+      for (const { role, content, seq } of rows) this.session.addMessage({ role, content }, undefined, { skipLoop: true, seq })
+    }
+    const workspace = this.session.getWorkspace()
+    const shown = workspace.getLoopTail(200)
+    this.emitEvent({
+      type: 'chat_updated',
+      payload: { uiLog: parseLoopToDisplay(shown), earlierCount: Math.max(0, workspace.getLoopCount() - shown.length) },
+      timestamp: Date.now(),
+    })
   }
 
   private flushOwnerCommandRecords(): void {

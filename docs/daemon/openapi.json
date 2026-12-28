@@ -19437,6 +19437,137 @@
           }
         }
       }
+    },
+    "/agents/{id}/tools/{name}/call": {
+      "post": {
+        "tags": [
+          "Agents"
+        ],
+        "summary": "Call an agent's tool from another app",
+        "description": "Calls one declared tool of a running agent as the agent's own unauthorized code does, on the main loop. The answer to a refused or failed call is 200 with isError true. Refused: a tool that is off or restricted, a call that would run authorized code, say, ask, loop_compact, loop_clear, and sys_code without _async. A write to a protected file waits for the owner's approval. Never starts the agent: 409 agent_not_running. Writes one adf_logs row (origin harness, event tool_call) without the input or the result. adf connect --tools uses this route.",
+        "operationId": "callAgentTool",
+        "x-adf-stability": "experimental",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentIdPath"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "A tool name from GET /agents/{id}/tools.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HarnessToolCallBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What the tool returned, or why it was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessToolResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/agents/{id}/turns/record": {
+      "post": {
+        "tags": [
+          "Loops"
+        ],
+        "summary": "Add a turn held in another app to a loop's history",
+        "description": "Adds the texts as ordinary rows of the loop and one adf_logs row (origin harness, event turn_recorded, target the key), in one transaction. Runs no model turn and fires no trigger. Works for a running agent and for an open document. Waits up to 30 seconds for the loop's own turn to end, then answers 409 loop_busy. A key that the agent's log holds adds nothing. An agent whose logging settings drop the row, or whose log was cleared, does not recognize the key again. adf connect --record uses this route.",
+        "operationId": "recordAgentTurn",
+        "x-adf-stability": "experimental",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentIdPath"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HarnessTurn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The key is known; nothing was added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessTurnResult"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessTurnResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -35311,6 +35442,128 @@
                 }
               }
             }
+          }
+        }
+      },
+      "HarnessInfo": {
+        "type": "object",
+        "description": "The app that calls.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "For example claude-code."
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 100
+          }
+        }
+      },
+      "HarnessToolCallBody": {
+        "type": "object",
+        "required": [
+          "harness"
+        ],
+        "properties": {
+          "input": {
+            "type": "object",
+            "description": "The input that the tool's schema asks for. Default {}."
+          },
+          "harness": {
+            "$ref": "#/components/schemas/HarnessInfo"
+          }
+        }
+      },
+      "HarnessToolResult": {
+        "type": "object",
+        "required": [
+          "content",
+          "isError"
+        ],
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "isError": {
+            "type": "boolean"
+          },
+          "errorCode": {
+            "type": "string",
+            "description": "For example DISABLED, REQUIRES_AUTHORIZED_CODE, PROTECTION_DENIED, NOT_FOUND or TOOL_ERROR."
+          }
+        }
+      },
+      "HarnessTurn": {
+        "type": "object",
+        "required": [
+          "key",
+          "harness",
+          "messages"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[\\w:.-]{1,200}$",
+            "description": "Unique per turn."
+          },
+          "loop": {
+            "type": "string",
+            "description": "Default main."
+          },
+          "harness": {
+            "$ref": "#/components/schemas/HarnessInfo"
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Stored with the assistant rows."
+          },
+          "messages": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "required": [
+                "role",
+                "text"
+              ],
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "user",
+                    "assistant"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "HarnessTurnResult": {
+        "type": "object",
+        "required": [
+          "duplicate"
+        ],
+        "properties": {
+          "duplicate": {
+            "type": "boolean"
+          },
+          "firstSeq": {
+            "type": "integer",
+            "description": "Absent for a duplicate."
+          },
+          "lastSeq": {
+            "type": "integer",
+            "description": "Absent for a duplicate."
           }
         }
       }

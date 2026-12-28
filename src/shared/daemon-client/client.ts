@@ -39,6 +39,10 @@ import {
   type CompactResult,
   type OwnerCommandBody,
   type OwnerCommandResult,
+  type HarnessToolCallBody,
+  type HarnessToolResult,
+  type HarnessTurn,
+  type HarnessTurnResult,
   type AuthDiagnostics,
   type ChatHistory,
   type ContentResult,
@@ -682,6 +686,16 @@ export class DaemonClient {
   /** Run an owner command. The server bounds execution; owner protection approval may take longer. */
   runCommand(agentId: string, name: string, body: OwnerCommandBody): Promise<OwnerCommandResult> {
     return this.request('POST', `/agents/${enc(agentId)}/commands/${enc(name)}/run`, { body, timeoutMs: 0 })
+  }
+
+  /** Call one of the running agent's tools for another app. The owner may have to approve part of it, so this sets no deadline; Node's fetch still gives up after 300 s, and the call goes on. */
+  callTool(agentId: string, name: string, body: HarnessToolCallBody): Promise<HarnessToolResult> {
+    return this.request('POST', `/agents/${enc(agentId)}/tools/${enc(name)}/call`, { body, timeoutMs: 0 })
+  }
+
+  /** Add a turn held in another app to the agent's history. The daemon waits up to 30 s for a running turn. */
+  recordTurn(agentId: string, turn: HarnessTurn): Promise<HarnessTurnResult> {
+    return this.request('POST', `/agents/${enc(agentId)}/turns/record`, { body: turn, timeoutMs: 45_000 })
   }
 
   /** Compact one loop's history now. 409 while that loop is mid-turn. */

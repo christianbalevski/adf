@@ -84,6 +84,8 @@ import { toDisplayState } from '../../shared/utils/display-state'
 import type { AgentHostBindings, AgentStopMode, AssembledAgentBase, HostAttachment } from './assemble-agent'
 import { LoopPoolError, stripLoopNameMarker } from './loop-pool'
 import { runOwnerCommand, OwnerCommandRefusedError, type OwnerCommandResult } from './owner-command'
+import { callToolForHarness, writeHarnessTurn } from './harness'
+import type { HarnessInfo, HarnessToolResult, HarnessTurn, HarnessTurnResult } from '../../shared/types/harness.types'
 import type { OwnerCommandBody } from '../../shared/types/owner-command.types'
 import { interruptLoopTurn, InterruptRefusedError, type InterruptTurnResult } from './interrupt-turn'
 import { LOOP_AUTOSTART_MESSAGE, type LoopDeleteResult, type LoopInfo, type LoopSendResult } from '../adf/loop-pool.types'
@@ -1799,6 +1801,34 @@ export class RuntimeService extends EventEmitter {
     } catch (err) {
       if (err instanceof OwnerCommandRefusedError) throw new RuntimeLoopError(err.message, err.statusCode, err.code)
       throw err
+    }
+  }
+
+  /** Call one of the running agent's tools for another app. Never starts the agent. */
+  async callAgentTool(agentId: string, name: string, input: Record<string, unknown>, harness: HarnessInfo): Promise<HarnessToolResult> {
+    const { agent, config } = this.requireAgent(agentId)
+    if (agent.executor.getState() === 'stopped') throw new RuntimeLoopError(`${config.name} is off. Start it first.`, 409, AGENT_NOT_RUNNING_CODE)
+    if (!agent.adfCallHandler) throw new RuntimeLoopError('This runtime cannot call tools outside a turn.', 409, 'code_execution_unavailable')
+    return callToolForHarness({ workspace: agent.workspace, handler: agent.adfCallHandler }, name, input, harness)
+  }
+
+  /** Add a turn held in another app to a loop's history. Waits for the loop's own turn to end; starts nothing. */
+  async recordHarnessTurn(agentId: string, turn: HarnessTurn, waitMs = HARNESS_RECORD_WAIT_MS): Promise<HarnessTurnResult> {
+    const deadline = Date.now() + waitMs
+    for (;;) {
+      // Looked up again after each wait: the agent can start or stop meanwhile.
+      const target = this.requireTarget(agentId)
+      const loop = this.targetLoopName(target, turn.loop)
+      const running = target.managed?.agent
+      const executor = loop === MAIN_LOOP ? running?.executor : running?.loopPool.getRuntime(loop)?.executor
+      if (!executor?.isTurnActive()) {
+        const rows = writeHarnessTurn(loop === MAIN_LOOP ? target.workspace : target.workspace.forLoop(loop), turn)
+        if (!rows) return { duplicate: true }
+        executor?.adoptHarnessRows(rows)
+        return { duplicate: false, firstSeq: rows[0].seq, lastSeq: rows[rows.length - 1].seq }
+      }
+      if (Date.now() >= deadline) throw new RuntimeLoopError(`${target.config.name} is busy with a turn of its own.`, 409, 'loop_busy')
+      await new Promise((done) => setTimeout(done, 50))
     }
   }
 
@@ -4977,6 +5007,9 @@ function summarizeMainGoal(instructions: string): string {
 
 /** Display entries a chat or batch read returns (Studio's LOOP_DISPLAY_LIMIT). */
 const CHAT_DISPLAY_LIMIT = 200
+
+/** How long a turn from another app waits for the loop's own turn to end. */
+const HARNESS_RECORD_WAIT_MS = 30_000
 
 function requireHolder(holder: unknown): string {
   if (typeof holder !== 'string' || !DOCUMENT_HOLDER_FORMAT.test(holder)) {

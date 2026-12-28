@@ -1931,10 +1931,13 @@ Commands:
                                   print the accepted turn id. --attach uploads
                                   a file to the agent's loop-upload/ folder
                                   and attaches it
-  connect <file.adf|agent> [--add claude|codex]
+  connect <file.adf|agent> [--add claude|codex] [--tools] [--record]
                                   Use an agent in Claude Code, Codex, Cursor or
                                   another app that supports MCP: prints how to
-                                  add it, or adds it with --add
+                                  add it, or adds it with --add. --tools lets
+                                  the app use the agent's own tools; --record
+                                  saves its Claude Code conversations in the
+                                  agent's history
   identity                       Show the owner identity status
   identity new                   Create an owner identity; shows the 12-word
                                   seed phrase once — write it down
