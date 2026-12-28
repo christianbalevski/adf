@@ -100,6 +100,8 @@ export async function startRemoteProxy(upstream: number, options: Partial<Pick<R
     if (proxy.issued && headers.authorization === `Bearer ${proxy.issued.token}`) headers.authorization = `Bearer ${proxy.issued.upstreamToken}`
     const up = httpRequest({ host: '127.0.0.1', port: proxy.upstream, method: req.method, path: req.url, headers }, (answer) => {
       res.writeHead(answer.statusCode ?? 502, answer.headers)
+      // The daemon went away in the middle of an answer: `up` reports a reset only, `pipe` nothing.
+      answer.on('error', () => res.destroy())
       // STUDIO_DAEMON_REMOTE_STREAM_DELAY_MS: the event stream arrives late, as over a slow link, while
       // requests answer at once (install answers must wait for their pushes).
       const delay = Number(process.env.STUDIO_DAEMON_REMOTE_STREAM_DELAY_MS) || 0
