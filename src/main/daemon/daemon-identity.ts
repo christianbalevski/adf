@@ -394,6 +394,7 @@ export class DaemonIdentity {
       this.keychainError = selected.keychainError
       this.lastKeychainProbe = (this.keychainDeps.now ?? Date.now)()
     }
+    if (this.backend instanceof FileSecretBackend) this.backend.noFileMessage = () => this.noSecretFileMessage()
     const scope = settingsScope(opts.settingsPath)
     const runtimeAccount = `daemon-runtime-signing-key:${scope}`
     this.canonicalSettingsPath = canonicalSettingsPath(opts.settingsPath)
@@ -495,6 +496,15 @@ export class DaemonIdentity {
     return this.keychainRecovered
       ? `The OS keychain could not be read when the daemon started, so it uses the passphrase file ${SECRET_FILE_NAME}; the keychain answers now. Restart the daemon (adf daemon restart) to use it.`
       : `The OS keychain could not be read (${this.keychainError}; tried ${KEYCHAIN_PROBE_DELAYS_MS.length + 1} times at start), so the daemon uses the passphrase file ${SECRET_FILE_NAME} instead. Fix the keychain and restart the daemon (adf daemon restart).`
+  }
+
+  /** The owner's next step while there is no passphrase file. Studio shows it, and its packages do not include adf. */
+  private noSecretFileMessage(): string {
+    const { status, message, keychainProblem } = this.status()
+    if (keychainProblem) return `${keychainProblem} If ADF Studio started the daemon, you can restart it without adf: turn off Keep running after Studio quits in Settings → Connections, close other ADF apps and browser tabs, then quit ADF Studio and open it again.`
+    if (status === 'restore-needed') return `In the ADF Studio desktop app on the computer that runs the daemon, choose Restore identity in Settings → Identity. ${message}`
+    if (status === 'none') return `${message} The ADF Studio desktop app on the computer that runs the daemon can restore it too: Settings → Identity → Import identity. If that computer has no adf command, install it there with npm i -g @agentdocumentformat/cli (needs a current Node.js 22, 24 or 26).`
+    return message
   }
 
   /** Refuse owner actions that would put secrets in the fallback file of a machine whose keychain is just unreadable. */
