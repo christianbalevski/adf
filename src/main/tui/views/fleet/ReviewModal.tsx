@@ -17,9 +17,9 @@ import * as reviewTextNs from '../../../../shared/utils/review-text'
 import { wrap } from '../../templates/model'
 import { LinesView } from '../inspect/LinesView'
 import type { Line } from '../inspect/format'
-import type { LimitAccessOverlayProps, ReviewOverlayProps } from './review'
+import type { AgentChangeOverlayProps, ReviewOverlayProps } from './review'
 
-const { authorizedCodeCount, authorizedCodeText, LIMITED_ACCESS, limitedAccessChoice, NOTHING_TO_LIMIT, OLDER_RUNTIME_TEXT, TERMINAL_LIMITED_ACCESS_NOTE } = cjs(limitedAccessNs)
+const { authorizedCodeCount, authorizedCodeText, LIMITED_ACCESS, limitedAccessChoice, OLDER_RUNTIME_TEXT } = cjs(limitedAccessNs)
 const { limitedAccessLines, reviewLines } = cjs(reviewLinesNs)
 const { cleanText } = cjs(reviewTextNs)
 
@@ -104,9 +104,9 @@ export function ReviewModal({ title, filePath, intro, info, error, notice, busy,
   )
 }
 
-/** What limited access changes on an accepted agent, before it does; or that nothing is left, and what remains. */
-export function LimitAccessOverlay({ overlay, close, width, height }: OverlayProps) {
-  const { name, changes, remaining, stops, onResolve } = overlay.props as unknown as LimitAccessOverlayProps
+/** What limited access or a claim changes on an accepted agent, before it does; or that nothing is left, and what remains. */
+export function AgentChangeOverlay({ overlay, close, width, height }: OverlayProps) {
+  const { title, action, name, changes, nothing, remaining, note, stops, onResolve } = overlay.props as unknown as AgentChangeOverlayProps
   const answer = (confirmed: boolean) => { close(); onResolve(confirmed) }
   const some = changes.length > 0
   useKeys((input, key) => {
@@ -115,17 +115,17 @@ export function LimitAccessOverlay({ overlay, close, width, height }: OverlayPro
     return false
   }, { layer: 'overlay' })
   const modalWidth = Math.max(44, Math.min(width - 4, 100))
-  const lines: Line[] = [...(some ? changes.map(change => `- ${change}`) : [NOTHING_TO_LIMIT]), ...remaining, ...(some ? [TERMINAL_LIMITED_ACCESS_NOTE] : []), ...(some && stops ? ['The agent stops first; start it again afterwards.'] : [])]
+  const lines: Line[] = [...(some ? changes.map(change => `- ${change}`) : [nothing]), ...remaining, ...(some && note ? [note] : []), ...(some && stops ? ['The agent stops first; start it again afterwards.'] : [])]
     .flatMap(text => wrap(text, modalWidth - 4)).map(text => [{ text }])
   const hints: KeyHintSpec[] = [
-    ...(some ? [{ keys: 'y enter', label: stops ? 'stop + limit access' : 'limit access' }] : []),
+    ...(some ? [{ keys: 'y enter', label: stops ? `stop + ${action}` : action }] : []),
     { keys: 'n esc', label: some ? 'cancel' : 'close' },
     { keys: 'up down', label: 'scroll' },
   ]
   // Border 2, title and its gap 2, gap and hints.
   const room = height - 5 - hintRows(hints, modalWidth - 4)
   return (
-    <Modal title={`${LIMITED_ACCESS}: ${cleanText(name)}`} width={modalWidth} wrapHints hints={hints}>
+    <Modal title={`${title}: ${cleanText(name)}`} width={modalWidth} wrapHints hints={hints}>
       <LinesView lines={lines} width={modalWidth - 4} height={Math.min(Math.max(2, room), lines.length + 1)} keyLayer="overlay" />
     </Modal>
   )

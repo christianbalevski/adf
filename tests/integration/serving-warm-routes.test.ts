@@ -25,6 +25,12 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
+/**
+ * Where the next server looks for a port. No two servers here share one: fetch
+ * keeps connections per address, and a request on one of the server before is lost.
+ */
+let nextPort = 41_000 + Math.floor(Math.random() * 7_000)
+
 /** One served agent with a warm and a cold route on the same counter, in a real sandbox. */
 async function serve(opts: { maxWorkers?: number; timeout?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-warm-routes-'))
@@ -33,7 +39,8 @@ async function serve(opts: { maxWorkers?: number; timeout?: number } = {}) {
   const sandbox = new CodeSandboxService()
   sandbox.setMaxWorkers(opts.maxWorkers)
   cleanups.push(() => sandbox.destroyAll())
-  const meshPort = await findAvailablePort(41000 + Math.floor(Math.random() * 8000), '127.0.0.1')
+  const meshPort = await findAvailablePort(nextPort, '127.0.0.1')
+  nextPort = meshPort + 25
   let finished = 0
   const handler = {
     getEnabledToolNames: () => [], getHilToolNames: () => [], setAuthorizationContext: () => {},
@@ -155,19 +162,22 @@ describe('many requests to routes that are not warm', () => {
   it('a disconnect ends a running GET, and a waiting POST, and lets a running POST finish', async () => {
     const { request, sandbox, finished, logs } = await serve({ maxWorkers: 2, timeout: 20_000 })
     const cold = () => sandbox.getResourceStats().cold
+    // What became of each request, for the message when none runs.
+    const ends: string[] = []
+    const running = () => vi.waitFor(() => expect(cold(), `${ends.join('; ') || 'no answer'}; log: ${logs().join('; ')}`).toBe(1), 5000)
     const start = (method: string) => {
       const client = new AbortController()
-      void request('work', { method, signal: client.signal }).catch(() => {})
+      void request('work', { method, signal: client.signal }).then((r) => ends.push(`${method} ${r.status}`), (e: Error) => ends.push(`${method} ${e} ${e.cause ?? ''}`))
       return () => client.abort()
     }
     const leaveGet = start('GET')
-    await vi.waitFor(() => expect(cold()).toBe(1), 5000)
+    await running()
     leaveGet()
     await vi.waitFor(() => expect(cold()).toBe(0), 800)
     expect(finished()).toBe(0)
 
     const leavePost = start('POST')
-    await vi.waitFor(() => expect(cold()).toBe(1), 5000)
+    await running()
     const leaveWaitingPost = start('POST')
     await new Promise(done => setTimeout(done, 200))
     leavePost()

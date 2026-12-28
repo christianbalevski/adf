@@ -1,6 +1,6 @@
 // Per-agent owner-identity actions over the daemon API: attestations, the
-// credentials envelope's state and share password, claiming a file under the
-// local owner, and identity drafts for the create screen.
+// credentials envelope's state and share password, and identity drafts for
+// the create screen.
 //
 //   GET    /agents/:id/attestations              IDENTITY_ATTESTATIONS_GET
 //   POST   /agents/:id/attestations/reissue      IDENTITY_ATTESTATIONS_REISSUE
@@ -8,7 +8,6 @@
 //   PUT    /agents/:id/envelope/share-password   IDENTITY_ENVELOPE_SHARE_SET_PASSWORD { password }
 //   DELETE /agents/:id/envelope/share-password   IDENTITY_ENVELOPE_SHARE_REMOVE_PASSWORD
 //   POST   /agents/:id/envelope/unlock-password  IDENTITY_ENVELOPE_UNLOCK_PASSWORD { password, adopt? }
-//   POST   /agents/:id/claim                     IDENTITY_CLAIM
 //   POST   /identity/drafts                      IDENTITY_DRAFT_MINT
 //   DELETE /identity/drafts/:draftId             IDENTITY_DRAFT_DISCARD
 //
@@ -23,7 +22,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { unlockWorkspaceEnvelopes } from '../../runtime/identity-provisioner'
 import {
-  claimAgentWorkspace,
   readAttestations,
   readEnvelopeStatus,
   reissueAttestations,
@@ -114,26 +112,6 @@ export function registerOwnerEnvelopeRoutes(server: FastifyInstance, ctx: Daemon
     if (!identity) return reply
     const adopt = typeof request.body?.adopt === 'boolean' ? request.body.adopt : undefined
     return unlockWithSharePassword(target.workspace, request.body?.password, adopt, identity.service)
-  })
-
-  // A whole-file-password file needs its derived key (agent-resolver.ts);
-  // without it the claim is refused, as Studio refuses it before the
-  // password is entered.
-  server.post<IdReq>('/agents/:id/claim', async (request, reply) => {
-    const target = workspaceOf(request.params.id, reply)
-    if (!target) return reply
-    const identity = ownerService(reply)
-    if (!identity) return reply
-    const result = claimAgentWorkspace(target.workspace, {
-      derivedKey: target.derivedKey,
-      svc: identity.service,
-      ensureRuntimeIdentity: () => { if (!identity.isReady()) throw new Error(NO_OWNER) },
-      // The whole-file password is gone: its key must go with it, or a later
-      // write is encrypted with a key nothing can derive again.
-      onPasswordRemoved: () => runtime.forgetFileDerivedKey(target.filePath),
-    })
-    if (result.success) console.log(`[ADF Daemon] Claimed ${target.agentId} under the local owner: ${result.did}`)
-    return result
   })
 
   server.post('/identity/drafts', async () => identityDrafts.mint())

@@ -281,7 +281,6 @@ const ROUTES: RouteCase[] = [
   { method: 'PUT', path: `${A}/envelope/share-password`, url: c => `/agents/${c.id}/envelope/share-password`, body: { password: 'share-pw-1' }, expect: 'reached' },
   { method: 'DELETE', path: `${A}/envelope/share-password`, url: c => `/agents/${c.id}/envelope/share-password`, expect: 'reached' },
   { method: 'POST', path: `${A}/envelope/unlock-password`, url: c => `/agents/${c.id}/envelope/unlock-password`, body: { password: 'share-pw-1' }, expect: 'reached' },
-  { method: 'POST', path: `${A}/claim`, url: c => `/agents/${c.id}/claim`, expect: 'reached' },
   { method: 'POST', path: `${A}/identity/generate-keys`, url: c => `/agents/${c.id}/identity/generate-keys`, expect: { ok: 200 } },
   // The copy function is not configured on this daemon.
   { method: 'POST', path: `${A}/compute/transfer`, url: c => `/agents/${c.id}/compute/transfer`, body: { from: 'vfs', to: 'shared', path: 'a' }, expect: 'reached' },

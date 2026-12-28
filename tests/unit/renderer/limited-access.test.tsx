@@ -5,7 +5,8 @@
  */
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AgentLimitedAccess, AuthorizedCode } from '../../../src/renderer/components/common/LimitedAccess'
+import { AgentLimitedAccess } from '../../../src/renderer/components/common/AcceptedAgentChange'
+import { AuthorizedCode } from '../../../src/renderer/components/common/LimitedAccess'
 import { AgentReviewDialog, ReviewContent } from '../../../src/renderer/components/common/AgentReviewDialog'
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import { useAppStore } from '../../../src/renderer/stores/app.store'

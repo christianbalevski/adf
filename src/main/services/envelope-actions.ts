@@ -1,10 +1,9 @@
 /**
- * Per-file envelope, attestation and claim actions on one open workspace:
- * the Identity panel's envelope status, the credentials share password
- * (D12), owner/operator attestations, and claiming a file under the local
- * owner. Shared by Studio's IDENTITY_* handlers (on the open file) and the
- * daemon's /agents/:id envelope, attestation and claim routes (on a loaded
- * agent's workspace).
+ * Per-file envelope and attestation actions on one open workspace: the
+ * Identity panel's envelope status, the credentials share password (D12), and
+ * owner/operator attestations. Shared by Studio's IDENTITY_* handlers (on the
+ * open file) and the daemon's /agents/:id envelope and attestation routes (on
+ * a loaded agent's workspace).
  *
  * Results keep Studio's IPC shapes. No key material or password leaves
  * these functions; errors carry messages only.
@@ -24,7 +23,6 @@ export type EnvelopeOwnerIdentity = Pick<
   | 'getOwnerEncPublicKey'
   | 'getRuntimeEncPublicKey'
   | 'getEnvelopeRecipients'
-  | 'claimWorkspace'
 >
 
 type EnvelopeName = 'identity' | 'credentials'
@@ -229,41 +227,4 @@ export function convertOwnLegacyPassword(workspace: AdfWorkspace, derivedKey: Bu
     log.warn(`${label} Auto-convert check failed:`, err)
   }
   return converted
-}
-
-export interface ClaimOptions {
-  /** The file's derived key when it is password-protected and unlocked; else null. */
-  derivedKey: Buffer | null
-  svc: EnvelopeOwnerIdentity
-  /** Make sure this host's runtime key exists (throws when it cannot). */
-  ensureRuntimeIdentity: () => void
-  /** The whole-file password was removed: forget the cached derived key. */
-  onPasswordRemoved: () => void
-}
-
-/** Claim the file under the local owner (OwnerIdentityService.claimWorkspace). */
-export function claimAgentWorkspace(workspace: AdfWorkspace, opts: ClaimOptions) {
-  try {
-    if (workspace.isPasswordProtected() && !opts.derivedKey) {
-      // Claiming without the derived key would wipe the signing keys and
-      // then bail at provisioning, leaving the file key-less and still
-      // password-protected.
-      return { success: false as const, error: 'File is password-protected — enter the password before claiming' }
-    }
-    opts.ensureRuntimeIdentity()
-    if (!opts.svc.getEnvelopeRecipients()) {
-      // Fail plainly: claiming without envelope recipients would mint an
-      // identity with no envelopes (plaintext keys, no credential sealing).
-      return { success: false as const, error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the template cannot be claimed securely.' }
-    }
-    // If password-protected, decrypt everything first, then remove password
-    if (workspace.isPasswordProtected() && opts.derivedKey) {
-      workspace.removePassword(opts.derivedKey)
-      opts.onPasswordRemoved()
-    }
-    const { did } = opts.svc.claimWorkspace(workspace)
-    return { success: true as const, did }
-  } catch (err) {
-    return { success: false as const, error: String(err) }
-  }
 }

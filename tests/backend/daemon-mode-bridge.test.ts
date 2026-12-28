@@ -169,6 +169,7 @@ describe('event bridge', () => {
       { channel: IPC.AGENT_EVENT, args: [{ type: 'chat_updated', payload: { uiLog: [{ type: 'user', content: 'side' }], earlierCount: 0 }, timestamp: 1002, loop: 'tender' }] },
       { channel: IPC.DOC_AGENT_CONFIG_CHANGED, args: [{ filePath: FILE_1, config: { id: AGENT_1, name: 'agent-1' } }] },
       { channel: IPC.TRACKED_DIRS_CHANGED, args: [{ dirPath: 'C:/agents' }] },
+      { channel: IPC.TEMPLATES_CHANGED, args: [] },
       { channel: IPC.APPROVALS_CHANGED, args: [{ pending: [], history: [] }], all: true },
     ])
     // The running-agent batch: every running agent but the focused one.
@@ -291,7 +292,7 @@ describe('event bridge', () => {
     daemon.routes.set('GET /approvals', () => ({ pending: [], history: [] }))
     await session.closeFile()
     await bridge.resync()
-    expect(pushes.map((p) => p.channel)).toEqual([IPC.APPROVALS_CHANGED])
+    expect(pushes.map((p) => p.channel)).toEqual([IPC.TEMPLATES_CHANGED, IPC.APPROVALS_CHANGED])
   })
 
   it('waitForTurn settles after the turn ends and the loop leaves its busy state', async () => {

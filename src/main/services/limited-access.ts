@@ -17,6 +17,10 @@ const UNFINISHED: readonly TaskStatus[] = ['pending', 'pending_approval', 'runni
 export const authorizedFiles = (workspace: AdfWorkspace): string[] =>
   workspace.listFiles().filter((file) => file.authorized).map((file) => file.path)
 
+export function clearAuthorizations(workspace: AdfWorkspace): void {
+  for (const path of authorizedFiles(workspace)) workspace.setFileAuthorized(path, false)
+}
+
 const unfinishedTasks = (workspace: AdfWorkspace): string[] =>
   UNFINISHED.flatMap((status) => workspace.getTasksByStatus(status).map((task) => task.id))
 
@@ -40,7 +44,7 @@ export function limitedAccessOf(workspace: AdfWorkspace, config: AgentConfig, co
  */
 export function limitWorkspaceAccess(workspace: AdfWorkspace, config: AgentConfig, context: LimitedAccessContext): LimitedAccess {
   const limited = limitedAccessOf(workspace, config, context)
-  for (const path of authorizedFiles(workspace)) workspace.setFileAuthorized(path, false)
+  clearAuthorizations(workspace)
   for (const id of unfinishedTasks(workspace)) workspace.updateTaskStatus(id, 'cancelled', undefined, 'Cancelled when the owner limited the access of this agent.')
   if (limited.changes.length > 0) workspace.setAgentConfig(limited.config)
   return limited

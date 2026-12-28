@@ -26,6 +26,8 @@ interface MockAgent {
   name: string
   model: string
   state: string
+  /** False: loaded and not started. */
+  started?: boolean
   loops: MockLoop[]
   history: Record<string, Row[]>
   files: Array<{ path: string; content: string; protection: string }>
@@ -274,7 +276,7 @@ export async function startMockDaemon(options: MockDaemonOptions = {}): Promise<
   ]
   const hasLoop = (agent: MockAgent, loop: string) => loop === 'main' || agent.loops.some(l => l.name === loop)
   const summary = (a: MockAgent) => ({ id: a.id, filePath: a.filePath ?? `/agents/${a.handle}.adf`, name: a.name, handle: a.handle, autostart: true })
-  const status = (a: MockAgent) => ({ ...summary(a), runtimeState: a.state, targetState: null, loopCount: a.history.main.length })
+  const status = (a: MockAgent) => ({ ...summary(a), runtimeState: a.state, targetState: null, loopCount: a.history.main.length, started: a.started ?? true })
 
   /** A scripted turn: state → deltas → tool → llm → completed, stamped with the loop. */
   const runTurn = (agent: MockAgent, loop: string, text: string, turnId?: string) => {

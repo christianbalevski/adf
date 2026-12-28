@@ -235,8 +235,38 @@ describe('review of the open file', () => {
     daemon.routes.set('POST /agents/limit-access', () => ({ agentId: AGENT_1, filePath: agent1, changes: ['a'] }))
     expect(await call(IPC.FILE_LIMIT_ACCESS, { expectedPath: join(dir, 'agent-2.adf') })).toMatchObject({ success: false })
     expect(daemon.requests.some((r) => r.path === '/agents/limit-access')).toBe(false)
-    expect(await call(IPC.FILE_LIMIT_ACCESS, { expectedPath: agent1 })).toEqual({ success: true })
+    expect(await call(IPC.FILE_LIMIT_ACCESS, { expectedPath: agent1 })).toEqual({ success: true, changes: ['a'] })
     expect(daemon.requests.find((r) => r.path === '/agents/limit-access')?.body).toEqual({ filePath: agent1 })
+  })
+
+  it('FILE_CLAIM claims the open agent only, and the check says what an older daemon cannot do', async () => {
+    expect(await call(IPC.FILE_CLAIM, { expectedPath: agent1 })).toEqual({ success: false, error: 'No workspace open' })
+    await ctx.session.openFile(agent1, async () => null)
+    const identity = { needsClaim: true }
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { identity, claim: { changes: ['a'] } } }))
+    expect(await call(IPC.FILE_CLAIM_CHECK)).toEqual({ reviewed: true, changes: ['a'] })
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { identity, claim: { changes: ['a'], refusal: 'Enter its password.' } } }))
+    expect(await call(IPC.FILE_CLAIM_CHECK)).toEqual({ reviewed: true, changes: ['a'], error: 'Enter its password.' })
+    // Not the owner's by its DID, and nothing to claim: the daemon says so.
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { identity, claim: { changes: [] } } }))
+    expect(await call(IPC.FILE_CLAIM_CHECK)).toEqual({ reviewed: true, changes: [] })
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { identity } }))
+    expect(await call(IPC.FILE_CLAIM_CHECK)).toEqual({ reviewed: true, changes: [], error: expect.stringContaining('older') })
+    daemon.routes.set('GET /agents/review', () => ({ reviewed: true, summary: { identity: { needsClaim: false } } }))
+    expect(await call(IPC.FILE_CLAIM_CHECK)).toEqual({ reviewed: true, changes: [] })
+    expect(await call(IPC.FILE_CLAIM, { expectedPath: join(dir, 'agent-2.adf') })).toMatchObject({ success: false })
+    expect(daemon.requests.some((r) => r.path === '/agents/claim')).toBe(false)
+
+    ctx.session.noteUnlocked(agent1, AGENT_1)
+    for (const [code, error] of [['agent_running', 'Stop the agent first.'], ['agent_leased', 'It runs elsewhere. Stop it there first.']]) {
+      daemon.routes.set('POST /agents/claim', () => ({ status: 409, body: { error, code } }))
+      expect(await call(IPC.FILE_CLAIM, { expectedPath: agent1 })).toEqual({ success: false, error })
+    }
+    expect(ctx.session.isUnlocked(agent1)).toBe(true)
+    daemon.routes.set('POST /agents/claim', () => ({ agentId: AGENT_1, filePath: agent1, did: 'did:key:z', changes: ['a'] }))
+    expect(await call(IPC.FILE_CLAIM, { expectedPath: agent1 })).toEqual({ success: true, changes: ['a'] })
+    expect(daemon.requests.filter((r) => r.path === '/agents/claim').at(-1)?.body).toEqual({ filePath: agent1 })
+    expect(ctx.session.isUnlocked(agent1)).toBe(false)
   })
 
   it('FILE_REVIEW_ACCEPT: the refusal sentences', async () => {

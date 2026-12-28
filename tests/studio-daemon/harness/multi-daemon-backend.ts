@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { createRunResources, releaseRunResources, srcPath, type BootedBackend, type Backend } from './backend'
 import { connectorTo, loadStudio, studioOptions, tokenCodec } from './daemon-backend'
-import { daemonSettled, keepLog, killTree, prepareDaemon, startDaemon, type DaemonChild, type DaemonSpec } from './daemon-child'
+import { daemonSettled, keepLog, killTree, prepareDaemon, startDaemon, waitForClientSession, type DaemonChild, type DaemonSpec } from './daemon-child'
 import type { FakeElectron } from './electron-fake'
 import type { TestEnv } from './env'
 import { createFixtureAgents, type FixtureAgent, type FixtureSpec } from './fixtures'
@@ -272,11 +272,13 @@ async function boot(env: TestEnv, electron: FakeElectron, options: MultiDaemonOp
   const cache: import('../../../src/main/backend/connections').SavedConnectionsCache = new connections.SavedConnectionsCache(remotesEnv, () => handle.runtimes.sync(cache.get()))
   electron.openWindow()
   if (!(await handle.ready)) throw new Error('studio-daemon harness: Studio daemon mode could not connect to the local daemon child')
+  await waitForClientSession(localSpec)
   await cache.refresh()
   cache.watch()
   if (options.savedAtBoot !== false) {
     const rt = handle.runtimes.get(remoteId)
     if (!rt || !(await rt.ready)) throw new Error(`studio-daemon harness: ${remoteId} did not connect`)
+    await waitForClientSession(remoteSpec)
   }
 
   let nextWindowId = 1000

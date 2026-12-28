@@ -116,7 +116,7 @@ const FOREIGN_OWNER = 'did:key:z6MkforeignOwnerForTheW1dClaimScenario000000000'
 
 const claimPasswordFile: Scenario = {
   name: 'claim-password-file',
-  description: 'IDENTITY_CLAIM on a foreign whole-file-password agent: unlock, claim, then a provider credential write must not reuse the dropped derived key.',
+  description: 'FILE_CLAIM on an accepted foreign whole-file-password agent: unlock, claim, then a provider credential write must not reuse the dropped derived key.',
   fixtures: [{ name: 'agent-2' }],
   quietMs: 500,
   async run(ctx) {
@@ -128,12 +128,10 @@ const claimPasswordFile: Scenario = {
     })
     expect(await ctx.invoke<Res>(IPC.FILE_OPEN, { filePath: agent.filePath })).toMatchObject({ needsPassword: true })
     // Claim needs the derived key first.
-    expect(await ctx.invoke<Res>(IPC.IDENTITY_CLAIM)).toEqual({ success: false, error: 'File is password-protected — enter the password before claiming' })
+    expect(await ctx.invoke<Res>(IPC.FILE_CLAIM, { expectedPath: agent.filePath })).toEqual({ success: false, error: expect.stringContaining('password-protected') })
     expect(await ctx.invoke<Res>(IPC.IDENTITY_PASSWORD_UNLOCK, { password: 'hunter22' })).toMatchObject({ success: true })
     expect(await ctx.invoke<Res>(IPC.IDENTITY_PASSWORD_CHECK)).toEqual({ needsPassword: true }) // foreign: not converted
-    const claimed = await ctx.invoke<Res>(IPC.IDENTITY_CLAIM)
-    expect(claimed.success).toBe(true)
-    expect(typeof claimed.did).toBe('string')
+    expect(await ctx.invoke<Res>(IPC.FILE_CLAIM, { expectedPath: agent.filePath })).toEqual({ success: true, changes: expect.arrayContaining(['The file password is removed.']) })
     expect(await ctx.invoke<Res>(IPC.IDENTITY_PASSWORD_CHECK)).toEqual({ needsPassword: false })
 
     // The claim dropped the password and the cached derived key: the next

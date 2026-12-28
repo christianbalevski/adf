@@ -364,6 +364,70 @@ describe('fleet view', () => {
     expect(stopped).toBeLessThan(fleetMock.calls.indexOf('POST /agents/limit-access'))
   }, 10000)
 
+  it('claims an accepted agent after it showed the changes, and stops it first', async () => {
+    const tui = await mount({ reviewIdentity: { scenario: 'foreign', needsClaim: true }, claimChanges: ['Code no longer authorized: lib/job.ts'] })
+    await typePrompt(tui, '/claim agent-1')
+    await until(tui, f => f.includes('Claim: agent-1') && f.includes('- Code no longer authorized: lib/job.ts') && f.includes('The agent stops first') && f.includes('stop + claim'))
+    await tui.press('n')
+    expect(fleetMock.sent).toEqual([])
+    await typePrompt(tui, '/claim agent-1')
+    await until(tui, 'stop + claim')
+    await tui.press('y')
+    await until(tui, 'has a new identity under your ownership now')
+    expect(fleetMock.sent).toHaveLength(1)
+    const stopped = fleetMock.calls.findIndex(c => /^POST .*\/(stop|unload)/.test(c))
+    expect(stopped).toBeGreaterThan(-1)
+    expect(stopped).toBeLessThan(fleetMock.calls.indexOf('POST /agents/claim'))
+  }, 10000)
+
+  it.each([
+    ['an own agent', { claimChanges: [] }, 'Nothing to claim: this agent is yours.'],
+    ['no keys of a recorded previous owner', { claimChanges: [], reviewIdentity: { scenario: 'foreign', needsClaim: true } }, 'Nothing to claim: this agent has no keys of a recorded previous owner.'],
+    ['an older daemon', { reviewIdentity: { scenario: 'foreign', needsClaim: true } }, 'This runtime is older'],
+    ['a refusal known in advance', { claimChanges: ['a'], claimRefusal: 'Enter its password first.' }, 'Enter its password first.'],
+  ])('/claim changes nothing and says why: %s', async (_what, options, text) => {
+    const tui = await mount(options)
+    await typePrompt(tui, '/claim agent-1')
+    await until(tui, text)
+    expect(fleetMock.sent).toEqual([])
+    expect(fleetMock.calls.some(c => /^POST .*\/(stop|unload)/.test(c))).toBe(false)
+  }, 10000)
+
+  it.each([
+    ['/claim', 'stop + claim', undefined, 'agent-1 was started again'],
+    ['/limit-access', 'stop + limit access', undefined, 'agent-1 was started again'],
+    ['/claim', 'stop + claim', 'No provider.', 'agent-1 is stopped. Starting it again failed: No provider.'],
+  ])('%s refused after the stop starts the agent again, or says that it is stopped (%s, %s)', async (command, confirm, refuseStart, text) => {
+    const tui = await mount({ claimChanges: ['a'], limitChanges: ['a'], refuseChange: 'Another program writes the file.', refuseStart })
+    await typePrompt(tui, `${command} agent-1`)
+    await until(tui, confirm)
+    await tui.press('y')
+    await until(tui, f => f.includes('Another program writes the file.') && f.replace(/\s+/g, ' ').includes(text))
+    const order = fleetMock.calls.filter(c => /^POST .*\/(stop|claim|limit-access|start)$/.test(c)).map(c => c.split('/').at(-1))
+    expect(order).toEqual(['stop', command.slice(1), 'start'])
+  }, 10000)
+
+  it.each([['aborted', { state: 'stopped' }], ['suspended', { state: 'suspended' }], ['in error', { state: 'error' }], ['loaded and not started', { started: false }]])('a claim refused after the stop leaves an agent stopped that was %s', async (_what, before) => {
+    Object.assign(mock.agents.get(AGENT_1_ID)!, before)
+    const tui = await mount({ claimChanges: ['a'], refuseChange: 'Another program writes the file.' })
+    await typePrompt(tui, '/claim agent-1')
+    await until(tui, 'stop + claim')
+    await tui.press('y')
+    await until(tui, f => f.includes('Another program writes the file.') && f.includes('agent-1 is stopped'))
+    expect(fleetMock.calls.some(c => c.startsWith('POST') && c.endsWith('/start'))).toBe(false)
+  }, 10000)
+
+  it('claims a stopped agent without a stop or a start', async () => {
+    mock.folderFiles.push({ filePath: '/agents/agent-9.adf', name: 'agent-9', autostart: false, reviewed: true })
+    const tui = await mount({ claimChanges: ['Code no longer authorized: lib/job.ts'] })
+    await typePrompt(tui, '/claim agent-9')
+    await until(tui, f => f.includes('Claim: agent-9') && !f.includes('The agent stops first'))
+    await tui.press('y')
+    await until(tui, 'agent-9 has a new identity under your ownership now')
+    expect(fleetMock.sent).toEqual([{ filePath: '/agents/agent-9.adf' }])
+    expect(fleetMock.calls.some(c => /^POST .*\/(stop|start|unload|load)$/.test(c))).toBe(false)
+  }, 10000)
+
   it.each([[60, 20], [50, 16]])('at %i x %i a review shown again fits, and starts with why', async (columns, rows) => {
     const file = join(tmpdir(), 'agent-3.adf')
     const tui = await mount({

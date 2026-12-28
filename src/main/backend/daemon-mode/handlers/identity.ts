@@ -209,13 +209,6 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
       }
     }),
 
-  [IPC.IDENTITY_CLAIM]: (ctx) =>
-    onOpenAgent(ctx, 'Claiming the open agent', () => ({ success: false, error: NO_ADF }), async (client, agentId, filePath) => {
-      const result = await client.request<{ success: boolean; did?: string; error?: string }>('POST', `/agents/${enc(agentId)}/claim`)
-      if (result.success) ctx.session.forgetUnlocked(filePath)
-      return result
-    }),
-
   // --- legacy whole-file password ------------------------------------------------------
   [IPC.IDENTITY_PASSWORD_CHECK]: (ctx) =>
     onOpenAgent(ctx, 'Checking the open agent\'s password', () => ({ needsPassword: false }), async (client, agentId) =>

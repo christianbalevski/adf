@@ -619,8 +619,6 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.IDENTITY_GET_DID),
   generateIdentityKeys: () =>
     ipcRenderer.invoke(IPC.IDENTITY_GENERATE_KEYS),
-  claimAgent: () =>
-    ipcRenderer.invoke(IPC.IDENTITY_CLAIM),
 
   // Owner identity (app-level, mnemonic-backed)
   getOwnerIdentityStatus: () =>
@@ -680,6 +678,10 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.FILE_LIMITED_ACCESS_CHECK),
   limitAgentAccess: (args: { expectedPath: string }) =>
     ipcRenderer.invoke(IPC.FILE_LIMIT_ACCESS, args),
+  checkAgentClaim: () =>
+    ipcRenderer.invoke(IPC.FILE_CLAIM_CHECK),
+  claimAgent: (args: { expectedPath: string }) =>
+    ipcRenderer.invoke(IPC.FILE_CLAIM, args),
 
   // ChatGPT Subscription Auth
   chatgptAuthStart: () =>
