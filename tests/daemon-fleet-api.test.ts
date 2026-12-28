@@ -342,6 +342,16 @@ describe('POST /runtime/emergency-stop: partial stops and the daemon wiring', ()
     expect(runtime.listAgents()).toEqual([])
   })
 
+  it('aborts the turns, then ends the sandboxes, then unloads the agents', async () => {
+    // No turn goes on when its code ends, and no middleware sees its MCP server disconnect.
+    const states: string[][] = []
+    const sandbox = { destroyAll: () => { states.push(runtime.listAgents().map((a) => runtime.getAgentStatus(a.id)!.runtimeState)) } }
+    const { dir, runtime, server } = setup({ mesh: fakeMesh([]), computeService: compute(), routes: { gaps: { codeSandboxService: sandbox as never, meshServer: { stop: async () => {} } } } })
+    await runtime.loadAgent(seedAgent(dir, 1).filePath)
+    expect((await server.inject({ method: 'POST', url: '/runtime/emergency-stop' })).json()).toEqual({ success: true, stoppedAgents: 1 })
+    expect(states).toEqual([['stopped'], []])
+  })
+
   it('daemon/index.ts passes those deps as routes.gaps', () => {
     const source = readFileSync(join(__dirname, '../src/main/daemon/index.ts'), 'utf-8')
     expect(source).toMatch(/routes: \{ startedBy, gaps: daemonGapRouteDeps\(\{ codeSandboxService, meshServer, uvManager, mcpAppOAuthStore: ownerIdentity\.mcpOAuth \}\)(, [\w, ]+)? \}/)

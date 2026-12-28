@@ -1802,6 +1802,18 @@ export class RuntimeService extends EventEmitter {
     runtime.executor.abort()
   }
 
+  /** Kill: abort every turn of every loop at once, also of an agent that is already unloading gracefully. */
+  abortAll(): void {
+    for (const { agent, id } of Array.from(this.agents.values())) {
+      try {
+        agent.loopPool.stopAll()
+        agent.executor.abort()
+      } catch (err) {
+        console.error(`[RuntimeService] Aborting ${id} failed; its unload tries again:`, err)
+      }
+    }
+  }
+
   /**
    * Interrupt one loop's running turn (default main) and leave its executor
    * idle and still accepting work: Studio's Stop and Esc, the terminal app's

@@ -261,9 +261,10 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
   // Kill: close the runtime gate first and hold it closed until the Kill is done
   // (RuntimeGate.beginKill: every start and load in between is refused; the
   // next deliberate start after it reopens the gate), mesh off (not
-  // persisted), every agent unloaded at once, WS connections, mesh server,
-  // tracked children, host execs and sandbox workers stopped, then the
-  // compute containers. Files stay reopenable.
+  // persisted), every turn aborted, sandbox workers ended, every agent
+  // unloaded at once, WS connections, mesh server, tracked children, host
+  // execs and later sandbox workers stopped, then the compute containers.
+  // Files stay reopenable.
   // A part this daemon could not stop (not wired) or failed to stop makes
   // the answer `success: false` naming it: a partial stop never reads as a
   // full one. So does a tool call still running after its grace
@@ -295,6 +296,13 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
       if (mesh.disableMesh) mesh.disableMesh()
       else skipped.push('mesh')
     })
+    // Turns first, or one that waits for code would go on when the code ends.
+    // Then the sandboxes, before the unloads disconnect MCP servers: a
+    // middleware waiting for one would fail and be skipped, and its message
+    // would pass unchecked. The step below ends what started since, and
+    // reports a failure.
+    runtime.abortAll()
+    try { deps.codeSandboxService?.destroyAll() } catch { /* tried again below */ }
     // A load already in flight when the Kill began is refused registration
     // while the Kill runs; the second pass, once those loads settle, unloads
     // any that got in. One still loading at the deadline is reported: it

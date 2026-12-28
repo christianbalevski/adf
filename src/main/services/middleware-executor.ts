@@ -38,11 +38,17 @@ export interface MiddlewareChainResult {
 const SAFE_FN_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 /** Workspace-relative lambda path: no quotes, backslashes, newlines or traversal. */
 const SAFE_FILE_PATH = /^[A-Za-z0-9_@./-]+$/
+/** The answer for a middleware that never gave one. A route sends it to the remote caller. */
+const STOPPED = { code: 503, reason: 'Middleware stopped before it finished; try again' }
 
 /**
  * Execute a chain of middleware lambdas in order.
  * Each middleware receives the current data + accumulated meta.
  * If any middleware returns `reject`, the chain short-circuits.
+ *
+ * A middleware that fails is skipped, so a broken one does not block all
+ * traffic. One whose sandbox ended before it answered (Kill, a crash) rejects:
+ * the data must not pass without the check.
  */
 export async function executeMiddlewareChain(
   refs: MiddlewareRef[],
@@ -152,8 +158,13 @@ export async function executeMiddlewareChain(
       })
 
       if (result.error) {
-        workspace.insertLog('error', 'middleware', 'execute', ref.lambda,
+        const log = () => workspace.insertLog('error', 'middleware', 'execute', ref.lambda,
           `Error in ${ref.lambda}`, { error: result.error, stdout: result.stdout || undefined })
+        if (result.errorCode === 'SANDBOX_TERMINATED') {
+          try { log() } catch { /* Stop and Kill can close the file first */ }
+          return { data: currentData, meta: currentMeta, rejected: STOPPED }
+        }
+        log()
         continue
       }
 
