@@ -1,11 +1,10 @@
-// W5-G: the daemon's review accept and create when another program is
-// writing the agent file: a 409 naming the file (code agent_file_busy),
-// nothing crashes, trying again works.
+// W5-G: the daemon when another program is writing the agent file: a 409
+// naming the file (code agent_file_busy), nothing crashes, trying again works.
 import { AgentNetworks } from '../src/main/services/agent-network'
 import Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -29,13 +28,12 @@ import { ensureDaemonEncKey } from '../src/main/daemon/daemon-enc-key'
 import { DaemonIdentity } from '../src/main/daemon/daemon-identity'
 import { DaemonAgentFactory } from '../src/main/daemon/daemon-agent-factory'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
-import { RuntimeService } from '../src/main/runtime/runtime-service'
+import { RuntimeService, type RuntimeLifecycleEvent } from '../src/main/runtime/runtime-service'
 import { MockLLMProvider } from '../src/main/runtime/headless'
 import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
-import { AdfDatabase } from '../src/main/adf/adf-database'
+import { AgentFileBusyError } from '../src/main/adf/adf-database'
 import { KeychainSecretBackend } from '../src/main/services/owner-secret-store'
-import { AgentFileBusyError } from '../src/main/services/owner-identity.service'
 
 function fakeKeychain() {
   const store = new Map<string, string>()
@@ -52,7 +50,7 @@ let root: string
 const servers: Array<{ close: () => Promise<unknown> }> = []
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'adf-daemon-file-busy-'))
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-daemon-file-busy-')))
   h.userDataDir = join(root, 'userData')
   mkdirSync(h.userDataDir, { recursive: true })
   process.env.ADF_USER_DATA_DIR = h.userDataDir
@@ -110,7 +108,6 @@ describe('daemon: an agent file another program is writing', () => {
     const filePath = join(dir, 'agent-1.adf')
     AdfWorkspace.create(filePath, { name: 'agent-1' }).close()
     // Open in Studio (held as a document), as when its review dialog is up.
-    // (A closed file's own open waits out busy_timeout per write: design §6.)
     await runtime.openDocument(filePath, { holder: randomUUID() })
     servers.push({ close: async () => { runtime.closeDocument(filePath, 'released') } })
     const { digest } = (await call(server, 'GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`)).body.summary
@@ -127,6 +124,48 @@ describe('daemon: an agent file another program is writing', () => {
     expect(accepted.status).toBe(200)
     expect(accepted.body.did).toMatch(/^did:key:z/)
   }, 60_000)
+
+  it('everything that opens a closed file answers 409 after one short wait; autostart reports it and starts the others', async () => {
+    const { server, settings, runtime } = makeDaemon()
+    await call(server, 'POST', '/identity/create', {})
+    const dir = join(root, 'agents')
+    mkdirSync(dir)
+    settings.set('trackedDirectories', [dir])
+    const [filePath, other] = await Promise.all(['agent-1', 'agent-2'].map(async (name) => {
+      const created = await call(server, 'POST', '/agents/create', { name, directory: dir, load: false })
+      const ws = AdfWorkspace.open(created.body.filePath)
+      ws.setAgentConfig({ ...ws.getAgentConfig(), autostart: true })
+      ws.close()
+      return created.body.filePath as string
+    }))
+    const { sessionId } = (await call(server, 'POST', '/client/sessions', { client: 'test', version: '1' })).body
+    const open = [
+      ['POST', '/agents/load', { filePath }],
+      ['POST', '/agents/agent-1/start'],
+      ['POST', `/client/sessions/${sessionId}/documents`, { filePath }],
+      ['GET', `/agents/review?filePath=${encodeURIComponent(filePath)}`],
+      ['POST', '/agents/claim', { filePath }],
+    ] as const
+    const failed: unknown[] = []
+    runtime.on('agent-lifecycle', (event: RuntimeLifecycleEvent) => { if (event.type === 'agent_start_failed') failed.push(event.payload.code) })
+
+    const release = holdWriteLock(filePath)
+    try {
+      for (const [method, url, body] of open) {
+        const start = Date.now()
+        expect(await call(server, method, url, body), url).toEqual({ status: 409, body: { error: BUSY, code: 'agent_file_busy' } })
+        expect(Date.now() - start, url).toBeLessThan(8_000)
+      }
+      expect(failed).toEqual(['agent_file_busy', 'agent_file_busy'])
+      const report = (await call(server, 'POST', '/agents/autostart', { trackedDirs: [dir] })).body
+      expect(report.failed).toEqual([{ filePath, name: 'agent-1', error: BUSY }])
+      expect(report.started).toMatchObject([{ filePath: other }])
+    } finally {
+      release()
+    }
+    for (const [method, url, body] of [...open].reverse()) expect((await call(server, method, url, body)).status, url).toBe(200)
+    await call(server, 'DELETE', `/client/sessions/${sessionId}`)
+  }, 120_000)
 
   it('create answers 409 naming the file and leaves no file; creating again works', async () => {
     const { server, identity } = makeDaemon()

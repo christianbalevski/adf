@@ -182,6 +182,28 @@ export class AdfSchemaTooOldError extends Error {
 }
 
 /**
+ * How long open() waits for another program's lock on the file. The first
+ * write that open() always does gives up after it, so an open waits once and
+ * not once per write. Afterwards the connection has its own busy_timeout
+ * (applyPragmas).
+ */
+export const OPEN_BUSY_TIMEOUT_MS = 1500
+
+/**
+ * Another program holds the lock of an agent file: open() gave up after
+ * OPEN_BUSY_TIMEOUT_MS, or the mint of an identity after its own short wait.
+ * The message is for the user. The file is healthy, and trying again works
+ * once the other program is done.
+ */
+export class AgentFileBusyError extends Error {
+  readonly code = 'agent_file_busy'
+  constructor(readonly filePath: string) {
+    super(`${basename(filePath)} is busy (another program is writing it); try again.`)
+    this.name = 'AgentFileBusyError'
+  }
+}
+
+/**
  * adf_meta key written by close() as the final write before the connection
  * closes, and deleted by open() once the file is deemed healthy. Presence on
  * open ⇒ previous session shut down cleanly ⇒ the full integrity_check can be
@@ -697,14 +719,6 @@ export class AdfDatabase {
     return cloneShape ? null : 0
   }
 
-  /** Retryable lock-contention error — distinct from the corruption path. */
-  private static lockedError(filePath: string): Error {
-    return new Error(
-      `ADF file is locked by another process: ${filePath}. ` +
-      `The file is healthy — retry in a moment.`
-    )
-  }
-
   /**
    * Attempt to repair a corrupt SQLite database using VACUUM INTO to create
    * a clean copy, then swap it in place. Returns true if repair succeeded.
@@ -976,8 +990,8 @@ export class AdfDatabase {
    * connection takes it with BEGIN IMMEDIATE (waiting at most
    * `busyTimeoutMs`) and gives it back at once. False on SQLITE_BUSY. Lets a
    * background job (the boot envelope sweep) pass over a file another
-   * connection is writing instead of blocking in AdfWorkspace.open, whose
-   * maintenance writes wait the full busy_timeout. Other errors throw.
+   * connection is writing instead of blocking in AdfWorkspace.open, which
+   * waits up to OPEN_BUSY_TIMEOUT_MS. Other errors throw.
    */
   static writeLockFree(filePath: string, busyTimeoutMs: number): boolean {
     let db: Database.Database | null = null
@@ -1106,17 +1120,17 @@ export class AdfDatabase {
       let ro: Database.Database | null = null
       let refused: number | null = null
       try {
-        ro = new Database(filePath, { readonly: true, fileMustExist: true })
+        ro = new Database(filePath, { readonly: true, fileMustExist: true, timeout: OPEN_BUSY_TIMEOUT_MS })
         refused = AdfDatabase.refusedSchemaVersion(ro)
       } catch (err) {
-        if (AdfDatabase.isBusyError(err)) throw AdfDatabase.lockedError(filePath)
+        if (AdfDatabase.isBusyError(err)) throw new AgentFileBusyError(filePath)
       } finally {
         try { ro?.close() } catch { /* ignore */ }
       }
       if (refused !== null) throw new AdfSchemaTooOldError(filePath, refused)
     }
 
-    let db = new Database(filePath)
+    let db = new Database(filePath, { timeout: OPEN_BUSY_TIMEOUT_MS })
     let needsMigration = false
     /** The pre-migration backup, once taken: removed only after a fully successful open. */
     let backup: { complete: boolean } | null = null
@@ -1132,7 +1146,7 @@ export class AdfDatabase {
       } catch (err) {
         if (AdfDatabase.isBusyError(err)) {
           db.close()
-          throw AdfDatabase.lockedError(filePath)
+          throw new AgentFileBusyError(filePath)
         }
       }
       if (refused !== null) {
@@ -1175,7 +1189,7 @@ export class AdfDatabase {
           // falling through would run integrity_check, hit SQLITE_BUSY again,
           // and surface a scary (and wrong) "corrupt" error. Rethrow retryable.
           db.close()
-          throw AdfDatabase.lockedError(filePath)
+          throw new AgentFileBusyError(filePath)
         }
         // adf_meta unreadable — treat as unclean and let the full check +
         // repair path below sort it out.
@@ -1198,7 +1212,7 @@ export class AdfDatabase {
         db.close()
 
         if (AdfDatabase.tryRepair(filePath)) {
-          db = new Database(filePath)
+          db = new Database(filePath, { timeout: OPEN_BUSY_TIMEOUT_MS })
           repaired = true
           // Verify repair succeeded
           const recheck = db.pragma('integrity_check') as Array<{ integrity_check: string }>
@@ -1226,14 +1240,14 @@ export class AdfDatabase {
         // is untouched and healthy; entering the repair path would show the
         // user "corrupt and could not be repaired" for a merely-locked file.
         try { db.close() } catch { /* may already be closed */ }
-        throw AdfDatabase.lockedError(filePath)
+        throw new AgentFileBusyError(filePath)
       }
       // If integrity check itself fails, the DB may be very corrupt
       console.warn('[AdfDatabase] Integrity check threw:', error)
       db.close()
 
       if (AdfDatabase.tryRepair(filePath)) {
-        db = new Database(filePath)
+        db = new Database(filePath, { timeout: OPEN_BUSY_TIMEOUT_MS })
         repaired = true
       } else {
         throw new Error(
@@ -1265,7 +1279,7 @@ export class AdfDatabase {
       try {
         refused = AdfDatabase.refusedSchemaVersion(db)
       } catch (err) {
-        if (AdfDatabase.isBusyError(err)) throw AdfDatabase.lockedError(filePath)
+        if (AdfDatabase.isBusyError(err)) throw new AgentFileBusyError(filePath)
         throw new Error(
           `Cannot read the schema version of ${basename(filePath)}: ${err instanceof Error ? err.message : String(err)}. The file was not migrated.`,
           { cause: err },
@@ -1282,15 +1296,28 @@ export class AdfDatabase {
         const row = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string } | undefined
         if (row) readAgentConfig(row.config_json)
       } catch (err) {
-        if (AdfDatabase.isBusyError(err)) throw AdfDatabase.lockedError(filePath)
+        if (AdfDatabase.isBusyError(err)) throw new AgentFileBusyError(filePath)
         throw err
       }
 
       // File is healthy — clear the clean-close marker so a crash from here on
       // is detected as an unclean shutdown by the next open. close() re-writes
       // the marker as its final write.
+      //
+      // The first write that every open does: a file another program holds
+      // locked fails here, before the backup and the migration. It is not
+      // opened without this write, or a crash would pass for a clean close.
       try {
-        db.prepare('DELETE FROM adf_meta WHERE key = ?').run(CLEAN_CLOSE_META_KEY)
+        db.transaction(() => {
+          db.prepare('DELETE FROM adf_meta WHERE key = ?').run(CLEAN_CLOSE_META_KEY)
+          // Harden identity meta keys: created as 'none' by older runtimes, which
+          // let agents overwrite their own DIDs via sys_set_meta. Idempotent.
+          try {
+            db.prepare(
+              "UPDATE adf_meta SET protection = 'readonly' WHERE key IN ('adf_did', 'adf_owner_did', 'adf_runtime_did', 'adf_did_history') AND protection != 'readonly'"
+            ).run()
+          } catch { /* best-effort */ }
+        }).immediate()
         // Make the deletion durable in the MAIN file immediately. Without this
         // the DELETE lives only in the -wal until the next checkpoint (~10s
         // auto), and if the WAL is lost without replay (cross-process sidecar
@@ -1298,7 +1325,10 @@ export class AdfDatabase {
         // still carry the PREVIOUS session's marker — the next open would then
         // skip integrity checks on a file that silently lost a whole session.
         db.pragma('wal_checkpoint(PASSIVE)')
-      } catch { /* older files may have a readonly adf_meta shape; best-effort */ }
+      } catch (err) {
+        if (AdfDatabase.isBusyError(err)) throw new AgentFileBusyError(filePath)
+        /* older files may have a readonly adf_meta shape; best-effort */
+      }
 
       // Backup before migrations if schema is outdated. `sv` is the single
       // source of truth for the schema version and is threaded through the
@@ -1312,9 +1342,6 @@ export class AdfDatabase {
         // unconditional legacy backfills — adf_archive drop, adf_loop/adf_files
         // column adds, config strips) already ran during the open that brought
         // the file to the latest version, or the file was created at it.
-        // The only step preserved here is the idempotent identity-meta
-        // protection hardening: it is a single cheap UPDATE and guards DIDs
-        // written by any runtime version.
         //
         // LATENT-SCHEMA TRAP: any future migration or backfill added below
         // MUST bump ADF_LATEST_SCHEMA_VERSION. A ladder step added without the
@@ -1334,11 +1361,6 @@ export class AdfDatabase {
             console.warn(msg)
           }
         }
-        try {
-          db.prepare(
-            "UPDATE adf_meta SET protection = 'readonly' WHERE key IN ('adf_did', 'adf_owner_did', 'adf_runtime_did', 'adf_did_history') AND protection != 'readonly'"
-          ).run()
-        } catch { /* best-effort */ }
         return new AdfDatabase(db, filePath)
       }
 
@@ -2420,7 +2442,7 @@ export class AdfDatabase {
         try { db.exec('ROLLBACK') } catch { /* closing rolls back too */ }
       }
       AdfDatabase.abandonOpen(db, filePath, { backup, restore: false, walExistedBeforeOpen })
-      throw error
+      throw AdfDatabase.isBusyError(error) ? new AgentFileBusyError(filePath) : error
     }
 
     // The constructor's statements can still fail (a shape no step fixed),
@@ -2433,7 +2455,7 @@ export class AdfDatabase {
     } catch (error) {
       const note = AdfDatabase.abandonOpen(db, filePath, { backup, restore: migrated && !options?.disposable, walExistedBeforeOpen })
       if (note) throw new Error(`${error instanceof Error ? error.message : String(error)}. ${note}`, { cause: error })
-      throw error
+      throw AdfDatabase.isBusyError(error) ? new AgentFileBusyError(filePath) : error
     }
     if (backup) AdfDatabase.removeBackupSync(filePath)
     return opened

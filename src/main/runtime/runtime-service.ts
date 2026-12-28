@@ -7,7 +7,7 @@ import type { LoopMedia } from '../../shared/types/media.types'
 import { mcpConnectorFor } from './mcp-connectors'
 import { existsSync, realpathSync, renameSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { AdfDatabase } from '../adf/adf-database'
+import { AdfDatabase, AgentFileBusyError } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { AgentConfigUnreadableError } from '../adf/agent-config-read'
 import { scanAdfFiles } from '../utils/adf-file-scan'
@@ -1039,7 +1039,7 @@ export class RuntimeService extends EventEmitter {
     } catch (err) {
       this.emitLifecycle(progress.agentId, canonicalPath, 'agent_start_failed', {
         error: err instanceof Error ? err.message : String(err),
-        ...(err instanceof RuntimeLoopError && err.code ? { code: err.code } : {}),
+        ...((err instanceof RuntimeLoopError || err instanceof AgentFileBusyError) && err.code ? { code: err.code } : {}),
       })
       throw err
     }
@@ -4869,7 +4869,8 @@ export class RuntimeService extends EventEmitter {
     for (const filePath of await this.scanAdfFilesAsync(trackedDirs, maxDepth)) {
       // Each peek is a synchronous open: yield between files.
       await new Promise<void>(resolve => setImmediate(resolve))
-      const config = this.peekAgentConfig(filePath)
+      // Read only: a file that another program holds locked is still found.
+      const config = AdfDatabase.peekBootStatusDetailed(filePath).config
       if (config && matchesAgentIdentifier(config, identifier)) {
         matches.push({ filePath, config })
       }
@@ -4888,18 +4889,6 @@ export class RuntimeService extends EventEmitter {
     }
 
     return matches[0]?.filePath ?? null
-  }
-
-  private peekAgentConfig(filePath: string): AgentConfig | null {
-    let workspace: AdfWorkspace | null = null
-    try {
-      workspace = AdfWorkspace.open(filePath)
-      return workspace.getAgentConfig() as AgentConfig
-    } catch {
-      return null
-    } finally {
-      workspace?.dispose()
-    }
   }
 
   private canonicalFilePath(filePath: string): string {

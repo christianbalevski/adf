@@ -310,8 +310,8 @@ async function requireLoaded(runtime: RuntimeService, filePath: string, runningT
 }
 
 /**
- * Another program writing the file (the identity mint's short wait, or an
- * open's own writes past busy_timeout): a 409 naming the file. Nothing was
+ * Another program writing the file (the open of a closed file, the identity
+ * mint or the accept gave up waiting for it): a 409 naming the file. Nothing was
  * accepted; accepting again retries. A read-only file is a 409 too.
  */
 export function withBusyAsReviewError<T>(filePath: string, fn: () => T): T {
