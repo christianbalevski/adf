@@ -143,11 +143,11 @@ describe('a middleware reference', () => {
   })
 
   it('that is saved and invalid is marked, and a list that is not one is empty', async () => {
-    await start({ ...agent('agent-1', 1111), security: { middleware: { inbox: [{ lambda: '' }, { lambda: 'lib/a.ts:one' }], outbox: null } } } as unknown as Config)
+    await start({ ...agent('agent-1', 1111), security: { middleware: { inbox: [{ lambda: '' }, { lambda: 'lib/a.ts:one' }, {}, { lambda: 5 }, null], outbox: null } } } as unknown as Config)
     await showSection('Security')
-    expect(lambda()).toHaveLength(2)
+    expect(lambda().map(shown)).toEqual(['', 'lib/a.ts:one', '', '', ''])
     expect(lambda('lib/middleware.ts:onOutbox')).toHaveLength(0)
-    expect(alerts()).toHaveLength(1)
+    expect(alerts()).toHaveLength(4)
   })
 
   it('can be removed, saved or not, without a notice', async () => {

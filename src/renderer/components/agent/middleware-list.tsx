@@ -71,7 +71,7 @@ export function MiddlewareList({ name, label, value, placeholder, onChange }: {
       {refs.map((ref, i) => (
         <MiddlewareRow
           key={rows.keys[i]}
-          value={ref.lambda}
+          value={typeof ref?.lambda === 'string' ? ref.lambda : ''}
           placeholder={placeholder}
           onSave={(lambda) => onChange(refs.map((r, j) => j === i ? { ...r, lambda } : r))}
           onRemove={() => {

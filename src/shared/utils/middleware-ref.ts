@@ -4,7 +4,8 @@ const FUNCTION_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 const FILE_PATH = /^[A-Za-z0-9_@./-]+$/
 
 /** The parts of a middleware reference, "<path>:<functionName>", or null when it is not a valid one. */
-export function parseMiddlewareRef(lambda: string): { filePath: string; fnName: string } | null {
+export function parseMiddlewareRef(lambda: unknown): { filePath: string; fnName: string } | null {
+  if (typeof lambda !== 'string') return null
   const colon = lambda.lastIndexOf(':')
   const filePath = lambda.slice(0, Math.max(colon, 0))
   const fnName = lambda.slice(colon + 1)
