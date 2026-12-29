@@ -20,6 +20,27 @@ export function isCompactingNotice(entry: AgentLogEntry): boolean {
   return entry.type === 'context' && entry.metadata?.category === 'status' && /^(auto-)?compacting\b/i.test(entry.content.trim())
 }
 
+/** Whether the loop is compacted with no turn running (/compact): the notice is its last row until the end. */
+export function compactsBetweenTurns({ log, state }: { log: AgentLogEntry[]; state: string }): boolean {
+  const last = log.at(-1)
+  return state !== 'active' && last !== undefined && isCompactingNotice(last)
+}
+
+/** The agent's own compaction: its call only asks for it, the summary is written once the call returned. */
+const COMPACT_TOOL = 'loop_compact'
+
+/** When the compaction announced at `index` began: at the agent's call for it, if it asked. */
+function compactingSince(log: AgentLogEntry[], index: number): number {
+  const asked = !/^auto-|\(/i.test(log[index].content.trim())
+  for (let i = index - 1; asked && i >= 0; i--) {
+    const entry = log[i]
+    if (entry.type === 'tool_result' || entry.type === 'context') continue
+    if (entry.type === 'tool_call' && entry.metadata?.name === COMPACT_TOOL) return entry.timestamp
+    break
+  }
+  return log[index].timestamp
+}
+
 /** What the agent does now, and since when (ms; absent when no row says). */
 export type LoopStep = { since?: number } & (
   | { kind: 'starting' | 'thinking' | 'writing' | 'compacting' }
@@ -54,7 +75,9 @@ export function getLoopActivity(
   // the compacted log replaces the window, or a failure notice follows it.
   if (!active) return last && isCompactingNotice(last) ? { entryId: null, step: { kind: 'compacting', since: last.timestamp } } : none
 
-  const call: LoopStep | null = writingCall && { kind: 'call', tool: writingCall.tool, since: writingCall.since }
+  const call: LoopStep | null = writingCall && (writingCall.tool === COMPACT_TOOL
+    ? { kind: 'compacting', since: writingCall.since }
+    : { kind: 'call', tool: writingCall.tool, since: writingCall.since })
   // The model decides since the newest row: a result, a message, a notice.
   const thinking: LoopStep = call ?? { kind: 'thinking', ...(last && { since: last.timestamp }) }
   let sawNotice = false
@@ -76,11 +99,13 @@ export function getLoopActivity(
       const tool = typeof entry.metadata?.name === 'string' ? entry.metadata.name : ''
       // `say` is prose, kept still: the model is already on its next step.
       if (tool === 'say') return { entryId: null, step: thinking }
+      // Once it returned, the notice says so: a compacted loop keeps this call as its last row.
+      if (tool === COMPACT_TOOL && !answered) return { entryId: entry.id, step: { kind: 'compacting', since: entry.timestamp } }
       return { entryId: entry.id, step: answered || !tool ? thinking : { kind: 'tool', tool, since: entry.timestamp } }
     }
     // The latest notice decides: one after "Compacting" (it failed) ends it.
     if (isSystemNotice(entry)) {
-      if (!sawNotice && isCompactingNotice(entry)) return { entryId: null, step: { kind: 'compacting', since: entry.timestamp } }
+      if (!sawNotice && isCompactingNotice(entry)) return { entryId: null, step: { kind: 'compacting', since: compactingSince(log, index) } }
       sawNotice = true
     }
     // Results and context updates don't end activity: the latest step stays
@@ -101,7 +126,8 @@ export interface LiveStep {
  * Null before the turn's first call and once the turn has ended, so a reason
  * from an earlier turn never stands in for what the agent is doing now.
  */
-export function getLiveStep(log: AgentLogEntry[]): LiveStep | null {
+export function getLiveStep(log: AgentLogEntry[], writingCall: WritingCall | null = null): LiveStep | null {
+  if (writingCall?.tool === COMPACT_TOOL) return { text: 'Compacting…', running: true }
   let settled = false
   let sawNotice = false
   for (let index = log.length - 1; index >= 0; index--) {
@@ -115,6 +141,7 @@ export function getLiveStep(log: AgentLogEntry[]): LiveStep | null {
       const input = entry.metadata?.input
       const reason = input && typeof input === 'object' ? (input as Record<string, unknown>)._reason : undefined
       const name = entry.metadata?.name
+      if (name === COMPACT_TOOL && !settled) return { text: 'Compacting…', running: true }
       const text = (typeof reason === 'string' && reason.trim()) || (typeof name === 'string' ? name : '')
       return text ? { text, running: !settled } : null
     }

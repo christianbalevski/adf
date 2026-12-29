@@ -190,6 +190,35 @@ describe('AgentExecutor: a whole reply with no deltas reaches live chat', () => 
     } finally { await agent.disposeAsync() }
   })
 
+  it('delivers a chat sent during that compaction after it, in the same turn', async () => {
+    let compacted = false
+    let sent = false
+    const seen: Array<{ compacted: boolean; chat: boolean }> = []
+    const provider = new ScriptedProvider([
+      { content: [{ type: 'tool_use', id: 'call-1', name: 'loop_compact', input: {} }] },
+      { content: [{ type: 'text', text: 'Briefing.' }] },
+      { content: [{ type: 'text', text: 'Done.' }] },
+    ])
+    const { agent, events } = await buildAgent('chat-in-compaction', provider)
+    const answer = provider.createMessage.bind(provider)
+    provider.createMessage = async (opts) => {
+      seen.push({ compacted, chat: JSON.stringify(opts.messages).includes('and then this') })
+      if (seen.length === 2 && !sent) {
+        sent = true
+        void agent.executor.executeTurn(chatDispatch('and then this'))
+      }
+      return answer(opts)
+    }
+    agent.executor.on('event', (e: AgentExecutionEvent) => { if (e.type === 'chat_updated') compacted = true })
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      expect(seen).toEqual([
+        { compacted: false, chat: false }, { compacted: false, chat: false }, { compacted: true, chat: true },
+      ])
+      expect(events.filter(e => e.type === 'turn_complete')).toHaveLength(1)
+    } finally { await agent.disposeAsync() }
+  })
+
   it('(d) adf_loop stores the whole reply exactly once', async () => {
     const provider = new ScriptedProvider([{ content: [{ type: 'text', text: 'stored once' }] }])
     const { agent, workspace } = await buildAgent('stored', provider)

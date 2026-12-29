@@ -137,6 +137,32 @@ it('puts send failures in the queue itself and names the remove action', () => {
   }
 })
 
+it.each(['active', 'idle'] as const)('only queues while the history is compacted (loop %s)', async (state) => {
+  stubComposer({ platform: 'web' })
+  vi.stubGlobal('MutationObserver', class { observe() {} disconnect() {} })
+  useDocumentStore.getState().setFilePath('/agents/agent-1.adf', 'local')
+  useAgentStore.getState().setConfig(structuredClone(DEFAULT_AGENT_CONFIG))
+  useAgentStore.getState().setState(state)
+  useMessageQueueStore.getState().enqueue('/agents/agent-1.adf', 'main', { text: 'next' })
+  const chat = mount(<AgentLoop />)
+  const labelled = (label: string) => chat.find(node => node.props['aria-label'] === label && node.type === 'button').length
+  try {
+    await settle()
+    expect(chat.text()).toContain('Send now')
+    expect(labelled('Send')).toBe(1)
+
+    useAgentStore.getState().addLogEntry({ id: 'n', type: 'context', content: 'Compacting conversation history...', timestamp: Date.now(), metadata: { category: 'status' } })
+    await settle()
+    expect(chat.errors).toEqual([])
+    expect(chat.find(node => 'data-queued-message' in node.props)).toHaveLength(1)
+    expect(chat.text()).not.toContain('Send now')
+    expect(labelled('Send')).toBe(0)
+    expect(labelled('Queue message')).toBe(1)
+  } finally {
+    chat.unmount()
+  }
+})
+
 it('keeps the time visible on both sides of each exchange', () => {
   const timestamp = Date.now()
   const time = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(timestamp)

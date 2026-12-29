@@ -121,8 +121,8 @@ export function AgentTitleCluster({ onActivate, avatar = true }: { onActivate?: 
   const starting = useAppStore((s) => (filePath ? s.startingFilePaths.has(filePath) : false))
 
   // Main loop only: inner loops run their own errands and never speak here.
-  const liveText = useAgentStore((s) => getLiveStep(s.log)?.text ?? null)
-  const liveRunning = useAgentStore((s) => getLiveStep(s.log)?.running ?? false)
+  const liveText = useAgentStore((s) => getLiveStep(s.log, s.writingCall)?.text ?? null)
+  const liveRunning = useAgentStore((s) => getLiveStep(s.log, s.writingCall)?.running ?? false)
   const active = agentState === 'active'
   const heldText = useMinHold(active ? liveText : null, LIVE_STEP_HOLD_MS)
 

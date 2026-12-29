@@ -25,6 +25,8 @@ export interface ComposerTarget {
   agentState: string
   /** During a turn, send at the next safe step by default or wait for idle. */
   delivery?: ComposerDelivery
+  /** The loop's history is being compacted, in a turn or by /compact: the message waits in the queue, whatever `delivery` says. */
+  compacting?: boolean
 }
 
 /**
@@ -46,7 +48,10 @@ export type SendRoute = 'queued' | 'direct'
  * (sendWithRecovery).
  */
 export async function sendComposerMessage(target: ComposerTarget, message: string, content: ContentBlock[], previews: string[]): Promise<SendRoute> {
-  const { filePath, loop, loopState, agentState } = target
+  const { filePath, loop, agentState } = target
+  // A manual /compact runs on an idle loop, which takes no message either.
+  const loopState = target.compacting ? 'active' : target.loopState
+  const delivery = target.compacting ? 'queue' : target.delivery
   // Its queue's key: the path on This computer, runtime and path on another runtime.
   const key = filePath ? windowAgentKey(target.runtimeId ?? useDocumentStore.getState().runtimeId, filePath) : null
   // Review gate, provider-at-need, store mirroring: one shared path, for
@@ -66,7 +71,7 @@ export async function sendComposerMessage(target: ComposerTarget, message: strin
   // When waiting for approval, a chat ends the wait as usual. An older
   // queued message must not silently change that choice.
   const turnRunning = loopState === 'active' || loopState === 'suspended'
-  if (key && turnRunning && agentState !== 'off' && target.delivery !== 'queue') {
+  if (key && turnRunning && agentState !== 'off' && delivery !== 'queue') {
     sendQueuedMessages(key, loop, [{ id: nanoid(), ...item }])
     return 'queued'
   }

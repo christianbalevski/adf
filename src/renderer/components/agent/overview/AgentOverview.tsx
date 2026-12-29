@@ -146,10 +146,11 @@ function useLiveActivity(nextWakeAt: number | undefined, now: number, starting: 
   const approvals = useAgentStore((s) => s.pendingApprovals.size + Object.values(s.sideLoops).reduce((n, l) => n + l.pendingApprovals.size, 0))
   const asks = useAgentStore((s) => s.pendingAsks.size + Object.values(s.sideLoops).reduce((n, l) => n + l.pendingAsks.size, 0))
   const suspend = useAgentStore((s) => s.pendingSuspend !== null)
+  const writingCall = useAgentStore((s) => s.writingCall)
 
   return useMemo(() => {
     const waiting = approvals > 0 || asks > 0 || suspend
-    const activity = getLoopActivity(log, { active: state === 'active', starting, waiting })
+    const activity = getLoopActivity(log, { active: state === 'active', starting, waiting, writingCall })
     const toolName = activity.step?.kind === 'tool' ? activity.step.tool : null
     const compacting = activity.step?.kind === 'compacting'
     return {
@@ -161,7 +162,7 @@ function useLiveActivity(nextWakeAt: number | undefined, now: number, starting: 
     }
     // structuralVersion: the log array is mutated in place for streamed deltas.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [log, structuralVersion, state, starting, approvals, asks, suspend, nextWakeAt, now])
+  }, [log, structuralVersion, state, starting, approvals, asks, suspend, writingCall, nextWakeAt, now])
 }
 
 /** Sections that fold when the panel would scroll, first to fold first. */

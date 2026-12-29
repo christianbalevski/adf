@@ -157,6 +157,22 @@ describe('compaction phase', () => {
     expect(activityOf([user, call, result, notice('n', 'Compacting conversation history (context limit reached)…')], active)).toEqual(compacting)
   })
 
+  it('covers the agent\'s own compaction from its call to the end, timed from the call', () => {
+    const compact = { ...entry('compact', 'tool_call', { name: 'loop_compact', tool_id: 'compact' }), timestamp: 20 }
+    const asked = entry('asked', 'tool_result', { tool_use_id: 'compact', isError: false })
+    const started = { ...notice('n', 'Compacting conversation history...'), timestamp: 30 }
+    expect(getLoopActivity([user], { ...active, writingCall: { tool: 'loop_compact', since: 10 } }).step).toEqual({ kind: 'compacting', since: 10 })
+    expect(getLoopActivity([user, compact], active).step).toEqual({ kind: 'compacting', since: 20 })
+    expect(getLoopActivity([user, compact, asked, started], active).step).toEqual({ kind: 'compacting', since: 20 })
+    expect(getLiveStep([user, compact])).toEqual({ text: 'Compacting…', running: true })
+    expect(getLiveStep([user], { tool: 'loop_compact', since: 10 })).toEqual({ text: 'Compacting…', running: true })
+    // The compacted log keeps the call and its result, and the next compaction has its own time.
+    const compacted = [entry('summary', 'compaction'), compact, asked]
+    expect(getLoopActivity(compacted, active).step?.kind).toBe('thinking')
+    const auto = { ...notice('a', 'Auto-compacting conversation history...'), timestamp: 90 }
+    expect(getLoopActivity([...compacted, auto], active).step).toEqual({ kind: 'compacting', since: 90 })
+  })
+
   it('ends the phase once compaction failed or the compacted log arrived', () => {
     const started = notice('n', 'Compacting conversation history (manual)...')
     const failed = notice('f', 'Compaction failed — history preserved, will retry. (timeout)')

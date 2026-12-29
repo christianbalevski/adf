@@ -14,7 +14,8 @@ import { nanoid } from 'nanoid'
 import type { AskQuestion } from '../../shared/utils/ask-form'
 import { findApprovalTargetEntry } from './approval-target'
 import { interruptedBlockIndexes, lacksSeq, pendingBlockIndexes, pendingToolResultIndexes } from './live-seq'
-import { deliverQueuedMessages } from '../utils/queued-delivery'
+import { deliverAfterCompaction, deliverQueuedMessages } from '../utils/queued-delivery'
+import { compactsBetweenTurns } from '../utils/loop-activity'
 import { openAgentKey, openApi, useOpenRuntime } from '../utils/runtime-api'
 import { captureAgentView, isCurrentAgentView } from '../utils/agent-view'
 
@@ -158,6 +159,7 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
     const loop = event.loop ?? MAIN_LOOP
     const slice = selectLoopSlice(agentStore, loop)
     if (ENDS_WRITING_CALL.has(event.type)) agentStore.setWritingCall(null, loop)
+    const compacting = compactsBetweenTurns(slice)
 
     switch (event.type) {
       case 'state_changed': {
@@ -691,6 +693,11 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         useEditorTabsStore.getState().updateTabFromExternal(payload.path, payload.content, payload.revision !== undefined ? { revision: payload.revision, writer: payload.writer } : undefined)
         break
       }
+    }
+
+    if (compacting && !compactsBetweenTurns(selectLoopSlice(useAgentStore.getState(), loop))) {
+      const key = openAgentKey()
+      if (key) deliverAfterCompaction(key, loop)
     }
   }
 }

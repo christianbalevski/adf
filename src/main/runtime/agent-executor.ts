@@ -6184,6 +6184,13 @@ export class AgentExecutor extends EventEmitter {
       if (this.lastCompactionFailureDetail !== detail) {
         this.lastCompactionFailureDetail = detail
         this.addRuntimeNotice(`[System] Compaction failed: ${detail}. Your history is preserved; compaction will be retried.`)
+      } else {
+        // The model knows; the owner's view still has to learn that this attempt ended.
+        this.emitEvent({
+          type: 'context_injected',
+          payload: { category: 'status', content: `Compaction failed again: ${detail}` },
+          timestamp: Date.now()
+        })
       }
       this.emitRuntimeEvent('loop.compaction_failed', { reason: detail, trigger: reason })
       return this.estimateRequestMessageTokens()

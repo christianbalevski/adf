@@ -10,7 +10,7 @@ import { useCompactNavigationStore } from '../../stores/compact-navigation.store
 import { lacksSeq, pickOldestSeq } from '../../hooks/live-seq'
 import { rebindPendingRequests } from '../../hooks/approval-target'
 import { captureAgentView, isCurrentAgentView } from '../../utils/agent-view'
-import { sendQueuedMessages, type ComposerDelivery } from '../../utils/queued-delivery'
+import { deliverAfterCompaction, sendQueuedMessages, type ComposerDelivery } from '../../utils/queued-delivery'
 import { sendComposerMessage, type SendRoute } from '../../utils/composer-send'
 import { composerMedia, gateAttachments, type RefusedAttachment } from '../../utils/attachment-gate'
 import type { LoopMedia } from '../../../shared/types/media.types'
@@ -931,6 +931,14 @@ export const LogEntryRow = memo(({
   )
 })
 
+function QueueIcon() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path d="M4 5.25h12M4 10h12M4 14.75h7.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 /**
  * One loop's stream + composer. `loop` selects the store slice AND the target
  * of every send, so main's tab is byte-for-byte the pre-loops behaviour and a
@@ -1167,6 +1175,8 @@ function LoopStream({ loop }: { loop: string }) {
     autonomous,
     writingCall,
   }), [log, structuralVersion, isActive, starting, pendingApprovals, pendingAsks, pendingSuspend, autonomous, writingCall])
+  // No message reaches the model until the history is rewritten: the composer only queues.
+  const compacting = activity.step?.kind === 'compacting'
 
   // The streaming entry is mutated in place, so the grouping passes above hold
   // the object it had when it was appended. Swap the live one back in at the
@@ -1695,9 +1705,15 @@ function LoopStream({ loop }: { loop: string }) {
 
   /** The `/compact` command, also behind an error row's Compact. */
   const runCompact = useCallback(async () => {
-    const result = await openApi()?.compactLoop()
-    if (!result?.success) say(`/compact — ${result?.error ?? 'no agent is running.'}`)
-  }, [say])
+    // The status line shows the one that runs.
+    if (compacting) return
+    try {
+      const result = await openApi()?.compactLoop()
+      if (!result?.success) say(`/compact — ${result?.error ?? 'no agent is running.'}`)
+    } finally {
+      if (agentKeyOpen) deliverAfterCompaction(agentKeyOpen, loop)
+    }
+  }, [say, compacting, agentKeyOpen, loop])
 
   const buildAttachment = useCallback(async (file: File): Promise<PendingAttachment | null> => {
     const mimeType = inferMimeType(file)
@@ -1770,7 +1786,7 @@ function LoopStream({ loop }: { loop: string }) {
    */
   const sendUserMessage = async (message: string, content: ContentBlock[], previews: string[], delivery: ComposerDelivery = 'send'): Promise<SendRoute> => {
     pinToBottom()
-    return sendComposerMessage({ filePath, runtimeId: openRuntime, loop, loopState: state, agentState, delivery }, message, content, previews)
+    return sendComposerMessage({ filePath, runtimeId: openRuntime, loop, loopState: state, agentState, delivery, compacting }, message, content, previews)
   }
 
   // A failed send puts what the owner wrote back in the composer (this tab's
@@ -2524,14 +2540,16 @@ function LoopStream({ loop }: { loop: string }) {
                   {messageQueue.map((msg, index) => (
                     <div key={msg.id} data-queued-message className="flex flex-wrap items-center gap-x-1 rounded-[var(--radius-sm)] border border-[var(--rule)] bg-[var(--paper-sunken)] px-1.5 py-0.5 text-xs">
                       <span className="min-w-0 flex-1 truncate text-[var(--ink)]">{msg.text}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleInterruptSend(msg.id)}
-                        title="Delivered at the agent's next step without stopping its work. Use Stop to interrupt."
-                        className="min-h-7 px-1 font-medium text-[var(--blue)] hover:underline"
-                      >
-                        Send now
-                      </button>
+                      {!compacting && (
+                        <button
+                          type="button"
+                          onClick={() => handleInterruptSend(msg.id)}
+                          title="Delivered at the agent's next step without stopping its work. Use Stop to interrupt."
+                          className="min-h-7 px-1 font-medium text-[var(--blue)] hover:underline"
+                        >
+                          Send now
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`Remove queued message ${index + 1}`}
@@ -2741,7 +2759,7 @@ function LoopStream({ loop }: { loop: string }) {
                     </Button>
                   </Tooltip>
                 )}
-                {turnRunning && (
+                {turnRunning && !compacting && (
                   <Tooltip tip="Queue for after this turn" shortcut={formatKey(QUEUE_MESSAGE, IS_MAC)} className="mb-1 flex shrink-0">
                     <Button
                       type="button"
@@ -2751,14 +2769,12 @@ function LoopStream({ loop }: { loop: string }) {
                       className="w-[var(--adf-ui-control-height)] px-0 [&_svg]:shrink-0"
                       aria-label="Queue message"
                     >
-                      <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path d="M4 5.25h12M4 10h12M4 14.75h7.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
-                      </svg>
+                      <QueueIcon />
                     </Button>
                   </Tooltip>
                 )}
                 <Tooltip
-                  tip={isActive ? 'Send at the next safe step' : agentState === 'off' ? 'Start agent' : 'Send'}
+                  tip={compacting ? 'Queue' : isActive ? 'Send at the next safe step' : agentState === 'off' ? 'Start agent' : 'Send'}
                   shortcut={compactComposer ? undefined : 'Enter'}
                   className="mb-1 flex shrink-0"
                 >
@@ -2767,11 +2783,13 @@ function LoopStream({ loop }: { loop: string }) {
                     disabled={!canSubmit}
                     variant="primary"
                     className="w-[var(--adf-ui-control-height)] px-0 [&_svg]:shrink-0"
-                    aria-label={agentState === 'off' ? 'Start agent' : 'Send'}
+                    aria-label={compacting ? 'Queue message' : agentState === 'off' ? 'Start agent' : 'Send'}
                   >
-                    <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                      <path d="M10 16V4m0 0L5.25 8.75M10 4l4.75 4.75" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
+                    {compacting ? <QueueIcon /> : (
+                      <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M10 16V4m0 0L5.25 8.75M10 4l4.75 4.75" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    )}
                   </Button>
                 </Tooltip>
               </div>
