@@ -76,7 +76,7 @@ it('that fails while a graceful stop waits for the running turn', async () => {
     finishTurn = () => resolve({ id: 'done', content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } })
   }))
   const { agent, check } = await startAgent('async function check() { throw new Error("not available") }', provider)
-  expect((await check()).rejected).toBeUndefined()
+  expect((await check()).rejected).toEqual({ code: 500, reason: 'Middleware failed' })
 
   const message = { seq: 0, role: 'user' as const, content_json: [{ type: 'text' as const, text: 'hi' }], created_at: Date.now() }
   const turn = agent.dispatch(createDispatch(createEvent({ type: 'chat', source: 'test', data: { message } }), { scope: 'agent' }))

@@ -147,7 +147,7 @@ When a tool is `enabled` and `restricted`, LLM loop calls need HIL approval, whe
 When `true` and a middleware lambda's source file is not authorized, the middleware is **skipped** without an error. The message passes through unmodified and a warning is logged:
 
 ```
-[warn] Middleware lib/transform.ts skipped — not authorized
+[warn] Middleware lib/transform.ts:transform skipped — not authorized
 ```
 
 An error would reject the inbound message because of a setting on the receiver's side.

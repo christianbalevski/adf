@@ -9,7 +9,7 @@ import type { MiddlewareRef } from '../../shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { CodeSandboxService } from '../runtime/code-sandbox'
 import type { AdfCallHandler } from '../runtime/adf-call-handler'
-import { loadLambdaSource, type LambdaSource } from '../runtime/ts-transpiler'
+import { loadLambdaSource } from '../runtime/ts-transpiler'
 import { configIdOwner, sandboxIdFor } from '../runtime/sandbox-id'
 import { withSource } from '../runtime/execution-context'
 import { withAuthorization } from '../runtime/authorization-context'
@@ -39,17 +39,117 @@ export interface MiddlewareChainResult {
 const SAFE_FN_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 /** Workspace-relative lambda path: no quotes, backslashes, newlines or traversal. */
 const SAFE_FILE_PATH = /^[A-Za-z0-9_@./-]+$/
-/** The answers for a middleware that never gave one. A route sends them to the remote caller. */
+/** The answers for a middleware that gave none. A route sends them to the remote caller, so the details stay in the log. */
+const FAILED = { code: 500, reason: 'Middleware failed' }
 const STOPPED = { code: 503, reason: 'Middleware stopped before it finished; try again' }
 const TOO_LATE = { code: 503, reason: 'Middleware did not finish within its time limit; try again' }
 
-/** The rejection for a middleware that ended without an answer; undefined for one that failed on its own. */
-function rejectionFor(errorCode: string | undefined, handler: AdfCallHandler): MiddlewareChainResult['rejected'] {
+/** Middleware that gave no answer. `errorCode` and `stdout` are those of its run. */
+class NoAnswerError extends Error {
+  constructor(message: string, readonly errorCode?: string, readonly stdout?: string) {
+    super(message)
+  }
+}
+
+function rejectionFor(errorCode: string | undefined, handler: AdfCallHandler): { code: number; reason: string } {
   // Stopping an agent, or the daemon, ends what middleware waits for (MCP servers, shells), so any error can come from that.
   if (handler.agentStopping || RuntimeGate.tearingDown || errorCode === 'SANDBOX_TERMINATED') return STOPPED
   // SANDBOX_BUSY: the time limit passed while it waited for a free sandbox.
   if (errorCode === 'TIMEOUT' || errorCode === 'SANDBOX_BUSY') return TOO_LATE
-  return undefined
+  return FAILED
+}
+
+/** The answer a middleware returned. Nothing and null leave the data unchanged. */
+function parseOutput(result: unknown, stdout?: string): MiddlewareOutput {
+  let output: unknown
+  try {
+    output = (typeof result === 'string' ? JSON.parse(result) : result) ?? {}
+  } catch { /* text, or an object that JSON cannot carry */ }
+  if (typeof output !== 'object' || output === null || Array.isArray(output)) {
+    throw new NoAnswerError('It must return an object that JSON can represent, or nothing', undefined, stdout)
+  }
+  return output
+}
+
+/**
+ * Run one middleware. Returns null when its file is not authorized and has to
+ * be: it is skipped. Throws when it gives no answer.
+ */
+async function runMiddleware(
+  lambda: string,
+  input: MiddlewareInput,
+  workspace: AdfWorkspace,
+  codeSandboxService: CodeSandboxService,
+  adfCallHandler: AdfCallHandler,
+  agentId: string
+): Promise<{ output: MiddlewareOutput; stdout?: string } | null> {
+  const lastColon = lambda.lastIndexOf(':')
+  const filePath = lambda.slice(0, Math.max(lastColon, 0))
+  const fnName = lambda.slice(lastColon + 1)
+  // Anything outside a strict allowlist is refused rather than escaped: a
+  // lambda ref is config, never a place for JS.
+  if (!SAFE_FN_NAME.test(fnName) || !SAFE_FILE_PATH.test(filePath) || filePath.includes('..')) {
+    throw new NoAnswerError(`Invalid lambda reference: "${lambda}" must be "<path>:<functionName>" with a plain path and identifier`)
+  }
+
+  const maySkip = (authorized: boolean): boolean =>
+    !authorized && (workspace.getAgentConfig().security?.require_middleware_authorization ?? true)
+  const source = await loadLambdaSource(workspace, filePath).catch((err: unknown) => {
+    // It does not compile. That matters only when it would run.
+    if (maySkip(workspace.isFileAuthorized(filePath))) return undefined
+    throw err
+  })
+  if (source === null) throw new NoAnswerError(`File not found: ${filePath}`)
+  if (source === undefined || maySkip(source.authorized)) return null
+  const { code, authorized } = source
+
+  // Set authorization context for any adf.* calls within this middleware.
+  // The legacy field is kept in sync; per-call ALS scope below is what
+  // actually drives handleCall's authorization check.
+  adfCallHandler.setAuthorizationContext(authorized)
+  const onAdfCall = (method: string, args: unknown) =>
+    withAuthorization(authorized, () => adfCallHandler.handleCall(method, args))
+  const toolConfig = {
+    enabledTools: adfCallHandler.getEnabledToolNames(),
+    hilTools: adfCallHandler.getHilToolNames(),
+    isAuthorized: authorized
+  }
+
+  const config = workspace.getAgentConfig()
+  const eventSource = `lambda:${filePath}:${fnName}`
+  const t0 = performance.now()
+  emitUmbilicalEvent({
+    event_type: 'lambda.started',
+    agentId: config.id,
+    source: eventSource,
+    payload: { lambda_path: filePath, function_name: fnName, kind: 'middleware' }
+  })
+  const result = await outsideToolCall(() => withSource(eventSource, config.id, () =>
+    codeSandboxService.execute(
+      sandboxIdFor(agentId, 'mw', input.point),
+      code,
+      config.limits?.execution_timeout_ms,
+      onAdfCall,
+      toolConfig,
+      {
+        handlerAuthorized: authorized,
+        agent: configIdOwner(config.id),
+        call: { fn: fnName, arg: input, missing: `Middleware function ${fnName} not found in ${filePath}` },
+      }
+    )
+  ))
+  emitUmbilicalEvent({
+    event_type: result.error ? 'lambda.failed' : 'lambda.completed',
+    agentId: config.id,
+    source: eventSource,
+    payload: {
+      lambda_path: filePath, function_name: fnName, kind: 'middleware',
+      duration_ms: +(performance.now() - t0).toFixed(2),
+      ...(result.error ? { error: result.error } : {})
+    }
+  })
+  if (result.error) throw new NoAnswerError(result.error, result.errorCode, result.stdout)
+  return { output: parseOutput(result.result, result.stdout), stdout: result.stdout }
 }
 
 /**
@@ -57,9 +157,8 @@ function rejectionFor(errorCode: string | undefined, handler: AdfCallHandler): M
  * Each middleware receives the current data + accumulated meta.
  * If any middleware returns `reject`, the chain short-circuits.
  *
- * A middleware that fails is skipped, so a broken one does not block all
- * traffic. One that was ended before it answered (Stop, Kill, a crash, the time
- * limit) rejects: the data must not pass without the check.
+ * A middleware that gives no answer rejects, whatever the cause: the data must
+ * not pass without the check. Only one whose file is not authorized is skipped.
  */
 export async function executeMiddlewareChain(
   refs: MiddlewareRef[],
@@ -69,157 +168,41 @@ export async function executeMiddlewareChain(
   adfCallHandler: AdfCallHandler,
   agentId: string
 ): Promise<MiddlewareChainResult> {
-  let currentData = input.data
-  let currentMeta = { ...input.meta }
+  const { point } = input
+  let data = input.data
+  let meta = { ...input.meta }
 
-  const sandboxId = sandboxIdFor(agentId, 'mw', input.point)
-
-  for (const ref of refs) {
-    const lastColon = ref.lambda.lastIndexOf(':')
-    if (lastColon <= 0) {
-      workspace.insertLog('warn', 'middleware', 'execute', ref.lambda, `Invalid lambda format: ${ref.lambda}`)
-      continue
-    }
-    const filePath = ref.lambda.slice(0, lastColon)
-    const fnName = ref.lambda.slice(lastColon + 1)
-
-    // Anything outside a strict allowlist is refused rather than escaped: a
-    // lambda ref is config, never a place for JS.
-    if (!SAFE_FN_NAME.test(fnName) || !SAFE_FILE_PATH.test(filePath) || filePath.includes('..')) {
-      workspace.insertLog('warn', 'middleware', 'execute', ref.lambda,
-        `Invalid lambda reference: "${ref.lambda}" must be "<path>:<functionName>" with a plain path and identifier`)
-      continue
-    }
-
-    let source: LambdaSource | null
-    try {
-      source = await loadLambdaSource(workspace, filePath)
-    } catch (err) {
-      workspace.insertLog('error', 'middleware', 'execute', ref.lambda, `${err instanceof Error ? err.message : String(err)}`)
-      continue
-    }
-    if (source === null) {
-      workspace.insertLog('warn', 'middleware', 'execute', ref.lambda, `File not found: ${filePath}`)
-      continue
-    }
-
-    // Middleware authorization check
-    const config = workspace.getAgentConfig()
-    const requireAuth = config.security?.require_middleware_authorization ?? true
-    const { code, authorized: fileAuthorized } = source
-
-    if (requireAuth && !fileAuthorized) {
-      workspace.insertLog('warn', 'middleware', 'skipped', ref.lambda,
-        `Middleware ${filePath} skipped — not authorized`)
-      continue
-    }
-
-    // Set authorization context for any adf.* calls within this middleware.
-    // The legacy field is kept in sync; per-call ALS scope below is what
-    // actually drives handleCall's authorization check.
-    adfCallHandler.setAuthorizationContext(fileAuthorized)
-    const onAdfCall = (method: string, args: unknown) =>
-      withAuthorization(fileAuthorized, () => adfCallHandler.handleCall(method, args))
-    const toolConfig = {
-      enabledTools: adfCallHandler.getEnabledToolNames(),
-      hilTools: adfCallHandler.getHilToolNames(),
-      isAuthorized: fileAuthorized
-    }
-
+  for (const { lambda } of refs) {
     // The outcome holds without its log entry: Stop and Kill can close the file first.
-    const log = (level: string, event: string, message: string, data?: unknown): void => {
-      try { workspace.insertLog(level, 'middleware', event, ref.lambda, message, data) } catch (err) {
+    const log = (level: string, event: string, message: string, details?: unknown): void => {
+      try { workspace.insertLog(level, 'middleware', event, lambda, message, details) } catch (err) {
         console.warn(`[Middleware] Log entry not written (${message}):`, err)
       }
     }
 
-    const middlewareInput: MiddlewareInput = {
-      point: input.point,
-      data: currentData,
-      meta: currentMeta
-    }
-
+    let ran: Awaited<ReturnType<typeof runMiddleware>>
     try {
-      const config = workspace.getAgentConfig()
-      const timeout = config.limits?.execution_timeout_ms
-
-      const t0 = performance.now()
-      emitUmbilicalEvent({
-        event_type: 'lambda.started',
-        agentId: config.id,
-        source: `lambda:${filePath}:${fnName}`,
-        payload: { lambda_path: filePath, function_name: fnName, kind: 'middleware' }
-      })
-      const result = await outsideToolCall(() => withSource(`lambda:${filePath}:${fnName}`, config.id, () =>
-        codeSandboxService.execute(
-          sandboxId,
-          code,
-          timeout,
-          onAdfCall,
-          toolConfig,
-          {
-            handlerAuthorized: fileAuthorized,
-            agent: configIdOwner(config.id),
-            call: { fn: fnName, arg: middlewareInput, missing: `Middleware function ${fnName} not found in ${filePath}` },
-          }
-        )
-      ))
-      emitUmbilicalEvent({
-        event_type: result.error ? 'lambda.failed' : 'lambda.completed',
-        agentId: config.id,
-        source: `lambda:${filePath}:${fnName}`,
-        payload: {
-          lambda_path: filePath, function_name: fnName, kind: 'middleware',
-          duration_ms: +(performance.now() - t0).toFixed(2),
-          ...(result.error ? { error: result.error } : {})
-        }
-      })
-
-      if (result.error) {
-        const rejected = rejectionFor(result.errorCode, adfCallHandler)
-        log('error', 'execute',
-          rejected ? `Rejected: ${ref.lambda} gave no answer. ${result.error}` : `Error in ${ref.lambda}`,
-          { error: result.error, stdout: result.stdout || undefined })
-        if (rejected) return { data: currentData, meta: currentMeta, rejected }
-        continue
-      }
-
-      let output: MiddlewareOutput = {}
-      try {
-        // null, like nothing, leaves the data unchanged.
-        output = (typeof result.result === 'string' ? JSON.parse(result.result) : result.result) ?? {}
-      } catch {
-        // Non-JSON result — treat as pass-through
-      }
-
-      if (output.reject) {
-        log('warn', 'reject',
-          `Rejected: ${output.reject.code} ${output.reject.reason}`, { stdout: result.stdout || undefined })
-        return {
-          data: currentData,
-          meta: currentMeta,
-          rejected: output.reject
-        }
-      }
-
-      // Log successful execution (include stdout if any)
-      log('info', 'execute',
-        `${input.point} middleware OK${output.data != null ? ' (transformed)' : ''}`,
-        result.stdout ? { stdout: result.stdout } : undefined)
-
-      if (output.data != null) {
-        currentData = output.data
-      }
-
-      if (output.meta) {
-        currentMeta = { ...currentMeta, ...output.meta }
-      }
+      ran = await runMiddleware(lambda, { point, data, meta }, workspace, codeSandboxService, adfCallHandler, agentId)
     } catch (err) {
-      log('error', 'execute', `Exception in ${ref.lambda}: ${err}`)
-      const rejected = rejectionFor(undefined, adfCallHandler)
-      if (rejected) return { data: currentData, meta: currentMeta, rejected }
+      const error = err instanceof Error ? err.message : String(err)
+      const { errorCode, stdout } = err instanceof NoAnswerError ? err : {} as Partial<NoAnswerError>
+      log('error', 'execute', `Rejected: ${lambda} gave no answer. ${error}`, { error, stdout: stdout || undefined })
+      return { data, meta, rejected: rejectionFor(errorCode, adfCallHandler) }
     }
+    if (!ran) {
+      log('warn', 'skipped', `Middleware ${lambda} skipped — not authorized`)
+      continue
+    }
+
+    const { output, stdout } = ran
+    if (output.reject) {
+      log('warn', 'reject', `Rejected: ${output.reject.code} ${output.reject.reason}`, { stdout: stdout || undefined })
+      return { data, meta, rejected: output.reject }
+    }
+    log('info', 'execute', `${point} middleware OK${output.data != null ? ' (transformed)' : ''}`, stdout ? { stdout } : undefined)
+    if (output.data != null) data = output.data
+    if (output.meta) meta = { ...meta, ...output.meta }
   }
 
-  return { data: currentData, meta: currentMeta }
+  return { data, meta }
 }
