@@ -28,7 +28,8 @@ export interface SavedText {
 export function useSavedText(value: string, commit: (text: string) => void, { entry = '', label }: { entry?: string; label?: string } = {}): SavedText {
   const [draft, setDraft] = useState<{ text: string; value: string; entry: string } | null>(null)
   const [problem, setProblem] = useState<{ text: string; changed?: boolean } | null>(null)
-  const discard = () => { setDraft(null); setProblem(null) }
+  // Settled at once: the field can go away with its draft, in the same update.
+  const discard = () => { entryOfDraft.settled = true; setDraft(null); setProblem(null) }
   /** False: the draft is still there, with the reason. */
   const write = (over = false): boolean => {
     if (draft && draft.text !== value) {
@@ -48,7 +49,7 @@ export function useSavedText(value: string, commit: (text: string) => void, { en
     return true
   }
   // What was refused already is not tried again when the form is left.
-  useDraft(draft && draft.text !== value ? label ?? `text ${quoted(draft.text)}` : null, problem ? undefined : write)
+  const entryOfDraft = useDraft(draft && draft.text !== value ? label ?? `text ${quoted(draft.text)}` : null, problem ? undefined : write)
   return {
     text: draft?.text ?? value,
     problem: problem?.text ?? null,

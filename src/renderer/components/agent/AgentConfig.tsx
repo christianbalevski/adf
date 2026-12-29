@@ -237,6 +237,7 @@ import { RuntimeCopyNotes } from '../mcp/RuntimeCopyNotes'
 import { cleanText, shownText } from '../../../shared/utils/review-text'
 import { EndpointField, HiddenTextNote, ServerCommand, shownEndpoint } from './config-file-text'
 import { readStreamBindings } from '../../../shared/utils/host-stream-bindings'
+import { MiddlewareList } from './middleware-list'
 import { commaList, CommaSepInput, NumberInput, SavedTextField } from './saved-text-field'
 import { failureReason, reportFailure } from '../../stores/failure-notices.store'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
@@ -1440,11 +1441,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
   // successor. The form is one document's, so switching agent starts clean.
   const paramKeys = useRowKeys(local?.model.params)
   const loopKeys = useRowKeys(local?.loops)
-  const inboxMwKeys = useRowKeys(local?.security?.middleware?.inbox)
-  const outboxMwKeys = useRowKeys(local?.security?.middleware?.outbox)
-  const fetchMwKeys = useRowKeys(local?.security?.fetch_middleware)
   const apiRouteKeys = useRowKeys(local?.serving?.api)
-  const routeMwKeys = useRowKeysGroup()
   const triggerTargetKeys = useRowKeysGroup()
   const wsConnKeys = useRowKeys(local?.ws_connections)
   // A file can hold anything here.
@@ -3805,110 +3802,30 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
 
             {/* Inbox Middleware */}
             <div className="mb-2">
-              <div className="flex items-center justify-between mb-0.5">
-                <span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium">Inbox</span>
-                <button
-                  onClick={() => {
-                    const mw = [...(local.security?.middleware?.inbox ?? []), { lambda: '' }]
-                    inboxMwKeys.append()
-                    save({
-                      ...local,
-                      security: { ...local.security, middleware: { ...local.security?.middleware, inbox: mw } }
-                    })
-                  }}
-                  className="text-[10px] text-blue-500 hover:text-blue-700 font-medium"
-                >
-                  + Add
-                </button>
-              </div>
-              {(local.security?.middleware?.inbox ?? []).map((ref, i) => (
-                <div key={inboxMwKeys.keys[i]} className="flex gap-1 items-center mb-1">
-                  <input
-                    type="text"
-                    value={ref.lambda}
-                    onChange={(e) => {
-                      const mw = [...(local.security?.middleware?.inbox ?? [])]
-                      mw[i] = { lambda: e.target.value }
-                      save({
-                        ...local,
-                        security: { ...local.security, middleware: { ...local.security?.middleware, inbox: mw } }
-                      })
-                    }}
-                    placeholder="lib/middleware.ts:onInbox"
-                    className="flex-1 px-2 py-1 text-xs font-mono border border-neutral-300 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-100 rounded-md focus:outline-none focus:border-blue-400"
-                  />
-                  <button
-                    onClick={() => {
-                      const mw = (local.security?.middleware?.inbox ?? []).filter((_, j) => j !== i)
-                      inboxMwKeys.removeAt(i)
-                      save({
-                        ...local,
-                        security: { ...local.security, middleware: { ...local.security?.middleware, inbox: mw.length > 0 ? mw : undefined } }
-                      })
-                    }}
-                    className="text-xs text-red-400 hover:text-red-600 px-1"
-                  >
-                    &times;
-                  </button>
-                </div>
-              ))}
+              <MiddlewareList
+                label={<span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium">Inbox</span>}
+                name="inbox"
+                value={local.security?.middleware?.inbox}
+                placeholder="lib/middleware.ts:onInbox"
+                onChange={(inbox) => save({ ...local, security: { ...local.security, middleware: { ...local.security?.middleware, inbox } } })}
+              />
             </div>
 
             {/* Outbox Middleware */}
             <div className="mb-2">
-              <div className="flex items-center justify-between mb-0.5">
-                <span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium">Outbox</span>
-                <button
-                  onClick={() => {
-                    const mw = [...(local.security?.middleware?.outbox ?? []), { lambda: '' }]
-                    outboxMwKeys.append()
-                    save({
-                      ...local,
-                      security: { ...local.security, middleware: { ...local.security?.middleware, outbox: mw } }
-                    })
-                  }}
-                  className="text-[10px] text-blue-500 hover:text-blue-700 font-medium"
-                >
-                  + Add
-                </button>
-              </div>
-              {(local.security?.middleware?.outbox ?? []).map((ref, i) => (
-                <div key={outboxMwKeys.keys[i]} className="flex gap-1 items-center mb-1">
-                  <input
-                    type="text"
-                    value={ref.lambda}
-                    onChange={(e) => {
-                      const mw = [...(local.security?.middleware?.outbox ?? [])]
-                      mw[i] = { lambda: e.target.value }
-                      save({
-                        ...local,
-                        security: { ...local.security, middleware: { ...local.security?.middleware, outbox: mw } }
-                      })
-                    }}
-                    placeholder="lib/middleware.ts:onOutbox"
-                    className="flex-1 px-2 py-1 text-xs font-mono border border-neutral-300 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-100 rounded-md focus:outline-none focus:border-blue-400"
-                  />
-                  <button
-                    onClick={() => {
-                      const mw = (local.security?.middleware?.outbox ?? []).filter((_, j) => j !== i)
-                      outboxMwKeys.removeAt(i)
-                      save({
-                        ...local,
-                        security: { ...local.security, middleware: { ...local.security?.middleware, outbox: mw.length > 0 ? mw : undefined } }
-                      })
-                    }}
-                    className="text-xs text-red-400 hover:text-red-600 px-1"
-                  >
-                    &times;
-                  </button>
-                </div>
-              ))}
+              <MiddlewareList
+                label={<span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium">Outbox</span>}
+                name="outbox"
+                value={local.security?.middleware?.outbox}
+                placeholder="lib/middleware.ts:onOutbox"
+                onChange={(outbox) => save({ ...local, security: { ...local.security, middleware: { ...local.security?.middleware, outbox } } })}
+              />
             </div>
 
             </div>
             {/* Fetch Middleware */}
-            <div>
-              <div className="flex items-center justify-between mb-0.5">
+            <MiddlewareList
+              label={
                 <div className="flex items-center gap-1">
                   <span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium">Fetch</span>
                   {!isSectionLocked('security') && (
@@ -3919,54 +3836,12 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                     />
                   )}
                 </div>
-                <button
-                  onClick={() => {
-                    const mw = [...(local.security?.fetch_middleware ?? []), { lambda: '' }]
-                    fetchMwKeys.append()
-                    save({
-                      ...local,
-                      security: { ...local.security, fetch_middleware: mw }
-                    })
-                  }}
-                  className="text-[10px] text-blue-500 hover:text-blue-700 font-medium"
-                >
-                  + Add
-                </button>
-              </div>
-              <div>
-              {(local.security?.fetch_middleware ?? []).map((ref, i) => (
-                <div key={fetchMwKeys.keys[i]} className="flex gap-1 items-center mb-1">
-                  <input
-                    type="text"
-                    value={ref.lambda}
-                    onChange={(e) => {
-                      const mw = [...(local.security?.fetch_middleware ?? [])]
-                      mw[i] = { lambda: e.target.value }
-                      save({
-                        ...local,
-                        security: { ...local.security, fetch_middleware: mw }
-                      })
-                    }}
-                    placeholder="lib/middleware.ts:onFetch"
-                    className="flex-1 px-2 py-1 text-xs font-mono border border-neutral-300 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-100 rounded-md focus:outline-none focus:border-blue-400"
-                  />
-                  <button
-                    onClick={() => {
-                      const mw = (local.security?.fetch_middleware ?? []).filter((_, j) => j !== i)
-                      fetchMwKeys.removeAt(i)
-                      save({
-                        ...local,
-                        security: { ...local.security, fetch_middleware: mw.length > 0 ? mw : undefined }
-                      })
-                    }}
-                    className="text-xs text-red-400 hover:text-red-600 px-1"
-                  >
-                    &times;
-                  </button>
-                </div>
-              ))}
-              </div>
-            </div>
+              }
+              name="fetch"
+              value={local.security?.fetch_middleware}
+              placeholder="lib/middleware.ts:onFetch"
+              onChange={(fetch_middleware) => save({ ...local, security: { ...local.security, fetch_middleware } })}
+            />
           </div>
 
           {/* Middleware authorization */}
@@ -4263,58 +4138,17 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                         <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">Include on Agent Card</span>
                       </label>
                     </div>
-                    {/* Per-route list: its keys hang off the route's own row key. */}
-                    {(() => {
-                    const mwKeys = routeMwKeys.for(apiRouteKeys.keys[i], route.middleware ?? [])
-                    return (
-                    <div>
-                      <div className="flex items-center justify-between mb-0.5">
-                        <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">middleware</span>
-                        <button
-                          onClick={() => {
-                            const api = [...(local.serving?.api ?? [])]
-                            const mw = [...(route.middleware ?? []), { lambda: '' }]
-                            api[i] = { ...api[i], middleware: mw }
-                            mwKeys.append()
-                            save({ ...local, serving: { ...(local.serving ?? {}), api } })
-                          }}
-                          className="text-[10px] text-blue-500 hover:text-blue-700 font-medium"
-                        >
-                          + Add
-                        </button>
-                      </div>
-                      {(route.middleware ?? []).map((ref, j) => (
-                        <div key={mwKeys.keys[j]} className="flex gap-1 items-center mb-1">
-                          <input
-                            type="text"
-                            value={ref.lambda}
-                            onChange={(e) => {
-                              const api = [...(local.serving?.api ?? [])]
-                              const mw = [...(route.middleware ?? [])]
-                              mw[j] = { lambda: e.target.value }
-                              api[i] = { ...api[i], middleware: mw }
-                              save({ ...local, serving: { ...(local.serving ?? {}), api } })
-                            }}
-                            placeholder="lib/auth.ts:checkToken"
-                            className="flex-1 px-2 py-1 text-xs font-mono border border-neutral-300 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-100 rounded-md focus:outline-none focus:border-blue-400"
-                          />
-                          <button
-                            onClick={() => {
-                              const api = [...(local.serving?.api ?? [])]
-                              const mw = (route.middleware ?? []).filter((_, k) => k !== j)
-                              api[i] = { ...api[i], middleware: mw.length > 0 ? mw : undefined }
-                              mwKeys.removeAt(j)
-                              save({ ...local, serving: { ...(local.serving ?? {}), api } })
-                            }}
-                            className="text-xs text-red-400 hover:text-red-600 px-1"
-                          >
-                            &times;
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                    )
-                    })()}
+                    <MiddlewareList
+                      label={<span className="text-[10px] text-[var(--adf-ui-text-subtle)]">middleware</span>}
+                      name="route"
+                      value={route.middleware}
+                      placeholder="lib/auth.ts:checkToken"
+                      onChange={(middleware) => {
+                        const api = [...(local.serving?.api ?? [])]
+                        api[i] = { ...api[i], middleware }
+                        save({ ...local, serving: { ...(local.serving ?? {}), api } })
+                      }}
+                    />
                   </>
                 )}
               </div>

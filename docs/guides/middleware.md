@@ -72,7 +72,7 @@ interface MiddlewareOutput {
 
 Three behaviors:
 
-1. **Pass-through** — Return `{}` or `{ meta: { ... } }`. Data flows through unchanged. Returning nothing, `null`, or `{ data: null }` has the same effect.
+1. **Pass-through** — Return `{}` or `{ meta: { ... } }`. Data flows through unchanged. Returning nothing, `null`, or `{ data: null }` has the same effect. Any other value that is not an object, such as `false` or a text, is an [error](#error-handling). Example: `return isSpam && { reject: ... }` returns `false` for the messages that are not spam. Write `if (isSpam) return { reject: ... }`.
 2. **Transform** — Return `{ data: modifiedData }`. Downstream middleware and handlers see the modified data.
 3. **Reject** — Return `{ reject: { code: 403, reason: "Blocked" } }`. The pipeline stops immediately and the caller gets the rejection.
 
@@ -148,7 +148,7 @@ interface MiddlewareRef {
 
 The format is `filePath:functionName`, where `filePath` is relative to the agent's file store. The function name is required.
 
-**Reference validation.** Each `lambda` ref is validated before use: it must be `<path>:<identifier>` where the function name matches `^[A-Za-z_$][A-Za-z0-9_$]*$`, and the path matches `^[A-Za-z0-9_@./-]+$` and does not contain `..`. An invalid ref is **skipped with a warning log** and is not executed. The executor writes the function name into the generated wrapper source, so the validation prevents code injection through a ref. Message data is JSON-encoded in the wrapper (with U+2028/U+2029 escaped).
+**Reference validation.** Each `lambda` ref is validated before use: it must be `<path>:<identifier>` where the function name matches `^[A-Za-z_$][A-Za-z0-9_$]*$`, and the path matches `^[A-Za-z0-9_@./-]+$` and does not contain `..`. An invalid ref is not executed, and it **rejects** what the middleware would have checked (see [Error Handling](#error-handling)). The executor writes the function name into the generated wrapper source, so the validation prevents code injection through a ref. Message data is JSON-encoded in the wrapper (with U+2028/U+2029 escaped).
 
 ## Execution
 
@@ -168,15 +168,23 @@ Middleware lambdas run in the agent's [sandbox environment](code-execution.md) w
 
 ### Error Handling
 
-If a middleware lambda throws an error, or the referenced file/function is not found, the error is logged and the middleware is skipped — the chain continues with the next middleware. This prevents a broken middleware from blocking all traffic.
+Middleware that gives no answer rejects. The data does not pass without the check, and the rest of the chain does not run. The runtime writes the reason to the agent log, unless the agent's file is already closed. The sender does not receive that reason. See [Rejection Behavior](#rejection-behavior).
 
-If the middleware ends before it returns an answer, it rejects with code `503`. The runtime writes the reason to the agent log, unless the agent's file is already closed. The message or request can be sent again. This applies in these cases:
+The code is `500` when the middleware failed. The same message or request fails again until the cause is corrected:
+
+- The middleware throws an error.
+- The file or the function does not exist, the file does not compile, or the reference is invalid. A missing file and an invalid reference reject also when `require_middleware_authorization` is on.
+- The return value is not an object that JSON can represent. A `BigInt` or a circular reference in `data` also causes this.
+
+The code is `503` when the middleware ended before it returned an answer. The message or request can be sent again:
 
 - The middleware exceeds `limits.execution_timeout_ms` (60 seconds by default). Time spent waiting for a free sandbox can also reach the limit.
 - The middleware fails while its agent or the daemon is being stopped, for example because the MCP server it called was disconnected.
 - The sandbox crashes, cannot start, or is ended by **KILL**.
 
-A middleware that always exceeds the time limit rejects everything at its point. Correct it, remove it from the configuration, or raise the limit.
+Middleware that always fails or always exceeds the time limit rejects everything at its point. Correct it, or remove it from the configuration. For the time limit, you can also raise the limit.
+
+Middleware from a file that is not authorized is an exception: it is skipped, not run. See [Middleware Authorization](#middleware-authorization).
 
 ### Rejection Behavior
 
@@ -186,6 +194,7 @@ When middleware rejects, the caller receives the error:
 |-------|-----------------|
 | Route | HTTP response with the rejection `code` and `reason` as the error body |
 | Inbox (HTTP) | HTTP response with the rejection `code` and `reason` |
+| Inbox (WebSocket) | The message is not stored. The sender receives no answer |
 | Inbox (local) | Sender's outbox status set to `failed`, error returned to `msg_send` |
 | Outbox | Error returned to `msg_send` — message is not sent |
 | Fetch | `sys_fetch` returns an error result with the rejection reason |
@@ -361,7 +370,7 @@ In **Agent Config > Security**, a "Custom Middleware" area appears with three li
 - **Outbox** — Lambda references for outbound message middleware
 - **Fetch** — Lambda references for `sys_fetch` request middleware
 
-Each list has an **+ Add** button to add entries and an **x** button to remove them. Enter lambda references in `path/file.ts:functionName` format.
+Each list has an **+ Add** button to add entries and an **x** button to remove them. Enter lambda references in `path/file.ts:functionName` format. A reference is saved when you leave its field, and only when it is valid. A saved reference that is invalid is marked, because it rejects everything at its point.
 
 ### Route Cards
 

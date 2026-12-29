@@ -985,7 +985,8 @@ parentPort.on('message', async (msg) => {
   if (outcome.code !== 'TIMEOUT') {
     try { await drainPendingWork(localExecId, Math.min(deadline, Date.now() + 500), 1000); } catch (e) { /* best effort */ }
   }
-  post({ error: outcome.value === undefined ? 'Error' : outcome.value, errorCode: outcome.code });
+  // Never empty (throw new Error()): callers read an empty error as success.
+  post({ error: outcome.value || 'Error', errorCode: outcome.code });
 });
 
 // Unawaited adf.* rejections must not kill the worker.

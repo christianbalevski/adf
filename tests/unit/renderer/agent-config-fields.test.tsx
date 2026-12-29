@@ -116,6 +116,60 @@ async function start(next = agent('agent-1', 1111)) {
   expect(form.errors).toEqual([])
 }
 
+describe('a middleware reference', () => {
+  const lambda = (text = 'lib/middleware.ts:onInbox') => fields((n) => n.props.placeholder === text)
+  const inbox = (c: Config) => c.security?.middleware?.inbox
+  const alerts = () => form.find((n) => n.props.role === 'alert')
+
+  it('is saved when it is complete, not while it is typed', async () => {
+    await start()
+    await showSection('Security')
+    ;(form.find((n) => n.props['aria-label'] === 'Add inbox middleware')[0].props.onClick as () => void)()
+    await settle()
+    expect(alerts()).toHaveLength(0)
+    await type(lambda()[0], 'lib/mi')
+    await leave(lambda()[0])
+    await written()
+    expect(writes).toEqual([])
+    expect(alerts()).toHaveLength(1)
+
+    await type(lambda()[0], 'lib/mw.ts:check')
+    await leave(lambda()[0])
+    await written()
+    expect(inbox(writes.at(-1)!.config)).toEqual([{ lambda: 'lib/mw.ts:check' }])
+    expect(lambda().map(shown)).toEqual(['lib/mw.ts:check'])
+    expect(alerts()).toHaveLength(0)
+    expect(notices()).toEqual([])
+  })
+
+  it('that is saved and invalid is marked, and a list that is not one is empty', async () => {
+    await start({ ...agent('agent-1', 1111), security: { middleware: { inbox: [{ lambda: '' }, { lambda: 'lib/a.ts:one' }, {}, { lambda: 5 }, null], outbox: null } } } as unknown as Config)
+    await showSection('Security')
+    expect(lambda().map(shown)).toEqual(['', 'lib/a.ts:one', '', '', ''])
+    expect(lambda('lib/middleware.ts:onOutbox')).toHaveLength(0)
+    expect(alerts()).toHaveLength(4)
+  })
+
+  it('can be removed, saved or not, without a notice', async () => {
+    await start({ ...agent('agent-1', 1111), security: { middleware: { inbox: [{ lambda: 'lib/a.ts:one' }, { lambda: 'lib/b.ts:two' }] } } } as Config)
+    await showSection('Security')
+    const remove = async (index: number) => {
+      ;(form.find((n) => n.props['aria-label'] === 'Remove middleware')[index].props.onClick as () => void)()
+      await settle()
+    }
+    await type(lambda()[0], 'lib/a.ts:')
+    await leave(lambda()[0])
+    await remove(0)
+    await written()
+    expect(inbox(writes.at(-1)!.config)).toEqual([{ lambda: 'lib/b.ts:two' }])
+    expect(lambda().map(shown)).toEqual(['lib/b.ts:two'])
+    await remove(0)
+    await written()
+    expect(inbox(writes.at(-1)!.config)).toBeUndefined()
+    expect(notices()).toEqual([])
+  })
+})
+
 describe('another agent is opened while Config is open', () => {
   it('every field shows its own agent, and leaving one without an edit writes nothing', async () => {
     await start()

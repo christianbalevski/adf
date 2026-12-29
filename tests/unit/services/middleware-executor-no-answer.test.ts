@@ -1,3 +1,4 @@
+/** Middleware that gives no answer rejects; only middleware that is not authorized is skipped. */
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { CodeSandboxService, type CodeResult } from '../../../src/main/runtime/code-sandbox'
@@ -9,19 +10,20 @@ const cleanups: Array<() => void> = []
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup() })
 
 const REJECTED = { code: 503, reason: 'Middleware stopped before it finished; try again' }
+const FAILED = { code: 500, reason: 'Middleware failed' }
 const TOO_LATE = { code: 503, reason: 'Middleware did not finish within its time limit; try again' }
 
-function setup(sandbox: Pick<CodeSandboxService, 'execute'>, code = 'export function check() {}', insertLog: (...entry: unknown[]) => void = () => {}, limits = {}) {
+function setup(sandbox: Pick<CodeSandboxService, 'execute'>, code = 'export function check() {}', insertLog: (...entry: unknown[]) => void = () => {}, limits = {}, authorized = true) {
   const handleCall = vi.fn(async () => ({ result: 'ok' }))
   const workspace = {
-    readFile: () => code,
+    readFile: (path: string) => path === 'lib/missing.ts' ? null : code,
     insertLog,
     getAgentConfig: () => ({ id: 'agent-1', limits }),
-    isFileAuthorized: () => true,
+    isFileAuthorized: () => authorized,
   } as unknown as AdfWorkspace
   const handler = { handleCall, setAuthorizationContext: () => {}, getEnabledToolNames: () => ['fs_read'], getHilToolNames: () => [] } as unknown as AdfCallHandler
-  const run = () => executeMiddlewareChain(
-    [{ lambda: 'lib/a.ts:check' }, { lambda: 'lib/b.ts:check' }], { point: 'inbox', data: 'message', meta: {} },
+  const run = (refs = [{ lambda: 'lib/a.ts:check' }, { lambda: 'lib/b.ts:check' }]) => executeMiddlewareChain(
+    refs, { point: 'inbox', data: 'message', meta: {} },
     workspace, sandbox as CodeSandboxService, handler, 'agent-1')
   return { run, handleCall, handler }
 }
@@ -30,7 +32,8 @@ it.each<[string, CodeResult, number, typeof REJECTED | undefined]>([
   ['whose sandbox ended rejects, and the next one does not run', { stdout: '', error: 'Sandbox worker terminated', errorCode: 'SANDBOX_TERMINATED' }, 1, REJECTED],
   ['that exceeds the time limit rejects', { stdout: '', error: 'Execution timed out after 100ms', errorCode: 'TIMEOUT' }, 1, TOO_LATE],
   ['that gets no sandbox within the time limit rejects', { stdout: '', error: 'No sandbox worker available', errorCode: 'SANDBOX_BUSY' }, 1, TOO_LATE],
-  ['that fails is skipped', { stdout: '', error: 'x is not defined' }, 2, undefined],
+  ['that fails rejects, without the error text', { stdout: '', error: 'x is not defined' }, 1, FAILED],
+  ['that returns nothing passes, and the next one runs', { stdout: '' }, 2, undefined],
 ])('a middleware %s', async (_name, answer, runs, rejected) => {
   const execute = vi.fn(async () => answer)
   const result = await setup({ execute }).run()
@@ -62,6 +65,40 @@ it.each([
   expect(insertLog.mock.calls).toEqual([['error', 'middleware', 'execute', 'lib/a.ts:check',
     expect.stringMatching(/^Rejected: lib\/a\.ts:check gave no answer\. Execution timed out after 300ms/), expect.anything()]])
 }, 60_000)
+
+it.each([
+  ['throws', 'export function check() { throw new Error("secret") }', 'secret'],
+  ['throws an empty error', 'export function check() { throw new Error() }', 'gave no answer. Error'],
+  ['has no such function', 'export function other() {}', 'Middleware function check not found in lib/a.ts'],
+  ['does not compile', 'export function check( {', 'Transpilation failed'],
+  ['returns true', 'export const check = () => true', 'must return an object'],
+  ['returns false', 'export const check = () => false', 'must return an object'],
+  ['returns a text', 'export const check = () => "blocked"', 'must return an object'],
+  ['returns a list', 'export const check = () => []', 'must return an object'],
+  ['returns a rejection with data that JSON cannot carry', 'export const check = () => ({ reject: { code: 403, reason: "spam" }, data: 1n })', 'must return an object'],
+])('real code that %s rejects, and only the log has the details', async (_name, code, detail) => {
+  const sandbox = new CodeSandboxService()
+  cleanups.push(() => sandbox.destroyAll())
+  const insertLog = vi.fn()
+  expect((await setup(sandbox, code, insertLog).run()).rejected).toEqual(FAILED)
+  expect(insertLog.mock.calls).toEqual([['error', 'middleware', 'execute', 'lib/a.ts:check', expect.stringContaining(detail), expect.anything()]])
+}, 60_000)
+
+it.each(['lib/missing.ts:check', 'lib/a.ts', ':check', '../a.ts:check', 'lib/a.ts:x()'])('the reference %s rejects without running anything', async (lambda) => {
+  const execute = vi.fn()
+  const { run } = setup({ execute })
+  expect((await run([{ lambda }])).rejected).toEqual(FAILED)
+  expect(execute).not.toHaveBeenCalled()
+})
+
+it.each(['export function check() {}', 'export function check( {'])('middleware that is not authorized is skipped, also when it does not compile: %s', async (code) => {
+  const execute = vi.fn()
+  const insertLog = vi.fn()
+  const { run } = setup({ execute }, code, insertLog, {}, false)
+  expect(await run([{ lambda: 'lib/a.ts:check' }])).toEqual({ data: 'message', meta: {} })
+  expect(execute).not.toHaveBeenCalled()
+  expect(insertLog.mock.calls.map(c => c.slice(0, 3))).toEqual([['warn', 'middleware', 'skipped']])
+})
 
 it('a rejection holds when its log entry cannot be written', async () => {
   const reject = { code: 403, reason: 'spam' }
