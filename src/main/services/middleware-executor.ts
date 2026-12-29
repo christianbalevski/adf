@@ -128,7 +128,9 @@ export async function executeMiddlewareChain(
 
     // The outcome holds without its log entry: Stop and Kill can close the file first.
     const log = (level: string, event: string, message: string, data?: unknown): void => {
-      try { workspace.insertLog(level, 'middleware', event, ref.lambda, message, data) } catch { /* the file is closed */ }
+      try { workspace.insertLog(level, 'middleware', event, ref.lambda, message, data) } catch (err) {
+        console.warn(`[Middleware] Log entry not written (${message}):`, err)
+      }
     }
 
     const middlewareInput: MiddlewareInput = {
