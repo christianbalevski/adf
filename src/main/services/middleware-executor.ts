@@ -14,6 +14,7 @@ import { configIdOwner, sandboxIdFor } from '../runtime/sandbox-id'
 import { withSource } from '../runtime/execution-context'
 import { withAuthorization } from '../runtime/authorization-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
+import { RuntimeGate } from '../runtime/runtime-gate'
 import { outsideToolCall } from '../tools/tool-registry'
 
 export interface MiddlewareInput {
@@ -38,8 +39,18 @@ export interface MiddlewareChainResult {
 const SAFE_FN_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 /** Workspace-relative lambda path: no quotes, backslashes, newlines or traversal. */
 const SAFE_FILE_PATH = /^[A-Za-z0-9_@./-]+$/
-/** The answer for a middleware that never gave one. A route sends it to the remote caller. */
+/** The answers for a middleware that never gave one. A route sends them to the remote caller. */
 const STOPPED = { code: 503, reason: 'Middleware stopped before it finished; try again' }
+const TOO_LATE = { code: 503, reason: 'Middleware did not finish within its time limit; try again' }
+
+/** The rejection for a middleware that ended without an answer; undefined for one that failed on its own. */
+function rejectionFor(errorCode: string | undefined, handler: AdfCallHandler): MiddlewareChainResult['rejected'] {
+  // Stopping an agent, or the daemon, ends what middleware waits for (MCP servers, shells), so any error can come from that.
+  if (handler.agentStopping || RuntimeGate.tearingDown || errorCode === 'SANDBOX_TERMINATED') return STOPPED
+  // SANDBOX_BUSY: the time limit passed while it waited for a free sandbox.
+  if (errorCode === 'TIMEOUT' || errorCode === 'SANDBOX_BUSY') return TOO_LATE
+  return undefined
+}
 
 /**
  * Execute a chain of middleware lambdas in order.
@@ -47,8 +58,8 @@ const STOPPED = { code: 503, reason: 'Middleware stopped before it finished; try
  * If any middleware returns `reject`, the chain short-circuits.
  *
  * A middleware that fails is skipped, so a broken one does not block all
- * traffic. One whose sandbox ended before it answered (Kill, a crash) rejects:
- * the data must not pass without the check.
+ * traffic. One that was ended before it answered (Stop, Kill, a crash, the time
+ * limit) rejects: the data must not pass without the check.
  */
 export async function executeMiddlewareChain(
   refs: MiddlewareRef[],
@@ -115,6 +126,13 @@ export async function executeMiddlewareChain(
       isAuthorized: fileAuthorized
     }
 
+    // The outcome holds without its log entry: Stop and Kill can close the file first.
+    const log = (level: string, event: string, message: string, data?: unknown): void => {
+      try { workspace.insertLog(level, 'middleware', event, ref.lambda, message, data) } catch (err) {
+        console.warn(`[Middleware] Log entry not written (${message}):`, err)
+      }
+    }
+
     const middlewareInput: MiddlewareInput = {
       point: input.point,
       data: currentData,
@@ -158,13 +176,11 @@ export async function executeMiddlewareChain(
       })
 
       if (result.error) {
-        const log = () => workspace.insertLog('error', 'middleware', 'execute', ref.lambda,
-          `Error in ${ref.lambda}`, { error: result.error, stdout: result.stdout || undefined })
-        if (result.errorCode === 'SANDBOX_TERMINATED') {
-          try { log() } catch { /* Stop and Kill can close the file first */ }
-          return { data: currentData, meta: currentMeta, rejected: STOPPED }
-        }
-        log()
+        const rejected = rejectionFor(result.errorCode, adfCallHandler)
+        log('error', 'execute',
+          rejected ? `Rejected: ${ref.lambda} gave no answer. ${result.error}` : `Error in ${ref.lambda}`,
+          { error: result.error, stdout: result.stdout || undefined })
+        if (rejected) return { data: currentData, meta: currentMeta, rejected }
         continue
       }
 
@@ -177,7 +193,7 @@ export async function executeMiddlewareChain(
       }
 
       if (output.reject) {
-        workspace.insertLog('warn', 'middleware', 'reject', ref.lambda,
+        log('warn', 'reject',
           `Rejected: ${output.reject.code} ${output.reject.reason}`, { stdout: result.stdout || undefined })
         return {
           data: currentData,
@@ -187,7 +203,7 @@ export async function executeMiddlewareChain(
       }
 
       // Log successful execution (include stdout if any)
-      workspace.insertLog('info', 'middleware', 'execute', ref.lambda,
+      log('info', 'execute',
         `${input.point} middleware OK${output.data != null ? ' (transformed)' : ''}`,
         result.stdout ? { stdout: result.stdout } : undefined)
 
@@ -199,8 +215,9 @@ export async function executeMiddlewareChain(
         currentMeta = { ...currentMeta, ...output.meta }
       }
     } catch (err) {
-      workspace.insertLog('error', 'middleware', 'execute', ref.lambda,
-        `Exception in ${ref.lambda}: ${err}`)
+      log('error', 'execute', `Exception in ${ref.lambda}: ${err}`)
+      const rejected = rejectionFor(undefined, adfCallHandler)
+      if (rejected) return { data: currentData, meta: currentMeta, rejected }
     }
   }
 

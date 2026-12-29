@@ -1050,9 +1050,13 @@ export function assembleAgent<P extends AgentProfileName>(
     } catch { /* continue teardown */ }
   }
 
+  const markStopping = (): void => { if (adfCallHandler) adfCallHandler.agentStopping = true }
+
   let teardownPromise: Promise<void> | null = null
   const teardown = (): Promise<void> => {
     if (teardownPromise) return teardownPromise
+    // Also here: a failed start() is torn down without stop().
+    markStopping()
     teardownPromise = (async () => {
       try { triggerEvaluator.stopTimerPolling() } catch { /* continue teardown */ }
       // Stopping the agent stops every loop of it — a mind is not left running
@@ -1138,6 +1142,8 @@ export function assembleAgent<P extends AgentProfileName>(
     const mode = stopOptions.mode ?? 'graceful'
     const graceMs = stopOptions.graceMs ?? DEFAULT_STOP_GRACE_MS
     state = 'stopping'
+    // Before the grace period: the host drops the agent's mesh tools at once.
+    markStopping()
     stopPromise = (async () => {
       // Timer/trigger intake closes synchronously before the first await.
       try { triggerEvaluator.stopTimerPolling() } catch { /* continue shutdown */ }
@@ -1208,6 +1214,7 @@ export function assembleAgent<P extends AgentProfileName>(
         throw new Error(`Cannot dispose synchronously while agent lifecycle is ${state}`)
       }
       state = 'stopping'
+      markStopping()
       try { triggerEvaluator.stopTimerPolling() } catch { /* continue teardown */ }
       try { loopPool.dispose() } catch { /* continue teardown */ }
       try { executor.abort() } catch { /* continue teardown */ }
