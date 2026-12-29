@@ -27,6 +27,14 @@ describe('provider precedence', () => {
     expect(runtimeDefaultLabel([], undefined)).toBe('Server default (none set up)')
   })
 
+  it('the built-in local provider is the default only when it is on and has a model', () => {
+    const local = { ...provider('local', 'Local models'), preset: 'local-models', defaultModel: 'a/b-GGUF:Q8_0' }
+    expect(runtimeDefaultLabel([local, provider('p1', 'agent-1 LLM')], undefined)).toBe('Server default (agent-1 LLM)')
+    expect(runtimeDefaultLabel([local], undefined, { enabled: true })).toContain('Local models')
+    expect(runtimeDefaultLabel([local], undefined, { enabled: false })).toBe('Server default (none set up)')
+    expect(runtimeDefaultLabel([{ ...local, defaultModel: '' }], undefined, { enabled: true })).toBe('Server default (none set up)')
+  })
+
   it('server-only providers are one group with a one-word label; the explanation is its tooltip', () => {
     const html = renderToStaticMarkup(<select><ProviderOptions agentProviders={[{ id: 'p1', type: 'openai-compatible', name: 'agent-1 LLM', baseUrl: '' }]} appProviders={[provider('p1', 'agent-1 LLM'), provider('p2', 'agent-2 LLM')]} /></select>)
     expect(html).toContain('label="On this agent"')

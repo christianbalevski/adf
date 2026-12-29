@@ -20,6 +20,8 @@ export interface FooterProps {
   error?: string
   /** Context used vs the loop's auto-compact threshold (percent), when known: "ctx 42%". */
   contextPercent?: number | null
+  /** What the turn waits for on a local model, in place of the state. */
+  waiting?: string | null
 }
 
 function elapsed(ms: number): string {
@@ -29,7 +31,7 @@ function elapsed(ms: number): string {
   return `${m}m${String(s % 60).padStart(2, '0')}s`
 }
 
-export function Footer({ width, running, state, turn, since, model, error, contextPercent }: FooterProps) {
+export function Footer({ width, running, state, turn, since, model, error, contextPercent, waiting }: FooterProps) {
   const theme = useTheme()
   const g = theme.glyph
   const [now, setNow] = useState(Date.now())
@@ -60,7 +62,7 @@ export function Footer({ width, running, state, turn, since, model, error, conte
     return (
       <Box width={width} height={1}>
         <Text wrap="truncate-end">
-          <Spinner label={`${state}${g.ellipsis}`} color={theme.color.live} />
+          <Spinner label={waiting ? waiting.replace('…', g.ellipsis) : `${state}${g.ellipsis}`} color={theme.color.live} />
           <Text color={theme.color.muted}> {elapsed(now - open)}</Text>
           {tokens ? <Text color={theme.color.dim}> {g.sep} {tokens}</Text> : null}
           {ctx}

@@ -180,7 +180,7 @@ function saveChatWidth(width: ChatWidth): void {
  */
 export type SettingsSection =
   | 'connection' | 'appearance' | 'notifications' | 'updates' | 'privacy' | 'about'
-  | 'agents' | 'template' | 'providers' | 'packages' | 'mcps' | 'skills' | 'channels' | 'files' | 'identity' | 'networking' | 'compute' | 'usage'
+  | 'agents' | 'template' | 'providers' | 'local-models' | 'packages' | 'mcps' | 'skills' | 'channels' | 'files' | 'identity' | 'networking' | 'compute' | 'usage'
   | 'general' | 'backend'
 
 /** Main's start codes, or 'no_provider': Home has no provider ready for the next new agent. */

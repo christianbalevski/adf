@@ -49,8 +49,9 @@ const SOURCE_TEXT: Record<AgentContextResult['compactThresholdSource'], string> 
 }
 
 /** "auto-compacts at 100k (the agent’s context setting)". */
-export function thresholdText(r: Pick<AgentContextResult, 'compactThreshold' | 'compactThresholdSource'>, fmt: (n: number) => string): string {
-  return `auto-compacts at ${fmt(r.compactThreshold)} (${SOURCE_TEXT[r.compactThresholdSource]})`
+export function thresholdText(r: Pick<AgentContextResult, 'compactThreshold' | 'compactThresholdSource' | 'compactThresholdLoweredFrom'>, fmt: (n: number) => string): string {
+  const lowered = r.compactThresholdLoweredFrom === undefined ? '' : `; ${fmt(r.compactThresholdLoweredFrom)} is too much for the model’s context`
+  return `auto-compacts at ${fmt(r.compactThreshold)} (${SOURCE_TEXT[r.compactThresholdSource]}${lowered})`
 }
 
 /** Footer line on how the figures were measured. */
@@ -102,10 +103,11 @@ export function percentOf(tokens: number, threshold: number): number | null {
 
 /**
  * The chat footer's gauge: the loop's latest call input against the threshold
- * that loop auto-compacts at (Studio's status-bar gauge). Null until a call
+ * that loop auto-compacts at (Studio's status-bar gauge): the daemon's, or
+ * the one set until that is read. Null until a call
  * completes while the terminal app watches, and after a compact / clear.
  */
-export function loopContextPercent(config: AgentConfig | null | undefined, loop: string, lastInput: number | undefined): number | null {
+export function loopContextPercent(config: AgentConfig | null | undefined, loop: string, lastInput: number | undefined, threshold?: number): number | null {
   if (lastInput === undefined) return null
-  return percentOf(lastInput, resolveLoopThreshold(config, loop))
+  return percentOf(lastInput, threshold ?? resolveLoopThreshold(config, loop))
 }

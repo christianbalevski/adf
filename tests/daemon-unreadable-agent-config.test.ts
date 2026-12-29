@@ -405,6 +405,7 @@ describe('provider params that are not text', () => {
     expect(body.providers).toMatchObject([
       { id: 'p', params: [{ key: 'temperature', hasValue: true }] },
       { id: 'q', params: [] },
+      { id: 'local' },
     ])
   })
 })

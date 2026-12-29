@@ -4,6 +4,7 @@ import { Tooltip } from '../common/Tooltip'
 import { Button } from '../ui'
 import { MAIN_LOOP, selectLoopSlice, useAgentStore } from '../../stores/agent.store'
 import { loopColor } from '../../utils/loop-color'
+import { useCompactThreshold } from '../local-models/useCompactThreshold'
 import { breakdownTags, calibrationNote, resolveHostThreshold, resolveLoopThreshold } from '../../../shared/utils/context-breakdown'
 import type { ContextBreakdown, ContextBreakdownToolGroup } from '../../../shared/types/ipc.types'
 import { formatTokenCount } from '../../utils/token-estimate'
@@ -199,7 +200,9 @@ export function ContextBreakdownModal({
   const loopDisabled = !isMain && loops?.find((l) => l.name === loop)?.enabled === false
 
   const tokenUsage = useAgentStore((s) => selectLoopSlice(s, loop).tokenUsage)
-  const loopThreshold = useAgentStore((s) => (isMain ? threshold : resolveLoopThreshold(s.config, loop)))
+  // The caller's figure for main when it runs; a local model's context can lower either.
+  const compacts = useCompactThreshold(loop, breakdown?.overhead_tokens)
+  const loopThreshold = isMain ? Math.min(threshold, compacts.value) : compacts.value
 
   const fetchBreakdown = useCallback(async () => {
     if (!filePath) {

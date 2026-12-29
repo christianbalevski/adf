@@ -107,6 +107,7 @@ export const BACKEND_SETTINGS_KEYS = [
   'reviewedAgents',
   'hostStreamBindings',
   'mcpServerAccess',
+  'localModels',
   // Mesh and discovery
   'meshEnabled',
   'meshLan',

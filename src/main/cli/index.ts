@@ -3,10 +3,12 @@
 
 import { createInterface } from 'readline'
 import { readFileSync } from 'fs'
-import { basename } from 'path'
+import { basename, resolve as resolvePath } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import type { AgentConfig, McpServerState } from '../../shared/types/adf-v02.types'
+import { LOCAL_MODELS_SETTINGS_KEY, LOCAL_PROVIDER_ID } from '../../shared/types/local-models.types'
+import { availableProviders } from '../../shared/local-models/provider-availability'
 import { mcpStatusText } from '../../shared/utils/mcp-config'
 import { mcpServerApprovalText, withMcpServerRestricted } from '../../shared/utils/tool-declarations'
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
@@ -60,6 +62,8 @@ export interface CliIo {
    * Default: stdin lines when it is a TTY, nothing otherwise.
    */
   readLines?: (onLine: (line: string) => void) => () => void
+  /** Rewrites one line of the terminal, for a transfer that is watched; an empty text clears it. Absent: no terminal. */
+  progress?: (line: string) => void
   /** Test seam for Ctrl-C. Calls fn on interrupt until the returned stop is called. */
   onInterrupt?: (fn: () => void) => () => void
   /** Test seam: daemon discovery (adf pair without a host). */
@@ -273,8 +277,27 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/loops`, formatLoops))
       case 'config':
         return await withAgent(args, io, agent => showConfig(io, options, agent, args[1]))
+      case 'models': {
+        const [{ runModels }, { DaemonClient }] = await Promise.all([import('./models'), import('../tui/api/client')])
+        await options.ensureReady?.()
+        const client = new DaemonClient({ baseUrl: options.daemonUrl, token: options.token, localToken: true, env: options.env, fetch: io.fetch })
+        return await runModels(args, {
+          call: client.localModels,
+          setAgentModel: (agent, model) => setAgentModel(io, options, agent, model),
+          stdout: io.stdout,
+          stderr: io.stderr,
+          ...(io.progress ? { progress: line => raw.progress?.(terminalText(line)) } : {}),
+          json: options.json,
+          ask: (question, hidden) => ask(io, question, hidden),
+          confirm: question => saysYes(io, question),
+          table,
+          sleep: io.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))),
+          onInterrupt: io.onInterrupt ?? defaultOnInterrupt,
+          path: folder => (isLocalDaemonUrl(options.daemonUrl, options.env) ? resolvePath(folder) : folder),
+        })
+      }
       case 'providers':
-        return await printGet(io, options, '/runtime/providers', formatProviders)
+        return await showProviders(io, options)
       case 'auth':
         if (args[0]) return await authCommand(io, options, args)
         return await printGet(io, options, '/runtime/auth', formatAuth)
@@ -460,6 +483,21 @@ async function printGet(
   return 0
 }
 
+/** The built-in local provider is listed once it can run an agent; --json has it always. */
+async function showProviders(io: CliIo, options: CliOptions): Promise<number> {
+  const data = await requestJson(io, options, '/runtime/providers')
+  if (options.json || !isRecord(data) || !Array.isArray(data.providers)) {
+    io.stdout(options.json ? `${JSON.stringify(data, null, 2)}\n` : formatProviders(data))
+    return 0
+  }
+  const providers = data.providers.filter(isRecord) as Array<Record<string, JsonValue> & { id: string }>
+  const local = providers.some(p => p.id === LOCAL_PROVIDER_ID && p.defaultModel)
+    ? await requestJson(io, options, `/settings/${LOCAL_MODELS_SETTINGS_KEY}`)
+    : null
+  io.stdout(formatProviders({ ...data, providers: availableProviders(providers, isRecord(local) ? local.value : undefined) }))
+  return 0
+}
+
 /** The config as JSON. `retry` saves it again, which applies the saved models again, and says what came of it. */
 async function showConfig(io: CliIo, options: CliOptions, agent: string, action?: string): Promise<number> {
   if (action && action !== 'retry') {
@@ -480,6 +518,20 @@ async function showConfig(io: CliIo, options: CliOptions, agent: string, action?
 async function putConfig(io: CliIo, options: CliOptions, path: string, revision: JsonValue, config: JsonValue): Promise<JsonValue> {
   return await requestJson(io, options, `${path}?baseRevision=${revision}`, { method: 'PUT', body: JSON.stringify(config), headers: { 'Content-Type': 'application/json' } })
     .catch(err => { throw err instanceof DaemonRequestError && err.apiCode === 'stale_revision' ? new Error('Not saved: someone else changed the config just now. Try again.') : err })
+}
+
+/** Puts an agent on one of this computer's models, like /model in the terminal app. */
+async function setAgentModel(io: CliIo, options: CliOptions, agent: string, model: string): Promise<number> {
+  const path = `/agents/${enc(agent)}/config`
+  const data = await requestJson(io, options, path)
+  if (!isRecord(data) || !isRecord(data.config)) throw new Error(`The daemon gave no config for ${agent}.`)
+  const config = { ...data.config, model: { ...(isRecord(data.config.model) ? data.config.model : {}), provider: LOCAL_PROVIDER_ID, model_id: model } }
+  const saved = await putConfig(io, options, path, data.revision, config)
+  const failed = notInEffectLines(saved, agent)
+  if (options.json) io.stdout(formatJsonPretty(saved))
+  else if (!failed.length) io.stdout(`${agent} now runs on ${model}.\n`)
+  for (const line of failed) io.stderr(`${line}\n`)
+  return failed.length ? 1 : 0
 }
 
 /** Whether an MCP server needs approval as a whole. */
@@ -1487,7 +1539,7 @@ function formatProviders(value: JsonValue): string {
   const providers = Array.isArray(value.providers) ? value.providers.filter(isRecord) : []
   const usage = Array.isArray(value.agentUsage) ? value.agentUsage.filter(isRecord) : []
   const providerTable = providers.length === 0
-    ? 'Providers: none\n'
+    ? 'Providers: none. Sign in to one with adf auth login, add one with /provider add in the terminal app (adf), or download a local model with adf models download.\n'
     : `Providers:\n${table(['id', 'type', 'name', 'model', 'key'], providers.map(provider => [
       String(provider.id ?? ''),
       String(provider.type ?? ''),
@@ -1511,7 +1563,8 @@ function formatAuth(value: JsonValue): string {
   const chatgpt = isRecord(value.chatgpt) ? value.chatgpt : {}
   const grok = isRecord(value.grok) ? value.grok : {}
   const claude = isRecord(value.claude) ? value.claude : {}
-  const providers = Array.isArray(value.providers) ? value.providers.filter(isRecord) : []
+  // The local provider has no credential of the owner's.
+  const providers = Array.isArray(value.providers) ? value.providers.filter(isRecord).filter(p => p.id !== LOCAL_PROVIDER_ID) : []
   const chatgptTable = `ChatGPT:\n${table(['field', 'value'], [
     ['authenticated', String(chatgpt.authenticated ?? false)],
     ['email', String(chatgpt.email ?? '')],
@@ -1874,6 +1927,34 @@ Commands:
                                   that loop stays stopped until the agent is
                                   reloaded (prefer interrupt)
   runtime [agent]                Show daemon or agent runtime diagnostics
+  models                         Models this computer runs itself: the ones it has,
+                                  the engine and the machine
+  models search [query]          The recommended models, or a search of Hugging Face
+  models show <repo>             A repository's files, and how each fits this
+                                  computer
+  models download <model> [--wait]
+                                  Download a model, or continue a download; a
+                                  repository name takes the recommended file.
+                                  Ctrl-C stops watching, not the download
+  models pause|delete <model>    Pause a download, or delete a model (asks;
+                                  --yes)
+  models use <agent> <model>     Put an agent on a local model
+  models load|unload|benchmark <model>
+                                  Put a model in memory, take it out, or measure
+                                  its speed
+  models options <model> [--context 32k] [--kv-cache <type>] [--speculative on|off]
+                                  Show or change how a model runs (every option:
+                                  adf models help)
+  models folders [add|remove <path>]
+                                  More folders with GGUF files, such as LM
+                                  Studio's
+  models settings [key=value ...]
+                                  Show or change the settings of all local models
+  models engine [install|update|start|stop|log|key]
+                                  The llama.cpp server that runs the models; key
+                                  prints its address and key for other apps
+  models token [remove]          Hugging Face token for models with a licence to
+                                  accept (typed at a hidden prompt, or piped in)
   providers                      Show provider configuration and agent resolution
   auth                           Show auth and credential presence
   auth login <chatgpt|grok|claude>

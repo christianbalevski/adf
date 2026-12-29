@@ -374,6 +374,25 @@ describe('daemon CLI', () => {
     expect(io.output()).toContain('agent-1')
   })
 
+  it('lists the built-in local provider only when it can run an agent', async () => {
+    const local = { id: 'local', type: 'openai-compatible', name: 'Local models', defaultModel: '', hasApiKey: false }
+    let enabled = true
+    const run = async (...args: string[]) => {
+      const io = fakeIo(async (url) => jsonResponse(url.endsWith('/settings/localModels')
+        ? { key: 'localModels', value: { enabled } }
+        : { providers: [local], agentUsage: [] }))
+      expect(await runCli(args, io)).toBe(0)
+      return io.output()
+    }
+    expect(await run('providers')).toContain('Providers: none.')
+    expect(await run('auth', 'status')).toContain('Provider credentials: none')
+    local.defaultModel = 'org-1/model-1-GGUF:Q8_0'
+    expect(await run('providers')).toContain('Local models')
+    enabled = false
+    expect(await run('providers')).toContain('Providers: none.')
+    expect(await run('providers', '--json')).toContain('Local models')
+  })
+
   it('prints global network diagnostics', async () => {
     const io = fakeIo(async (url) => {
       expect(url).toBe('http://127.0.0.1:7385/runtime/network')

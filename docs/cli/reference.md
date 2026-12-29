@@ -36,6 +36,18 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf interrupt <agent> [--loop <name>]` | End the running turn; the loop goes idle and keeps accepting chats, timers and triggers |
 | `adf abort <agent> [--loop <name>]` | Hard-abort the current turn without unloading; that loop stays stopped until the agent is reloaded (prefer interrupt) |
 | `adf runtime [agent]` | Show daemon or agent runtime diagnostics |
+| `adf models` | Models this computer runs itself: the ones it has, the engine and the machine |
+| `adf models search [query]` | The recommended models, or a search of Hugging Face |
+| `adf models show <repo>` | A repository's files, and how each fits this computer |
+| `adf models download <model> [--wait]` | Download a model, or continue a download; a repository name takes the recommended file. Ctrl-C stops watching, not the download |
+| `adf models pause\|delete <model>` | Pause a download, or delete a model (asks; --yes) |
+| `adf models use <agent> <model>` | Put an agent on a local model |
+| `adf models load\|unload\|benchmark <model>` | Put a model in memory, take it out, or measure its speed |
+| `adf models options <model> [--context 32k] [--kv-cache <type>] [--speculative on\|off]` | Show or change how a model runs (every option: adf models help) |
+| `adf models folders [add\|remove <path>]` | More folders with GGUF files, such as LM Studio's |
+| `adf models settings [key=value ...]` | Show or change the settings of all local models |
+| `adf models engine [install\|update\|start\|stop\|log\|key]` | The llama.cpp server that runs the models; key prints its address and key for other apps |
+| `adf models token [remove]` | Hugging Face token for models with a licence to accept (typed at a hidden prompt, or piped in) |
 | `adf providers` | Show provider configuration and agent resolution |
 | `adf auth` | Show auth and credential presence |
 | `adf auth login <chatgpt\|grok\|claude>` | Sign in to a subscription provider [--relay\|--loopback] chooses where the ChatGPT OAuth callback is served; defaults to relay when --url points at a remote daemon. claude signs in through Claude Code on the daemon host (ADF stores no Claude credentials) |
@@ -271,7 +283,8 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | `/copy-site [agent]` |  | Copy an agent’s website URL |
 | `/welcome` |  | What ADF is, and the getting-started checklist |
 | `/channels [add [telegram\|discord\|slack\|email\|whatsapp\|whatsapp_agent] \| remove <channel>]` |  | The selected agent’s channels (Telegram, Discord, Slack, email, WhatsApp): state, add, remove |
-| `/provider [add [preset] \| list \| remove <id>]` |  | Model providers: add one with an API key (stored in the daemon’s secret store), list, remove. Subscriptions: /login |
+| `/provider [add [preset] \| list \| remove <id>]` |  | Model providers: add one with an API key (stored in the daemon’s secret store), list, remove. Subscriptions: /login. Models on this computer: /models |
+| `/models [search]` |  | Local models: the ones on this computer (load, options, delete), find and download one, the engine and its settings |
 | `/mcp [add [catalog-name \| npm:pkg \| python:pkg \| https://url] \| remove <name> \| restart <name> \| logs <name>]` |  | The selected agent’s MCP servers: state, add (catalog, npm, Python, remote URL), restart, credentials, tools, logs, remove |
 | `/templates [template-id]` |  | Agent templates: list, details, new, duplicate, rename, notes, default, review, reset, delete, edit in $EDITOR |
 | `/skills [add [name \| https-url \| ./path] \| mute\|unmute\|remove <name> \| sources [add\|remove <url>]]` |  | The selected agent’s skills: preview, mute, edit, remove; add from the catalog, a URL or a local folder |
@@ -398,6 +411,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | Add Email channel | Actions |  |
 | Add WhatsApp · Linked number channel | Actions |  |
 | Add WhatsApp · Official agent channel | Actions |  |
+| Local models | Actions |  |
 | Connect a model provider | Actions |  |
 | Agent templates | Actions |  |
 | Skills of this agent | Actions |  |

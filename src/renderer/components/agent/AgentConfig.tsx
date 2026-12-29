@@ -225,6 +225,7 @@ function parseTcpAllowlist(value: string): StreamBindTcpAllowRule[] {
   })
 }
 
+import { LOCAL_MODELS_SETTINGS_KEY } from '../../../shared/types/local-models.types'
 import type { ProviderConfig, McpServerRegistration, AdapterRegistration, SystemPromptParts } from '../../../shared/types/ipc.types'
 import type { AdapterInstanceConfig } from '../../../shared/types/channel-adapter.types'
 import { findAdapterRegistryEntry } from '../../../shared/constants/adapter-registry'
@@ -799,6 +800,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
   const [loopConfirmDialog, confirmLoop] = useConfirm()
   /** settings.defaultProviderId: what a template's empty Provider falls back to. */
   const [runtimeDefaultProviderId, setRuntimeDefaultProviderId] = useState<string | undefined>(undefined)
+  const [runtimeLocalModels, setRuntimeLocalModels] = useState<unknown>(undefined)
   const [executionTargets, setExecutionTargets] = useState<ExecutionTarget[]>([])
   const nameInputRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -870,6 +872,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
       setRuntimeHostApprovedCommands(s?.compute?.hostApprovedCommands ?? {})
       setExecutionTargets(s.compute?.executionTargets ?? [])
       setRuntimeDefaultProviderId((s?.defaultProviderId as string | undefined) || undefined)
+      setRuntimeLocalModels((s as unknown as Record<string, unknown> | undefined)?.[LOCAL_MODELS_SETTINGS_KEY])
     })
     if (caches.providers && caches.mcpRegistrations && caches.adapterRegistrations) {
       setProviders(caches.providers)
@@ -1724,7 +1727,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
             >
               {/* Precedence: the agent's own provider, then its template's, then the runtime default. */}
               {template && (
-                <option value="">{runtimeDefaultLabel(providers, runtimeDefaultProviderId)}</option>
+                <option value="">{runtimeDefaultLabel(providers, runtimeDefaultProviderId, runtimeLocalModels)}</option>
               )}
               {!(template && !local.model.provider) && !(local.providers ?? []).some((p) => p.id === local.model.provider) && !providers.some((p) => p.id === local.model.provider) && (
                 <option value={local.model.provider}>

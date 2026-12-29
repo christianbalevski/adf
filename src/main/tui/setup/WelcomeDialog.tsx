@@ -13,6 +13,10 @@ import { runSlash } from '../commands/registry'
 import { Modal } from '../ui/Modal'
 import { truncate, wrapText } from '../ui/text'
 import type { OverlayProps } from '../views/types'
+import * as availabilityNs from '../../../shared/local-models/provider-availability'
+import * as localNs from '../../../shared/types/local-models.types'
+import { cjs } from '../interop'
+import { isBuiltIn } from './provider'
 import {
   WELCOME_INTRO,
   WELCOME_TITLE,
@@ -23,6 +27,9 @@ import {
   welcomeSteps,
   type WelcomeExtras,
 } from './welcome'
+
+const { isProviderAvailable } = cjs(availabilityNs)
+const { LOCAL_MODELS_SETTINGS_KEY } = cjs(localNs)
 
 const LABEL = 21
 
@@ -41,6 +48,10 @@ export function WelcomeDialog({ close, width, height }: OverlayProps) {
   useEffect(() => {
     let live = true
     const ids = store.getState().agentOrder
+    void Promise.all([store.client.providers(), store.client.setting(LOCAL_MODELS_SETTINGS_KEY).catch(() => null)]).then(([{ providers }, setting]) => {
+      const localModel = providers.some(p => isBuiltIn(p) && isProviderAvailable(p, setting?.value))
+      if (live) setExtras(e => ({ ...e, localModel }))
+    }, () => { /* the step stays open */ })
     void Promise.all(ids.map(async id => {
       const entry = store.getState().agents[id]
       const [config, timers] = await Promise.all([
@@ -50,10 +61,11 @@ export function WelcomeDialog({ close, width, height }: OverlayProps) {
       return { id, adapters: enabledAdapters(config as never), timers }
     })).then(rows => {
       if (!live) return
-      setExtras({
+      setExtras(e => ({
+        ...e,
         adapters: Object.fromEntries(rows.map(r => [r.id, r.adapters])),
         timers: Object.fromEntries(rows.map(r => [r.id, r.timers])),
-      })
+      }))
     })
     return () => { live = false }
   }, [store, agentOrder.join('|')])

@@ -326,6 +326,8 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
       if (deps.meshServer) await deps.meshServer.stop()
       else skipped.push('mesh server')
     })
+    // Before the tracked children, the engine among them: it ends as stopped, not as crashed.
+    await step('local models', () => options.routes?.localModels?.stopEngine())
     await step('child processes', () => killAllTracked())
     await step('host execs', () => killAllHostExecs())
     await step('sandbox workers', () => {

@@ -7,6 +7,7 @@ import { keyProblem, providerReady } from '../providers/provider-ready'
 import { useSettingsRuntimeId } from '../settings/settings-runtime'
 import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { LOCAL_RUNTIME } from '../../../shared/runtime-tag'
+import { isProviderAvailable, pickDefaultProvider } from '../../../shared/local-models/provider-availability'
 
 type Manager = ReturnType<typeof useProviderManager>
 
@@ -16,6 +17,8 @@ export interface HomeProviders {
   /** The first load failed. A failed refresh keeps the list that is there. */
   loadFailed: boolean
   reload: () => Promise<void>
+  /** The providers the next agent can start on: the built-in local one only once it has a model. */
+  usable: ProviderConfig[]
   status: Manager['status']
   /** The provider the next new agent starts on: the session pick, else the default. */
   selectedId: string | null
@@ -54,7 +57,7 @@ export function HomeProvidersProvider({ children }: { children: React.ReactNode 
   const connectProvider = useAppStore((s) => s.connectProvider)
   const sheetOpen = useAppStore((s) => s.providerSetupRequest !== null)
   const list = useOwnedProviderList()
-  const { providers, setProviders, defaultProviderId, setDefaultProviderId, loaded, load, flushSave, saveFailure } = list
+  const { providers, localModels, setProviders, defaultProviderId, setDefaultProviderId, loaded, load, flushSave, saveFailure } = list
   const m = useProviderManager({ providers, setProviders, defaultProviderId, setDefaultProviderId, flushSave, saveFailure })
   const { status } = m
   const [loadFailed, setLoadFailed] = useState(false)
@@ -79,7 +82,7 @@ export function HomeProvidersProvider({ children }: { children: React.ReactNode 
   }, [reload])
 
   const selected = providers.find(p => p.id === homeProviderId)
-    ?? providers.find(p => p.id === defaultProviderId)
+    ?? pickDefaultProvider(providers, defaultProviderId, localModels)
   const selectedId = selected?.id ?? null
   useEffect(() => {
     if (homeProviderId && loaded && !providers.some((p) => p.id === homeProviderId)) setHomeProviderId(null)
@@ -90,11 +93,11 @@ export function HomeProvidersProvider({ children }: { children: React.ReactNode 
   // settled yet, so the first resolved provider is not treated as a change.
   const modelProviderRef = useRef<string | null | undefined>(undefined)
   const pickProvider = useCallback((id: string | null) => {
-    const next = id ?? defaultProviderId ?? null
+    const next = id ?? pickDefaultProvider(providers, defaultProviderId, localModels)?.id ?? null
     if (modelProviderRef.current !== undefined && modelProviderRef.current !== next) setHomeModelId(null)
     modelProviderRef.current = next
     setHomeProviderId(id)
-  }, [defaultProviderId, setHomeModelId, setHomeProviderId])
+  }, [defaultProviderId, localModels, providers, setHomeModelId, setHomeProviderId])
   useEffect(() => {
     if (!loaded) return
     if (modelProviderRef.current === undefined) { modelProviderRef.current = selectedId; return }
@@ -129,10 +132,12 @@ export function HomeProvidersProvider({ children }: { children: React.ReactNode 
     return id
   }, [connectProvider, reload, runtimeId, selectedId])
 
+  // The selected one stays listed whatever its state, with what is wrong.
+  const usable = providers.filter((p) => p.id === selectedId || isProviderAvailable(p, localModels))
   const selectedReady = !!selected && providerReady(selected, status[selected.id])
 
   return (
-    <Ctx.Provider value={{ providers, loaded, loadFailed: loadFailed && !loaded, reload, status, selectedId, selected, selectedReady, selectedKeyProblem, setHomeProviderId: pickProvider, models: m.models, fetchModels: m.fetchModels, openPicker }}>
+    <Ctx.Provider value={{ providers, usable, loaded, loadFailed: loadFailed && !loaded, reload, status, selectedId, selected, selectedReady, selectedKeyProblem, setHomeProviderId: pickProvider, models: m.models, fetchModels: m.fetchModels, openPicker }}>
       {children}
     </Ctx.Provider>
   )

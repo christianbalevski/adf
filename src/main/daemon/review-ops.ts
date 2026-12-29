@@ -44,6 +44,7 @@ import { authorizedFiles, clearAuthorizations, limitedAccessOf, limitWorkspaceAc
 import { NETWORK_FILE } from '../../shared/utils/agent-network'
 import { NOT_REVIEWED_TEXT } from '../../shared/utils/limited-access'
 import { claimChanges, CLAIM_NOT_REVIEWED_TEXT } from '../../shared/utils/claim-agent'
+import { LOCAL_PROVIDER_ID } from '../../shared/types/local-models.types'
 import { leaseHolderElsewhere, resolveAgentsFolderSync } from './file-ops'
 import { LOAD_WAIT_MS } from './path-agent-ops'
 import { AGENT_LEASED_CODE } from '../runtime/agent-lease'
@@ -189,14 +190,14 @@ function summaryParts(workspace: AdfWorkspace, filePath: string, deps: ReviewDep
   const config = workspace.getAgentConfig()
   const base = summaryBase(workspace, filePath, deps)
   // Can this install run the agent's model? The configured provider id, else
-  // a local provider of the embedded entry's type.
+  // a provider of the embedded entry's type. The built-in one runs only its own models.
   const listed = (deps.settings?.get('providers') as ProviderConfig[] | undefined) ?? []
   const fromFile = opts.open ? unlistedFileProviders(config, listed) : []
   const appProviders = [...listed, ...fromFile]
   const embedded = config.providers?.find((p) => p.id === config.model.provider)
   const localProvider =
     appProviders.find((p) => p.id === config.model.provider) ??
-    (embedded ? appProviders.find((p) => p.type === embedded.type) : undefined)
+    (embedded ? appProviders.find((p) => p.type === embedded.type && p.id !== LOCAL_PROVIDER_ID) : undefined)
   return {
     base: opts.reviewed ? base : { ...base, digest: reviewDigest(workspace, base, opts.open?.running === true) },
     provider: {

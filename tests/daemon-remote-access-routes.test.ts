@@ -1001,6 +1001,7 @@ describe('security review item 5: URL spellings do not get past the device refus
     ['POST', '/agents/agent-1/identity/reveal'],
     ['POST', '/files/agent/identity/reveal'],
     ['POST', '/settings/providers/keys/reveal'],
+    ['GET', '/local-models/engine/key'],
     ['GET', '/remote-access'],
     ['PUT', '/remote-access'],
     ['POST', '/remote-access/devices'],

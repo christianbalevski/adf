@@ -21,9 +21,10 @@ import type { AgentConfig } from '../../api/types'
 import type { TuiStore } from '../../state/store'
 import type { OverlayProps } from '../types'
 import {
-  formatTokens, isLocked, mainThreshold, parseThreshold, setMainThreshold, setSendMode, setVisibility,
+  formatTokens, isLocked, loweredText, mainThreshold, parseThreshold, setMainThreshold, setSendMode, setVisibility,
   SEND_MODE_HINTS, SEND_MODES, VISIBILITY_HINTS, VISIBILITY_TIERS, type SendMode, type VisibilityTier,
 } from './settings-model'
+import { useThresholds, type LoopThreshold } from '../../context/thresholds'
 import { applyChange } from './settings-ops'
 import { loadContextUsage } from './SettingsTab'
 
@@ -34,11 +35,13 @@ export interface CompactionRow {
   /** What it compacts at now. */
   effective: number
   source: string
+  /** The threshold set, when the model's context lowers it. */
+  loweredFrom?: number
 }
 
-export function compactionRows(config: AgentConfig): CompactionRow[] {
+export function compactionRows(config: AgentConfig, thresholds: Record<string, LoopThreshold> = {}): CompactionRow[] {
   const main = mainThreshold(config)
-  return [
+  const rows: CompactionRow[] = [
     { loop: MAIN_LOOP, own: main.source === 'context' ? main.value : null, effective: main.value, source: main.source === 'default' ? 'default' : main.source === 'model' ? 'from the model config' : 'set' },
     ...(config.loops ?? []).map(l => ({
       loop: l.name,
@@ -47,6 +50,10 @@ export function compactionRows(config: AgentConfig): CompactionRow[] {
       source: l.compact_threshold != null ? 'set' : 'inherits main',
     })),
   ]
+  return rows.map(row => {
+    const now = thresholds[row.loop]
+    return now ? { ...row, effective: now.value, loweredFrom: now.loweredFrom } : row
+  })
 }
 
 /** Set (or with null clear) the threshold of one loop. Toasts the outcome; true when saved. */
@@ -67,7 +74,8 @@ export function CompactionOverlay({ overlay, close, width, height }: OverlayProp
   const agentId = String(overlay.props?.agentId ?? '')
   const agent = useAgent(agentId)
   const config = agent?.config
-  const rows = config ? compactionRows(config) : []
+  const thresholds = useThresholds(agentId, config, [MAIN_LOOP, ...(config?.loops ?? []).map(l => l.name)])
+  const rows = config ? compactionRows(config, thresholds) : []
   const initial = Math.max(0, rows.findIndex(r => r.loop === overlay.props?.loop))
   const [index, setIndex] = useState(initial)
   const [editing, setEditing] = useState<string | null>(null)
@@ -156,6 +164,7 @@ export function CompactionOverlay({ overlay, close, width, height }: OverlayProp
             )
           }}
         />
+        {row?.loweredFrom === undefined ? null : <Text color={theme.color.muted} wrap="wrap">{row.loop}{loweredText(row)}</Text>}
       </Box>
       {editing ? (
         <Box marginTop={1} flexDirection="column">

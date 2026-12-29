@@ -18,6 +18,9 @@ import { InfoHint } from '../common/DocsLink'
 import { Button, IconButton, Select, SettingsGroup, SettingsRow, TextInput, Textarea } from '../ui'
 import { useSettingsSave } from './settings-save'
 import { useSettingsApi, useSettingsRuntimeId } from './settings-runtime'
+import { isLocalProvider } from '../providers/local-provider'
+import { useLocalModels } from '../local-models/local-models-state'
+import { pickDefaultProvider } from '../../../shared/local-models/provider-availability'
 
 /**
  * Settings > Agent templates.
@@ -116,6 +119,8 @@ interface AgentTemplatesTabProps {
 export function AgentTemplatesTab({ providers, defaultProviderId, onOpenProviders }: AgentTemplatesTabProps) {
   // The runtime the Settings picker shows (multi-runtime.md §6.3); api outside Settings.
   const api = useSettingsApi()
+  const localModels = useLocalModels(api, providers.some(isLocalProvider)).state?.settings
+  const serverDefault = pickDefaultProvider(providers, defaultProviderId, localModels)
   // The picked runtime's templates (multi-runtime.md §6.3).
   const runtimeId = useSettingsRuntimeId()
   const { templates, folder, defaultId, migrated, loaded } = useTemplates(runtimeId)
@@ -886,7 +891,7 @@ export function AgentTemplatesTab({ providers, defaultProviderId, onOpenProvider
         >
           <div className="flex items-center gap-2">
             <span className="text-[12px] text-[var(--adf-ui-text-muted)]">
-              {providers.length === 0 ? 'None set up' : (providers.find((p) => p.id === defaultProviderId) ?? providers[0]).name || 'Unnamed'}
+              {serverDefault ? serverDefault.name || 'Unnamed' : 'None set up'}
             </span>
             <Button onClick={onOpenProviders} size="compact">Providers</Button>
           </div>

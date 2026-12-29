@@ -13,6 +13,10 @@ import { Tooltip } from '../common/Tooltip'
 import { providerDotClass, providerStatusLabel } from '../providers/provider-status'
 import { keyProblem, shownStatus } from '../providers/provider-ready'
 import { useHomeProviders } from './HomeProviders'
+import { isLocalProvider, providerIcon } from '../providers/local-provider'
+import { localModelLabel } from '../local-models/local-models-view'
+import { openLocalModels } from '../local-models/open-local-models'
+import { LOCAL_PROVIDER_NAME, LOCAL_PROVIDER_PRESET } from '../../../shared/types/local-models.types'
 
 /* ------------------------------------------------------------------------ */
 /* Popover                                                                   */
@@ -203,7 +207,7 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
   const openSettingsAt = useAppStore((s) => s.openSettingsAt)
   const homeModelId = useAppStore((s) => s.homeModelId)
   const setHomeModelId = useAppStore((s) => s.setHomeModelId)
-  const { providers, loaded, status, selectedId, selected, setHomeProviderId, models, fetchModels, openPicker } = useHomeProviders()
+  const { providers, usable, loaded, status, selectedId, selected, setHomeProviderId, models, fetchModels, openPicker } = useHomeProviders()
   const [menuOpen, setMenuOpen] = useState(false)
   const closeMenu = useCallback(() => setMenuOpen(false), [])
 
@@ -246,6 +250,8 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
   const label = selected.name || entry?.label || selected.type
   const st = shownStatus(selected, status[selected.id])
   const model = homeModelId ?? selected.defaultModel ?? null
+  // The glyph says Local models; the space goes to the model's name.
+  const local = isLocalProvider(selected) && !!model
 
   return (
     <div className="relative min-w-0 max-w-[220px]">
@@ -258,9 +264,9 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
           aria-label={model ? `Provider: ${label}, model: ${model}` : `Provider: ${label}`}
           className={chipClass}
         >
-          <BrandMark iconKey={entry?.iconKey} label={label} size={16} />
-          <span className="min-w-0 truncate">{label}</span>
-          {model && (
+          <BrandMark iconKey={providerIcon(entry)} label={label} size={16} />
+          <span className="min-w-0 truncate">{local ? localModelLabel(model) : label}</span>
+          {model && !local && (
             <>
               <span className="shrink-0 text-[var(--adf-ui-text-subtle)]" aria-hidden>·</span>
               <span className="min-w-0 truncate text-[var(--adf-ui-text-muted)]">{model}</span>
@@ -271,7 +277,7 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
         </button>
       </Tooltip>
       <Popover open={menuOpen} onClose={closeMenu}>
-        {providers.map((p) => {
+        {usable.map((p) => {
           const e = catalogEntryForProvider(p)
           const name = p.name || e?.label || p.type
           const isSelected = p.id === selectedId
@@ -288,10 +294,10 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
                 onClick={() => pickProvider(p)}
                 className={`flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12px] transition-colors hover:bg-[var(--adf-ui-surface-hover)] ${isSelected && !expanded ? 'bg-[var(--adf-ui-accent-subtle)]' : ''}`}
               >
-                <BrandMark iconKey={e?.iconKey} label={name} size={16} />
+                <BrandMark iconKey={providerIcon(e)} label={name} size={16} />
                 <span className={`min-w-0 truncate ${expanded ? 'font-medium' : ''}`}>{name}</span>
                 {isSelected && !expanded && current && (
-                  <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--adf-ui-text-muted)]">· {current}</span>
+                  <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--adf-ui-text-muted)]">· {isLocalProvider(p) ? localModelLabel(current) : current}</span>
                 )}
                 {!(isSelected && !expanded && current) && <span className="flex-1" />}
                 {problem && <span className="shrink-0 text-[11px] text-[var(--adf-ui-warning)]">{providerStatusLabel(shown)}</span>}
@@ -313,6 +319,12 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
           )
         })}
         <MenuRule />
+        {usable.length < providers.length && (
+          <MenuItem muted onClick={() => { closeMenu(); openLocalModels(runtime) }}>
+            <BrandMark iconKey={LOCAL_PROVIDER_PRESET} label={LOCAL_PROVIDER_NAME} size={16} />
+            Local models…
+          </MenuItem>
+        )}
         <div className="flex items-center gap-1">
           <div className="min-w-0 flex-1">
             <MenuItem muted onClick={() => { closeMenu(); void openPicker() }}>

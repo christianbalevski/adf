@@ -34,10 +34,14 @@ import { TrackDialog } from './TrackDialog'
 import { UntrackDialog } from './UntrackDialog'
 import { FILE_PASSWORD_TEXT, TRACK_OVERLAY, UNTRACK_OVERLAY } from './folders'
 import { useFleetData, useFleetPoller, useLastActivity, type FleetData } from './data'
+import * as availabilityNs from '../../../../shared/local-models/provider-availability'
+import { cjs } from '../../interop'
 import { agentName, describeAgent, describeLoop, describeSchedule, formatIn, formatUptime, liveTimers, nextRunByLoop, timerLoop } from './model'
 import { interruptAgent, openChat, refreshFleet, runAutostart, startAgent, stopAgent } from './ops'
 import { SERVER_STOPPED_TEXT, servedText, siteKind, siteOf, type Site } from '../../web/model'
 import { copySiteUrl, openSite } from '../../web/ops'
+
+const { availableProviders } = cjs(availabilityNs)
 
 type MeshInfo = RuntimeOverview['network']['agents'][number]
 
@@ -234,7 +238,7 @@ function DaemonLine({ data, width }: { data: FleetData; width: number }) {
       </Text>
     )
   }
-  const providers = rt.providers.providers
+  const providers = availableProviders(rt.providers.providers, data.localModels)
   const keyed = providers.filter(p => p.hasApiKey).length
   const mesh = rt.network.mesh
   const meshStatus = mesh.status as { running?: boolean; agents?: unknown[]; registeredAgents?: unknown[] } | null

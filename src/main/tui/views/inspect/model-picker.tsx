@@ -14,6 +14,7 @@ import { Modal } from '../../ui/Modal'
 import { truncate } from '../../ui/text'
 import { MAIN_LOOP } from '../../api/types'
 import * as catalogNs from '../../../../shared/constants/provider-catalog'
+import * as localNs from '../../../../shared/types/local-models.types'
 import { cjs } from '../../interop'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
@@ -24,6 +25,7 @@ import { changedBy } from '../../util/revisions'
 import type { OverlayProps } from '../types'
 
 const { catalogEntryForProvider } = cjs(catalogNs)
+const { LOCAL_PROVIDER_ID } = cjs(localNs)
 
 export const MODEL_OVERLAY = 'inspect.model'
 
@@ -46,6 +48,7 @@ export function providerChoices(providers: Array<Record<string, unknown>>, auth:
       const signedIn = (type === 'chatgpt-subscription' ? auth?.chatgpt : type === 'grok-subscription' ? auth?.grok : auth?.claude) as { authenticated?: boolean } | undefined
       return { id, name, type, access: signedIn?.authenticated ? 'signed in' : 'not signed in (/login)', ready: !!signedIn?.authenticated }
     }
+    if (id === LOCAL_PROVIDER_ID) return { id, name, type, access: 'on this computer', ready: true }
     if (p.hasApiKey === true) return { id, name, type, access: 'key set', ready: true }
     // The daemon says a key is stored but not there (absent from older daemons); local presets run without one.
     if (p.apiKeyStatus && !catalogEntryForProvider({ type, preset: p.preset as string | undefined })?.keyOptional) {
@@ -254,7 +257,7 @@ export function ModelOverlay({ overlay, close, width }: OverlayProps) {
           selectedIndex={Math.min(index, Math.max(0, shownModels.length - 1))}
           onSelectedIndexChange={setIndex}
           onSubmit={m => apply({ provider: step.provider.id, model: m })}
-          emptyText={query ? `No model matches "${query}".` : 'This provider lists no models.'}
+          emptyText={query ? `No model matches "${query}".` : step.provider.id === LOCAL_PROVIDER_ID ? 'No model is installed yet: /models downloads one.' : 'This provider lists no models.'}
           renderItem={(m, { selected }) => (
             <Text wrap="truncate-end" inverse={theme.mono && selected}>
               <Text color={selected ? theme.color.accent : theme.color.dim}>{selected ? theme.glyph.pointer : ' '} </Text>

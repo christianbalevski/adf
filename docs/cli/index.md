@@ -123,6 +123,7 @@ update Studio or quit it first. See
 - [Loops and timers](loops-and-timers.md): inner loops (side loops) and running them on a schedule
 - [Identity and security](identity-and-security.md): owner identity, keychain, daemon token, locked credentials
 - [Models and providers](models-and-providers.md): API keys, Claude, ChatGPT and Grok sign-in, per-loop models
+- [Local models](../guides/local-models.md): run models on this computer (`adf models`, `/models`)
 - [Channels](channels.md): Telegram, Discord, Slack, email, WhatsApp
 - [MCP servers](mcp.md)
 - [Use an agent in another app](connect.md): Claude Code, Codex, Cursor

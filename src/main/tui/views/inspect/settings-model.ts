@@ -12,17 +12,19 @@ import type { ComputeWorld } from '../../../../shared/utils/compute-defaults'
 import * as computeNs from '../../../cli/compute'
 import * as computeTargetsNs from '../../../../shared/utils/compute-targets'
 import * as toolDeclarationsNs from '../../../../shared/utils/tool-declarations'
+import * as contextNs from '../../../../shared/utils/context-breakdown'
+import type { LoopThreshold } from '../../context/thresholds'
 import { cjs } from '../../interop'
 
 const { defaultChanges, describeDefaultChanges, standingDefault } = cjs(computeDefaultsNs)
 const { printableResult } = cjs(computeNs)
+const { DEFAULT_COMPACT_THRESHOLD } = cjs(contextNs)
 const { configuredTargetIds } = cjs(computeTargetsNs)
 const { mcpServerApprovalText, mcpToolPrefix, restrictingMcpServer, toolIsRestricted, withMcpServerRestricted } = cjs(toolDeclarationsNs)
 
 type ToolDecl = AgentConfig['tools'][number]
 type TriState = 'all' | 'none' | 'mixed'
 
-export const DEFAULT_COMPACT_THRESHOLD = 100_000
 /** Sanity cap (the schema has none): beyond every model's context window, so it is a typo. */
 export const MAX_COMPACT_THRESHOLD = 10_000_000
 
@@ -358,7 +360,7 @@ export function setInstructions(config: AgentConfig, text: string): Change {
   return { ok: true, config: next, message: `Instructions saved (${text.length} chars)` }
 }
 
-/** Effective compaction threshold of main: context → model → 100k (agent-executor). */
+/** The compaction threshold set for main: context → model → 100k. The model's context can lower it (LoopThreshold). */
 export function mainThreshold(config: AgentConfig): { value: number; source: 'context' | 'model' | 'default' } {
   const ctx = config.context?.compact_threshold
   if (typeof ctx === 'number' && ctx > 0) return { value: ctx, source: 'context' }
@@ -367,13 +369,17 @@ export function mainThreshold(config: AgentConfig): { value: number; source: 'co
   return { value: DEFAULT_COMPACT_THRESHOLD, source: 'default' }
 }
 
+/** Why a loop compacts earlier than it is set to. */
+export const loweredText = ({ loweredFrom }: Pick<LoopThreshold, 'loweredFrom'>): string =>
+  loweredFrom === undefined ? '' : ` (${formatTokens(loweredFrom)} is too much for the model’s context)`
+
 export function setMainThreshold(config: AgentConfig, value: number | null): Change {
   const next = clone(config)
   const context = { ...(next.context ?? {}) } as NonNullable<AgentConfig['context']>
   if (value === null) delete (context as { compact_threshold?: number }).compact_threshold
   else context.compact_threshold = value
   next.context = context
-  return { ok: true, config: next, message: value === null ? `main compacts at the default (${formatTokens(mainThreshold(next).value)})` : `main compacts at ${formatTokens(value)} tokens` }
+  return { ok: true, config: next, message: value === null ? 'main compacts at the default' : `main compacts at ${formatTokens(value)} tokens` }
 }
 
 /** The request media limit (`context.max_request_media_files` / `_mb`): 20 files, 20 MB when unset. */
@@ -586,6 +592,8 @@ function firstLine(text: string): string {
 export interface SettingsExtras {
   /** Context in use per loop (main first), when known. */
   context?: Record<string, number | null>
+  /** What the loops really compact at, when known. */
+  thresholds?: Record<string, LoopThreshold>
   /** The daemon's compute.hostAccessEnabled setting, when known. */
   daemonHostAccess?: boolean | null
 }
@@ -602,11 +610,11 @@ export function settingRows(config: AgentConfig, extras: SettingsExtras = {}): S
     ...lock(INSTRUCTIONS_LOCK_KEYS),
   })
   rows.push({ id: 'tools', label: 'Tools', kind: 'dialog', value: toolSummary(config), hint: 'Enable, show, require approval, lock; built-in and MCP', ...lock(['tools']) })
-  const main = mainThreshold(config)
+  const main = { ...mainThreshold(config), ...extras.thresholds?.main }
   const used = extras.context?.main
   rows.push({
     id: 'compaction', label: 'Compaction', kind: 'dialog',
-    value: `main at ${formatTokens(main.value)}${main.source === 'default' ? ' (default)' : ''}${typeof used === 'number' ? ` · in use ${formatTokens(used)} (${Math.round(used / main.value * 100)}%)` : ''}`,
+    value: `main at ${formatTokens(main.value)}${main.source === 'default' ? ' (default)' : ''}${loweredText(main)}${typeof used === 'number' ? ` · in use ${formatTokens(used)} (${Math.round(used / main.value * 100)}%)` : ''}`,
     hint: (config.loops ?? []).length ? `inner loops: ${(config.loops ?? []).map(l => `${l.name} ${l.compact_threshold != null ? formatTokens(l.compact_threshold) : 'inherit'}`).join(', ')}` : 'History is summarized when the context reaches this size',
     ...lock(['context']),
   })

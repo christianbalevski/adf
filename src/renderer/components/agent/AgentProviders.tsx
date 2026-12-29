@@ -7,7 +7,11 @@ import { keyProblem, keyProblemText, shownStatus } from '../providers/provider-r
 import { providerStatusLabel } from '../providers/provider-status'
 import { Tooltip } from '../common/Tooltip'
 import { Button } from '../ui'
-import { openApi } from '../../utils/runtime-api'
+import { openApi, openRuntime } from '../../utils/runtime-api'
+import { pickDefaultProvider } from '../../../shared/local-models/provider-availability'
+import { LOCAL_PROVIDER_ID } from '../../../shared/types/local-models.types'
+import { isLocalProvider } from '../providers/local-provider'
+import { openLocalModels } from '../local-models/open-local-models'
 
 interface ProviderChoice { id: string; label: string }
 
@@ -31,10 +35,10 @@ export const RUNTIME_PROVIDERS_TIP = 'Set up in Settings → Providers on this s
 /**
  * A template's empty Provider, as its first option: new agents get the
  * runtime default (the one marked Default in Settings → Providers, else the
- * first). Precedence is the agent's own provider, then the template's, then this.
+ * first that can run; `localModels` is the settings value of that name). Precedence is the agent's own provider, then the template's, then this.
  */
-export function runtimeDefaultLabel(appProviders: ProviderConfig[], defaultProviderId: string | undefined): string {
-  const p = appProviders.find((x) => x.id === defaultProviderId) ?? appProviders[0]
+export function runtimeDefaultLabel(appProviders: ProviderConfig[], defaultProviderId: string | undefined, localModels?: unknown): string {
+  const p = pickDefaultProvider(appProviders, defaultProviderId, localModels)
   return p ? `Server default (${appProviderLabel(p)})` : 'Server default (none set up)'
 }
 
@@ -121,6 +125,9 @@ export function ModelIdField({ providerId, filePath, value, onChange, className 
         </select>
       )}
       {error && <p className="text-[10px] text-red-400 mt-0.5">{error}</p>}
+      {providerId === LOCAL_PROVIDER_ID && sorted.length === 0 && (
+        <button type="button" className="mt-0.5 text-[11px] text-[var(--adf-ui-accent)] underline-offset-2 hover:underline" onClick={() => openLocalModels(openRuntime())}>Open Local models</button>
+      )}
     </div>
   )
 }
@@ -271,7 +278,7 @@ export function AgentProvidersList({ filePath, config, appProviders, save }: {
                   </Tooltip>
                 )}
               </div>
-              {filePath && !editingKey && source !== 'app_sign_in' && (
+              {filePath && !editingKey && source !== 'app_sign_in' && !isLocalProvider(p) && (
                 <Button size="compact" variant="ghost" disabled={busy} onClick={() => { setKeyEditing(p.id); setKeyDraft('') }}>
                   {source === 'agent' || source === 'locked' ? 'Replace key' : 'Set key'}
                 </Button>

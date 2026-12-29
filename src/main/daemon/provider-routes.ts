@@ -5,11 +5,13 @@
 // is missing or cannot be read.
 //
 //   POST   /runtime/providers        { type, name?, baseUrl?, defaultModel?, preset?, apiKey? }
-//   DELETE /runtime/providers/:id
+//   DELETE /runtime/providers/:id   (409 `built_in` for the local one)
 
 import { randomBytes } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type { ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
+import { LOCAL_MODELS_SETTINGS_KEY, LOCAL_PROVIDER_ID } from '../../shared/types/local-models.types'
+import { pickDefaultProvider } from '../../shared/local-models/provider-availability'
 import type { ProviderKeyVault } from './provider-key-vault'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
 
@@ -150,6 +152,9 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
   server.delete<{ Params: { id: string } }>('/runtime/providers/:id', async (request, reply) => {
     const store = deps.settingsStore
     if (!store?.set) return reply.code(405).send({ error: 'Settings store is read-only.', code: 'read_only' })
+    if (request.params.id === LOCAL_PROVIDER_ID) {
+      return reply.code(409).send({ error: 'The local provider is built in and cannot be removed. Turn it off in Local models.', code: 'built_in' })
+    }
     const existing = providers()
     const target = existing.find(p => p.id === request.params.id)
     if (!target) return reply.code(404).send({ error: `Unknown provider "${request.params.id}"`, code: 'not_found' })
@@ -160,7 +165,7 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
       if (err instanceof ProviderKeyVaultLockedError) return reply.code(409).send({ error: err.message, code: err.code })
       throw err
     }
-    if (store.get('defaultProviderId') === target.id) store.set('defaultProviderId', rest[0]?.id ?? '')
+    if (store.get('defaultProviderId') === target.id) store.set('defaultProviderId', pickDefaultProvider(rest, undefined, store.get(LOCAL_MODELS_SETTINGS_KEY))?.id ?? '')
     if (target.apiKeyStorage === SECRET_STORE_KEY_STORAGE) {
       try { deps.providerKeys?.delete(target.id) } catch { /* the entry is gone; a stale keychain row is harmless */ }
     }

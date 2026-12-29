@@ -74,7 +74,7 @@ function nodeGlobals(file: string, source: string): string[] {
 
 describe('shared daemon client portability', () => {
   it('has the client, stream, types and normalizer', () => {
-    expect(FILES.sort()).toEqual(['client.ts', 'index.ts', 'normalize.ts', 'sse.ts', 'types.ts'])
+    expect(FILES.sort()).toEqual(['client.ts', 'index.ts', 'local-models.ts', 'normalize.ts', 'sse.ts', 'types.ts'])
   })
 
   it('the scanner sees value imports, requires and dynamic imports', () => {

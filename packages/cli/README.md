@@ -66,7 +66,11 @@ for source setup, network access and browser limitations.
 
 ## Local models
 
-Use Ollama, LM Studio, or any server that implements the OpenAI-compatible
+ADF downloads and runs models itself: `/models` in the terminal app, or
+`adf models`. It needs no other program. See the
+[Local Models guide](https://github.com/christianbalevski/adf/blob/main/docs/guides/local-models.md).
+
+You can also use Ollama, LM Studio, or any server that implements the OpenAI-compatible
 chat API. Both the server and selected model need tool calling for agent
 tools. Vision is needed only when the model must understand images or screenshots. Add the server with
 `/provider add`, using its API base URL and model ID; supply a key only if

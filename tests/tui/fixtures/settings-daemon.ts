@@ -2,8 +2,13 @@
 // with PUT): GET /agents/:id/tools (the catalog, built from the stored config),
 // PATCH /agents/:id/loops/:name with compact_threshold (writes the stored
 // config's loop), and GET /agents/:id/loop pages whose newest entry carries
-// token usage (context in use). Everything else falls through to `inspect`.
+// token usage (context in use), and GET /agents/:id/context with the thresholds
+// of the stored config. Everything else falls through to `inspect`.
 
+import { buildAgentContext } from '../../../src/main/daemon/context-routes'
+import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
+import { effectiveCompactThreshold } from '../../../src/shared/utils/compact-threshold'
+import { resolveLoopThreshold } from '../../../src/shared/utils/context-breakdown'
 import type { InspectFixture } from './inspect-daemon'
 
 export interface SettingsFixture {
@@ -11,6 +16,8 @@ export interface SettingsFixture {
   /** Context tokens the newest main / loop entry reports (input + cache). */
   contextTokens: Record<string, number>
   loopPatches: Array<{ agentId: string; loop: string; body: Record<string, unknown> }>
+  /** Tokens the model's context has; undefined: not known. */
+  contextLimit?: number
 }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
@@ -20,7 +27,9 @@ export function createSettingsFixture(inspect: InspectFixture): SettingsFixture 
   const loopPatches: SettingsFixture['loopPatches'] = []
   const idOf = (idOrHandle: string) => [...inspect.configs.entries()].find(([id, c]) => id === idOrHandle || c.handle === idOrHandle)?.[0] ?? idOrHandle
 
-  const wrapped: typeof fetch = async (input, init) => {
+  const fixture: SettingsFixture = { fetch: undefined as never, contextTokens, loopPatches }
+
+  fixture.fetch = async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
     const method = (init?.method ?? 'GET').toUpperCase()
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
@@ -59,8 +68,14 @@ export function createSettingsFixture(inspect: InspectFixture): SettingsFixture 
         const entries = tokens ? [{ seq: 1, role: 'assistant', content_json: [{ type: 'text', text: 'ok' }], created_at: Date.now(), tokens: { input: tokens - 2000, cache_read: 2000, output: 50 } }] : []
         return json({ agentId, loop, total: entries.length, limit: 20, offset: 0, entries })
       }
+      if (config && method === 'GET' && parts[2] === 'context') {
+        const loop = url.searchParams.get('loop') ?? 'main'
+        const stored = config as unknown as AgentConfig
+        const threshold = effectiveCompactThreshold(resolveLoopThreshold(stored, loop), fixture.contextLimit)
+        return json(buildAgentContext({ agentId, loop, config: stored, breakdown: null, threshold }))
+      }
     }
     return inspect.fetch(input, init)
   }
-  return { fetch: wrapped, contextTokens, loopPatches }
+  return fixture
 }

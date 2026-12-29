@@ -113,6 +113,8 @@ describe('context model', () => {
     expect(pressureOf(75)).toBe('warn')
     expect(pressureOf(95)).toBe('high')
     expect(thresholdText({ compactThreshold: 60000, compactThresholdSource: 'loop' }, formatCount)).toBe('auto-compacts at 60k (this loop’s own setting)')
+    expect(thresholdText({ compactThreshold: 24578, compactThresholdSource: 'agent', compactThresholdLoweredFrom: 100000 }, formatCount)).toMatch(/^auto-compacts at 2.*; 100k is too much for the model’s context\)$/)
+    expect(loopContextPercent(cfg({}), 'main', 12289, 24578)).toBe(50)
     expect(loopContextPercent(cfg({}), 'main', undefined)).toBeNull()
     expect(loopContextPercent(cfg({}), 'main', 42000)).toBe(42)
     expect(loopContextPercent(cfg({ loops: [{ name: 'a', goal: '', enabled: true, compact_threshold: 20000 }] as never }), 'a', 5000)).toBe(25)

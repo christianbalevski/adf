@@ -49,6 +49,11 @@ export interface LLMProvider {
    *  Absent: image, audio and video. */
   readonly media?: MediaSupport
 
+  /** Tokens one request to the model can use, prompt and reply together.
+   *  Absent or undefined: not known. Read before every request, as the owner
+   *  can change it while the agent runs. */
+  contextLimit?(): number | undefined
+
   createMessage(options: CreateMessageOptions): Promise<LLMResponse>
   validateConfig(): Promise<{ valid: boolean; error?: string }>
   /** The conversation with this key is over: end what the connector keeps for it between requests. */

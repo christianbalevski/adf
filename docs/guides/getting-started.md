@@ -13,7 +13,7 @@ This guide covers your first agent: creating it from a message, running it, and 
 ## Prerequisites
 
 1. The **ADF Studio** desktop app, or the [ADF CLI](../cli/getting-started.md) and `adf web` to open Studio in your browser already signed in. A desktop installation is optional. For another device, follow [browser pairing](studio-web.md#access-from-another-device).
-2. An LLM API key (Anthropic, OpenAI, OpenRouter, or any OpenAI-compatible endpoint), a ChatGPT or Grok subscription to sign in with, a Claude Pro/Max plan with [Claude Code](https://code.claude.com/docs/en/setup) installed, or a local model server. Studio asks for it the first time you run an agent.
+2. An LLM API key (Anthropic, OpenAI, OpenRouter, or any OpenAI-compatible endpoint), a ChatGPT or Grok subscription to sign in with, a Claude Pro/Max plan with [Claude Code](https://code.claude.com/docs/en/setup) installed, a model that ADF runs on your computer ([Local Models](local-models.md)), or another local model server. Studio asks for it the first time you run an agent.
 
 ## First run
 

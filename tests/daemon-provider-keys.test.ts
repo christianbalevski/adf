@@ -419,7 +419,7 @@ describe('a key an earlier entry left behind', () => {
         expect([400, 409]).toContain(res.statusCode)
       }
       expect(await patch([moved({ apiKey: 'junk' }), entry()])).toBe(409)
-      expect(restart()).toMatchObject([{ baseUrl: 'https://llm.example.com/v1', apiKey: KEY }])
+      expect(restart()).toMatchObject([{ baseUrl: 'https://llm.example.com/v1', apiKey: KEY }, { id: 'local' }])
     }
   })
 
@@ -434,7 +434,7 @@ describe('a key an earlier entry left behind', () => {
     const added = await server.inject({ method: 'POST', url: '/runtime/providers', payload: { type: 'openai-compatible', baseUrl: 'https://other.example.com/v1', apiKey: 'sk-new-provider-key-1' } })
     expect(added.statusCode).toBe(201)
     expect(added.json().provider).toMatchObject({ hasApiKey: true })
-    expect(restart().map(p => p.apiKey)).toEqual([''])
+    expect(restart().filter(p => p.id !== 'local').map(p => p.apiKey)).toEqual([''])
   })
 
   it('a value that is not a list removes the stored keys, like an empty one', async () => {

@@ -245,6 +245,8 @@ async function main(argv: string[]): Promise<number> {
     fetch: globalThis.fetch.bind(globalThis),
     stdout: text => process.stdout.write(text),
     stderr: text => process.stderr.write(text),
+    // Carriage return and "erase line"; cut to the width, because a wrapped line cannot be rewritten.
+    ...(process.stderr.isTTY ? { progress: (line: string) => { process.stderr.write(`\r\u001b[2K${line.slice(0, (process.stderr.columns ?? 80) - 1)}`) } } : {}),
     version: version(),
     // Loaded only by commands that need a local daemon running.
     ensureDaemon: async (url, env) => (await import('./daemon-control')).ensureDaemon(url, { disabled: noDaemon, env }),
@@ -252,7 +254,11 @@ async function main(argv: string[]): Promise<number> {
 }
 
 main(process.argv.slice(2)).then(
-  (code) => { if (code >= 0) process.exitCode = code },
+  (code) => {
+    if (code >= 0) process.exitCode = code
+    // Interrupted: a request that is still open must not hold the terminal.
+    if (code === 130) process.exit()
+  },
   (err) => {
     process.stderr.write(`${err instanceof Error ? err.stack ?? err.message : String(err)}\n`)
     process.exitCode = 1

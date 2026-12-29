@@ -21,6 +21,8 @@ import { AuthorizedCode, LimitedAccessChoice } from './LimitedAccess'
 import { firstClick } from '../../utils/first-click'
 import { agentFileMoved } from '../../utils/agent-file-moved'
 import type { RuntimeId } from '../../../shared/runtime-tag'
+import { availableProviders } from '../../../shared/local-models/provider-availability'
+import { LOCAL_MODELS_SETTINGS_KEY } from '../../../shared/types/local-models.types'
 
 const TIER_STYLES = {
   shared: {
@@ -116,7 +118,7 @@ function useConfiguredProviders(provider: AgentConfigSummary['provider']): Picke
     openApi().getSettings()
       .then((s) => {
         if (cancelled) return
-        setProviders((s?.providers ?? []).map((p) => ({ id: p.id, name: p.name || p.id, label: appProviderLabel(p), defaultModel: p.defaultModel, keyProblem: keyProblem(p, undefined) })))
+        setProviders(availableProviders(s?.providers ?? [], (s as Record<string, unknown> | undefined)?.[LOCAL_MODELS_SETTINGS_KEY]).map((p) => ({ id: p.id, name: p.name || p.id, label: appProviderLabel(p), defaultModel: p.defaultModel, keyProblem: keyProblem(p, undefined) })))
       })
       .catch(() => { if (!cancelled) setProviders([]) })
     return () => { cancelled = true }

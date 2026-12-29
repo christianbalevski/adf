@@ -1,8 +1,12 @@
+import type { ProviderConfig } from '../../shared/types/ipc.types'
 import type { ProviderModelCatalog } from '../../shared/types/provider.types'
-import { anthropicCapabilityLevels, claudeLevels, grokLevels, levelsFor, openRouterLevels, type OpenRouterModelEntry } from './reasoning-levels'
+import { getLocalModelsGateway } from '../local-models/contract'
+import { isLocalModelsEntry } from './provider-factory'
+import { anthropicCapabilityLevels, claudeLevels, grokLevels, levelsFor, localLevels, openRouterLevels, type OpenRouterModelEntry } from './reasoning-levels'
 
 /** The provider fields model listing reads. Callers resolve the config (app settings or the agent's own copy). */
 export interface ModelListProviderConfig {
+  id?: string
   type: string
   baseUrl?: string
   apiKey?: string
@@ -41,6 +45,7 @@ export async function listProviderModelCatalog(cfg: ModelListProviderConfig, opt
     case 'anthropic':
       return listAnthropic(cfg.apiKey)
     default:
+      if (isLocalModelsEntry(cfg as ProviderConfig)) return listLocal()
       // openai, openai-compatible, openrouter: Bearer auth and /models.
       return listOpenAiStyle(cfg)
   }
@@ -48,6 +53,17 @@ export async function listProviderModelCatalog(cfg: ModelListProviderConfig, opt
 
 function withReasoning(list: ProviderModelCatalog, reasoning: ProviderModelCatalog['reasoning']): ProviderModelCatalog {
   return reasoning && Object.keys(reasoning).length > 0 ? { ...list, reasoning } : list
+}
+
+/** The installed local models. Does not start the engine. */
+async function listLocal(): Promise<ProviderModelCatalog> {
+  try {
+    const models = await getLocalModelsGateway()?.installedModels() ?? []
+    if (models.length === 0) return { models, error: 'No local model is ready. Turn on Local models and download one.' }
+    return withReasoning({ models }, levelsFor(models, localLevels))
+  } catch (err) {
+    return { models: [], error: errorText(err) }
+  }
 }
 
 async function listAnthropic(apiKey?: string): Promise<ProviderModelCatalog> {

@@ -20,6 +20,7 @@ import { bundledReleaseNotes, markReleaseNotesSeen, needsAction, seenReleaseNote
 import { RemoteMark } from '../common/RemoteMark'
 import { LOCAL_LABEL } from '../../../shared/runtime-name'
 import { loopColor } from '../../utils/loop-color'
+import { useCompactThreshold } from '../local-models/useCompactThreshold'
 import { ContextBreakdownModal, formatTokens, resolveLoopThreshold } from './ContextBreakdownModal'
 import { SubscriptionPill } from './SubscriptionPill'
 import { onlyToolCallsLeft, type AppUpdateState, type EmergencyStopResult, type GenerationTiming } from '../../../shared/types/ipc.types'
@@ -34,10 +35,11 @@ import { isAgentWindow, windowRuntime } from '../../utils/window-kind'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
 import { modelInUse } from '../../../shared/utils/model-not-in-effect'
 
-function contextGaugeTooltip(u: TokenUsage, estimate: number | null, threshold: number): string {
+function contextGaugeTooltip(u: TokenUsage, estimate: number | null, threshold: number, loweredFrom?: number): string {
   // The full breakdown lives in the click-through modal — keep the hover terse.
   const current = estimate ?? u.input + u.output
-  return `${formatTokens(current)} / ${formatTokens(threshold)} tokens\nclick for details`
+  const lowered = loweredFrom === undefined ? '' : `\nCompacts at ${formatTokens(threshold)}, not ${formatTokens(loweredFrom)}: the model's context is smaller.`
+  return `${formatTokens(current)} / ${formatTokens(threshold)} tokens${lowered}\nclick for details`
 }
 
 /** What Kill reports once it has stopped everything, so the action is never silent. */
@@ -283,7 +285,7 @@ export function StatusBar({ studioOnly = false, onNavigate }: { studioOnly?: boo
   // Each is a primitive selected from the config, not the config itself:
   // AgentConfig replaces that on every keystroke.
   const compactThreshold = useAgentStore((s) => resolveLoopThreshold(s.config, MAIN_LOOP))
-  const viewedThreshold = useAgentStore((s) => resolveLoopThreshold(s.config, s.viewedLoop))
+  const viewedThreshold = useCompactThreshold(viewedLoop)
   const viewedModelId = useAgentStore((s) => modelInUse(s.modelNotInEffect, s.config, s.viewedLoop)?.model_id)
   const viewedProvider = useAgentStore((s) => modelInUse(s.modelNotInEffect, s.config, s.viewedLoop)?.provider)
 
@@ -359,7 +361,8 @@ export function StatusBar({ studioOnly = false, onNavigate }: { studioOnly?: boo
         model={viewedModelId}
         tokenUsage={tokenUsage}
         tokenEstimate={tokenEstimate}
-        threshold={viewedThreshold}
+        threshold={viewedThreshold.value}
+        loweredFrom={viewedThreshold.loweredFrom}
         loop={viewedLoop}
         onOpenBreakdown={() => setBreakdownOpen(true)}
       />
@@ -931,6 +934,7 @@ function ContextGauge({
   tokenUsage,
   tokenEstimate,
   threshold,
+  loweredFrom,
   loop,
   onOpenBreakdown
 }: {
@@ -940,6 +944,8 @@ function ContextGauge({
   tokenUsage: TokenUsage
   tokenEstimate: number | null
   threshold: number
+  /** The threshold set for the loop, when the model's context is too small for it. */
+  loweredFrom?: number
   /** Which loop's window this is. Labelled only when it is NOT the host loop —
    *  an unprefixed gauge always means main, as it always has. */
   loop: string
@@ -966,7 +972,7 @@ function ContextGauge({
 
   return (
     <Tooltip
-      tip={`${model ? `${model}\n` : ''}${isMain ? '' : `${loop}: `}${contextGaugeTooltip(tokenUsage, tokenEstimate, threshold)}`}
+      tip={`${model ? `${model}\n` : ''}${isMain ? '' : `${loop}: `}${contextGaugeTooltip(tokenUsage, tokenEstimate, threshold, loweredFrom)}`}
       className="flex"
     >
       <span

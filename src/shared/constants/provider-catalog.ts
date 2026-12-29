@@ -13,6 +13,7 @@
  */
 
 import type { ProviderType } from './adf-defaults'
+import { LOCAL_PROVIDER_BASE_URL, LOCAL_PROVIDER_NAME, LOCAL_PROVIDER_PRESET } from '../types/local-models.types'
 
 export type ProviderCatalogGroup = 'subscription' | 'api' | 'local' | 'other'
 
@@ -38,6 +39,8 @@ export interface ProviderCatalogEntry {
   keyOptional?: boolean
   /** Where the user gets a key */
   keysUrl?: string
+  /** Always in the providers list: it cannot be added or removed. */
+  builtIn?: boolean
 }
 
 export const PROVIDER_CATALOG_GROUPS: { id: ProviderCatalogGroup; label: string; hint: string }[] = [
@@ -202,7 +205,13 @@ export const PROVIDER_CATALOG: ProviderCatalogEntry[] = [
   },
 ]
 
-const BY_KEY = new Map(PROVIDER_CATALOG.map((e) => [e.key, e]))
+/** The local models the daemon runs itself. Not in PROVIDER_CATALOG: nobody adds it. */
+export const LOCAL_MODELS_CATALOG_ENTRY: ProviderCatalogEntry = {
+  ...local(LOCAL_PROVIDER_PRESET, LOCAL_PROVIDER_NAME, LOCAL_PROVIDER_BASE_URL, 'Models that run on this computer.'),
+  builtIn: true,
+}
+
+const BY_KEY = new Map([...PROVIDER_CATALOG, LOCAL_MODELS_CATALOG_ENTRY].map((e) => [e.key, e]))
 
 export function findCatalogEntry(key: string | undefined): ProviderCatalogEntry | undefined {
   return key ? BY_KEY.get(key) : undefined

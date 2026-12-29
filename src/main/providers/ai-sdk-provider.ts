@@ -5,6 +5,8 @@ import { parseToolInput } from './tool-input'
 import type { LLMResponse, ContentBlock, LLMMessage, ReasoningStyle } from '../../shared/types/provider.types'
 import type { ToolProviderFormat } from '../../shared/types/tool.types'
 import type { ProviderType } from '../../shared/constants/adf-defaults'
+import { LocalModelsError } from '../local-models/contract'
+import { isContextOverflow } from './context-overflow'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { logger } from '../utils/logger'
 import { withPromptCacheBreakpoints, type PromptCacheProvider } from './prompt-cache'
@@ -59,10 +61,21 @@ const ENRICHED_PROVIDER_ERROR = Symbol('adf.enrichedProviderError')
  * inspector rely on. AI SDK error classes don't survive re-throw boundaries
  * reliably, so the fields are copied onto the wrapper. Idempotent.
  */
+/** The local provider's own error when the SDK wrapped it, as it does with one in the middle of an answer. */
+function localModelsErrorIn(error: unknown): unknown {
+  let current = error
+  for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    if (current instanceof LocalModelsError || isContextOverflow(current)) return current
+    current = current.cause
+  }
+  return undefined
+}
+
 export function toProviderError(error: unknown): Error {
   if (error && typeof error === 'object' && (error as Record<PropertyKey, unknown>)[ENRICHED_PROVIDER_ERROR]) {
     return error as Error
   }
+  error = localModelsErrorIn(error) ?? error
   const enriched = new Error(extractErrorMessage(error))
   if (error && typeof error === 'object') {
     // AI SDK RetryError (thrown after maxRetries is exhausted) buries the
@@ -102,7 +115,8 @@ export function toProviderError(error: unknown): Error {
 export function noteReasoningLevel(error: Error, level: string | undefined): Error {
   if (!level || error.message.includes('reasoning level "')) return error
   const e = error as Error & { statusCode?: unknown; status?: unknown; cause?: unknown }
-  const status = typeof e.statusCode === 'number' ? e.statusCode : typeof e.status === 'number' ? e.status : 0
+  const causeStatus = (e.cause as { status?: unknown } | undefined)?.status
+  const status = typeof e.statusCode === 'number' ? e.statusCode : typeof e.status === 'number' ? e.status : typeof causeStatus === 'number' ? causeStatus : 0
   const rejected = (status >= 400 && status < 500) || e.name === 'AI_InvalidArgumentError'
   const cause = e.cause instanceof Error ? e.cause.message : ''
   if (!rejected || !/reasoning|effort/i.test(`${e.message} ${cause}`)) return error
@@ -120,6 +134,9 @@ const DEFAULT_BUDGET_RATIO = 0.5
 const ANTHROPIC_MIN_BUDGET = 1024
 const ANTHROPIC_MAX_BUDGET = 128_000
 
+/** ReasoningStyle, plus llama.cpp's own body fields (the built-in local provider). */
+export type RequestReasoningStyle = ReasoningStyle | 'llama'
+
 interface ReasoningPlan {
   /** providerOptions fragment to merge into the request (namespaced by provider). */
   providerOptions?: Record<string, Record<string, unknown>>
@@ -129,12 +146,16 @@ interface ReasoningPlan {
   headers?: Record<string, string>
 }
 
+/** The local provider's SDK instance name, which is its providerOptions key. */
+export const LLAMA_OPTIONS_KEY = 'local'
+const LLAMA_REASONING_OFF: ReasoningPlan = { providerOptions: { [LLAMA_OPTIONS_KEY]: { chat_template_kwargs: { enable_thinking: false } } } }
+
 /**
  * Resolve the effective reasoning request from CreateMessageOptions, honoring the
  * legacy `thinkingBudget` field, then map it to the provider's native options.
  */
 export function planReasoning(
-  style: ReasoningStyle | undefined,
+  style: RequestReasoningStyle | undefined,
   options: CreateMessageOptions,
   requestMaxTokens?: number,
   modelId = '',
@@ -156,6 +177,9 @@ export function planReasoning(
     if (style === 'openrouter') {
       return { providerOptions: { openrouter: { reasoning: { enabled: false } } } }
     }
+    // Most local reasoning models think by default too. A template without the
+    // switch ignores it.
+    if (style === 'llama') return LLAMA_REASONING_OFF
     return null
   }
 
@@ -189,6 +213,14 @@ export function planReasoning(
       if (exclude) reasoning.exclude = true
       const level = maxTokens == null ? effort : undefined
       return { providerOptions: { openrouter: { reasoning } }, ...(level ? { level } : {}) }
+    }
+    case 'llama': {
+      // A budget of 0 leaves the thinking in the reply text, so level "none" turns it off instead.
+      if (effort === 'none') return LLAMA_REASONING_OFF
+      const local: Record<string, unknown> = { chat_template_kwargs: { enable_thinking: true } }
+      if (maxTokens != null) local.thinking_budget_tokens = maxTokens
+      if (effort) local.reasoningEffort = effort
+      return { providerOptions: { [LLAMA_OPTIONS_KEY]: local }, ...(effort ? { level: effort } : {}) }
     }
     case 'xai': {
       // xAI chat completions take reasoning_effort only — no summary control.
@@ -508,7 +540,12 @@ export interface AiSdkProviderOptions {
   /** Skip validateConfig preflight (provider only supports streaming). */
   streamOnly?: boolean
   /** Which native reasoning mapping to use when normalizing CreateMessageOptions.reasoning. */
-  reasoningStyle?: ReasoningStyle
+  reasoningStyle?: RequestReasoningStyle
+  /** Send stored thinking back as `reasoning_content`. The model's chat template
+   *  keeps what it was trained on, and the engine reuses its prompt cache. */
+  sendThinking?: boolean
+  /** Tokens one request can use (LLMProvider.contextLimit). */
+  contextLimit?: () => number | undefined
   /** Called after each request to retrieve provider-specific metadata (e.g. rate
    *  limit headers). Provider-wide state: only consulted when the call has no
    *  RequestScope of its own, since overlapping calls would otherwise read each
@@ -549,7 +586,7 @@ export class AiSdkProvider implements LLMProvider {
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
     const cachedPrompt = withPromptCacheBreakpoints(
       options.system || undefined,
-      convertMessages(options.messages, this.reasoningSource),
+      convertMessages(options.messages, this.reasoningSource, this.options?.sendThinking),
       options.oneShot ? undefined : this.options?.promptCaching,
     )
     let messages = cachedPrompt.messages
@@ -661,6 +698,10 @@ export class AiSdkProvider implements LLMProvider {
       // Release the request-scoped instructions only once the call is fully
       // done — the SDK's internal retries must still resolve them.
       .finally(() => requestScope?.release())
+  }
+
+  contextLimit(): number | undefined {
+    return this.options?.contextLimit?.()
   }
 
   async validateConfig(): Promise<{ valid: boolean; error?: string }> {
@@ -858,6 +899,7 @@ function formatUtcTimestamp(ms: number): string {
 const convertedCacheMap = new WeakMap<LLMMessage[], {
   length: number
   reasoningSource: string | undefined
+  sendThinking: boolean
   result: CoreMessage[]
   toolNameMap: Map<string, string>
 }>()
@@ -903,7 +945,7 @@ export function messageTextPrefix(msg: LLMMessage): string {
   return ts && marker ? `${ts} ${marker}` : ts || marker
 }
 
-function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>, reasoningSource: string | undefined): CoreMessage | CoreMessage[] | null {
+function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>, reasoningSource: string | undefined, sendThinking: boolean): CoreMessage | CoreMessage[] | null {
   // Provenance marker: injected ONLY at conversion time (never stored in
   // content_json) so the agent can cite loop rows / adf_audit blobs by seq.
   // Seqs are immutable → prompt-cache prefixes stay stable.
@@ -946,6 +988,8 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>,
           input: block.input ?? {}
         })
         hasContent = true
+      } else if (sendThinking && block.type === 'thinking') {
+        if (block.thinking && !block.interrupted) parts.push({ type: 'reasoning', text: block.thinking })
       } else if (block.type === 'thinking' && Array.isArray(block.reasoning_details)) {
         // Round-trip reasoning across tool-call turns. Encrypted Responses items
         // go back, in place, only to the provider and model that made them,
@@ -1031,18 +1075,18 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>,
 
 // Exported for tests (marker injection / cache behavior); production entry is
 // AiSdkProvider.createMessage.
-export function convertMessages(messages: LLMMessage[], reasoningSource?: string): CoreMessage[] {
+export function convertMessages(messages: LLMMessage[], reasoningSource?: string, sendThinking = false): CoreMessage[] {
   // Reuse the cache when only new messages were appended.
   const cached = convertedCacheMap.get(messages)
-  const reuse = cached && cached.length <= messages.length && cached.reasoningSource === reasoningSource
+  const reuse = cached && cached.length <= messages.length && cached.reasoningSource === reasoningSource && cached.sendThinking === sendThinking
   const result = reuse ? [...cached.result] : []
   const toolNameMap = reuse ? new Map(cached.toolNameMap) : new Map<string, string>()
   for (let i = reuse ? cached.length : 0; i < messages.length; i++) {
-    const converted = convertSingleMessage(messages[i], toolNameMap, reasoningSource)
+    const converted = convertSingleMessage(messages[i], toolNameMap, reasoningSource, sendThinking)
     if (Array.isArray(converted)) result.push(...converted)
     else if (converted) result.push(converted)
   }
-  convertedCacheMap.set(messages, { length: messages.length, reasoningSource, result, toolNameMap })
+  convertedCacheMap.set(messages, { length: messages.length, reasoningSource, sendThinking, result, toolNameMap })
   return result
 }
 

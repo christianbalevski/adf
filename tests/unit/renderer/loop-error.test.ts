@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { actionableErrorId, errorAction, isMissingProvider } from '../../../src/renderer/utils/loop-error'
+import { actionableErrorId, errorAction, isMissingProvider, missingLocalModel } from '../../../src/renderer/utils/loop-error'
 import type { AgentLogEntry } from '../../../src/renderer/stores/agent.store'
 
 const entry = (id: string, type: AgentLogEntry['type'], content = id): AgentLogEntry => ({ id, type, content, timestamp: 1 })
@@ -27,6 +27,16 @@ describe('error row action', () => {
   it('offers nothing for a refused send or an unknown error', () => {
     expect(errorAction('Not sent: Agent not running')).toBeNull()
     expect(errorAction('Tool foo crashed')).toBeNull()
+  })
+
+  it('offers Download for a local model the server does not have, and the Local models page for its other failures', () => {
+    const missing = 'unsloth/Qwen3.5-9B-GGUF:Q8_0 is not on this computer. Download it in Local models or choose another model.'
+    expect(errorAction(missing)).toBe('download-model')
+    expect(missingLocalModel(missing)).toBe('unsloth/Qwen3.5-9B-GGUF:Q8_0')
+    // A file of a folder has no download: the button opens the page.
+    expect(missingLocalModel('models/a.gguf is not on this computer. Download it in Local models or choose another model.')).toBeNull()
+    expect(errorAction('This request is longer than the context of the model. Set a larger context for the model in Local models.')).toBe('local-models')
+    expect(errorAction('Local models are off. Turn them on in Settings, or with: adf models settings enabled=on')).toBe('local-models')
   })
 
   it('tells a missing provider from bad credentials', () => {

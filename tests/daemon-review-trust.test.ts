@@ -789,14 +789,14 @@ describe('an agent file\'s own providers', () => {
     const config = { providers: [PROVIDER as never], model: { provider: 'own', model_id: 'model-1' } as AgentConfig['model'] }
     const filePath = file('agent-1', { config })
     await runtime.openDocument(filePath, { holder: HOLDER })
-    expect(settings.get('providers') ?? []).toEqual([])
+    expect(settings.get('providers')).toMatchObject([{ id: 'local' }])
     expect((await review(filePath)).summary.provider).toMatchObject({
       status: 'unchecked', resolvedLocalId: 'own', fromFile: [{ id: 'own', name: 'Own', baseUrl: PROVIDER.baseUrl }],
     })
     const accepted = await accept({ filePath, claim: true, model: { provider: 'own', model_id: 'model-2' } })
     expect(accepted.status).toBe(200)
     expect(accepted.body.summary.provider.fromFile).toBeUndefined()
-    expect(settings.get('providers')).toEqual([{ ...PROVIDER, apiKey: '', credentialStorage: 'agent' }])
+    expect(settings.get('providers')).toEqual([{ ...PROVIDER, apiKey: '', credentialStorage: 'agent' }, expect.objectContaining({ id: 'local' })])
   })
 
   it('of a reviewed agent reach app settings on open', async () => {
@@ -804,6 +804,6 @@ describe('an agent file\'s own providers', () => {
     const filePath = file('agent-1', { config: { providers: [PROVIDER as never] } })
     settings.set('reviewedAgents', [idOf(filePath)])
     await runtime.openDocument(filePath, { holder: HOLDER })
-    expect(settings.get('providers')).toMatchObject([{ id: 'own', apiKey: '', credentialStorage: 'agent' }])
+    expect(settings.get('providers')).toMatchObject([{ id: 'own', apiKey: '', credentialStorage: 'agent' }, { id: 'local' }])
   })
 })

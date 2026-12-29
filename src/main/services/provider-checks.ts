@@ -17,6 +17,8 @@
  */
 
 import type { ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
+import { getLocalModelsGateway } from '../local-models/contract'
+import { isLocalModelsEntry } from '../providers/provider-factory'
 import { catalogEntryForProvider, isSubscriptionType } from '../../shared/constants/provider-catalog'
 
 /**
@@ -60,7 +62,7 @@ export class ProviderChecks {
   async autoCheck(cfg: ProviderConfig): Promise<ProviderCheckResult | 'unchecked'> {
     if (this.lacksStoredKey(cfg)) return 'unconfigured'
     // A subscription's check is its local sign-in state, no request: always run.
-    if (!this.opts.isEnabled() && !isSubscriptionType(cfg.type)) {
+    if (!this.opts.isEnabled() && !isSubscriptionType(cfg.type) && !isLocalModelsEntry(cfg)) {
       return this.cache.get(providerTestCacheKey(cfg)) ?? 'unchecked'
     }
     return this.test(cfg)
@@ -77,6 +79,14 @@ export class ProviderChecks {
     const finish = (result: ProviderCheckResult) => {
       this.cache.set(cacheKey, result)
       return result
+    }
+
+    // The built-in local provider: whether a model is ready to run. No request
+    // and never cached, as models come and go. Its fixed address is not where
+    // the engine listens.
+    if (isLocalModelsEntry(cfg)) {
+      const models = await getLocalModelsGateway()?.installedModels().catch(() => []) ?? []
+      return models.length > 0 ? 'ok' : 'unconfigured'
     }
 
     // Subscriptions: the sign-in state, read here and never cached, so a

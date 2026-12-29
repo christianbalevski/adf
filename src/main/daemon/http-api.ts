@@ -74,6 +74,7 @@ import { acceptAgentReview, checkAgentReview, claimAgent, limitAgentAccess, Revi
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
 import { MCP_ACCESS_KEY } from '../services/mcp-access-grants'
+import { LOCAL_MODELS_SETTINGS_KEY } from '../../shared/types/local-models.types'
 import { withOwnerChange, type OwnerChange } from './mcp-access-owner'
 import { withMcpServer, withoutMcpServer } from '../../shared/utils/mcp-config'
 import { SECRET_STORAGE_POLICY_KEY, SETTINGS_SECRET_KEYS, isSecretSettingsKey } from '../services/secret-storage-policy'
@@ -673,6 +674,8 @@ const SETTINGS_WRITE_DENY_KEYS = [
   HOST_BINDING_GRANTS_KEY,
   // Changed only through /mcp-access, and by the owner's changes of an agent's servers.
   MCP_ACCESS_KEY,
+  // Changed only through /local-models, which checks the values and applies them to the engine.
+  LOCAL_MODELS_SETTINGS_KEY,
   // How Studio stores those secrets: the user's own choice in Studio, never set over HTTP.
   SECRET_STORAGE_POLICY_KEY,
   'trustedDaemonEncKeys',

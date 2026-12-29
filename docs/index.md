@@ -60,6 +60,7 @@ The [Knowledge Base](knowledge/index.md) is a task-oriented routing layer for re
 ### Studio Guides
 
 - [Creating and Configuring Agents](guides/creating-agents.md) — Set up an agent's identity, model, and instructions
+- [Local Models](guides/local-models.md) — Run open-weight models on the server's own computer: download, memory, options, use from other apps
 - [Agent Templates](guides/agent-templates.md) — The `.adf` files new agents are made from: the shipped templates, editing and sharing them
 - [Agent States and Lifecycle](guides/agent-states.md) — The active, idle, hibernate, suspended, error and off states
 - [Studio Backend](guides/studio-backend.md) — Where Studio runs agents: the local server, remote computers, upgrading, quitting and recovery

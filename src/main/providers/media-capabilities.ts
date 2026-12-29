@@ -10,6 +10,7 @@ export const MEDIA_KINDS: readonly MediaKind[] = ['image', 'audio', 'video']
 
 /** Building blocks for a connector's own declaration (LLMProvider.media). */
 export const ALL_MEDIA: MediaSupport = Object.freeze({ image: true, audio: true, video: true })
+export const IMAGE_AND_AUDIO_MEDIA: MediaSupport = Object.freeze({ image: true, audio: true, video: false })
 export const IMAGE_ONLY_MEDIA: MediaSupport = Object.freeze({ image: true, audio: false, video: false })
 
 /**

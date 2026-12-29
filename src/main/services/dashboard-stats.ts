@@ -5,6 +5,8 @@
  */
 
 import type { AdapterRegistration, McpServerRegistration, ProviderConfig } from '../../shared/types/ipc.types'
+import { availableProviders } from '../../shared/local-models/provider-availability'
+import { LOCAL_MODELS_SETTINGS_KEY, LOCAL_PROVIDER_ID } from '../../shared/types/local-models.types'
 import type { ProviderChecks } from './provider-checks'
 
 export interface QuickStatsSource {
@@ -22,7 +24,7 @@ export function buildQuickStats(src: QuickStatsSource) {
   const compute = (src.get('compute') as { hostAccessEnabled?: boolean } | undefined) ?? {}
 
   return {
-    providers: { total: providers.length },
+    providers: { total: availableProviders(providers, src.get(LOCAL_MODELS_SETTINGS_KEY)).length },
     mcp: { configured: mcpServers.length },
     adapters: {
       configured: adapters.length,
@@ -42,6 +44,8 @@ export async function runDashboardProviderTests(providers: ProviderConfig[], che
   let unconfigured = 0
   await Promise.all(providers.map(async (cfg) => {
     const result = await checks.autoCheck(cfg)
+    // Always listed: without a model it is not a provider to set up.
+    if (cfg.id === LOCAL_PROVIDER_ID && result === 'unconfigured') return
     if (result === 'ok') ok++
     else if (result === 'failed') failed++
     else if (result === 'offline') offline++

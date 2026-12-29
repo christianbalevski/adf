@@ -330,7 +330,7 @@ describe('the sidebar: Studio and the runtime pages', () => {
 
   it('Studio holds Appearance, Notifications, Updates, Privacy, About, then Connections; the runtime the rest', () => {
     expect(STUDIO_NAV_ITEMS.map((i) => i.label)).toEqual(['Appearance', 'Notifications', 'Updates', 'Privacy', 'About', 'Connections'])
-    expect(RUNTIME_NAV_ITEMS.map((i) => i.label)).toEqual(['Prompts', 'Agent templates', 'Providers', 'Packages', 'MCP servers', 'Skills', 'Channels', 'Files', 'Identity', 'Networking', 'Compute', 'Usage'])
+    expect(RUNTIME_NAV_ITEMS.map((i) => i.label)).toEqual(['Prompts', 'Agent templates', 'Providers', 'Local models', 'Packages', 'MCP servers', 'Skills', 'Channels', 'Files', 'Identity', 'Networking', 'Compute', 'Usage'])
     expect(STUDIO_NAV_ITEMS.find((i) => i.id === 'connection')?.description).toBe('Servers and devices.')
     // Plain nouns: no question, at most one short sentence under a title.
     for (const item of [...STUDIO_NAV_ITEMS, ...RUNTIME_NAV_ITEMS]) {

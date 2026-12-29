@@ -1,6 +1,7 @@
 import { DEFAULT_BASE_PROMPT, DEFAULT_TOOL_PROMPTS, DEFAULT_DYNAMIC_PROMPTS, DEFAULT_COMPACTION_PROMPT } from './adf-defaults'
 import { withBuiltInAdapterRegistrations } from './adapter-registry'
 import { cloneComputeDefaults } from './compute-defaults'
+import { DEFAULT_LOCAL_MODELS_SETTINGS, LOCAL_MODELS_SETTINGS_KEY } from '../types/local-models.types'
 
 /**
  * Full default settings store of the daemon (FileSettingsStore). Electron-free.
@@ -75,5 +76,7 @@ export function createSettingsDefaults(): Record<string, unknown> {
     reviewedAgents: [] as string[],
     sandboxPackages: [],
     compute: cloneComputeDefaults(),
+    // The daemon adds the built-in local provider to `providers` itself.
+    [LOCAL_MODELS_SETTINGS_KEY]: structuredClone(DEFAULT_LOCAL_MODELS_SETTINGS),
   }
 }

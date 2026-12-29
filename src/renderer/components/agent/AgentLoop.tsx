@@ -20,7 +20,10 @@ import { loopColor } from '../../utils/loop-color'
 import { getLoopActivity, isSystemNotice } from '../../utils/loop-activity'
 import { contextLabel, describeWake } from '../../utils/loop-labels'
 import { createTranscriptRows, isLoopMessageEntry, TranscriptProjection, type DisplayItem, type FindToolPair, type TranscriptActivity } from '../../utils/transcript-projection'
-import { LOOP_ERROR_ACTION_LABELS, actionableErrorId, errorAction, isMissingProvider, type LoopErrorAction } from '../../utils/loop-error'
+import { LOOP_ERROR_ACTION_LABELS, actionableErrorId, errorAction, isMissingProvider, missingLocalModel, type LoopErrorAction } from '../../utils/loop-error'
+import { runLocalModels } from '../local-models/local-models-state'
+import { openLocalModels } from '../local-models/open-local-models'
+import { TurnPhase } from '../local-models/TurnPhase'
 import { restoreDraft, sendWithRecovery } from '../../utils/send-recovery'
 import { SKILLS_REGISTRY_PATH, parseSkillsRegistry, type RegistryEntry } from '../../utils/skills-panel'
 import {
@@ -1961,6 +1964,12 @@ function LoopStream({ loop }: { loop: string }) {
       // The sheet sets up this window's runtime; another runtime's agent gets its runtime's Providers page.
       if (isMissingProvider(entry.content) && providerSheetReaches(openRuntime)) void useAppStore.getState().requestProviderSetup('provider_missing', filePath)
       else useAppStore.getState().openSettingsAt('providers')
+    } else if (action === 'download-model' || action === 'local-models') {
+      // The page shows the download, or why it did not start.
+      const missing = action === 'download-model' ? missingLocalModel(entry.content) : null
+      const api = openApi()
+      if (missing && api) void runLocalModels(api, missing, 'model.download', { model: missing })
+      openLocalModels(openRuntime)
     } else if (action === 'compact') {
       void runCompact()
     } else {
@@ -2414,7 +2423,7 @@ function LoopStream({ loop }: { loop: string }) {
         )}
         {activity.phase && (
           <div className="px-4 py-2 font-mono text-xs text-[var(--ink-muted)]" role="status">
-            {activity.phase}
+            <TurnPhase phase={activity.phase} model={sideLoopConfig?.model ?? model} />
           </div>
         )}
       </div>

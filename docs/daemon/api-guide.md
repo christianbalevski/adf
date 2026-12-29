@@ -22,6 +22,7 @@ is a complete typed client, shared by the terminal app and Studio).
 - [Owner identity](#owner-identity)
 - [Credentials](#credentials)
 - [Channels, MCP servers and providers](#channels-mcp-servers-and-providers)
+- [Local models](#local-models)
 - [Templates and creating agents](#templates-and-creating-agents)
 - [Skills](#skills)
 - [Context and compaction](#context-and-compaction)
@@ -176,6 +177,7 @@ to the loopback port (`ssh -L`, socat, a container port map) is refused:
 - `GET /agents/:id/export` and `GET /files/snapshot?mode=export` (full exports
   of an agent file)
 - `/remote-access` and its sub-routes, and `GET /network/peers`
+- `GET /local-models/engine/key`
 - `POST /web/launch`: master token, with no Origin or proxy headers; used by
   the local browser launch command
 
@@ -787,6 +789,36 @@ type return to `idle` (`agent.recovered`); the failed turn is not re-run.
 `claude auth logout`, which also signs Claude Code out on that machine. `GET
 /runtime/auth` summarizes the sessions and which providers have keys.
 
+## Local models
+
+The daemon runs models on its own machine with an engine (llama.cpp) that it
+installs, starts and stops. `GET /local-models` returns the whole state: the
+hardware, the engine, the settings and every model with its download or load
+progress. Read it again to follow a change. What each part does:
+[Local models](../guides/local-models.md).
+
+```bash
+curl -s -H "$H" -X POST $ADF/local-models/engine/install -d '{}' -H 'Content-Type: application/json'
+curl -s -H "$H" "$ADF/local-models/catalog?query=qwen"
+curl -s -H "$H" -X POST $ADF/local-models/models/download -H 'Content-Type: application/json' \
+  -d '{"model":"owner/Model-GGUF:Q4_K_M"}'
+```
+
+An agent uses such a model through the provider `local`, with the model's
+id as `model.model_id`. The engine starts at the first request.
+
+- An install and a download answer at once and go on when the client
+  disconnects.
+- A request that takes more than 5 seconds (a load, a benchmark) answers `202
+  {jobId, job}`. Poll `GET /jobs/:jobId`: `job.result` is `{ok: true, result}`,
+  or `{ok: false, status, error, code}`.
+- `PATCH /local-models/settings` changes the settings. The key `localModels` is
+  not writable through `/settings`. A device token can add only folders that
+  `GET /fs/browse` lists.
+- `GET /local-models/engine/key` returns the address and key of the engine's
+  OpenAI-compatible API, for other programs on the same machine.
+- An emergency stop also stops the engine.
+
 ## Templates and creating agents
 
 `POST /agents/create` is Studio's "new agent": a copy of a template gets a
@@ -865,7 +897,7 @@ there is nothing to compact; `502` when the summarizing model call fails
 `"__redacted__"`); `PATCH /settings {…}` sets several top-level keys, `GET|PUT
 /settings/:key {value}` one. Each key's value is replaced (partial `compute`
 objects merge). Identity and key material (`ownerDid`, `runtimeDid`,
-`trustedDaemonEncKeys`, …) are refused with `403`; tracked folders have their
+`trustedDaemonEncKeys`, …) and `localModels` are refused with `403`; tracked folders have their
 own routes (`/tracked-dirs`). Some settings take effect only after a daemon
 restart. Keys and file format: [Runtime Settings](runtime-settings.md).
 

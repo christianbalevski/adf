@@ -4,6 +4,8 @@
 
 import type { CommandContext, CommandScope, PaletteAction, SlashCommand } from '../types'
 import { openChannels, openMcp, openProviderAdd, openWelcome } from '../../setup/open'
+import { openModels } from '../../models/open'
+import { findProviderRow, isBuiltIn } from '../../setup/provider'
 import { CHANNEL_ORDER, channelEntries, configuredChannels, findChannel } from '../../setup/channels'
 import { openRuntime } from '../../views/runtime/state'
 import type { PublicProvider } from '../../api/types'
@@ -77,7 +79,7 @@ async function providerList(ctx: CommandScope): Promise<PublicProvider[]> {
 export const providerCommand: SlashCommand = {
   name: 'provider',
   args: '[add [preset] | list | remove <id>]',
-  description: 'Model providers: add one with an API key (stored in the daemon’s secret store), list, remove. Subscriptions: /login',
+  description: 'Model providers: add one with an API key (stored in the daemon’s secret store), list, remove. Subscriptions: /login. Models on this computer: /models',
   complete: partial => {
     const parts = partial.split(/\s+/)
     if (parts.length <= 1) return ['add', 'list', 'remove'].filter(v => v.startsWith(partial.trim()))
@@ -85,6 +87,7 @@ export const providerCommand: SlashCommand = {
   },
   run: async ctx => {
     const verb = ctx.args[0]?.toLowerCase()
+    if ((verb === 'add' || verb === 'new') && findProviderRow(ctx.args[1])?.entry.builtIn) { openModels(ctx.store); return }
     if (!verb || verb === 'add' || verb === 'new') { openProviderAdd(ctx.store, ctx.args[1] ? { preset: ctx.args[1] } : {}); return }
     if (verb === 'list' || verb === 'ls') { openRuntime(ctx.actions, ctx.state(), { tab: 'providers' }); return }
     if (verb === 'remove' || verb === 'rm') {
@@ -93,6 +96,7 @@ export const providerCommand: SlashCommand = {
       const providers = await providerList(ctx)
       const target = providers.find(p => p.id === wanted) ?? providers.find(p => p.name?.toLowerCase() === wanted.toLowerCase())
       if (!target) { ctx.print(`No provider "${wanted}". /provider list shows them.`, 'warn'); return }
+      if (isBuiltIn(target)) { ctx.print(`${target.name} is built in and cannot be removed. /models › Engine › settings turns it off.`, 'warn'); return }
       const ok = await ctx.actions.confirm({
         title: `Remove ${target.name}`,
         message: `Remove the provider ${target.name} (${target.id}) from the daemon${target.hasApiKey ? ' and delete its stored key' : ''}? Agents that use it stop working until they get another model (/model).`,
@@ -108,6 +112,13 @@ export const providerCommand: SlashCommand = {
     }
     ctx.print('Usage: /provider [add | list | remove <id>]', 'warn')
   },
+}
+
+export const modelsCommand: SlashCommand = {
+  name: 'models',
+  args: '[search]',
+  description: 'Local models: the ones on this computer (load, options, delete), find and download one, the engine and its settings',
+  run: ctx => openModels(ctx.store, { query: ctx.rest.trim() }),
 }
 
 const serverNames = (scope: CommandScope): string[] => {
@@ -170,5 +181,6 @@ export const setupActions: PaletteAction[] = [
     available: hasAgent,
     run: ctx => openChannels(ctx.store, { channel: e.type }),
   })),
+  { id: 'shell.models', title: 'Local models', hint: 'download a model and run it on this computer', group: 'Actions', keywords: ['local', 'model', 'download', 'gguf', 'llama', 'hugging face', 'offline', 'engine', 'ollama', 'lm studio'], run: ctx => openModels(ctx.store) },
   { id: 'shell.provider.add', title: 'Connect a model provider', hint: 'API key: Anthropic, OpenAI, OpenRouter, Gemini, …', group: 'Actions', keywords: ['provider', 'model', 'api key', 'llm', 'openrouter', 'anthropic', 'openai', 'gemini', 'ollama', 'lm studio'], run: ctx => openProviderAdd(ctx.store) },
 ]

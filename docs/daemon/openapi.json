@@ -127,6 +127,10 @@
       "description": "Agent registry, curated MCP registry and skill catalogs."
     },
     {
+      "name": "Local models",
+      "description": "Models that run on the daemon's computer: the llama.cpp engine, the model catalog, downloads and options. Agents use them through the built-in provider `local`."
+    },
+    {
       "name": "Jobs",
       "description": "Long-running work: routes that may take minutes answer 202 with a job; poll it, or cancel it. Finished jobs are kept for 10 minutes."
     },
@@ -12025,7 +12029,7 @@
           "Runtime"
         ],
         "summary": "Emergency stop",
-        "description": "Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Last, every tool call still in flight is aborted and given 5 s to return. Any part left running or failed makes the answer `success: false` naming it, and so does a tool call still running (`stillRunning`); GET /runtime/emergency-stop says when those have returned.",
+        "description": "Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, the local models engine, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Last, every tool call still in flight is aborted and given 5 s to return. Any part left running or failed makes the answer `success: false` naming it, and so does a tool call still running (`stillRunning`); GET /runtime/emergency-stop says when those have returned.",
         "operationId": "emergencyStop",
         "responses": {
           "200": {
@@ -19618,6 +19622,2486 @@
           }
         }
       }
+    },
+    "/local-models": {
+      "get": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Read the state of local models",
+        "description": "Settings, engine, hardware and models, with the progress of downloads, installs and loads. Poll it to follow them. It starts nothing.",
+        "operationId": "getLocalModels",
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/settings": {
+      "patch": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Change the settings of local models",
+        "description": "Sets the fields that the body has. An empty `modelsDir` takes the default folder again. Options of one model have their own route, PUT /local-models/models/options. With a device token, a new folder must exist inside a folder that GET /fs/browse lists. An unknown field is refused.",
+        "operationId": "updateLocalModelsSettings",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "Off: the engine does not start and the provider offers no models"
+                  },
+                  "modelsDir": {
+                    "type": "string",
+                    "description": "Folder of downloaded models. Absent: `<user data>/local-models/models`"
+                  },
+                  "folders": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "More folders to read GGUF files from. They are never written to"
+                  },
+                  "device": {
+                    "type": "string",
+                    "enum": [
+                      "auto",
+                      "gpu",
+                      "cpu"
+                    ]
+                  },
+                  "parallel": {
+                    "type": "integer",
+                    "description": "Requests a model runs at the same time"
+                  },
+                  "maxLoaded": {
+                    "type": "integer",
+                    "description": "Models in memory at the same time"
+                  },
+                  "idleMinutes": {
+                    "type": "integer",
+                    "description": "Minutes without a request before a model leaves memory; 0 = never"
+                  },
+                  "port": {
+                    "type": "integer",
+                    "description": "Port of the engine's server. When it is in use, the engine takes a free one"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "idleMinutes": 10
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "State after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/engine/install": {
+      "post": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Install the engine",
+        "description": "Downloads the llama.cpp build of this ADF release, or `version`. Answers when the install started; `engine.progress` shows how far it is.",
+        "operationId": "installLocalModelsEngine",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "string",
+                    "description": "A llama.cpp build"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "version": "b13663"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/engine/check": {
+      "post": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Look for a newer engine",
+        "description": "Asks GitHub for the latest llama.cpp release. `engine.update` names a build that can be installed.",
+        "operationId": "checkLocalModelsEngine",
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/engine/start": {
+      "post": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Start the engine",
+        "description": "The engine also starts by itself when an agent uses a local model.",
+        "operationId": "startLocalModelsEngine",
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/engine/stop": {
+      "post": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Stop the engine",
+        "description": "Unloads every model and ends the engine. A download stops and can continue.",
+        "operationId": "stopLocalModelsEngine",
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/engine/log": {
+      "get": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Read the engine log",
+        "description": "The last lines that the engine printed.",
+        "operationId": "getLocalModelsEngineLog",
+        "responses": {
+          "200": {
+            "description": "Lines, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "lines"
+                  ],
+                  "properties": {
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/engine/key": {
+      "get": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Read the address and key of the engine's server (local callers only)",
+        "description": "For other apps on the same computer. Local callers that present this run's local proof (`X-ADF-Local-Proof`) only, in every mode; the token alone gets 403 `loopback_only`, a device token 403 `device_token_refused`. `Cache-Control: no-store`.",
+        "operationId": "getLocalModelsEngineKey",
+        "responses": {
+          "200": {
+            "description": "Address and key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "url",
+                    "key"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/LoopbackOnly"
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/catalog/tested": {
+      "get": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "List the models tested with ADF",
+        "description": "The list ships with ADF. `recommendedModel` is the id to download on this computer.",
+        "operationId": "listTestedLocalModels",
+        "responses": {
+          "200": {
+            "description": "Models",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsCatalogPage"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/catalog": {
+      "get": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Search Hugging Face for GGUF models",
+        "description": "The daemon asks Hugging Face, with the stored token when there is one.",
+        "operationId": "searchLocalModels",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "description": "Words to look for",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "description": "Order",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trending",
+                "downloads",
+                "recent"
+              ]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "`cursor` of the page before",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Models",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsCatalogPage"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/catalog/detail": {
+      "get": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Read one repository of the catalog",
+        "description": "Its files with their size and fit on this computer.",
+        "operationId": "getLocalModelsCatalogEntry",
+        "parameters": [
+          {
+            "name": "repo",
+            "in": "query",
+            "required": true,
+            "description": "Hugging Face repository, `<owner>/<name>`",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsCatalogDetail"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/models/download": {
+      "post": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Start or continue a download",
+        "description": "Answers when the download started. Installs the engine first when it is missing. The download goes on when the client goes away.",
+        "operationId": "downloadLocalModel",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Model id. Case-sensitive"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/models/pause": {
+      "post": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Pause a download",
+        "description": "POST /local-models/models/download continues it.",
+        "operationId": "pauseLocalModelDownload",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Model id. Case-sensitive"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/models": {
+      "delete": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Delete a downloaded model",
+        "description": "Deletes a download, finished or not. A folder model is refused with 409 `not_deletable`.",
+        "operationId": "deleteLocalModel",
+        "parameters": [
+          {
+            "name": "model",
+            "in": "query",
+            "required": true,
+            "description": "Model id. Case-sensitive",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/models/load": {
+      "post": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Load a model into memory",
+        "description": "Starts the engine when it does not run. A model also loads by itself on its first request.",
+        "operationId": "loadLocalModel",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Model id. Case-sensitive"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "State with the model loaded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/models/unload": {
+      "post": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Unload a model from memory",
+        "description": "It loads again on its next request.",
+        "operationId": "unloadLocalModel",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Model id. Case-sensitive"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/models/options": {
+      "put": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Set the options of a model",
+        "description": "Replaces all options of the model; `{}` makes them automatic. A loaded model takes them with its next request, after it loads again. 400 `bad_option` names an option that is refused.",
+        "operationId": "setLocalModelOptions",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model",
+                  "options"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string"
+                  },
+                  "options": {
+                    "$ref": "#/components/schemas/LocalModelOptions"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M",
+                "options": {
+                  "context": 16384,
+                  "kvCache": "q8_0"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/models/benchmark": {
+      "post": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Measure the speed of a model",
+        "description": "Loads the model and generates text with it. With a draft head, it measures speculative decoding on and off.",
+        "operationId": "benchmarkLocalModel",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "model"
+                ],
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "description": "Model id. Case-sensitive"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Speed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsBenchmark"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-models/token": {
+      "put": {
+        "tags": [
+          "Local models"
+        ],
+        "summary": "Store a Hugging Face token",
+        "description": "For gated models. The token goes to the secret store of the daemon (the OS keychain, or the passphrase file of the owner). It is not returned. An empty token removes the stored one.",
+        "operationId": "setHuggingFaceToken",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "example": {
+                "token": ""
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalModelsState"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`model_not_found`: no such model or repository",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many jobs run on this daemon at once (128)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "501": {
+            "description": "`unsupported_platform`: there is no engine for this computer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "507": {
+            "description": "`not_enough_disk`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -20231,6 +22715,719 @@
       }
     },
     "schemas": {
+      "LocalModelTransfer": {
+        "type": "object",
+        "required": [
+          "doneBytes",
+          "totalBytes"
+        ],
+        "properties": {
+          "doneBytes": {
+            "type": "integer"
+          },
+          "totalBytes": {
+            "type": "integer"
+          },
+          "bytesPerSecond": {
+            "type": "number"
+          }
+        }
+      },
+      "LocalModelFit": {
+        "type": "object",
+        "required": [
+          "verdict",
+          "bytes",
+          "context"
+        ],
+        "properties": {
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "fits",
+              "slow",
+              "too-large",
+              "unknown"
+            ],
+            "description": "`fits`: runs on the fast device. `slow`: runs partly or completely on the CPU. `too-large`: not enough memory. `unknown`: no size data"
+          },
+          "bytes": {
+            "type": "number",
+            "description": "Estimated memory at `context` tokens"
+          },
+          "context": {
+            "type": "integer"
+          }
+        }
+      },
+      "LocalModelFacts": {
+        "type": "object",
+        "description": "Facts of the GGUF header",
+        "properties": {
+          "architecture": {
+            "type": "string"
+          },
+          "contextLength": {
+            "type": "integer"
+          },
+          "blockCount": {
+            "type": "integer"
+          },
+          "embeddingLength": {
+            "type": "integer"
+          },
+          "headCount": {
+            "type": "integer"
+          },
+          "headCountKv": {
+            "type": "integer"
+          },
+          "keyLength": {
+            "type": "integer"
+          },
+          "valueLength": {
+            "type": "integer"
+          },
+          "slidingWindow": {
+            "type": "integer"
+          },
+          "expertCount": {
+            "type": "integer"
+          },
+          "parameterCount": {
+            "type": "number"
+          },
+          "tools": {
+            "type": "boolean",
+            "description": "The chat template handles tool calls"
+          },
+          "reasoning": {
+            "type": "boolean",
+            "description": "The chat template or metadata shows a reasoning mode"
+          }
+        }
+      },
+      "LocalModelOptions": {
+        "type": "object",
+        "description": "Options of one model. An absent field is automatic",
+        "properties": {
+          "context": {
+            "type": "integer",
+            "description": "Tokens each request can use"
+          },
+          "kvCache": {
+            "type": "string",
+            "enum": [
+              "f16",
+              "q8_0",
+              "q4_0"
+            ],
+            "description": "KV cache precision, for K and V"
+          },
+          "speculative": {
+            "type": "boolean",
+            "description": "Speculative decoding. Automatic: on when the model has a draft head on disk"
+          },
+          "gpuLayers": {
+            "type": "integer",
+            "description": "Layers on the GPU. Automatic: the engine decides from free memory"
+          },
+          "vision": {
+            "type": "boolean",
+            "description": "Load the vision projector when the model has one. Automatic: on"
+          },
+          "keepLoaded": {
+            "type": "boolean",
+            "description": "The idle time does not unload the model"
+          },
+          "advanced": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "key",
+                "value"
+              ],
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "description": "Long name without dashes in front"
+                },
+                "value": {
+                  "type": "string",
+                  "description": "One line"
+                }
+              },
+              "additionalProperties": false
+            },
+            "description": "Other `llama-server` options. Options that ADF sets itself are refused"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LocalModelsSettings": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "folders",
+          "device",
+          "parallel",
+          "maxLoaded",
+          "idleMinutes",
+          "port",
+          "models"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Off: the engine does not start and the provider offers no models"
+          },
+          "modelsDir": {
+            "type": "string",
+            "description": "Folder of downloaded models. Absent: `<user data>/local-models/models`"
+          },
+          "folders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "More folders to read GGUF files from. They are never written to"
+          },
+          "device": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "gpu",
+              "cpu"
+            ]
+          },
+          "parallel": {
+            "type": "integer",
+            "description": "Requests a model runs at the same time"
+          },
+          "maxLoaded": {
+            "type": "integer",
+            "description": "Models in memory at the same time"
+          },
+          "idleMinutes": {
+            "type": "integer",
+            "description": "Minutes without a request before a model leaves memory; 0 = never"
+          },
+          "port": {
+            "type": "integer",
+            "description": "Port of the engine's server. When it is in use, the engine takes a free one"
+          },
+          "models": {
+            "type": "object",
+            "description": "Model id → options",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LocalModelOptions"
+            }
+          }
+        }
+      },
+      "LocalModelsEngine": {
+        "type": "object",
+        "required": [
+          "status",
+          "pinnedVersion"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "unsupported",
+              "not-installed",
+              "installing",
+              "stopped",
+              "starting",
+              "running",
+              "failed"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "description": "Installed llama.cpp build"
+          },
+          "pinnedVersion": {
+            "type": "string",
+            "description": "The build this ADF release is tested with"
+          },
+          "update": {
+            "type": "object",
+            "description": "Another build that can be installed",
+            "required": [
+              "version",
+              "tested",
+              "downloadBytes"
+            ],
+            "properties": {
+              "version": {
+                "type": "string"
+              },
+              "tested": {
+                "type": "boolean"
+              },
+              "downloadBytes": {
+                "type": "integer"
+              }
+            }
+          },
+          "downloadBytes": {
+            "type": "integer",
+            "description": "Size of the first install"
+          },
+          "progress": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LocalModelTransfer"
+              }
+            ],
+            "description": "Of the install"
+          },
+          "url": {
+            "type": "string",
+            "description": "The server's address when it runs"
+          },
+          "portTaken": {
+            "type": "boolean",
+            "description": "The configured port was in use"
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "Changed settings wait for the current request to end"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "LocalModelsHardware": {
+        "type": "object",
+        "required": [
+          "platform",
+          "arch",
+          "cpu",
+          "cores",
+          "ramBytes",
+          "unifiedMemory",
+          "gpus",
+          "backend",
+          "usableBytes"
+        ],
+        "properties": {
+          "platform": {
+            "type": "string"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "cpu": {
+            "type": "string"
+          },
+          "cores": {
+            "type": "integer"
+          },
+          "ramBytes": {
+            "type": "integer"
+          },
+          "unifiedMemory": {
+            "type": "boolean",
+            "description": "GPU and CPU share one memory"
+          },
+          "gpus": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "device",
+                "name",
+                "totalBytes",
+                "freeBytes",
+                "integrated"
+              ],
+              "properties": {
+                "device": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "totalBytes": {
+                  "type": "integer"
+                },
+                "freeBytes": {
+                  "type": "integer"
+                },
+                "integrated": {
+                  "type": "boolean",
+                  "description": "Shares system memory and is not used in automatic mode"
+                }
+              }
+            }
+          },
+          "backend": {
+            "type": "string",
+            "enum": [
+              "metal",
+              "vulkan",
+              "cpu"
+            ],
+            "description": "What the engine runs on with the current settings"
+          },
+          "usableBytes": {
+            "type": "integer",
+            "description": "Memory a model can use on the fast device"
+          }
+        }
+      },
+      "LocalModel": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "source",
+          "status",
+          "vision",
+          "options"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The model id agents use: `<owner>/<repo>:<quant>` for a download, the path under the folder for a folder model. Case-sensitive"
+          },
+          "name": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "download",
+              "folder"
+            ]
+          },
+          "path": {
+            "type": "string",
+            "description": "Folder models: the file"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "quant": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "downloading",
+              "paused",
+              "unloaded",
+              "loading",
+              "loaded",
+              "failed"
+            ],
+            "description": "`paused`: a download that stopped and can continue"
+          },
+          "error": {
+            "type": "string"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/LocalModelTransfer"
+          },
+          "loadProgress": {
+            "type": "number",
+            "description": "0 to 1 while `loading`"
+          },
+          "promptProgress": {
+            "type": "number",
+            "description": "0 to 1 while the model reads the prompt of a request, without the part it kept from the last one"
+          },
+          "sizeBytes": {
+            "type": "integer"
+          },
+          "facts": {
+            "$ref": "#/components/schemas/LocalModelFacts"
+          },
+          "vision": {
+            "type": "boolean"
+          },
+          "draft": {
+            "type": "string",
+            "enum": [
+              "mmproj",
+              "mtp",
+              "dflash",
+              "eagle3",
+              "dspark"
+            ],
+            "description": "A draft head is on disk"
+          },
+          "fit": {
+            "$ref": "#/components/schemas/LocalModelFit"
+          },
+          "context": {
+            "type": "integer",
+            "description": "Tokens each request can use"
+          },
+          "options": {
+            "$ref": "#/components/schemas/LocalModelOptions"
+          },
+          "tokensPerSecond": {
+            "type": "number",
+            "description": "From the last request or benchmark in this daemon run"
+          },
+          "tested": {
+            "type": "boolean"
+          }
+        }
+      },
+      "LocalModelsState": {
+        "type": "object",
+        "required": [
+          "settings",
+          "engine",
+          "hardware",
+          "models",
+          "modelsDir",
+          "foundFolders",
+          "hasHfToken"
+        ],
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/LocalModelsSettings"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/LocalModelsEngine"
+          },
+          "hardware": {
+            "$ref": "#/components/schemas/LocalModelsHardware"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalModel"
+            }
+          },
+          "modelsDir": {
+            "type": "string"
+          },
+          "freeDiskBytes": {
+            "type": "number"
+          },
+          "foundFolders": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "app",
+                "models"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "app": {
+                  "type": "string"
+                },
+                "models": {
+                  "type": "integer"
+                }
+              }
+            },
+            "description": "Model folders of other apps on this computer that are not in `settings.folders`"
+          },
+          "hasHfToken": {
+            "type": "boolean",
+            "description": "A Hugging Face token is stored"
+          }
+        }
+      },
+      "LocalModelsCatalogEntry": {
+        "type": "object",
+        "required": [
+          "repo",
+          "name",
+          "owner",
+          "tested",
+          "facts",
+          "vision",
+          "gated"
+        ],
+        "properties": {
+          "repo": {
+            "type": "string",
+            "description": "Hugging Face repository"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string",
+            "description": "Tested entries only"
+          },
+          "tested": {
+            "type": "boolean"
+          },
+          "recommendedModel": {
+            "type": "string",
+            "description": "Tested entries: the model id to download on this computer"
+          },
+          "facts": {
+            "$ref": "#/components/schemas/LocalModelFacts"
+          },
+          "vision": {
+            "type": "boolean"
+          },
+          "downloads": {
+            "type": "integer"
+          },
+          "likes": {
+            "type": "integer"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "gated": {
+            "type": "boolean",
+            "description": "Needs an accepted licence and a Hugging Face token"
+          },
+          "fit": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LocalModelFit"
+              }
+            ],
+            "description": "Best fit over the repository's files; absent in search results"
+          },
+          "sizeBytes": {
+            "type": "integer"
+          }
+        }
+      },
+      "LocalModelsCatalogPage": {
+        "type": "object",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LocalModelsCatalogEntry"
+            }
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pass back to get the next page"
+          }
+        }
+      },
+      "LocalModelsCatalogDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/LocalModelsCatalogEntry"
+          },
+          {
+            "type": "object",
+            "required": [
+              "files",
+              "sidecars",
+              "url"
+            ],
+            "properties": {
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "model",
+                    "quant",
+                    "sizeBytes",
+                    "files",
+                    "fit",
+                    "recommended",
+                    "installed"
+                  ],
+                  "properties": {
+                    "model": {
+                      "type": "string",
+                      "description": "The id to download"
+                    },
+                    "quant": {
+                      "type": "string"
+                    },
+                    "sizeBytes": {
+                      "type": "integer"
+                    },
+                    "files": {
+                      "type": "integer",
+                      "description": "Shards of this quant"
+                    },
+                    "fit": {
+                      "$ref": "#/components/schemas/LocalModelFit"
+                    },
+                    "recommended": {
+                      "type": "boolean"
+                    },
+                    "installed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              },
+              "sidecars": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "mmproj",
+                    "mtp",
+                    "dflash",
+                    "eagle3",
+                    "dspark"
+                  ]
+                },
+                "description": "Sidecars the repository offers"
+              },
+              "licence": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "LocalModelsBenchmark": {
+        "type": "object",
+        "required": [
+          "model",
+          "promptPerSecond",
+          "tokensPerSecond"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "promptPerSecond": {
+            "type": "number",
+            "description": "Prompt tokens per second"
+          },
+          "tokensPerSecond": {
+            "type": "number",
+            "description": "Generated tokens per second"
+          },
+          "withoutSpeculative": {
+            "type": "number",
+            "description": "Generated tokens per second without speculative decoding; only when the model has a draft head"
+          }
+        }
+      },
       "AbortResponse": {
         "type": "object",
         "required": [
