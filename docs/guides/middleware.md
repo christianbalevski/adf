@@ -194,6 +194,7 @@ When middleware rejects, the caller receives the error:
 |-------|-----------------|
 | Route | HTTP response with the rejection `code` and `reason` as the error body |
 | Inbox (HTTP) | HTTP response with the rejection `code` and `reason` |
+| Inbox (WebSocket) | The message is not stored. The sender receives no answer |
 | Inbox (local) | Sender's outbox status set to `failed`, error returned to `msg_send` |
 | Outbox | Error returned to `msg_send` — message is not sent |
 | Fetch | `sys_fetch` returns an error result with the rejection reason |
@@ -369,7 +370,7 @@ In **Agent Config > Security**, a "Custom Middleware" area appears with three li
 - **Outbox** — Lambda references for outbound message middleware
 - **Fetch** — Lambda references for `sys_fetch` request middleware
 
-Each list has an **+ Add** button to add entries and an **x** button to remove them. Enter lambda references in `path/file.ts:functionName` format.
+Each list has an **+ Add** button to add entries and an **x** button to remove them. Enter lambda references in `path/file.ts:functionName` format. A reference is saved when you leave its field, and only when it is valid. A saved reference that is invalid is marked, because it rejects everything at its point.
 
 ### Route Cards
 

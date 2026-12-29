@@ -196,7 +196,7 @@ export function useRowKeys(items: readonly unknown[] | undefined, owner?: unknow
 }
 
 /**
- * Same thing for lists nested inside a row (a route's middleware), where the
+ * Same thing for lists nested inside a row (a trigger's targets), where the
  * number of lists is only known while rendering and a hook per list is not an
  * option. Ids are caller-chosen and must be stable — the parent row's key is.
  */

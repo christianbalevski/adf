@@ -6,8 +6,9 @@ import { useRowKeys } from '../../hooks/useRowKeys'
 import { SavedTextProblem, useSavedText } from './saved-text-field'
 
 /** Saved when it is left, and only when it is complete: a runtime rejects everything at the point of an invalid reference. */
-function MiddlewareRow({ value, placeholder, onSave, onRemove }: {
+function MiddlewareRow({ value, isNew = false, placeholder, onSave, onRemove }: {
   value: string
+  isNew?: boolean
   placeholder: string
   onSave: (lambda: string) => void
   onRemove: () => void
@@ -37,16 +38,25 @@ function MiddlewareRow({ value, placeholder, onSave, onRemove }: {
         </button>
       </div>
       <SavedTextProblem field={field} />
+      {!isNew && !field.problem && !parseMiddlewareRef(value) && (
+        <p role="alert" className="mt-0.5 text-[10px] text-[var(--adf-ui-danger)]">
+          Invalid reference: everything at this point is rejected. Correct it or remove it.
+        </p>
+      )}
     </div>
   )
 }
 
-export function MiddlewareList({ label, refs = [], placeholder, onChange }: {
+export function MiddlewareList({ name, label, value, placeholder, onChange }: {
+  /** The point, for the button's accessible name. */
+  name: string
   label: ReactNode
-  refs?: MiddlewareRef[]
+  value: MiddlewareRef[] | undefined
   placeholder: string
   onChange: (refs: MiddlewareRef[] | undefined) => void
 }) {
+  // A file can hold anything here.
+  const refs = Array.isArray(value) ? value : []
   const rows = useRowKeys(refs)
   /** A new row is not in the config until it is complete. */
   const [adding, setAdding] = useState(false)
@@ -54,7 +64,7 @@ export function MiddlewareList({ label, refs = [], placeholder, onChange }: {
     <div>
       <div className="flex items-center justify-between mb-0.5">
         {label}
-        <button onClick={() => setAdding(true)} className="text-[10px] text-blue-500 hover:text-blue-700 font-medium">
+        <button onClick={() => setAdding(true)} aria-label={`Add ${name} middleware`} className="text-[10px] text-blue-500 hover:text-blue-700 font-medium">
           + Add
         </button>
       </div>
@@ -73,6 +83,7 @@ export function MiddlewareList({ label, refs = [], placeholder, onChange }: {
       {adding && (
         <MiddlewareRow
           value=""
+          isNew
           placeholder={placeholder}
           onSave={(lambda) => {
             setAdding(false)

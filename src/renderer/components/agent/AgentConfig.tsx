@@ -3804,7 +3804,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
             <div className="mb-2">
               <MiddlewareList
                 label={<span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium">Inbox</span>}
-                refs={local.security?.middleware?.inbox}
+                name="inbox"
+                value={local.security?.middleware?.inbox}
                 placeholder="lib/middleware.ts:onInbox"
                 onChange={(inbox) => save({ ...local, security: { ...local.security, middleware: { ...local.security?.middleware, inbox } } })}
               />
@@ -3814,7 +3815,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
             <div className="mb-2">
               <MiddlewareList
                 label={<span className="text-[10px] text-neutral-500 dark:text-neutral-400 font-medium">Outbox</span>}
-                refs={local.security?.middleware?.outbox}
+                name="outbox"
+                value={local.security?.middleware?.outbox}
                 placeholder="lib/middleware.ts:onOutbox"
                 onChange={(outbox) => save({ ...local, security: { ...local.security, middleware: { ...local.security?.middleware, outbox } } })}
               />
@@ -3835,7 +3837,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                   )}
                 </div>
               }
-              refs={local.security?.fetch_middleware}
+              name="fetch"
+              value={local.security?.fetch_middleware}
               placeholder="lib/middleware.ts:onFetch"
               onChange={(fetch_middleware) => save({ ...local, security: { ...local.security, fetch_middleware } })}
             />
@@ -4137,7 +4140,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                     </div>
                     <MiddlewareList
                       label={<span className="text-[10px] text-[var(--adf-ui-text-subtle)]">middleware</span>}
-                      refs={route.middleware}
+                      name="route"
+                      value={route.middleware}
                       placeholder="lib/auth.ts:checkToken"
                       onChange={(middleware) => {
                         const api = [...(local.serving?.api ?? [])]
