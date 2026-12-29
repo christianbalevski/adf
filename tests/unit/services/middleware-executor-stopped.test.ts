@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { CodeSandboxService, type CodeResult } from '../../../src/main/runtime/code-sandbox'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
+import { RuntimeGate } from '../../../src/main/runtime/runtime-gate'
 import { executeMiddlewareChain } from '../../../src/main/services/middleware-executor'
 
 const cleanups: Array<() => void> = []
@@ -37,10 +38,14 @@ it.each<[string, CodeResult, number, typeof REJECTED | undefined]>([
   expect(execute).toHaveBeenCalledTimes(runs)
 })
 
-it('a middleware that fails while its agent is stopping rejects', async () => {
+it.each(['agent', 'daemon'])('a middleware that fails while its %s is stopping rejects', async (stopping) => {
   const execute = vi.fn(async () => ({ stdout: '', error: 'MCP server "scanner" is not connected', errorCode: 'TOOL_ERROR' }))
   const { run, handler } = setup({ execute })
-  handler.agentStopping = true
+  if (stopping === 'agent') handler.agentStopping = true
+  else {
+    const tearingDown = vi.spyOn(RuntimeGate, 'tearingDown', 'get').mockReturnValue(true)
+    cleanups.push(() => tearingDown.mockRestore())
+  }
   expect((await run()).rejected).toEqual(REJECTED)
   expect(execute).toHaveBeenCalledTimes(1)
 })
@@ -57,6 +62,13 @@ it.each([
   expect(insertLog.mock.calls).toEqual([['error', 'middleware', 'execute', 'lib/a.ts:check',
     expect.stringMatching(/^Rejected: lib\/a\.ts:check gave no answer\. Execution timed out after 300ms/), expect.anything()]])
 }, 60_000)
+
+it('a rejection holds when its log entry cannot be written', async () => {
+  const reject = { code: 403, reason: 'spam' }
+  const insertLog = vi.fn(() => { throw new Error('disk I/O error') })
+  const { run } = setup({ execute: async () => ({ stdout: '', result: { reject } }) }, undefined, insertLog)
+  expect((await run()).rejected).toEqual(reject)
+})
 
 it('destroying the sandboxes rejects what a middleware is checking, also when the file is closed', async () => {
   const sandbox = new CodeSandboxService()

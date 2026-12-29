@@ -14,6 +14,7 @@ import { configIdOwner, sandboxIdFor } from '../runtime/sandbox-id'
 import { withSource } from '../runtime/execution-context'
 import { withAuthorization } from '../runtime/authorization-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
+import { RuntimeGate } from '../runtime/runtime-gate'
 import { outsideToolCall } from '../tools/tool-registry'
 
 export interface MiddlewareInput {
@@ -43,9 +44,9 @@ const STOPPED = { code: 503, reason: 'Middleware stopped before it finished; try
 const TOO_LATE = { code: 503, reason: 'Middleware did not finish within its time limit; try again' }
 
 /** The rejection for a middleware that ended without an answer; undefined for one that failed on its own. */
-function rejectionFor(errorCode: string | undefined, agentStopping: boolean): MiddlewareChainResult['rejected'] {
-  // A stopping agent ends what its middleware waits for (MCP servers, shells), so any error can come from that.
-  if (agentStopping || errorCode === 'SANDBOX_TERMINATED') return STOPPED
+function rejectionFor(errorCode: string | undefined, handler: AdfCallHandler): MiddlewareChainResult['rejected'] {
+  // Stopping an agent, or the daemon, ends what middleware waits for (MCP servers, shells), so any error can come from that.
+  if (handler.agentStopping || RuntimeGate.tearingDown || errorCode === 'SANDBOX_TERMINATED') return STOPPED
   // SANDBOX_BUSY: the time limit passed while it waited for a free sandbox.
   if (errorCode === 'TIMEOUT' || errorCode === 'SANDBOX_BUSY') return TOO_LATE
   return undefined
@@ -125,6 +126,11 @@ export async function executeMiddlewareChain(
       isAuthorized: fileAuthorized
     }
 
+    // The outcome holds without its log entry: Stop and Kill can close the file first.
+    const log = (level: string, event: string, message: string, data?: unknown): void => {
+      try { workspace.insertLog(level, 'middleware', event, ref.lambda, message, data) } catch { /* the file is closed */ }
+    }
+
     const middlewareInput: MiddlewareInput = {
       point: input.point,
       data: currentData,
@@ -168,15 +174,11 @@ export async function executeMiddlewareChain(
       })
 
       if (result.error) {
-        const rejected = rejectionFor(result.errorCode, adfCallHandler.agentStopping)
-        const log = () => workspace.insertLog('error', 'middleware', 'execute', ref.lambda,
+        const rejected = rejectionFor(result.errorCode, adfCallHandler)
+        log('error', 'execute',
           rejected ? `Rejected: ${ref.lambda} gave no answer. ${result.error}` : `Error in ${ref.lambda}`,
           { error: result.error, stdout: result.stdout || undefined })
-        if (rejected) {
-          try { log() } catch { /* Stop and Kill can close the file first */ }
-          return { data: currentData, meta: currentMeta, rejected }
-        }
-        log()
+        if (rejected) return { data: currentData, meta: currentMeta, rejected }
         continue
       }
 
@@ -189,7 +191,7 @@ export async function executeMiddlewareChain(
       }
 
       if (output.reject) {
-        workspace.insertLog('warn', 'middleware', 'reject', ref.lambda,
+        log('warn', 'reject',
           `Rejected: ${output.reject.code} ${output.reject.reason}`, { stdout: result.stdout || undefined })
         return {
           data: currentData,
@@ -199,7 +201,7 @@ export async function executeMiddlewareChain(
       }
 
       // Log successful execution (include stdout if any)
-      workspace.insertLog('info', 'middleware', 'execute', ref.lambda,
+      log('info', 'execute',
         `${input.point} middleware OK${output.data != null ? ' (transformed)' : ''}`,
         result.stdout ? { stdout: result.stdout } : undefined)
 
@@ -211,8 +213,9 @@ export async function executeMiddlewareChain(
         currentMeta = { ...currentMeta, ...output.meta }
       }
     } catch (err) {
-      workspace.insertLog('error', 'middleware', 'execute', ref.lambda,
-        `Exception in ${ref.lambda}: ${err}`)
+      log('error', 'execute', `Exception in ${ref.lambda}: ${err}`)
+      const rejected = rejectionFor(undefined, adfCallHandler)
+      if (rejected) return { data: currentData, meta: currentMeta, rejected }
     }
   }
 

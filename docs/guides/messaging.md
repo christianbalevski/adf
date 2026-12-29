@@ -494,7 +494,7 @@ Error responses:
 - `403` — Refused: the visibility tier, the allow or block list, a missing or invalid signature, missing encryption, a payload the agent cannot decrypt, or a signed message addressed to another DID
 - `404` — No agent with this handle
 - `413` — Request body over 34 MiB
-- `503` — Agent is in `off` state
+- `503` — Agent is in `off` state, or its [inbox middleware ended before it returned an answer](middleware.md#error-handling)
 
 ### Local Delivery (Fast Path)
 
@@ -597,7 +597,7 @@ When the peer's runtime does not answer, the outbox row is `failed` without a `s
 - **`403`** — the recipient refused the message.
 - **`404`** — no agent with that handle.
 - **`413`** — the message is too large for the recipient's runtime.
-- **`503`** — the recipient agent exists but is in the `off` state.
+- **`503`** — the recipient agent is in the `off` state, or its [inbox middleware ended before it returned an answer](middleware.md#error-handling).
 
 ## Agent Card
 
