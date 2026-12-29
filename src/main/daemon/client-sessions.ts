@@ -88,7 +88,7 @@ const RENAME_DEDUPE_MS = 500
 
 /** Executor event types that go only to the session focused on the emitting agent. */
 export const DELTA_EVENT_TYPES: ReadonlySet<string> = new Set([
-  'text_delta', 'text_delta_batch', 'thinking_delta', 'thinking_delta_batch',
+  'text_delta', 'text_delta_batch', 'thinking_delta', 'thinking_delta_batch', 'tool_call_writing',
 ])
 
 /**

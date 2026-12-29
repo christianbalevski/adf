@@ -20,53 +20,73 @@ export function isCompactingNotice(entry: AgentLogEntry): boolean {
   return entry.type === 'context' && entry.metadata?.category === 'status' && /^(auto-)?compacting\b/i.test(entry.content.trim())
 }
 
-export interface LoopActivity {
-  entryId: string | null
-  phase: 'Thinking…' | 'Compacting…' | 'Starting agent…' | null
+/** What the agent does now, and since when (ms; absent when no row says). */
+export type LoopStep = { since?: number } & (
+  | { kind: 'starting' | 'thinking' | 'writing' | 'compacting' }
+  /** `call`: the model writes the input of a call. `tool`: the call runs. */
+  | { kind: 'call' | 'tool'; tool: string }
+)
+
+/** The tool call the model writes now: its row comes only once the input is complete. */
+export interface WritingCall {
+  tool: string
+  since: number
 }
 
-/** The glimmer describes the agent continuing, not an unfinished tool call. */
+export interface LoopActivity {
+  /** The row the agent continues from. */
+  entryId: string | null
+  /** For the status line; null while nothing runs or the owner is asked. */
+  step: LoopStep | null
+}
+
+/** The current step of a loop, for as long as it works. */
 export function getLoopActivity(
   log: AgentLogEntry[],
-  { active, starting, waiting, autonomous = false }: { active: boolean; starting: boolean; waiting: boolean; autonomous?: boolean },
+  { active, starting, waiting, autonomous = false, writingCall = null }:
+  { active: boolean; starting: boolean; waiting: boolean; autonomous?: boolean; writingCall?: WritingCall | null },
 ): LoopActivity {
-  const none: LoopActivity = { entryId: null, phase: null }
-  const compacting: LoopActivity = { entryId: null, phase: 'Compacting…' }
+  const none: LoopActivity = { entryId: null, step: null }
   if (waiting) return none
-  if (starting) return { entryId: null, phase: 'Starting agent…' }
+  if (starting) return { entryId: null, step: { kind: 'starting' } }
+  const last = log.at(-1)
   // A manual /compact runs between turns. Its notice is the last row until
   // the compacted log replaces the window, or a failure notice follows it.
-  if (!active) return log.length > 0 && isCompactingNotice(log[log.length - 1]) ? compacting : none
+  if (!active) return last && isCompactingNotice(last) ? { entryId: null, step: { kind: 'compacting', since: last.timestamp } } : none
 
+  const call: LoopStep | null = writingCall && { kind: 'call', tool: writingCall.tool, since: writingCall.since }
+  // The model decides since the newest row: a result, a message, a notice.
+  const thinking: LoopStep = call ?? { kind: 'thinking', ...(last && { since: last.timestamp }) }
   let sawNotice = false
+  let answered = false
   for (let index = log.length - 1; index >= 0; index--) {
     const entry = log[index]
     if (isTurnCompleteMarker(entry) || entry.type === 'error') return none
-    // A streamed answer is its own activity indicator; never animate its prose.
     // An autonomous loop doesn't stop at a reply: once the block is closed
     // (stamped with its row, or a quiet-turn marker) the next call is underway.
     if (entry.type === 'text') {
       const closed = entry.metadata?.quietTurn === true || !lacksSeq(entry)
-      return autonomous && closed ? { entryId: null, phase: 'Thinking…' } : none
+      if (closed) return autonomous ? { entryId: null, step: thinking } : none
+      return { entryId: null, step: call ?? { kind: 'writing', since: entry.timestamp } }
     }
     if (entry.type === 'user' || entry.type === 'trigger' || entry.type === 'compaction') break
-    if (entry.type === 'thinking') return { entryId: entry.id, phase: null }
+    if (entry.type === 'thinking') return { entryId: entry.id, step: answered ? thinking : call ?? { kind: 'thinking', since: entry.timestamp } }
+    if (entry.type === 'tool_result') answered = true
     if (entry.type === 'tool_call') {
-      // `say` never ends the turn, so the model is already composing its next
-      // step — whose input arrives only when complete. Keep its prose still,
-      // but show the trailing phase so a long next call isn't a silent gap.
-      if (entry.metadata?.name === 'say') return { entryId: null, phase: 'Thinking…' }
-      return { entryId: entry.id, phase: null }
+      const tool = typeof entry.metadata?.name === 'string' ? entry.metadata.name : ''
+      // `say` is prose, kept still: the model is already on its next step.
+      if (tool === 'say') return { entryId: null, step: thinking }
+      return { entryId: entry.id, step: answered || !tool ? thinking : { kind: 'tool', tool, since: entry.timestamp } }
     }
     // The latest notice decides: one after "Compacting" (it failed) ends it.
     if (isSystemNotice(entry)) {
-      if (!sawNotice && isCompactingNotice(entry)) return compacting
+      if (!sawNotice && isCompactingNotice(entry)) return { entryId: null, step: { kind: 'compacting', since: entry.timestamp } }
       sawNotice = true
     }
-    // Results and context updates don't end activity. Leave the glimmer on
-    // the latest step while the model processes the result and decides next.
+    // Results and context updates don't end activity: the latest step stays
+    // marked while the model processes the result and decides next.
   }
-  return { entryId: null, phase: 'Thinking…' }
+  return { entryId: null, step: thinking }
 }
 
 export interface LiveStep {
@@ -83,8 +103,13 @@ export interface LiveStep {
  */
 export function getLiveStep(log: AgentLogEntry[]): LiveStep | null {
   let settled = false
+  let sawNotice = false
   for (let index = log.length - 1; index >= 0; index--) {
     const entry = log[index]
+    if (isSystemNotice(entry)) {
+      if (!sawNotice && isCompactingNotice(entry)) return { text: 'Compacting…', running: true }
+      sawNotice = true
+    }
     if (isTurnCompleteMarker(entry) || entry.type === 'error' || entry.type === 'user' || entry.type === 'trigger') return null
     if (entry.type === 'tool_call') {
       const input = entry.metadata?.input

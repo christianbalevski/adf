@@ -338,6 +338,14 @@ describe('the turn\'s status line', () => {
     await settle()
     expect(ui.text()).toBe('Loading Qwen4-35B-A3B…')
   })
+
+  it('says how far a compaction has read', async () => {
+    const { api } = fakeApi(machine({ models: [model({ status: 'loaded', promptProgress: 0.4 })] }))
+    stubPanelWindow({ localModels: api.localModels })
+    ui = mount(<TurnPhase phase="Compacting…" model={{ provider: LOCAL_PROVIDER_ID, model_id: QWEN }} />)
+    await settle()
+    expect(ui.text()).toBe('Compacting · Reading the prompt… 40%')
+  })
 })
 
 describe('the compaction point of a local model', () => {

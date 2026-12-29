@@ -139,7 +139,7 @@ const readVitals: OverviewReader<AgentVitals> = (filePath, force) => openApi()?.
 const NO_LOG: ReturnType<typeof useAgentStore.getState>['log'] = []
 
 /** What the agent is doing right now, for the state line and orbital motion. The log is followed only while `visible`. */
-function useLiveActivity(nextWakeAt: number | undefined, now: number, starting: boolean, visible: boolean): { state: AgentState; label: string; toolRunning: boolean; waiting: boolean } {
+function useLiveActivity(nextWakeAt: number | undefined, now: number, starting: boolean, visible: boolean): { state: AgentState; label: string; toolRunning: boolean; compacting: boolean; waiting: boolean } {
   const state = useAgentStore((s) => s.state)
   const log = useAgentStore((s) => (visible ? s.log : NO_LOG))
   const structuralVersion = useAgentStore((s) => (visible ? s.structuralVersion : 0))
@@ -150,19 +150,12 @@ function useLiveActivity(nextWakeAt: number | undefined, now: number, starting: 
   return useMemo(() => {
     const waiting = approvals > 0 || asks > 0 || suspend
     const activity = getLoopActivity(log, { active: state === 'active', starting, waiting })
-    let toolName: string | null = null
-    if (activity.entryId) {
-      const idx = log.findIndex((e) => e.id === activity.entryId)
-      const entry = idx >= 0 ? log[idx] : null
-      // Running = the call has no result after it yet.
-      if (entry?.type === 'tool_call' && !log.slice(idx + 1).some((e) => e.type === 'tool_result')) {
-        const name = entry.metadata?.name
-        toolName = typeof name === 'string' && name ? name : null
-      }
-    }
+    const toolName = activity.step?.kind === 'tool' ? activity.step.tool : null
+    const compacting = activity.step?.kind === 'compacting'
     return {
       state,
-      label: agentStatusLabel(state, { starting, toolName, approvals, asks, suspend, nextWakeAt, now }),
+      compacting,
+      label: compacting ? 'Compacting' : agentStatusLabel(state, { starting, toolName, approvals, asks, suspend, nextWakeAt, now }),
       toolRunning: toolName !== null,
       waiting
     }
@@ -311,7 +304,7 @@ export function AgentOverview({ compact = false, preview = false }: { compact?: 
   const name = (filePath ? agentNameOf(filePath) : '') || vitals?.name || vitals?.handle || ''
   const handle = config?.handle || vitals?.handle || ''
   const model = compact ? undefined : config?.model?.model_id || vitals?.model
-  const motion = orbitalMotionStateFor(live.state, live.toolRunning)
+  const motion = live.compacting ? 'compacting' : orbitalMotionStateFor(live.state, live.toolRunning)
   const description = (config ? config.description?.trim() : vitals?.description) || ''
   const isPublic = config ? !!config.serving?.public?.enabled : !!vitals?.public
 

@@ -1042,6 +1042,44 @@ body > canvas {
   .adf-orbital-strip { animation: none; }
 }
 
+/* The status line's avatar moves with the step: it sways while the model
+   thinks, bobs while it writes, hops while a tool runs and dances while the
+   conversation is compacted. */
+.adf-step-avatar {
+  transform-origin: 50% 90%;
+  animation: adf-step-sway 2.4s ease-in-out infinite;
+}
+.adf-step-avatar[data-step='writing'],
+.adf-step-avatar[data-step='call'] { animation: adf-step-bob 0.9s ease-in-out infinite; }
+.adf-step-avatar[data-step='tool'] { animation: adf-step-hop 1.1s ease-in-out infinite; }
+.adf-step-avatar[data-step='compacting'] { animation: adf-step-dance 2.4s ease-in-out infinite; }
+@keyframes adf-step-sway {
+  0%, 100% { transform: rotate(-7deg); }
+  50% { transform: rotate(7deg); }
+}
+@keyframes adf-step-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+@keyframes adf-step-hop {
+  0%, 55%, 100% { transform: translateY(0) scale(1, 1); }
+  10% { transform: translateY(0) scale(1.1, 0.86); }
+  30% { transform: translateY(-4px) scale(0.95, 1.07); }
+  46% { transform: translateY(0) scale(1.07, 0.92); }
+}
+/* A hop to each side, then one with a full turn. */
+@keyframes adf-step-dance {
+  0%, 25%, 50% { transform: translate(0, 0) rotate(0deg) scale(1.14, 0.8); }
+  12% { transform: translate(-3px, -4px) rotate(-16deg) scale(1, 1); }
+  37% { transform: translate(3px, -4px) rotate(16deg) scale(1, 1); }
+  62% { transform: translate(0, -5px) rotate(180deg) scale(1, 1); }
+  75%, 100% { transform: translate(0, 0) rotate(360deg) scale(1.14, 0.8); }
+  88% { transform: translate(0, -3px) rotate(360deg) scale(1, 1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .adf-step-avatar[data-step] { animation: none; }
+}
+
 /* Brand .pulse-ring (BRAND.md section 8): one 1.1 s ring to draw the eye once.
    Used on the overview orbital when an agent levels up. Reduced motion shows
    a static 3 px ring for as long as the class is applied. */

@@ -16,6 +16,7 @@ import type { ApprovalEndedBy, ApprovalMeta, GenerationTiming } from '../../shar
 import type { AskQuestion } from '../../shared/utils/ask-form'
 import type { AskDraft } from '../components/agent/AskForm'
 import { toDisplayState } from '../../shared/utils/display-state'
+import type { WritingCall } from '../utils/loop-activity'
 import { gateStateOf, type GateFacts } from '../../shared/utils/trigger-gate'
 
 /** A tool call awaiting HIL approval, with why + whether "Always approve" is allowed. */
@@ -173,6 +174,8 @@ export interface LoopSlice {
   /** Timing of THIS loop's last completed call (null until one completes).
    *  Display only: comes off `response_metadata`, never stored in the file. */
   generationTiming: GenerationTiming | null
+  /** The tool call the model writes now; its row comes with `tool_call_start`. */
+  writingCall: WritingCall | null
 }
 
 function emptySlice(): LoopSlice {
@@ -191,7 +194,8 @@ function emptySlice(): LoopSlice {
     pendingSuspend: null,
     tokenUsage: { input: 0, output: 0 },
     tokenEstimate: null,
-    generationTiming: null
+    generationTiming: null,
+    writingCall: null
   }
 }
 
@@ -287,6 +291,7 @@ interface AgentStoreState extends LoopSlice {
   setTokenUsage: (usage: TokenUsage, loop?: string) => void
   setTokenEstimate: (estimate: number | null, loop?: string) => void
   setGenerationTiming: (timing: GenerationTiming | null, loop?: string) => void
+  setWritingCall: (call: WritingCall | null, loop?: string) => void
   /** Record which loop tab the user switched to. No-op guard elsewhere: a name
    *  that later stops existing falls back to main via `dropLoop`. */
   setViewedLoop: (loop: string) => void
@@ -373,6 +378,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     tokenUsage: { input: 0, output: 0 },
     tokenEstimate: null,
     generationTiming: null,
+    writingCall: null,
     pendingApprovals: new Map(),
     pendingAsks: new Map(),
     pendingSuspend: null,
@@ -495,6 +501,9 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     setTokenUsage: (usage, loop) => patchSlice(loop, () => ({ tokenUsage: usage })),
     setTokenEstimate: (estimate, loop) => patchSlice(loop, () => ({ tokenEstimate: estimate })),
     setGenerationTiming: (timing, loop) => patchSlice(loop, () => ({ generationTiming: timing })),
+    setWritingCall: (writingCall, loop) => {
+      if (selectLoopSlice(get(), loop).writingCall !== writingCall) patchSlice(loop, () => ({ writingCall }))
+    },
     setViewedLoop: (loop) => set({ viewedLoop: loop || MAIN_LOOP }),
     addPendingApproval: (logEntryId, requestId, meta, loop) => patchSlice(loop, (s) => {
       const next = new Map(s.pendingApprovals)

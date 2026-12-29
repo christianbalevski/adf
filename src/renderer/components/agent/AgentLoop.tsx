@@ -23,7 +23,7 @@ import { createTranscriptRows, isLoopMessageEntry, TranscriptProjection, type Di
 import { LOOP_ERROR_ACTION_LABELS, actionableErrorId, errorAction, isMissingProvider, missingLocalModel, type LoopErrorAction } from '../../utils/loop-error'
 import { runLocalModels } from '../local-models/local-models-state'
 import { openLocalModels } from '../local-models/open-local-models'
-import { TurnPhase } from '../local-models/TurnPhase'
+import { StepLine } from './StepLine'
 import { restoreDraft, sendWithRecovery } from '../../utils/send-recovery'
 import { SKILLS_REGISTRY_PATH, parseSkillsRegistry, type RegistryEntry } from '../../utils/skills-panel'
 import {
@@ -982,6 +982,8 @@ function LoopStream({ loop }: { loop: string }) {
   // keystroke, and selecting it re-rendered this whole stream on each.
   const hasConfig = useAgentStore((s) => s.config !== null)
   const model = useAgentStore((s) => s.config?.model)
+  const compactionModel = useAgentStore((s) => s.config?.context?.compaction_model)
+  const writingCall = useAgentStore((s) => selectLoopSlice(s, loop).writingCall)
   const commands = useAgentStore((s) => s.config?.commands)
   const hostAutonomous = useAgentStore((s) => s.config?.autonomous === true)
   const sideLoopConfig = useAgentStore((s) => (isMainLoop ? undefined : s.config?.loops?.find((l) => l.name === loop)))
@@ -1163,7 +1165,8 @@ function LoopStream({ loop }: { loop: string }) {
     starting,
     waiting: pendingApprovals.size > 0 || pendingAsks.size > 0 || pendingSuspend !== null,
     autonomous,
-  }), [log, structuralVersion, isActive, starting, pendingApprovals, pendingAsks, pendingSuspend, autonomous])
+    writingCall,
+  }), [log, structuralVersion, isActive, starting, pendingApprovals, pendingAsks, pendingSuspend, autonomous, writingCall])
 
   // The streaming entry is mutated in place, so the grouping passes above hold
   // the object it had when it was appended. Swap the live one back in at the
@@ -1542,9 +1545,10 @@ function LoopStream({ loop }: { loop: string }) {
   // and pushes the tail under the fold. Re-pin whenever the total changes, but
   // only if the user was already at the bottom (never fight a scrolled-up user).
   const virtualTotalSize = virtualizer.getTotalSize()
+  const showsStep = activity.step !== null
   useEffect(() => {
     if (followTail.current) schedulePin()
-  }, [virtualTotalSize, activity.phase, schedulePin])
+  }, [virtualTotalSize, showsStep, schedulePin])
 
   // The composer grows as the user types (up to MAX_INPUT_ROWS), shrinking the
   // log viewport above it. scrollTop doesn't move on resize, so without this
@@ -2421,10 +2425,8 @@ function LoopStream({ loop }: { loop: string }) {
             })}
           </div>
         )}
-        {activity.phase && (
-          <div className="px-4 py-2 font-mono text-xs text-[var(--ink-muted)]" role="status">
-            <TurnPhase phase={activity.phase} model={sideLoopConfig?.model ?? model} />
-          </div>
+        {activity.step && (
+          <StepLine step={activity.step} model={(activity.step.kind === 'compacting' ? compactionModel : null) ?? sideLoopConfig?.model ?? model} />
         )}
       </div>
       </div>

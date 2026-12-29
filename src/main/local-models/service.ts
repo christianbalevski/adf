@@ -530,7 +530,7 @@ class Service implements LocalModelsService {
 
   /**
    * A model did not load. The engine before the update comes back only when
-   * this model loaded there with the same settings: any other failure can be
+   * this model loaded there with the same settings; any other failure can be
    * the model's own.
    */
   private noteLoadFailure(id: string, why: string): void {

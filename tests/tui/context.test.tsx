@@ -193,8 +193,7 @@ describe('chat footer gauge', () => {
     await tui.press(KEY.ctrlRight)
     for (const ch of 'hi') await tui.press(ch)
     await tui.press(KEY.enter)
-    // 1200 input tokens of 100k.
-    const frame = await tui.waitFor(f => f.includes('last turn') && f.includes('ctx 1%'))
-    expect(frame).toContain('ctx 1%')
+    // 1200 input tokens of the loop's own 60k.
+    await tui.waitFor(f => f.includes('last turn') && f.includes('ctx 2%'))
   })
 })

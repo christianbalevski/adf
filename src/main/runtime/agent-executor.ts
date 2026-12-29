@@ -2986,6 +2986,12 @@ export class AgentExecutor extends EventEmitter {
             inFlight.thinking += delta
             this.deltaQueue.push({ type: 'thinking', text: delta })
             this.scheduleDeltaFlush()
+          },
+          onToolCallStart: (name: string) => {
+            if (callSignal?.aborted) return
+            // After the text that came before it.
+            this.flushDeltaBuffer()
+            this.emitEvent({ type: 'tool_call_writing', payload: { name }, timestamp: Date.now() })
           }
         }, turnId ? { turn_id: turnId } : undefined)
         const callEnd = performance.now()
@@ -3643,6 +3649,11 @@ export class AgentExecutor extends EventEmitter {
               // that produced the preserved batch) for the legacy re-append
               // path only; the context baseline is written separately from
               // the post-compaction estimate and never read from that row.
+              this.emitEvent({
+                type: 'context_injected',
+                payload: { category: 'status', content: 'Compacting conversation history...' },
+                timestamp: Date.now()
+              })
               chatTokens = await this.forceCompact('voluntary loop_compact', {
                 instructions: compactionInstructions,
                 preserveCount: 2,

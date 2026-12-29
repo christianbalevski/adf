@@ -123,9 +123,10 @@ export async function readLocalModels(api: AdfApi): Promise<void> {
 function subscribe(api: AdfApi, listener: () => void): () => void {
   const entry = entryOf(api)
   entry.listeners.add(listener)
+  // For each new follower, not only the first: the status line of a turn joins the context gauge.
+  entry.eager = SLOW_MS / TICK_MS
+  void readLocalModels(api)
   if (entry.timer === null) {
-    void readLocalModels(api)
-    entry.eager = SLOW_MS / TICK_MS
     entry.timer = setInterval(() => {
       if (document.hidden) return
       const eager = entry.eager-- > 0

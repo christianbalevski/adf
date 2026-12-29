@@ -13,6 +13,8 @@ export interface CreateMessageOptions {
   signal?: AbortSignal
   onTextDelta?: (delta: string) => void
   onThinkingDelta?: (delta: string) => void
+  /** The model began to write a call of this tool. Its input follows only in the response. */
+  onToolCallStart?: (name: string) => void
   /** @deprecated Use `reasoning.max_tokens`. Still honored as a legacy Anthropic budget. */
   thinkingBudget?: number
   /** Provider-agnostic reasoning config; normalized per provider via reasoningStyle. */

@@ -816,6 +816,8 @@ export class AiSdkProvider implements LLMProvider {
           options.onThinkingDelta(text)
           reasoningEmitted = true
         }
+      } else if (part.type === 'tool-input-start') {
+        options.onToolCallStart?.(part.toolName)
       } else if (part.type === 'error') {
         logger.error(`[AiSdkProvider] Stream error: ${extractErrorMessage(part.error)}`, { category: 'Provider' })
         // Surface streaming errors with the full readable message and the

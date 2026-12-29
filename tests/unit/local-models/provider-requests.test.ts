@@ -110,7 +110,8 @@ describe('requests to a local model', () => {
     expect(seen[0]).toMatchObject({ url: '/v1/chat/completions', headers: { authorization: `Bearer ${ENGINE_KEY}` }, body: { model: MODEL, stream: true } })
   })
 
-  it('reads a tool call', async () => {
+  it('reads a tool call, and says when the model starts to write it', async () => {
+    const started: string[] = []
     const { origin, seen } = await engine(res => stream(res,
       chunk({ tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name: 'fs_read', arguments: '{"path":' } }] }),
       chunk({ tool_calls: [{ index: 0, function: { arguments: '"notes.txt"}' } }] }), chunk({}, 'tool_calls'), lastChunk()))
@@ -119,8 +120,10 @@ describe('requests to a local model', () => {
     const reply = await provider().createMessage({
       system: '', messages: HELLO,
       tools: [{ name: 'fs_read', description: 'Read a file', input_schema: { type: 'object', properties: { path: { type: 'string' } } } }],
+      onToolCallStart: name => started.push(name),
     })
 
+    expect(started).toEqual(['fs_read'])
     expect(reply.stop_reason).toBe('tool_use')
     expect(reply.content).toEqual([expect.objectContaining({ type: 'tool_use', id: 'call-1', name: 'fs_read', input: { path: 'notes.txt' } })])
     expect((seen[0].body.tools as unknown[])).toHaveLength(1)

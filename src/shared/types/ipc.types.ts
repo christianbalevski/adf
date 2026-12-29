@@ -15,6 +15,8 @@ export interface AgentExecutionEvent {
     | 'text_delta_batch'
     | 'thinking_delta'
     | 'thinking_delta_batch'
+    /** The model began to write a tool call; payload `{ name }`. `tool_call_start` follows once its input is complete. */
+    | 'tool_call_writing'
     | 'tool_call_start'
     | 'tool_call_result'
     | 'turn_complete'

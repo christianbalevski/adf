@@ -62,6 +62,12 @@ export function applyConfig(config: AgentConfig | null): void {
   store.setConfig(config)
 }
 
+/** After one of these the model no longer writes the call `tool_call_writing` announced. */
+const ENDS_WRITING_CALL: ReadonlySet<AgentExecutionEvent['type']> = new Set([
+  'state_changed', 'text_delta', 'text_delta_batch', 'thinking_delta', 'thinking_delta_batch',
+  'tool_call_start', 'turn_complete', 'error', 'chat_updated',
+])
+
 /**
  * Build the agent-event handler.
  *
@@ -151,6 +157,7 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
     // otherwise, so side-loop streams can never splice into main's log.
     const loop = event.loop ?? MAIN_LOOP
     const slice = selectLoopSlice(agentStore, loop)
+    if (ENDS_WRITING_CALL.has(event.type)) agentStore.setWritingCall(null, loop)
 
     switch (event.type) {
       case 'state_changed': {
@@ -258,6 +265,12 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
             timestamp: event.timestamp
           }, loop)
         }
+        break
+      }
+
+      case 'tool_call_writing': {
+        const { name } = event.payload as { name: string }
+        agentStore.setWritingCall({ tool: name, since: event.timestamp }, loop)
         break
       }
 
