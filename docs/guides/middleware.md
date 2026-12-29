@@ -168,9 +168,15 @@ Middleware lambdas run in the agent's [sandbox environment](code-execution.md) w
 
 ### Error Handling
 
-If a middleware lambda throws an error or exceeds the execution time limit, or the referenced file/function is not found, the error is logged and the middleware is skipped — the chain continues with the next middleware. This prevents a broken middleware from blocking all traffic.
+If a middleware lambda throws an error, or the referenced file/function is not found, the error is logged and the middleware is skipped — the chain continues with the next middleware. This prevents a broken middleware from blocking all traffic.
 
-If the sandbox crashes, cannot start, or is ended by **KILL** before the middleware returns, the middleware rejects with code `503`. The message or request can be sent again.
+If the middleware ends before it returns an answer, it rejects with code `503`, and the agent log contains the reason. The message or request can be sent again. This applies in these cases:
+
+- The middleware exceeds `limits.execution_timeout_ms` (60 seconds by default). Time spent waiting for a free sandbox can also reach the limit.
+- The middleware fails while its agent is being stopped, for example because the MCP server it called was disconnected.
+- The sandbox crashes, cannot start, or is ended by **KILL**.
+
+A middleware that always exceeds the time limit rejects everything at its point. Correct it, remove it from the configuration, or raise the limit.
 
 ### Rejection Behavior
 

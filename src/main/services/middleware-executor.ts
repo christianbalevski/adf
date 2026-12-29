@@ -38,8 +38,18 @@ export interface MiddlewareChainResult {
 const SAFE_FN_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 /** Workspace-relative lambda path: no quotes, backslashes, newlines or traversal. */
 const SAFE_FILE_PATH = /^[A-Za-z0-9_@./-]+$/
-/** The answer for a middleware that never gave one. A route sends it to the remote caller. */
+/** The answers for a middleware that never gave one. A route sends them to the remote caller. */
 const STOPPED = { code: 503, reason: 'Middleware stopped before it finished; try again' }
+const TOO_LATE = { code: 503, reason: 'Middleware did not finish within its time limit; try again' }
+
+/** The rejection for a middleware that ended without an answer; undefined for one that failed on its own. */
+function rejectionFor(errorCode: string | undefined, agentStopping: boolean): MiddlewareChainResult['rejected'] {
+  // A stopping agent ends what its middleware waits for (MCP servers, shells), so any error can come from that.
+  if (agentStopping || errorCode === 'SANDBOX_TERMINATED') return STOPPED
+  // SANDBOX_BUSY: the time limit passed while it waited for a free sandbox.
+  if (errorCode === 'TIMEOUT' || errorCode === 'SANDBOX_BUSY') return TOO_LATE
+  return undefined
+}
 
 /**
  * Execute a chain of middleware lambdas in order.
@@ -47,8 +57,8 @@ const STOPPED = { code: 503, reason: 'Middleware stopped before it finished; try
  * If any middleware returns `reject`, the chain short-circuits.
  *
  * A middleware that fails is skipped, so a broken one does not block all
- * traffic. One whose sandbox ended before it answered (Kill, a crash) rejects:
- * the data must not pass without the check.
+ * traffic. One that was ended before it answered (Stop, Kill, a crash, the time
+ * limit) rejects: the data must not pass without the check.
  */
 export async function executeMiddlewareChain(
   refs: MiddlewareRef[],
@@ -158,11 +168,13 @@ export async function executeMiddlewareChain(
       })
 
       if (result.error) {
+        const rejected = rejectionFor(result.errorCode, adfCallHandler.agentStopping)
         const log = () => workspace.insertLog('error', 'middleware', 'execute', ref.lambda,
-          `Error in ${ref.lambda}`, { error: result.error, stdout: result.stdout || undefined })
-        if (result.errorCode === 'SANDBOX_TERMINATED') {
+          rejected ? `Rejected: ${ref.lambda} gave no answer. ${result.error}` : `Error in ${ref.lambda}`,
+          { error: result.error, stdout: result.stdout || undefined })
+        if (rejected) {
           try { log() } catch { /* Stop and Kill can close the file first */ }
-          return { data: currentData, meta: currentMeta, rejected: STOPPED }
+          return { data: currentData, meta: currentMeta, rejected }
         }
         log()
         continue

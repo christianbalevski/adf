@@ -1054,6 +1054,7 @@ export function assembleAgent<P extends AgentProfileName>(
   const teardown = (): Promise<void> => {
     if (teardownPromise) return teardownPromise
     teardownPromise = (async () => {
+      if (adfCallHandler) adfCallHandler.agentStopping = true
       try { triggerEvaluator.stopTimerPolling() } catch { /* continue teardown */ }
       // Stopping the agent stops every loop of it — a mind is not left running
       // behind a stopped body (§6.3, suspend/off cascade).
@@ -1208,6 +1209,7 @@ export function assembleAgent<P extends AgentProfileName>(
         throw new Error(`Cannot dispose synchronously while agent lifecycle is ${state}`)
       }
       state = 'stopping'
+      if (adfCallHandler) adfCallHandler.agentStopping = true
       try { triggerEvaluator.stopTimerPolling() } catch { /* continue teardown */ }
       try { loopPool.dispose() } catch { /* continue teardown */ }
       try { executor.abort() } catch { /* continue teardown */ }

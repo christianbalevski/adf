@@ -155,6 +155,9 @@ export class AdfCallHandler {
    *  Not sent on the umbilical, because it carries the content. */
   onContextInjected?: (event: AgentExecutionEvent) => void
 
+  /** Set by assembleAgent when the agent's teardown begins: from then on, calls can fail because of it. */
+  agentStopping = false
+
   private readonly networks: AgentNetworks
 
   constructor(options: AdfCallHandlerOptions) {
