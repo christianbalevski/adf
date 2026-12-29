@@ -1,5 +1,6 @@
-/** Middleware that gives no answer rejects; only middleware that is not authorized is skipped. */
+/** Middleware that gives no usable answer rejects; only middleware that is not authorized is skipped. */
 import { afterEach, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import type { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import { CodeSandboxService, type CodeResult } from '../../../src/main/runtime/code-sandbox'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
@@ -23,7 +24,7 @@ function setup(sandbox: Pick<CodeSandboxService, 'execute'>, code = 'export func
   } as unknown as AdfWorkspace
   const handler = { handleCall, setAuthorizationContext: () => {}, getEnabledToolNames: () => ['fs_read'], getHilToolNames: () => [] } as unknown as AdfCallHandler
   const run = (refs = [{ lambda: 'lib/a.ts:check' }, { lambda: 'lib/b.ts:check' }]) => executeMiddlewareChain(
-    refs, { point: 'inbox', data: 'message', meta: {} },
+    refs, { point: 'inbox', data: 'message', meta: {} }, z.string(),
     workspace, sandbox as CodeSandboxService, handler, 'agent-1')
   return { run, handleCall, handler }
 }
@@ -98,6 +99,29 @@ it.each(['export function check() {}', 'export function check( {'])('middleware 
   expect(await run([{ lambda: 'lib/a.ts:check' }])).toEqual({ data: 'message', meta: {} })
   expect(execute).not.toHaveBeenCalled()
   expect(insertLog.mock.calls.map(c => c.slice(0, 3))).toEqual([['warn', 'middleware', 'skipped']])
+})
+
+it.each<[string, unknown, typeof FAILED]>([
+  ['a code and a reason', { code: 429, reason: 'slow down' }, { code: 429, reason: 'slow down' }],
+  ['a code as text', { code: '404', reason: 'gone' }, { code: 404, reason: 'gone' }],
+  ['no code', { reason: 'spam' }, { code: 403, reason: 'spam' }],
+  ['a code of success', { code: 200, reason: 'spam' }, { code: 403, reason: 'spam' }],
+  ['a code that is not one', { code: 'spam' }, { code: 403, reason: 'Rejected by middleware' }],
+  ['a reason that is not text', { code: 400, reason: { a: 1 } }, { code: 400, reason: 'Rejected by middleware' }],
+  ['nothing in it', {}, { code: 403, reason: 'Rejected by middleware' }],
+  ['true', true, { code: 403, reason: 'Rejected by middleware' }],
+])('a rejection with %s rejects with an error code', async (_name, reject, rejected) => {
+  const execute = vi.fn(async () => ({ stdout: '', result: { reject, data: 'changed' } }))
+  expect(await setup({ execute }).run()).toEqual({ data: 'message', meta: {}, rejected })
+  expect(execute).toHaveBeenCalledTimes(1)
+})
+
+it('data that does not fit rejects before the next middleware runs', async () => {
+  const execute = vi.fn(async () => ({ stdout: '', result: { data: 7 } }))
+  const insertLog = vi.fn()
+  expect((await setup({ execute }, undefined, insertLog).run()).rejected).toEqual(FAILED)
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(insertLog.mock.calls.map(c => c[4])).toEqual([expect.stringContaining('invalid data (data: Expected string, received number)')])
 })
 
 it('a rejection holds when its log entry cannot be written', async () => {

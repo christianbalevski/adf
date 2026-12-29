@@ -42,9 +42,10 @@ const text = (data?: string) => data === undefined ? undefined : Buffer.from(dat
  * agent-1 sends its files to agent-2 on the same or on another runtime.
  * `outbox` and `inbox` are bodies of middleware functions of `files`, the
  * attachments of the message; they return the changed attachments. `result` is
- * instead what the functions of both sides return.
+ * instead what the functions of both sides return, `inboxResult` only that of
+ * the recipient.
  */
-async function setup(where: 'this runtime' | 'another runtime', opts: { outbox?: string; inbox?: string; result?: string } = {}) {
+async function setup(where: 'this runtime' | 'another runtime', opts: { outbox?: string; inbox?: string; result?: string; inboxResult?: string } = {}) {
   const sandbox = new CodeSandboxService()
   cleanups.push(() => sandbox.destroyAll())
   const handler = {
@@ -62,16 +63,17 @@ async function setup(where: 'this runtime' | 'another runtime', opts: { outbox?:
       createOptions: { handle, messaging: { mode: 'proactive', visibility: 'localhost', receive: true } as never },
     })
     const { workspace } = agent
+    const result = opts.result ?? (handle === 'agent-2' ? opts.inboxResult : undefined)
     workspace.writeFile('lib/mw.js', `
       const b64 = s => Buffer.from(s).toString('base64')
-      function returned() { return ${opts.result} }
+      function returned() { return ${result} }
       function outbox({ data }) { const files = data.message.payload.attachments; data.message.payload.attachments = (() => { ${opts.outbox} })(); return { data } }
       function inbox({ data }) { const files = data.payload.attachments; data.payload.attachments = (() => { ${opts.inbox} })(); return { data } }
     `)
     const base = workspace.getAgentConfig()
     const point = handle === 'agent-1' ? 'outbox' : 'inbox'
     workspace.setAgentConfig({ ...base, security: { ...base.security, require_middleware_authorization: false,
-      ...(opts[point] || opts.result ? { middleware: { [point]: [{ lambda: `lib/mw.js:${opts.result ? 'returned' : point}` }] } } : {}) } } as AgentConfig)
+      ...(opts[point] || result ? { middleware: { [point]: [{ lambda: `lib/mw.js:${result ? 'returned' : point}` }] } } : {}) } } as AgentConfig)
     mesh.registerServableAgent(filePath, workspace.getAgentConfig(), agent.registry, workspace, agent.executor, handler, sandbox, null)
     cleanups.push(() => { mesh.unregisterAgent(filePath); agent.dispose() })
     return { filePath, workspace, audited: vi.spyOn(workspace, 'auditMessage') }
@@ -174,6 +176,20 @@ describe.each(['this runtime', 'another runtime'] as const)('the attachments of 
     expect(await send()).toMatchObject(answer)
     expect(to.workspace.getInbox()).toEqual([])
     expect(from.workspace.getOutbox().map(row => [row.status, row.status_code])).toEqual(outbox)
+  })
+
+  it.each([
+    ['an empty message', '({ data: {} })', 500, 'Middleware failed'],
+    ['a message without content', '({ data: { from: "a", payload: {} } })', 500, 'Middleware failed'],
+    ['a message with an unusable field', '({ data: { from: "a", payload: { content: "x", subject: {} } } })', 500, 'Middleware failed'],
+    ['a rejection without a code', '({ reject: { reason: "spam" } })', 403, 'spam'],
+    ['a rejection with a code of success', '({ reject: { code: 202, reason: "spam" } })', 403, 'spam'],
+  ])('inbox middleware that returns %s stops it, and the sender sees no internal error', async (_name, inboxResult, code, reason) => {
+    const { from, to, send } = await setup(where, { inboxResult })
+    const local = where === 'this runtime'
+    expect(await send()).toMatchObject({ success: false, error: local ? `Inbox middleware rejected: ${reason}` : `HTTP ${code}` })
+    expect(to.workspace.getInbox()).toEqual([])
+    expect(from.workspace.getOutbox().map(row => [row.status, row.status_code])).toEqual([['failed', local ? null : code]])
   })
 
   it('a long name keeps its extension', async () => {

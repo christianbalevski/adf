@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { z } from 'zod'
 import { executeMiddlewareChain } from '../../../src/main/services/middleware-executor'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
@@ -31,7 +32,7 @@ describe('middleware-executor lambda-ref hardening', () => {
     const h = harness({ 'lib/mw.ts': 'export function ok() {}' })
     await executeMiddlewareChain(
       [{ lambda: "lib/mw.ts:ok'); process.exit(1); ('" }],
-      { point: 'fetch', data: {}, meta: {} },
+      { point: 'fetch', data: {}, meta: {} }, z.object({}),
       h.workspace, h.sandbox, h.callHandler, 'a1'
     )
     expect(h.execute).not.toHaveBeenCalled()
@@ -43,7 +44,7 @@ describe('middleware-executor lambda-ref hardening', () => {
     for (const lambda of ['lib/"+x+".ts:handler', '../../etc/passwd.ts:handler', 'lib/a\nb.ts:handler']) {
       await executeMiddlewareChain(
         [{ lambda }],
-        { point: 'fetch', data: {}, meta: {} },
+        { point: 'fetch', data: {}, meta: {} }, z.object({}),
         h.workspace, h.sandbox, h.callHandler, 'a1'
       )
     }
@@ -56,7 +57,7 @@ describe('middleware-executor lambda-ref hardening', () => {
     const hostile = "');globalThis.PWNED=1;('" + String.fromCharCode(0x2028, 0x2029)
     await executeMiddlewareChain(
       [{ lambda: 'lib/mw.ts:handler' }],
-      { point: 'fetch', data: { url: hostile }, meta: {} },
+      { point: 'fetch', data: { url: hostile }, meta: {} }, z.object({ url: z.string() }),
       h.workspace, h.sandbox, h.callHandler, 'a1'
     )
     expect(h.execute).toHaveBeenCalledOnce()

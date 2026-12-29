@@ -262,7 +262,7 @@ describe('adf connect --tools', () => {
     const sandbox = new CodeSandboxService()
     cleanups.push(() => sandbox.destroyAll())
     const result = await withCallingApp('claude-code', AbortSignal.abort(), () => executeMiddlewareChain(
-      [{ lambda: 'lib/filter.ts:check' }], { point: 'outbox', data: { content: 'hi' }, meta: {} }, workspace, sandbox, running(runtime, agentId).adfCallHandler, agentId))
+      [{ lambda: 'lib/filter.ts:check' }], { point: 'outbox', data: { content: 'hi' }, meta: {} }, z.any(), workspace, sandbox, running(runtime, agentId).adfCallHandler, agentId))
     expect(result.rejected).toEqual({ code: 403, reason: 'none' })
   })
 

@@ -94,6 +94,28 @@ const InputSchema = z.object({
     .describe('Request timeout in milliseconds (max 60000)')
 })
 
+/** A body of bytes as middleware gets and returns it: JSON.stringify(Buffer). */
+const reviveBody = (body: unknown): unknown => {
+  const { type, data } = Object(body) as { type?: unknown; data?: unknown }
+  return type === 'Buffer' && Array.isArray(data) ? Buffer.from(data) : body
+}
+
+/**
+ * The request that fetch middleware returned. It replaces the whole request: a
+ * field that is missing or null is not sent, also not as it was before. The
+ * method has no default here, so a request cannot become a GET by omission.
+ */
+const MiddlewareRequestSchema = z.preprocess(
+  (request) => request && typeof request === 'object' && !Array.isArray(request)
+    ? Object.fromEntries(Object.entries(request).filter(([, value]) => value !== null))
+    : request,
+  InputSchema.extend({
+    method: InputSchema.shape.method.removeDefault().unwrap(),
+    body: z.preprocess(reviveBody, InputSchema.shape.body),
+    timeout_ms: InputSchema.shape.timeout_ms.removeDefault(),
+  })
+)
+
 export class SysFetchTool implements Tool {
   constructor(private readonly networks: AgentNetworks) {}
 
@@ -126,7 +148,7 @@ export class SysFetchTool implements Tool {
   }
 
   async execute(input: unknown, _workspace: AdfWorkspace, context?: ToolCallContext): Promise<ToolResult> {
-    const params = input as z.infer<typeof InputSchema>
+    let params = input as z.infer<typeof InputSchema>
 
     // Run fetch middleware if configured
     const fetchMw = this.getSecurityConfig?.().fetch_middleware
@@ -139,11 +161,13 @@ export class SysFetchTool implements Tool {
             url: params.url,
             method: params.method,
             headers: params.headers,
-            body: params.body,
+            // Bytes from the sandbox are a Uint8Array, which JSON writes as an object with an entry per byte.
+            body: params.body instanceof Uint8Array ? Buffer.from(params.body) : params.body,
             timeout_ms: params.timeout_ms
           },
           meta: {}
         },
+        MiddlewareRequestSchema,
         _workspace,
         this.codeSandboxService,
         this.adfCallHandler,
@@ -156,13 +180,7 @@ export class SysFetchTool implements Tool {
           isError: true
         }
       }
-      if (mwResult.data) {
-        const d = mwResult.data as Record<string, unknown>
-        if (typeof d.url === 'string') params.url = d.url
-        if (typeof d.method === 'string') params.method = d.method as typeof params.method
-        if (d.headers) params.headers = d.headers as Record<string, string>
-        if (typeof d.body === 'string') params.body = d.body
-      }
+      params = { ...mwResult.data, timeout_ms: mwResult.data.timeout_ms ?? params.timeout_ms }
     }
 
     // SSRF guard — runs on the post-middleware URL so a middleware rewrite is
