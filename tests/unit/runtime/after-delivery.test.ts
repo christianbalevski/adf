@@ -189,7 +189,7 @@ describe('an event or the outbox status that fails', () => {
 it('a failure before the message is stored is still a failed delivery', async () => {
   const { from, to, onInbox, send } = pair()
   vi.spyOn(to.agent.workspace, 'addToInbox').mockImplementation(fail)
-  expect(await send()).toMatchObject({ success: false, error: expect.stringContaining('trigger broke') })
+  expect(await send()).toMatchObject({ success: false, error: 'Local delivery failed' })
   expect(from.agent.workspace.getOutbox().map(row => row.status)).toEqual(['failed'])
   expect(onInbox).not.toHaveBeenCalled()
   expect(failures(to.agent.workspace)).toEqual([])

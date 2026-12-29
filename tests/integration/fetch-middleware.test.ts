@@ -75,7 +75,7 @@ it.each([
   expect(request).toMatchObject({ method: 'POST', body: '', headers: { 'x-key': 'k' } })
 })
 
-it.each(['data.headers = null', 'delete data.headers', "delete data.headers['x-key']"])('headers that middleware removes are not sent: %s', async (change) => {
+it.each(['data.headers = null', 'delete data.headers', "delete data.headers['x-key']", "data.headers['x-key'] = null"])('headers that middleware removes are not sent: %s', async (change) => {
   const { request } = await send([`${change}; return { data }`])
   expect(request.body).toBe('secret')
   expect(request.headers).not.toHaveProperty('x-key')

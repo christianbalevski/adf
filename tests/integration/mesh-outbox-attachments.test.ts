@@ -181,8 +181,6 @@ describe.each(['this runtime', 'another runtime'] as const)('the attachments of 
   it.each([
     ['an empty message', '({ data: {} })', 500, 'Middleware failed'],
     ['a message without content', '({ data: { from: "a", payload: {} } })', 500, 'Middleware failed'],
-    ['a message with an unusable field', '({ data: { from: "a", payload: { content: "x", subject: {} } } })', 500, 'Middleware failed'],
-    ['a message with an unusable alias', '({ data: { from: "a", payload: { content: "x", sender_alias: 7 } } })', 500, 'Middleware failed'],
     ['a rejection without a code', '({ reject: { reason: "spam" } })', 403, 'spam'],
     ['a rejection with a code of success', '({ reject: { code: 202, reason: "spam" } })', 403, 'spam'],
   ])('inbox middleware that returns %s stops it, and the sender sees no internal error', async (_name, inboxResult, code, reason) => {
@@ -191,6 +189,13 @@ describe.each(['this runtime', 'another runtime'] as const)('the attachments of 
     expect(await send()).toMatchObject({ success: false, error: local ? `Inbox middleware rejected: ${reason}` : `HTTP ${code}` })
     expect(to.workspace.getInbox()).toEqual([])
     expect(from.workspace.getOutbox().map(row => [row.status, row.status_code])).toEqual([['failed', local ? null : code]])
+  })
+
+  it.each(['subject: {}', 'sender_alias: 7', 'attachments: [null]', 'attachments: 7'])('inbox middleware that returns a message with %s stops it, and only the recipient has the cause', async (field) => {
+    const { to, send } = await setup(where, { inboxResult: `({ data: { from: 'a', payload: { content: 'x', ${field} } } })` })
+    expect((await send()).error).toBe(where === 'this runtime' ? 'Local delivery failed' : 'HTTP 500')
+    expect(to.workspace.getInbox()).toEqual([])
+    expect(to.workspace.getLogs(20).find(l => l.event === 'ingress_failed')?.message).toMatch(/^Message not stored: \w*Error: ./)
   })
 
   it('a message that cannot be stored: the recipient logs the cause, and the sender does not get it', async () => {
@@ -235,7 +240,7 @@ describe('a request to the inbox of an agent', () => {
 
   it('is stored when middleware returns it unchanged, also with an attachment without a name', async () => {
     const { to, address } = await setup('another runtime', { inboxResult: 'arguments[0]' })
-    const attachments = [{ transfer: 'reference', url: 'https://r.invalid/r.bin' }]
+    const attachments = [{ transfer: 'reference', url: 'https://r.invalid/r.bin' }, { filename: 7, content_type: {}, transfer: 'reference' }]
     expect((await post(address, { attachments, subject: null })).status).toBe(202)
     expect(to.workspace.getInbox()[0].attachments).toEqual(attachments)
   })

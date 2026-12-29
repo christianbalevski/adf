@@ -283,7 +283,7 @@ function importDirName(message: AlfMessage): string {
 
 /** Why a message was not stored, in the log of its recipient. The sender gets no cause: it can be on another computer. */
 function logNotStored(workspace: AdfWorkspace, message: AlfMessage, error: unknown): void {
-  try { workspace.insertLog('error', 'mesh', 'ingress_failed', String(message.from), `Message not stored: ${String(error).slice(0, 200)}`) } catch { /* non-fatal */ }
+  try { workspace.insertLog('error', 'mesh', 'ingress_failed', String(message.from).slice(0, 200), `Message not stored: ${String(error).slice(0, 200)}`) } catch { /* non-fatal */ }
 }
 
 /**

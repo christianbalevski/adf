@@ -1,46 +1,28 @@
 /**
- * The data that middleware may return at each point: the parts that the
- * runtime reads. Unknown fields stay. The schema of the fetch point is in
- * sys-fetch.tool.ts, next to the input of the tool.
+ * The data that middleware may return at each point: only the parts that the
+ * runtime cannot do without. Unknown fields stay. A message can hold data of a
+ * remote sender, so a check must stop at the first bad entry of a list. Other
+ * unusable fields of a message fail when it is stored. The schema of the fetch
+ * point is in sys-fetch.tool.ts, next to the input of the tool.
  */
 import { z } from 'zod'
 import type { AlfMessage, EgressContext, HttpRequest } from '../../shared/types/adf-v02.types'
 
 export type MiddlewareDataSchema<T> = z.ZodType<T, z.ZodTypeDef, unknown>
 
-/** A text that the inbox stores. It takes a number too. */
-const field = z.union([z.string(), z.number()]).nullish()
-
-const attachment = z.object({ filename: z.string().nullish(), content_type: field }).passthrough()
-
 const message = z.object({
-  id: field,
   from: z.string().min(1),
-  to: field,
-  reply_to: field,
-  network: field,
-  meta: z.object({ owner: field, card: field }).passthrough().nullish(),
-  payload: z.object({
-    sender_alias: z.string().nullish(),
-    recipient_alias: field,
-    content: z.unknown().refine((content) => content != null, 'Required'),
-    content_type: field,
-    subject: field,
-    thread_id: field,
-    parent_id: field,
-    attachments: z.array(attachment).nullish(),
-  }).passthrough(),
+  payload: z.object({ content: z.unknown().refine((content) => content != null, 'Required') }).passthrough(),
 }).passthrough()
+
+const namedFiles = z.custom((files) => files == null || (Array.isArray(files) && files.every((f) => typeof f?.filename === 'string')),
+  'Expected a list of attachments, each with a filename')
 
 export const routeData = z.object({}).passthrough() as unknown as MiddlewareDataSchema<HttpRequest>
 
 export const inboxData = message as unknown as MiddlewareDataSchema<AlfMessage>
 
-/** The recipient and the names of the files are used to deliver. An incoming file can be without a name. */
 export const outboxData = z.object({
-  message: message.extend({
-    to: z.string(),
-    payload: message.shape.payload.extend({ attachments: z.array(attachment.extend({ filename: z.string() })).nullish() }),
-  }),
+  message: message.extend({ to: z.string(), payload: message.shape.payload.extend({ attachments: namedFiles }) }),
   transport: z.object({ address: z.string() }).passthrough(),
 }).passthrough() as unknown as MiddlewareDataSchema<EgressContext>

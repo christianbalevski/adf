@@ -55,6 +55,8 @@ In inbox and outbox middleware, `payload.attachments` of the message holds the f
 
 After outbox middleware, the runtime sets `size_bytes` from `data`. An attachment with `data` is a file, whatever its `transfer` field says, and an empty string is a file of 0 bytes. An attachment without valid `data` that is not a `reference`, or one with more than 25 MiB, fails the whole message: `msg_send` returns an error and nothing is sent. The same applies when the files together exceed the [limit for one message](messaging.md#sending-attachments). After inbox middleware, set `size_bytes` when you change `data`. If the two do not match, the file is not stored.
 
+The changes of outbox middleware apply to what is sent. The sender's outbox row keeps the original text, subject, thread, and metadata.
+
 Large attachments take time and memory when a message passes through middleware, because they are passed to it as base64.
 
 ### Output
@@ -85,13 +87,11 @@ The runtime checks the returned `data` before it continues. Data without the req
 | Route | An object |
 | Inbox | An ALF message with `from` and `payload.content` |
 | Outbox | `message` with `from`, `to`, and `payload.content`, and `transport.address` |
-| Fetch | `url` and `method` |
+| Fetch | `url` and `method`. Header values are text, numbers, or booleans. `body` is text or bytes |
 
-The fields of a message that the runtime stores, such as `subject` or `thread_id`, must be texts. In outbox middleware, each attachment needs a `filename`.
+In outbox middleware, each attachment also needs a `filename`. A message with another field that cannot be stored, such as an object as `subject`, fails when it is stored. The recipient's log then has the cause.
 
-The fetch point sends the returned request. A `headers` or `body` field that is missing or `null` is not sent. `body` must be a text or bytes. Without a valid `timeout_ms`, the timeout of the call applies. A binary body is passed as `{ type: 'Buffer', data: [...] }`, with one number per byte. To change it, return a `Buffer` or an object of the same form as `body`.
-
-Changes to an outgoing message apply to what is sent. The outbox row of the sender keeps the original text and subject.
+The fetch point sends the returned request. A `body`, `headers`, or single header that is missing or `null` is not sent. Without a valid `timeout_ms`, the timeout of the call applies. A binary body is passed as `{ type: 'Buffer', data: [...] }`, with one number per byte. To change it, return a `Buffer` or an object of the same form as `body`.
 
 ## Configuration
 
