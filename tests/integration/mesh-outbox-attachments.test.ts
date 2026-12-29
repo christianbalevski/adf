@@ -166,6 +166,16 @@ describe.each(['this runtime', 'another runtime'] as const)('the attachments of 
     }
   })
 
+  it.each([
+    ['outbox', { success: false, error: 'Outbox middleware rejected: Middleware failed' }, []],
+    ['inbox', { success: false }, [['failed', where === 'this runtime' ? null : 500]]],
+  ])('%s middleware that throws stops the message', async (point, answer, outbox) => {
+    const { from, to, send } = await setup(where, { [point]: 'throw new Error()' })
+    expect(await send()).toMatchObject(answer)
+    expect(to.workspace.getInbox()).toEqual([])
+    expect(from.workspace.getOutbox().map(row => [row.status, row.status_code])).toEqual(outbox)
+  })
+
   it('a long name keeps its extension', async () => {
     const { to, send } = await setup(where, { outbox: "files[2].filename = 'x'.repeat(300) + '.txt'; return files.slice(2)" })
     expect((await send()).error).toBeUndefined()

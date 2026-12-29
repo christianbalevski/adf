@@ -116,6 +116,61 @@ async function start(next = agent('agent-1', 1111)) {
   expect(form.errors).toEqual([])
 }
 
+describe('a middleware reference', () => {
+  const lambda = (text = 'lib/middleware.ts:onInbox') => fields((n) => n.props.placeholder === text)
+  const add = async (index: number) => {
+    const buttons = form.find((n) => n.type === 'button' && n.children.some((c) => c.text === '+ Add') && !!n.props.className)
+    ;(buttons[index].props.onClick as () => void)()
+    await settle()
+  }
+  const inbox = (c: Config) => c.security?.middleware?.inbox
+  /** The "+ Add" of the inbox list: the one after which its field appears. */
+  async function addInbox() {
+    const count = form.find((n) => n.type === 'button' && n.children.some((c) => c.text === '+ Add') && !!n.props.className).length
+    for (let i = 0; i < count && lambda().length === 0; i++) await add(i)
+    expect(lambda()).toHaveLength(1)
+  }
+
+  it('is saved when it is complete, not while it is typed', async () => {
+    await start()
+    await showSection('Security')
+    await addInbox()
+    writes = []
+    await type(lambda()[0], 'lib/mi')
+    await leave(lambda()[0])
+    await written()
+    expect(writes.filter((w) => inbox(w.config))).toEqual([])
+    expect(form.find((n) => n.props.role === 'alert')).toHaveLength(1)
+
+    await type(lambda()[0], 'lib/mw.ts:check')
+    await leave(lambda()[0])
+    await written()
+    expect(inbox(writes.at(-1)!.config)).toEqual([{ lambda: 'lib/mw.ts:check' }])
+    expect(lambda().map(shown)).toEqual(['lib/mw.ts:check'])
+    expect(form.find((n) => n.props.role === 'alert')).toHaveLength(0)
+    expect(notices()).toEqual([])
+  })
+
+  it('can be removed, saved or not, without a notice', async () => {
+    await start({ ...agent('agent-1', 1111), security: { middleware: { inbox: [{ lambda: 'lib/a.ts:one' }, { lambda: 'lib/b.ts:two' }] } } } as Config)
+    await showSection('Security')
+    const remove = async (index: number) => {
+      ;(form.find((n) => n.props['aria-label'] === 'Remove middleware')[index].props.onClick as () => void)()
+      await settle()
+    }
+    await type(lambda()[0], 'lib/a.ts:')
+    await leave(lambda()[0])
+    await remove(0)
+    await written()
+    expect(inbox(writes.at(-1)!.config)).toEqual([{ lambda: 'lib/b.ts:two' }])
+    expect(lambda().map(shown)).toEqual(['lib/b.ts:two'])
+    await remove(0)
+    await written()
+    expect(inbox(writes.at(-1)!.config)).toBeUndefined()
+    expect(notices()).toEqual([])
+  })
+})
+
 describe('another agent is opened while Config is open', () => {
   it('every field shows its own agent, and leaving one without an edit writes nothing', async () => {
     await start()

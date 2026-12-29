@@ -6,6 +6,7 @@
  */
 
 import type { MiddlewareRef } from '../../shared/types/adf-v02.types'
+import { parseMiddlewareRef } from '../../shared/utils/middleware-ref'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { CodeSandboxService } from '../runtime/code-sandbox'
 import type { AdfCallHandler } from '../runtime/adf-call-handler'
@@ -35,10 +36,6 @@ export interface MiddlewareChainResult {
   rejected?: { code: number; reason: string }
 }
 
-/** A middleware entry point must be a bare JS identifier. */
-const SAFE_FN_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/
-/** Workspace-relative lambda path: no quotes, backslashes, newlines or traversal. */
-const SAFE_FILE_PATH = /^[A-Za-z0-9_@./-]+$/
 /** The answers for a middleware that gave none. A route sends them to the remote caller, so the details stay in the log. */
 const FAILED = { code: 500, reason: 'Middleware failed' }
 const STOPPED = { code: 503, reason: 'Middleware stopped before it finished; try again' }
@@ -83,24 +80,22 @@ async function runMiddleware(
   adfCallHandler: AdfCallHandler,
   agentId: string
 ): Promise<{ output: MiddlewareOutput; stdout?: string } | null> {
-  const lastColon = lambda.lastIndexOf(':')
-  const filePath = lambda.slice(0, Math.max(lastColon, 0))
-  const fnName = lambda.slice(lastColon + 1)
   // Anything outside a strict allowlist is refused rather than escaped: a
   // lambda ref is config, never a place for JS.
-  if (!SAFE_FN_NAME.test(fnName) || !SAFE_FILE_PATH.test(filePath) || filePath.includes('..')) {
+  const ref = parseMiddlewareRef(lambda)
+  if (!ref) {
     throw new NoAnswerError(`Invalid lambda reference: "${lambda}" must be "<path>:<functionName>" with a plain path and identifier`)
   }
 
-  const maySkip = (authorized: boolean): boolean =>
-    !authorized && (workspace.getAgentConfig().security?.require_middleware_authorization ?? true)
-  const source = await loadLambdaSource(workspace, filePath).catch((err: unknown) => {
-    // It does not compile. That matters only when it would run.
-    if (maySkip(workspace.isFileAuthorized(filePath))) return undefined
-    throw err
-  })
+  const { filePath, fnName } = ref
+
+  const config = workspace.getAgentConfig()
+  const mustBeAuthorized = config.security?.require_middleware_authorization ?? true
+  // Checked before the load, which compiles: a skipped file does not have to.
+  // The load reads the same content and flag, with no await in between.
+  if (mustBeAuthorized && workspace.readFile(filePath) !== null && !workspace.isFileAuthorized(filePath)) return null
+  const source = await loadLambdaSource(workspace, filePath)
   if (source === null) throw new NoAnswerError(`File not found: ${filePath}`)
-  if (source === undefined || maySkip(source.authorized)) return null
   const { code, authorized } = source
 
   // Set authorization context for any adf.* calls within this middleware.
@@ -115,7 +110,6 @@ async function runMiddleware(
     isAuthorized: authorized
   }
 
-  const config = workspace.getAgentConfig()
   const eventSource = `lambda:${filePath}:${fnName}`
   const t0 = performance.now()
   emitUmbilicalEvent({

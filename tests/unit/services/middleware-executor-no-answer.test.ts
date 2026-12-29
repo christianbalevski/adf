@@ -68,9 +68,11 @@ it.each([
 
 it.each([
   ['throws', 'export function check() { throw new Error("secret") }', 'secret'],
+  ['throws an empty error', 'export function check() { throw new Error() }', 'gave no answer. Error'],
   ['has no such function', 'export function other() {}', 'Middleware function check not found in lib/a.ts'],
-  ['does not compile', 'export function check( {', 'lib/a.ts'],
+  ['does not compile', 'export function check( {', 'Transpilation failed'],
   ['returns true', 'export const check = () => true', 'must return an object'],
+  ['returns false', 'export const check = () => false', 'must return an object'],
   ['returns a text', 'export const check = () => "blocked"', 'must return an object'],
   ['returns a list', 'export const check = () => []', 'must return an object'],
   ['returns a rejection with data that JSON cannot carry', 'export const check = () => ({ reject: { code: 403, reason: "spam" }, data: 1n })', 'must return an object'],

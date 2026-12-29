@@ -72,7 +72,7 @@ interface MiddlewareOutput {
 
 Three behaviors:
 
-1. **Pass-through** — Return `{}` or `{ meta: { ... } }`. Data flows through unchanged. Returning nothing, `null`, or `{ data: null }` has the same effect. Any other value that is not an object, such as `true` or a text, is an [error](#error-handling).
+1. **Pass-through** — Return `{}` or `{ meta: { ... } }`. Data flows through unchanged. Returning nothing, `null`, or `{ data: null }` has the same effect. Any other value that is not an object, such as `false` or a text, is an [error](#error-handling). Example: `return isSpam && { reject: ... }` returns `false` for the messages that are not spam. Write `if (isSpam) return { reject: ... }`.
 2. **Transform** — Return `{ data: modifiedData }`. Downstream middleware and handlers see the modified data.
 3. **Reject** — Return `{ reject: { code: 403, reason: "Blocked" } }`. The pipeline stops immediately and the caller gets the rejection.
 
@@ -168,12 +168,12 @@ Middleware lambdas run in the agent's [sandbox environment](code-execution.md) w
 
 ### Error Handling
 
-Middleware that gives no answer rejects. The data does not pass without the check, and the rest of the chain does not run. The runtime writes the reason to the agent log, unless the agent's file is already closed. The sender receives only the code and a general reason.
+Middleware that gives no answer rejects. The data does not pass without the check, and the rest of the chain does not run. The runtime writes the reason to the agent log, unless the agent's file is already closed. The sender does not receive that reason. See [Rejection Behavior](#rejection-behavior).
 
 The code is `500` when the middleware failed. The same message or request fails again until the cause is corrected:
 
 - The middleware throws an error.
-- The file or the function does not exist, the file does not compile, or the reference is invalid.
+- The file or the function does not exist, the file does not compile, or the reference is invalid. A missing file and an invalid reference reject also when `require_middleware_authorization` is on.
 - The return value is not an object that JSON can represent. A `BigInt` or a circular reference in `data` also causes this.
 
 The code is `503` when the middleware ended before it returned an answer. The message or request can be sent again:
