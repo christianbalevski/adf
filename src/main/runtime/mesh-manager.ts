@@ -34,7 +34,8 @@ import type {
 import type { ChannelAdapterManager } from '../services/channel-adapter-manager'
 import type { CodeSandboxService } from './code-sandbox'
 import type { Attachment as ChannelAttachment, OutboundMessage } from '../../shared/types/channel-adapter.types'
-import { executeMiddlewareChain } from '../services/middleware-executor'
+import { inboxData, outboxData } from '../services/middleware-data'
+import { executeMiddlewareChain, type MiddlewareChainResult } from '../services/middleware-executor'
 import { resolveTransport } from '../services/transport-resolve'
 import type { WsConnectionManager, WsManagerDelegate } from '../services/ws-connection-manager'
 import { didToPublicKey, rawPublicKeyToSpki } from '../crypto/identity-crypto'
@@ -214,16 +215,6 @@ function totalTooLarge(total: number, route: MessageRoute, encrypted: boolean): 
   return `The attachments are ${total} bytes (${mib(total)}) together, over the limit of ${max} bytes (${mib(max)}) for one ${encrypted ? 'encrypted ' : ''}message ${ROUTE_NAME[route]}. Split them over several messages, or send links`
 }
 
-/** What outbox middleware returned has the parts that the delivery reads. */
-function isEgressContext(value: unknown): value is EgressContext {
-  const { message, transport } = (value ?? {}) as Partial<EgressContext>
-  const attachments: unknown = message?.payload?.attachments
-  return typeof message?.to === 'string'
-    && !!message.payload && typeof message.payload === 'object'
-    && (attachments === undefined || (Array.isArray(attachments) && attachments.every(a => typeof (a as AlfAttachment | null)?.filename === 'string')))
-    && typeof transport?.address === 'string'
-}
-
 /**
  * Message delivery to another runtime: every hop checked (peers on loopback,
  * the LAN and a tailnet allowed; the daemon control port and cloud metadata
@@ -288,6 +279,11 @@ function importDirName(message: AlfMessage): string {
   }
   const from = typeof message.from === 'string' ? message.from : ''
   return safePathSegment(from.split(':').pop()?.slice(-16), 64) ?? 'unknown'
+}
+
+/** Why a message was not stored, in the log of its recipient. The sender gets no cause: it can be on another computer. */
+function logNotStored(workspace: AdfWorkspace, message: AlfMessage, error: unknown): void {
+  try { workspace.insertLog('error', 'mesh', 'ingress_failed', String(message.from).slice(0, 200), `Message not stored: ${String(error).slice(0, 200)}`) } catch { /* non-fatal */ }
 }
 
 /**
@@ -943,22 +939,12 @@ export class MeshManager extends EventEmitter {
       if (stored) return { success: true, messageId: stored }
 
       // Run inbox custom middleware
-      const inboxMw = recipientReg.config.security?.middleware?.inbox
-      if (inboxMw?.length && recipientReg.codeSandboxService && recipientReg.adfCallHandler) {
-        const mwResult = await executeMiddlewareChain(
-          inboxMw,
-          { point: 'inbox', data: message, meta: {} },
-          recipientReg.workspace,
-          recipientReg.codeSandboxService,
-          recipientReg.adfCallHandler,
-          recipientReg.config.id
-        )
+      const mwResult = await this.runInboxMiddleware(recipientReg, message)
+      if (mwResult) {
         if (mwResult.rejected) {
           return { success: false, error: `Inbox middleware rejected: ${mwResult.rejected.reason}`, statusCode: mwResult.rejected.code }
         }
-        if (mwResult.data) {
-          message = mwResult.data as AlfMessage
-        }
+        message = mwResult.data
         // The same message may have arrived while the middleware ran.
         const storedMeanwhile = alreadyStored()
         if (storedMeanwhile) return { success: true, messageId: storedMeanwhile }
@@ -1011,8 +997,17 @@ export class MeshManager extends EventEmitter {
 
       return { success: true, messageId: inboxId }
     } catch (error) {
-      return { success: false, error: `Ingress processing failed: ${error}`, statusCode: 500 }
+      logNotStored(recipientReg.workspace, message, error)
+      return { success: false, error: 'Ingress processing failed', statusCode: 500 }
     }
+  }
+
+  /** Inbox middleware of the recipient, after verification and before storage. Null when it has none. */
+  private async runInboxMiddleware(recipient: RegisteredAgent, message: AlfMessage): Promise<MiddlewareChainResult<AlfMessage> | null> {
+    const { config, workspace, codeSandboxService, adfCallHandler } = recipient
+    const refs = config.security?.middleware?.inbox
+    if (!refs?.length || !codeSandboxService || !adfCallHandler) return null
+    return executeMiddlewareChain(refs, { point: 'inbox', data: message, meta: {} }, inboxData, workspace, codeSandboxService, adfCallHandler, config.id)
   }
 
   /**
@@ -1165,6 +1160,7 @@ export class MeshManager extends EventEmitter {
       const mwResult = await executeMiddlewareChain(
         outboxMw,
         { point: 'outbox', data: egressCtx, meta: {} },
+        outboxData,
         senderReg.workspace,
         senderReg.codeSandboxService,
         senderReg.adfCallHandler,
@@ -1172,9 +1168,6 @@ export class MeshManager extends EventEmitter {
       )
       if (mwResult.rejected) {
         return { success: false, error: `Outbox middleware rejected: ${mwResult.rejected.reason}` }
-      }
-      if (!isEgressContext(mwResult.data)) {
-        return { success: false, error: 'Outbox middleware returned an invalid message' }
       }
       // Middleware can change the message and the address, not the transport or its connection.
       const changed = filesAfterMiddleware(mwResult.data.message, files)
@@ -1288,26 +1281,12 @@ export class MeshManager extends EventEmitter {
           }
         }
 
-        // Run inbox custom middleware (after verification, before storage)
-        const recipientConfig = recipientLocal.config
-        const inboxMw = recipientConfig.security?.middleware?.inbox
-        if (inboxMw?.length && recipientLocal.codeSandboxService && recipientLocal.adfCallHandler) {
-          const mwResult = await executeMiddlewareChain(
-            inboxMw,
-            { point: 'inbox', data: message, meta: {} },
-            recipientLocal.workspace,
-            recipientLocal.codeSandboxService,
-            recipientLocal.adfCallHandler,
-            recipientConfig.id
-          )
-          if (mwResult.rejected) {
-            senderReg.workspace.updateOutboxStatus(outboxId, 'failed')
-            return { success: false, error: `Inbox middleware rejected: ${mwResult.rejected.reason}` }
-          }
-          if (mwResult.data) {
-            message = mwResult.data as AlfMessage
-          }
+        const mwResult = await this.runInboxMiddleware(recipientLocal, message)
+        if (mwResult?.rejected) {
+          senderReg.workspace.updateOutboxStatus(outboxId, 'failed')
+          return { success: false, error: `Inbox middleware rejected: ${mwResult.rejected.reason}` }
         }
+        if (mwResult) message = mwResult.data
 
         // The inbox row and the files, copied to imported/<sender>/, arrive together or not at all.
         const delivered = message
@@ -1371,8 +1350,9 @@ export class MeshManager extends EventEmitter {
       } catch (error) {
         console.error(`[Mesh] Local delivery failed:`, error)
         senderReg.workspace.updateOutboxStatus(outboxId, 'failed')
-        try { senderReg.workspace.insertLog('error', 'egress', 'delivery_failed', recipient, `Local delivery failed: ${String(error).slice(0, 200)}`) } catch { /* non-fatal */ }
-        return { success: false, error: `Local delivery failed: ${error}` }
+        logNotStored(recipientLocal.workspace, message, error)
+        try { senderReg.workspace.insertLog('error', 'egress', 'delivery_failed', recipient, 'Local delivery failed') } catch { /* non-fatal */ }
+        return { success: false, error: 'Local delivery failed' }
       }
     }
 

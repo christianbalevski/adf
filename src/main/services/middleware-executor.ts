@@ -17,6 +17,7 @@ import { withAuthorization } from '../runtime/authorization-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { RuntimeGate } from '../runtime/runtime-gate'
 import { outsideToolCall } from '../tools/tool-registry'
+import type { MiddlewareDataSchema } from './middleware-data'
 
 export interface MiddlewareInput {
   point: 'route' | 'inbox' | 'outbox' | 'fetch'
@@ -24,16 +25,19 @@ export interface MiddlewareInput {
   meta: Record<string, unknown>
 }
 
-export interface MiddlewareOutput {
+/** What a middleware should return. It is agent code: `data` and `reject` are checked before they are used. */
+interface MiddlewareOutput {
   data?: unknown
   meta?: Record<string, unknown>
-  reject?: { code: number; reason: string }
+  reject?: unknown
 }
 
-export interface MiddlewareChainResult {
-  data: unknown
+export interface MiddlewareRejection { code: number; reason: string }
+
+export interface MiddlewareChainResult<T> {
+  data: T
   meta: Record<string, unknown>
-  rejected?: { code: number; reason: string }
+  rejected?: MiddlewareRejection
 }
 
 /** The answers for a middleware that gave none. A route sends them to the remote caller, so the details stay in the log. */
@@ -48,7 +52,7 @@ class NoAnswerError extends Error {
   }
 }
 
-function rejectionFor(errorCode: string | undefined, handler: AdfCallHandler): { code: number; reason: string } {
+function rejectionFor(errorCode: string | undefined, handler: AdfCallHandler): MiddlewareRejection {
   // Stopping an agent, or the daemon, ends what middleware waits for (MCP servers, shells), so any error can come from that.
   if (handler.agentStopping || RuntimeGate.tearingDown || errorCode === 'SANDBOX_TERMINATED') return STOPPED
   // SANDBOX_BUSY: the time limit passed while it waited for a free sandbox.
@@ -66,6 +70,31 @@ function parseOutput(result: unknown, stdout?: string): MiddlewareOutput {
     throw new NoAnswerError('It must return an object that JSON can represent, or nothing', undefined, stdout)
   }
   return output
+}
+
+/**
+ * A rejection always rejects. The sender could read a code that is not an HTTP
+ * error as success, so such a code, or none, counts as 403.
+ */
+function parseRejection(reject: unknown): MiddlewareRejection {
+  const { code, reason } = (typeof reject === 'string' ? { reason: reject } : Object(reject)) as { code?: unknown; reason?: unknown }
+  const status = Number(code)
+  return {
+    code: Number.isInteger(status) && status >= 400 && status <= 599 ? status : 403,
+    reason: typeof reason === 'string' && reason ? reason : 'Rejected by middleware',
+  }
+}
+
+/** For the log. The data can come from a remote sender, so the text must not grow with it. */
+const MAX_PROBLEMS = 5
+const MAX_PROBLEMS_LENGTH = 500
+
+/** The data a middleware returned. Without the parts its point needs, there is no changed data to continue with. */
+function parseData<T>(schema: MiddlewareDataSchema<T>, data: unknown, stdout?: string): T {
+  const parsed = schema.safeParse(data)
+  if (parsed.success) return parsed.data
+  const problems = parsed.error.issues.slice(0, MAX_PROBLEMS).map((i) => `${['data', ...i.path].join('.')}: ${i.message}`).join('; ')
+  throw new NoAnswerError(`It returned invalid data (${problems.slice(0, MAX_PROBLEMS_LENGTH)})`, undefined, stdout)
 }
 
 /**
@@ -148,20 +177,22 @@ async function runMiddleware(
 
 /**
  * Execute a chain of middleware lambdas in order.
- * Each middleware receives the current data + accumulated meta.
+ * Each middleware receives the current data + accumulated meta. Data that one
+ * returns replaces the current data, and must fit `schema`.
  * If any middleware returns `reject`, the chain short-circuits.
  *
  * A middleware that gives no answer rejects, whatever the cause: the data must
  * not pass without the check. Only one whose file is not authorized is skipped.
  */
-export async function executeMiddlewareChain(
+export async function executeMiddlewareChain<T>(
   refs: MiddlewareRef[],
-  input: MiddlewareInput,
+  input: MiddlewareInput & { data: T },
+  schema: MiddlewareDataSchema<T>,
   workspace: AdfWorkspace,
   codeSandboxService: CodeSandboxService,
   adfCallHandler: AdfCallHandler,
   agentId: string
-): Promise<MiddlewareChainResult> {
+): Promise<MiddlewareChainResult<T>> {
   const { point } = input
   let data = input.data
   let meta = { ...input.meta }
@@ -175,8 +206,12 @@ export async function executeMiddlewareChain(
     }
 
     let ran: Awaited<ReturnType<typeof runMiddleware>>
+    let rejected: MiddlewareRejection | undefined
+    let changed: T | undefined
     try {
       ran = await runMiddleware(lambda, { point, data, meta }, workspace, codeSandboxService, adfCallHandler, agentId)
+      if (ran?.output.reject) rejected = parseRejection(ran.output.reject)
+      else if (ran?.output.data != null) changed = parseData(schema, ran.output.data, ran.stdout)
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err)
       const { errorCode, stdout } = err instanceof NoAnswerError ? err : {} as Partial<NoAnswerError>
@@ -189,12 +224,12 @@ export async function executeMiddlewareChain(
     }
 
     const { output, stdout } = ran
-    if (output.reject) {
-      log('warn', 'reject', `Rejected: ${output.reject.code} ${output.reject.reason}`, { stdout: stdout || undefined })
-      return { data, meta, rejected: output.reject }
+    if (rejected) {
+      log('warn', 'reject', `Rejected: ${rejected.code} ${rejected.reason}`, { stdout: stdout || undefined })
+      return { data, meta, rejected }
     }
-    log('info', 'execute', `${point} middleware OK${output.data != null ? ' (transformed)' : ''}`, stdout ? { stdout } : undefined)
-    if (output.data != null) data = output.data
+    log('info', 'execute', `${point} middleware OK${changed !== undefined ? ' (transformed)' : ''}`, stdout ? { stdout } : undefined)
+    if (changed !== undefined) data = changed
     if (output.meta) meta = { ...meta, ...output.meta }
   }
 

@@ -1,5 +1,6 @@
 /** Middleware of an agent that is being stopped: what it was checking is rejected. */
 import { afterEach, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,7 +57,7 @@ async function startAgent(source: string, provider = new MockLLMProvider()) {
   cleanups.push(async () => { await agent.disposeAsync(); workspace.dispose() })
   await agent.start()
 
-  const check = () => executeMiddlewareChain([{ lambda: 'lib/scan.js:check' }], { point: 'inbox', data: 'message', meta: {} },
+  const check = () => executeMiddlewareChain([{ lambda: 'lib/scan.js:check' }], { point: 'inbox', data: 'message', meta: {} }, z.any(),
     workspace, sandbox, agent.adfCallHandler!, config.id)
   return { agent, check, called }
 }

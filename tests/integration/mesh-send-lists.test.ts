@@ -15,12 +15,15 @@ vi.mock('electron', () => ({
 
 const middleware = vi.hoisted(() => ({ rewrite: null as null | ((ctx: never) => unknown), runs: 0 }))
 vi.mock('../../src/main/services/middleware-executor', () => ({
-  executeMiddlewareChain: async (_refs: unknown, input: { data: never }) => {
+  executeMiddlewareChain: async (_refs: unknown, input: { data: never }, schema: ZodType) => {
     middleware.runs++
-    return { data: middleware.rewrite ? middleware.rewrite(structuredClone(input.data)) : input.data }
+    if (!middleware.rewrite) return { data: input.data }
+    const { success, data } = schema.safeParse(middleware.rewrite(structuredClone(input.data)))
+    return success ? { data } : { rejected: { code: 500, reason: 'Middleware failed' } }
   },
 }))
 
+import type { ZodType } from 'zod'
 import { createHeadlessAgent, MockLLMProvider } from '../../src/main/runtime/headless'
 import { MeshManager } from '../../src/main/runtime/mesh-manager'
 import { AgentNetworks } from '../../src/main/services/agent-network'
@@ -243,7 +246,7 @@ describe('with an outbox middleware', () => {
     ]
     for (const result of invalid) {
       middleware.rewrite = result as never
-      expect(await send(OTHER)).toEqual({ success: false, error: 'Outbox middleware returned an invalid message' })
+      expect(await send(OTHER)).toEqual({ success: false, error: 'Outbox middleware rejected: Middleware failed' })
     }
     expectNothingSent()
   })

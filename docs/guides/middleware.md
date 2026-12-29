@@ -53,7 +53,9 @@ Inbox receives an `AlfMessage` while outbox receives an `EgressContext` that wra
 
 In inbox and outbox middleware, `payload.attachments` of the message holds the files, with their bytes as base64 in `data`. This is the same for recipients on this runtime and on another one. Middleware can remove, replace, or add attachments. The recipient gets the attachments of the returned message, and the outbox row and the message audit describe the same ones.
 
-After outbox middleware, the runtime sets `size_bytes` from `data`. An attachment with `data` is a file, whatever its `transfer` field says, and an empty string is a file of 0 bytes. An attachment without valid `data` that is not a `reference`, or one with more than 25 MiB, fails the whole message: `msg_send` returns an error and nothing is sent. The same applies when outbox middleware returns `data` without a message, a recipient (`message.to`), or an address, or when the files together exceed the [limit for one message](messaging.md#sending-attachments). After inbox middleware, set `size_bytes` when you change `data`. If the two do not match, the file is not stored.
+After outbox middleware, the runtime sets `size_bytes` from `data`. An attachment with `data` is a file, whatever its `transfer` field says, and an empty string is a file of 0 bytes. An attachment without valid `data` that is not a `reference`, or one with more than 25 MiB, fails the whole message: `msg_send` returns an error and nothing is sent. The same applies when the files together exceed the [limit for one message](messaging.md#sending-attachments). After inbox middleware, set `size_bytes` when you change `data`. If the two do not match, the file is not stored.
+
+The changes of outbox middleware apply to what is sent. The sender's outbox row keeps the original text, subject, thread, and metadata.
 
 Large attachments take time and memory when a message passes through middleware, because they are passed to it as base64.
 
@@ -65,7 +67,7 @@ interface MiddlewareOutput {
   data?: unknown
   /** Merge into meta for downstream middleware */
   meta?: Record<string, unknown>
-  /** Reject — short-circuits the chain and returns an error to the caller */
+  /** Reject — short-circuits the chain and returns an error to the caller. `code` is an HTTP error code, 400 to 599 */
   reject?: { code: number; reason: string }
 }
 ```
@@ -73,8 +75,23 @@ interface MiddlewareOutput {
 Three behaviors:
 
 1. **Pass-through** — Return `{}` or `{ meta: { ... } }`. Data flows through unchanged. Returning nothing, `null`, or `{ data: null }` has the same effect. Any other value that is not an object, such as `false` or a text, is an [error](#error-handling). Example: `return isSpam && { reject: ... }` returns `false` for the messages that are not spam. Write `if (isSpam) return { reject: ... }`.
-2. **Transform** — Return `{ data: modifiedData }`. Downstream middleware and handlers see the modified data.
-3. **Reject** — Return `{ reject: { code: 403, reason: "Blocked" } }`. The pipeline stops immediately and the caller gets the rejection.
+2. **Transform** — Return `{ data: modifiedData }`. Downstream middleware and handlers see the modified data. It replaces the whole `data` object, so return the complete object with your changes. See [Returned Data](#returned-data).
+3. **Reject** — Return `{ reject: { code: 403, reason: "Blocked" } }`. The pipeline stops immediately and the caller gets the rejection. A `code` that is missing or is not an HTTP error code (400 to 599) becomes `403`. A missing `reason` becomes `Rejected by middleware`.
+
+### Returned Data
+
+The runtime checks the returned `data` before it continues. Data without the required parts is an [error](#error-handling) and rejects.
+
+| Point | Required in `data` |
+|-------|--------------------|
+| Route | An object |
+| Inbox | An ALF message with `from` and `payload.content` |
+| Outbox | `message` with `from`, `to`, and `payload.content`, and `transport.address` |
+| Fetch | `url` and `method`. Header values are text, numbers, or booleans. `body` is text or bytes |
+
+In outbox middleware, each attachment also needs a `filename`. A message with another field that cannot be stored, such as an object as `subject`, fails when it is stored. The recipient's log then has the cause.
+
+The fetch point sends the returned request. A `body`, `headers`, or single header that is missing or `null` is not sent. Without a valid `timeout_ms`, the timeout of the call applies. A binary body is passed as `{ type: 'Buffer', data: [...] }`, with one number per byte. To change it, return a `Buffer` or an object of the same form as `body`.
 
 ## Configuration
 
@@ -175,6 +192,7 @@ The code is `500` when the middleware failed. The same message or request fails 
 - The middleware throws an error.
 - The file or the function does not exist, the file does not compile, or the reference is invalid. A missing file and an invalid reference reject also when `require_middleware_authorization` is on.
 - The return value is not an object that JSON can represent. A `BigInt` or a circular reference in `data` also causes this.
+- The returned `data` does not have the parts that its point requires. See [Returned Data](#returned-data).
 
 The code is `503` when the middleware ended before it returned an answer. The message or request can be sent again:
 

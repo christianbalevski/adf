@@ -8,6 +8,7 @@
  * changes nothing.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -126,7 +127,7 @@ const ENTRIES: Array<{ name: string; patch?: Partial<AgentConfig>; run: (a: Agen
     taps.dispose()
   } },
   { name: 'middleware', patch: { security: { require_middleware_authorization: false } } as never, run: a =>
-    executeMiddlewareChain([{ lambda: `${PROBE}:probe` }], { point: 'inbox', data: {}, meta: {} }, a.workspace, a.sandbox, a.handler, a.id) },
+    executeMiddlewareChain([{ lambda: `${PROBE}:probe` }], { point: 'inbox', data: {}, meta: {} }, z.any(), a.workspace, a.sandbox, a.handler, a.id) },
   { name: 'the pre-LLM hook', patch: { pre_llm_hook: { source: `${PROBE}:hook` } }, run: a =>
     new PreLlmHookRunner(a.workspace, a.sandbox, a.handler, a.id).transform(a.workspace.getAgentConfig(),
       { system: 's', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], tools: [], options: {} }) },
@@ -277,7 +278,7 @@ describe('names and arguments are data in the code that runs', () => {
     const expected = [['__proto__', 'text'], null, true]
     const called = await withAuthorization(true, () => a.handler.handleCall('sys_lambda', { source: 'lib/keys.js', args: value }))
     expect(JSON.parse(called.result as string)).toEqual(expected)
-    const chain = await executeMiddlewareChain([{ lambda: 'lib/keys.js:route' }], { point: 'inbox', data: value, meta: {} },
+    const chain = await executeMiddlewareChain([{ lambda: 'lib/keys.js:route' }], { point: 'inbox', data: value, meta: {} }, z.any(),
       a.workspace, a.sandbox, a.handler, a.id)
     expect(chain.data).toEqual(expected)
   }, 30_000)

@@ -4744,7 +4744,8 @@ export class AdfDatabase {
       msg.status,
       msg.original_message ?? null
     ]
-    this.statement('addInboxMessage').run(...args)
+    // As one array: a list given as an argument of its own fills several columns, and the fields come from the sender.
+    this.statement('addInboxMessage').run(args)
     return id
   }
 
@@ -4819,7 +4820,8 @@ export class AdfDatabase {
 
   addOutboxMessage(msg: Omit<OutboxMessage, 'id'>): string {
     const id = nanoid()
-    this.statement('addOutboxMessage').run(
+    // As one array, as in addInboxMessage.
+    this.statement('addOutboxMessage').run([
       id,
       msg.message_id ?? null,
       msg.from,
@@ -4844,7 +4846,7 @@ export class AdfDatabase {
       msg.delivered_at ?? null,
       msg.status,
       msg.original_message ?? null
-    )
+    ])
     return id
   }
 

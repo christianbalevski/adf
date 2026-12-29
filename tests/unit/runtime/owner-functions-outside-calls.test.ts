@@ -4,6 +4,7 @@
  * does not stop with that call and does not act for the app that made it.
  */
 import { afterEach, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import { SystemScopeHandler } from '../../../src/main/runtime/system-scope-handler'
 import { TapManager } from '../../../src/main/runtime/tap-manager'
 import { clearAllUmbilicalBuses, ensureUmbilicalBus } from '../../../src/main/runtime/umbilical-bus'
@@ -32,7 +33,7 @@ type Setup = ReturnType<typeof setup>
 
 const cases: Array<[string, (s: Setup) => Promise<() => unknown>]> = [
   ['a message filter', async ({ workspace, sandbox, handler }) =>
-    () => executeMiddlewareChain([{ lambda: 'lib/a.ts:main' }], { point: 'outbox', data: {}, meta: {} }, workspace, sandbox, handler, 'agent-1')],
+    () => executeMiddlewareChain([{ lambda: 'lib/a.ts:main' }], { point: 'outbox', data: {}, meta: {} }, z.any(), workspace, sandbox, handler, 'agent-1')],
   ['a trigger', async ({ workspace, sandbox, handler }) => {
     const scope = new SystemScopeHandler(workspace, sandbox, handler, 'agent-1')
     const event = createEvent({ type: 'chat', source: 'user', data: { message: { seq: 1, role: 'user', content_json: [], created_at: 1 } } })

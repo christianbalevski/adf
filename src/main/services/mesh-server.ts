@@ -49,6 +49,7 @@ import {
 } from '../crypto/identity-crypto'
 import { canonicalJsonStringify } from './alf-pipeline'
 import { ApiResponseCache } from './api-response-cache'
+import { routeData } from './middleware-data'
 import { executeMiddlewareChain } from './middleware-executor'
 import { classifyRemote, permits, denialReason } from '../runtime/scope-resolver'
 import { withSource } from '../runtime/execution-context'
@@ -991,6 +992,7 @@ export class MeshServer {
       const mwResult = await executeMiddlewareChain(
         route.middleware,
         { point: 'route', data: httpReq, meta: {} },
+        routeData,
         agent.workspace,
         agent.codeSandboxService,
         agent.adfCallHandler,
@@ -1000,9 +1002,7 @@ export class MeshServer {
         reply.code(mwResult.rejected.code).send({ error: mwResult.rejected.reason })
         return
       }
-      if (mwResult.data) {
-        httpReq = mwResult.data as HttpRequest
-      }
+      httpReq = mwResult.data
     }
 
     const isCacheable = route.method === 'GET' && (route.cache_ttl_ms ?? 0) > 0

@@ -94,6 +94,33 @@ const InputSchema = z.object({
     .describe('Request timeout in milliseconds (max 60000)')
 })
 
+/** A body of bytes as middleware gets and returns it: JSON.stringify(Buffer). */
+const reviveBody = (body: unknown): unknown => {
+  const { type, data } = Object(body) as { type?: unknown; data?: unknown }
+  const isByte = (n: unknown): boolean => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= 255
+  return type === 'Buffer' && Array.isArray(data) && data.every(isByte) ? Buffer.from(data) : body
+}
+
+const withoutNulls = (value: unknown): unknown => value && typeof value === 'object' && !Array.isArray(value)
+  ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null))
+  : value
+
+/**
+ * The request that fetch middleware returned. It replaces the whole request: a
+ * field or header that is missing or null is not sent, also not as it was before. The
+ * method has no default here, so a request cannot become a GET by omission.
+ * Without a usable timeout, that of the call applies.
+ */
+const MiddlewareRequestSchema = z.preprocess(
+  withoutNulls,
+  InputSchema.extend({
+    method: z.preprocess((method) => typeof method === 'string' ? method.toUpperCase() : method, InputSchema.shape.method.removeDefault().unwrap()),
+    headers: z.preprocess(withoutNulls, z.record(z.union([z.string(), z.number(), z.boolean()]).transform(String)).optional()),
+    body: z.preprocess(reviveBody, z.custom<string | Buffer>((body) => typeof body === 'string' || Buffer.isBuffer(body), 'Expected a string or a Buffer').optional()),
+    timeout_ms: InputSchema.shape.timeout_ms.removeDefault().catch(undefined),
+  }).passthrough()
+)
+
 export class SysFetchTool implements Tool {
   constructor(private readonly networks: AgentNetworks) {}
 
@@ -126,7 +153,7 @@ export class SysFetchTool implements Tool {
   }
 
   async execute(input: unknown, _workspace: AdfWorkspace, context?: ToolCallContext): Promise<ToolResult> {
-    const params = input as z.infer<typeof InputSchema>
+    let params = input as z.infer<typeof InputSchema>
 
     // Run fetch middleware if configured
     const fetchMw = this.getSecurityConfig?.().fetch_middleware
@@ -139,11 +166,13 @@ export class SysFetchTool implements Tool {
             url: params.url,
             method: params.method,
             headers: params.headers,
-            body: params.body,
+            // Bytes from the sandbox are a Uint8Array, which JSON writes as an object with an entry per byte.
+            body: params.body instanceof Uint8Array ? Buffer.from(params.body) : params.body,
             timeout_ms: params.timeout_ms
           },
           meta: {}
         },
+        MiddlewareRequestSchema,
         _workspace,
         this.codeSandboxService,
         this.adfCallHandler,
@@ -156,13 +185,7 @@ export class SysFetchTool implements Tool {
           isError: true
         }
       }
-      if (mwResult.data) {
-        const d = mwResult.data as Record<string, unknown>
-        if (typeof d.url === 'string') params.url = d.url
-        if (typeof d.method === 'string') params.method = d.method as typeof params.method
-        if (d.headers) params.headers = d.headers as Record<string, string>
-        if (typeof d.body === 'string') params.body = d.body
-      }
+      params = { ...mwResult.data, timeout_ms: mwResult.data.timeout_ms ?? params.timeout_ms }
     }
 
     // SSRF guard — runs on the post-middleware URL so a middleware rewrite is
