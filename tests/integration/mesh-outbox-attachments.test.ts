@@ -238,6 +238,14 @@ describe('a request to the inbox of an agent', () => {
     expect(await post(address, {})).toEqual({ status: 403, body: { error: 'Inbox middleware rejected: Rejected by middleware' } })
   })
 
+  it.each([undefined, 'arguments[0]'])('is refused when a field holds a list (middleware returns %s)', async (inboxResult) => {
+    const { to, address } = await setup('another runtime', { inboxResult })
+    for (const fields of [{ subject: ['a'] }, { subject: ['a', 'b'], recipient_alias: [] }, { content_type: [], thread_id: ['a', 'b'] }]) {
+      expect(await post(address, fields), JSON.stringify(fields)).toEqual({ status: 500, body: { error: 'Ingress processing failed' } })
+    }
+    expect(to.workspace.getInbox()).toEqual([])
+  })
+
   it('is stored when middleware returns it unchanged, also with an attachment without a name', async () => {
     const { to, address } = await setup('another runtime', { inboxResult: 'arguments[0]' })
     const attachments = [{ transfer: 'reference', url: 'https://r.invalid/r.bin' }, { filename: 7, content_type: {}, transfer: 'reference' }]
