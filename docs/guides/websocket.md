@@ -190,7 +190,7 @@ For `msg_send`, the runtime uses the first of these transports that is available
 
 A connection whose remote only claimed the DID is not used, because mail for that DID could reach someone else. To answer on such a connection, use `ws_send` with the `connection_id` from the lambda event. When only the recipient may read a message, set `security.level` to 2, on this transport as over HTTP.
 
-If WebSocket delivery fails, for example because the connection closed before the send, the runtime sends over HTTP. Custom outbox middleware can override transport selection.
+If WebSocket delivery fails, for example because the connection closed before the send, the runtime sends over HTTP. Custom outbox middleware can change the recipient or the address, and the runtime then selects the transport for the changed message. See [Custom Middleware](middleware.md#input).
 
 ## Reconnection
 

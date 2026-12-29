@@ -98,7 +98,7 @@ async function setup(where: 'this runtime' | 'another runtime', opts: { outbox?:
     return attachments?.map(a => [a.filename, a.size_bytes, text(a.data)])
   }
   return {
-    from, to,
+    from, to, address,
     send: () => mesh.sendMessage(from.filePath, to.workspace.getDid()!, address, 'hello', undefined, undefined, undefined, ['d1/a.txt', 'd2/a.txt', 'b.txt']),
     /** The same files in every place that describes the message, as [name, size, content]. */
     seen: () => {
@@ -182,6 +182,7 @@ describe.each(['this runtime', 'another runtime'] as const)('the attachments of 
     ['an empty message', '({ data: {} })', 500, 'Middleware failed'],
     ['a message without content', '({ data: { from: "a", payload: {} } })', 500, 'Middleware failed'],
     ['a message with an unusable field', '({ data: { from: "a", payload: { content: "x", subject: {} } } })', 500, 'Middleware failed'],
+    ['a message with an unusable alias', '({ data: { from: "a", payload: { content: "x", sender_alias: 7 } } })', 500, 'Middleware failed'],
     ['a rejection without a code', '({ reject: { reason: "spam" } })', 403, 'spam'],
     ['a rejection with a code of success', '({ reject: { code: 202, reason: "spam" } })', 403, 'spam'],
   ])('inbox middleware that returns %s stops it, and the sender sees no internal error', async (_name, inboxResult, code, reason) => {
@@ -190,6 +191,14 @@ describe.each(['this runtime', 'another runtime'] as const)('the attachments of 
     expect(await send()).toMatchObject({ success: false, error: local ? `Inbox middleware rejected: ${reason}` : `HTTP ${code}` })
     expect(to.workspace.getInbox()).toEqual([])
     expect(from.workspace.getOutbox().map(row => [row.status, row.status_code])).toEqual([['failed', local ? null : code]])
+  })
+
+  it('a message that cannot be stored: the recipient logs the cause, and the sender does not get it', async () => {
+    const { to, send } = await setup(where)
+    vi.spyOn(to.workspace, 'addToInbox').mockImplementation(() => { throw new Error('disk I/O error') })
+    const local = where === 'this runtime'
+    expect((await send()).error).toBe(local ? 'Local delivery failed' : 'HTTP 500')
+    expect(to.workspace.getLogs(20).find(l => l.event === 'ingress_failed')?.message).toBe('Message not stored: Error: disk I/O error')
   })
 
   it('a long name keeps its extension', async () => {
@@ -202,6 +211,33 @@ describe.each(['this runtime', 'another runtime'] as const)('the attachments of 
     const { to, send } = await setup(where, { outbox: "return [{ filename: 'r.bin', content_type: 'application/octet-stream', transfer: 'reference', url: 'https://r.invalid/r.bin', path: 'mind.md' }]" })
     expect((await send()).error).toBeUndefined()
     expect(to.workspace.getInbox()[0].attachments).toEqual([{ filename: 'r.bin', content_type: 'application/octet-stream', transfer: 'reference', url: 'https://r.invalid/r.bin' } satisfies AlfAttachment])
+  })
+})
+
+describe('a request to the inbox of an agent', () => {
+  const post = async (address: string, payload: object) => {
+    const res = await fetch(address, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from: 'agent-9', payload: { content: 'hi', ...payload } }),
+    })
+    return { status: res.status, body: await res.json() }
+  }
+
+  it('gets no internal error text when the message cannot be stored', async () => {
+    const { to, address } = await setup('another runtime')
+    vi.spyOn(to.workspace, 'addToInbox').mockImplementation(() => { throw new Error('disk I/O error') })
+    expect(await post(address, {})).toEqual({ status: 500, body: { error: 'Ingress processing failed' } })
+  })
+
+  it('gets the rejection of the middleware', async () => {
+    const { address } = await setup('another runtime', { inboxResult: '({ reject: { code: 200 } })' })
+    expect(await post(address, {})).toEqual({ status: 403, body: { error: 'Inbox middleware rejected: Rejected by middleware' } })
+  })
+
+  it('is stored when middleware returns it unchanged, also with an attachment without a name', async () => {
+    const { to, address } = await setup('another runtime', { inboxResult: 'arguments[0]' })
+    const attachments = [{ transfer: 'reference', url: 'https://r.invalid/r.bin' }]
+    expect((await post(address, { attachments, subject: null })).status).toBe(202)
+    expect(to.workspace.getInbox()[0].attachments).toEqual(attachments)
   })
 })
 

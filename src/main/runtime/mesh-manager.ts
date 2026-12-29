@@ -281,6 +281,11 @@ function importDirName(message: AlfMessage): string {
   return safePathSegment(from.split(':').pop()?.slice(-16), 64) ?? 'unknown'
 }
 
+/** Why a message was not stored, in the log of its recipient. The sender gets no cause: it can be on another computer. */
+function logNotStored(workspace: AdfWorkspace, message: AlfMessage, error: unknown): void {
+  try { workspace.insertLog('error', 'mesh', 'ingress_failed', String(message.from), `Message not stored: ${String(error).slice(0, 200)}`) } catch { /* non-fatal */ }
+}
+
 /**
  * Manages inter-agent messaging only — no agent lifecycle.
  * The daemon registers agents on load and unregisters them on stop.
@@ -992,8 +997,7 @@ export class MeshManager extends EventEmitter {
 
       return { success: true, messageId: inboxId }
     } catch (error) {
-      // The sender can be on another computer: the cause stays here.
-      try { recipientReg.workspace.insertLog('error', 'mesh', 'ingress_failed', String(message.from), `Message not stored: ${String(error).slice(0, 200)}`) } catch { /* non-fatal */ }
+      logNotStored(recipientReg.workspace, message, error)
       return { success: false, error: 'Ingress processing failed', statusCode: 500 }
     }
   }
@@ -1346,8 +1350,9 @@ export class MeshManager extends EventEmitter {
       } catch (error) {
         console.error(`[Mesh] Local delivery failed:`, error)
         senderReg.workspace.updateOutboxStatus(outboxId, 'failed')
-        try { senderReg.workspace.insertLog('error', 'egress', 'delivery_failed', recipient, `Local delivery failed: ${String(error).slice(0, 200)}`) } catch { /* non-fatal */ }
-        return { success: false, error: `Local delivery failed: ${error}` }
+        logNotStored(recipientLocal.workspace, message, error)
+        try { senderReg.workspace.insertLog('error', 'egress', 'delivery_failed', recipient, 'Local delivery failed') } catch { /* non-fatal */ }
+        return { success: false, error: 'Local delivery failed' }
       }
     }
 

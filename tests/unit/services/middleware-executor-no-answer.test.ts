@@ -14,7 +14,7 @@ const REJECTED = { code: 503, reason: 'Middleware stopped before it finished; tr
 const FAILED = { code: 500, reason: 'Middleware failed' }
 const TOO_LATE = { code: 503, reason: 'Middleware did not finish within its time limit; try again' }
 
-function setup(sandbox: Pick<CodeSandboxService, 'execute'>, code = 'export function check() {}', insertLog: (...entry: unknown[]) => void = () => {}, limits = {}, authorized = true) {
+function setup(sandbox: Pick<CodeSandboxService, 'execute'>, code = 'export function check() {}', insertLog: (...entry: unknown[]) => void = () => {}, limits = {}, authorized = true, schema: z.ZodTypeAny = z.string()) {
   const handleCall = vi.fn(async () => ({ result: 'ok' }))
   const workspace = {
     readFile: (path: string) => path === 'lib/missing.ts' ? null : code,
@@ -24,7 +24,7 @@ function setup(sandbox: Pick<CodeSandboxService, 'execute'>, code = 'export func
   } as unknown as AdfWorkspace
   const handler = { handleCall, setAuthorizationContext: () => {}, getEnabledToolNames: () => ['fs_read'], getHilToolNames: () => [] } as unknown as AdfCallHandler
   const run = (refs = [{ lambda: 'lib/a.ts:check' }, { lambda: 'lib/b.ts:check' }]) => executeMiddlewareChain(
-    refs, { point: 'inbox', data: 'message', meta: {} }, z.string(),
+    refs, { point: 'inbox', data: 'message', meta: {} }, schema,
     workspace, sandbox as CodeSandboxService, handler, 'agent-1')
   return { run, handleCall, handler }
 }
@@ -109,6 +109,7 @@ it.each<[string, unknown, typeof FAILED]>([
   ['a code that is not one', { code: 'spam' }, { code: 403, reason: 'Rejected by middleware' }],
   ['a reason that is not text', { code: 400, reason: { a: 1 } }, { code: 400, reason: 'Rejected by middleware' }],
   ['nothing in it', {}, { code: 403, reason: 'Rejected by middleware' }],
+  ['only a text', 'spam', { code: 403, reason: 'spam' }],
   ['true', true, { code: 403, reason: 'Rejected by middleware' }],
 ])('a rejection with %s rejects with an error code', async (_name, reject, rejected) => {
   const execute = vi.fn(async () => ({ stdout: '', result: { reject, data: 'changed' } }))
@@ -122,6 +123,14 @@ it('data that does not fit rejects before the next middleware runs', async () =>
   expect((await setup({ execute }, undefined, insertLog).run()).rejected).toEqual(FAILED)
   expect(execute).toHaveBeenCalledTimes(1)
   expect(insertLog.mock.calls.map(c => c[4])).toEqual([expect.stringContaining('invalid data (data: Expected string, received number)')])
+})
+
+it('the log entry for invalid data does not grow with the data', async () => {
+  const execute = vi.fn(async () => ({ stdout: '', result: { data: Object.fromEntries(Array.from({ length: 10_000 }, (_, i) => [`field${i}`, 'x'])) } }))
+  const insertLog = vi.fn()
+  const { run } = setup({ execute }, undefined, insertLog, {}, true, z.record(z.number()))
+  expect((await run()).rejected).toEqual(FAILED)
+  expect(JSON.stringify(insertLog.mock.calls).length).toBeLessThan(2_000)
 })
 
 it('a rejection holds when its log entry cannot be written', async () => {

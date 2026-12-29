@@ -97,23 +97,26 @@ const InputSchema = z.object({
 /** A body of bytes as middleware gets and returns it: JSON.stringify(Buffer). */
 const reviveBody = (body: unknown): unknown => {
   const { type, data } = Object(body) as { type?: unknown; data?: unknown }
-  return type === 'Buffer' && Array.isArray(data) ? Buffer.from(data) : body
+  const isByte = (n: unknown): boolean => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= 255
+  return type === 'Buffer' && Array.isArray(data) && data.every(isByte) ? Buffer.from(data) : body
 }
 
 /**
  * The request that fetch middleware returned. It replaces the whole request: a
  * field that is missing or null is not sent, also not as it was before. The
  * method has no default here, so a request cannot become a GET by omission.
+ * Without a usable timeout, that of the call applies.
  */
 const MiddlewareRequestSchema = z.preprocess(
   (request) => request && typeof request === 'object' && !Array.isArray(request)
     ? Object.fromEntries(Object.entries(request).filter(([, value]) => value !== null))
     : request,
   InputSchema.extend({
-    method: InputSchema.shape.method.removeDefault().unwrap(),
-    body: z.preprocess(reviveBody, InputSchema.shape.body),
-    timeout_ms: InputSchema.shape.timeout_ms.removeDefault(),
-  })
+    method: z.preprocess((method) => typeof method === 'string' ? method.toUpperCase() : method, InputSchema.shape.method.removeDefault().unwrap()),
+    headers: z.record(z.union([z.string(), z.number(), z.boolean()]).transform(String)).optional(),
+    body: z.preprocess(reviveBody, z.custom<string | Buffer>((body) => typeof body === 'string' || Buffer.isBuffer(body), 'Expected a string or a Buffer').optional()),
+    timeout_ms: InputSchema.shape.timeout_ms.removeDefault().catch(undefined),
+  }).passthrough()
 )
 
 export class SysFetchTool implements Tool {

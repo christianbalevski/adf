@@ -8,21 +8,27 @@ import type { AlfMessage, EgressContext, HttpRequest } from '../../shared/types/
 
 export type MiddlewareDataSchema<T> = z.ZodType<T, z.ZodTypeDef, unknown>
 
-/** Stored as text in the inbox or the outbox. */
+/** A text that the inbox stores. It takes a number too. */
 const field = z.union([z.string(), z.number()]).nullish()
 
+const attachment = z.object({ filename: z.string().nullish(), content_type: field }).passthrough()
+
 const message = z.object({
+  id: field,
   from: z.string().min(1),
   to: field,
   reply_to: field,
   network: field,
+  meta: z.object({ owner: field, card: field }).passthrough().nullish(),
   payload: z.object({
+    sender_alias: z.string().nullish(),
+    recipient_alias: field,
     content: z.unknown().refine((content) => content != null, 'Required'),
     content_type: field,
     subject: field,
     thread_id: field,
     parent_id: field,
-    attachments: z.array(z.object({ filename: z.string() }).passthrough()).nullish(),
+    attachments: z.array(attachment).nullish(),
   }).passthrough(),
 }).passthrough()
 
@@ -30,7 +36,11 @@ export const routeData = z.object({}).passthrough() as unknown as MiddlewareData
 
 export const inboxData = message as unknown as MiddlewareDataSchema<AlfMessage>
 
+/** The recipient and the names of the files are used to deliver. An incoming file can be without a name. */
 export const outboxData = z.object({
-  message: message.extend({ to: z.string() }),
+  message: message.extend({
+    to: z.string(),
+    payload: message.shape.payload.extend({ attachments: z.array(attachment.extend({ filename: z.string() })).nullish() }),
+  }),
   transport: z.object({ address: z.string() }).passthrough(),
 }).passthrough() as unknown as MiddlewareDataSchema<EgressContext>

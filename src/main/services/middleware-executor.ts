@@ -25,7 +25,7 @@ export interface MiddlewareInput {
   meta: Record<string, unknown>
 }
 
-/** What a middleware should return. It is agent code, so every field is checked before it is used. */
+/** What a middleware should return. It is agent code: `data` and `reject` are checked before they are used. */
 interface MiddlewareOutput {
   data?: unknown
   meta?: Record<string, unknown>
@@ -77,7 +77,7 @@ function parseOutput(result: unknown, stdout?: string): MiddlewareOutput {
  * error as success, so such a code, or none, counts as 403.
  */
 function parseRejection(reject: unknown): MiddlewareRejection {
-  const { code, reason } = Object(reject) as { code?: unknown; reason?: unknown }
+  const { code, reason } = (typeof reject === 'string' ? { reason: reject } : Object(reject)) as { code?: unknown; reason?: unknown }
   const status = Number(code)
   return {
     code: Number.isInteger(status) && status >= 400 && status <= 599 ? status : 403,
@@ -85,12 +85,16 @@ function parseRejection(reject: unknown): MiddlewareRejection {
   }
 }
 
+/** For the log. The data can come from a remote sender, so the text must not grow with it. */
+const MAX_PROBLEMS = 5
+const MAX_PROBLEMS_LENGTH = 500
+
 /** The data a middleware returned. Without the parts its point needs, there is no changed data to continue with. */
 function parseData<T>(schema: MiddlewareDataSchema<T>, data: unknown, stdout?: string): T {
   const parsed = schema.safeParse(data)
   if (parsed.success) return parsed.data
-  const problems = parsed.error.issues.map((i) => `${['data', ...i.path].join('.')}: ${i.message}`).join('; ')
-  throw new NoAnswerError(`It returned invalid data (${problems})`, undefined, stdout)
+  const problems = parsed.error.issues.slice(0, MAX_PROBLEMS).map((i) => `${['data', ...i.path].join('.')}: ${i.message}`).join('; ')
+  throw new NoAnswerError(`It returned invalid data (${problems.slice(0, MAX_PROBLEMS_LENGTH)})`, undefined, stdout)
 }
 
 /**

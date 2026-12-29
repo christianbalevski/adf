@@ -85,9 +85,13 @@ The runtime checks the returned `data` before it continues. Data without the req
 | Route | An object |
 | Inbox | An ALF message with `from` and `payload.content` |
 | Outbox | `message` with `from`, `to`, and `payload.content`, and `transport.address` |
-| Fetch | `url` and `method`. Every field must be valid for `sys_fetch` |
+| Fetch | `url` and `method` |
 
-The fetch point sends the returned request. A `headers` or `body` field that is missing or `null` is not sent. A missing `timeout_ms` keeps the timeout of the call. A binary body is passed as `{ type: 'Buffer', data: [...] }`, with one number per byte. To change it, return a `Buffer` or an object of the same form as `body`.
+The fields of a message that the runtime stores, such as `subject` or `thread_id`, must be texts. In outbox middleware, each attachment needs a `filename`.
+
+The fetch point sends the returned request. A `headers` or `body` field that is missing or `null` is not sent. `body` must be a text or bytes. Without a valid `timeout_ms`, the timeout of the call applies. A binary body is passed as `{ type: 'Buffer', data: [...] }`, with one number per byte. To change it, return a `Buffer` or an object of the same form as `body`.
+
+Changes to an outgoing message apply to what is sent. The outbox row of the sender keeps the original text and subject.
 
 ## Configuration
 

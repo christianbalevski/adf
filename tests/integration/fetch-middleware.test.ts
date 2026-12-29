@@ -87,6 +87,16 @@ it('every changed field is used', async () => {
   expect(request.headers).not.toHaveProperty('x-key')
 })
 
+it('numbers in headers, a method in lower case and an unusable timeout are accepted', async () => {
+  const { request } = await send(["return { data: { ...data, method: 'put', headers: { 'x-count': 5 }, timeout_ms: 120000 } }"])
+  expect(request).toMatchObject({ method: 'PUT', body: 'secret', headers: { 'x-count': '5' } })
+})
+
+it('the next middleware gets the fields that the one before it added', async () => {
+  const { request } = await send(["return { data: { ...data, tag: 'a' } }", 'data.body = data.tag; return { data }'])
+  expect(request.body).toBe('a')
+})
+
 const BYTES = Buffer.from([0, 255, 10, 128])
 it.each([['a Buffer', BYTES], ['a Uint8Array', new Uint8Array(BYTES)]])('a body of bytes in %s passes through a chain and can be changed', async (_name, body) => {
   expect((await send(['return { data }', 'return { data }'], body)).request.body).toBe(BYTES.toString('latin1'))
@@ -99,7 +109,8 @@ it.each([
   ['data that is not an object', 'return { data: false }', 'data: Expected object'],
   ['a list', 'return { data: [] }', 'data: Expected object'],
   ['only some headers', 'return { data: { headers: {} } }', 'data.url: Required; data.method: Required'],
-  ['a body that is an object', 'data.body = { a: 1 }; return { data }', 'data.body: '],
+  ['a body that is an object', 'data.body = { a: 1 }; return { data }', 'data.body: Expected a string or a Buffer'],
+  ['a body with values that are not bytes', "data.body = { type: 'Buffer', data: [65, 300] }; return { data }", 'data.body: Expected a string or a Buffer'],
   ['a URL that is not one', "data.url = 'b'; return { data }", 'data.url: Invalid url'],
 ])('middleware that returns %s rejects, and nothing is sent', async (_name, body, detail) => {
   const { result } = await send([body])
