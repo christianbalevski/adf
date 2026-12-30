@@ -33,8 +33,9 @@ export interface BootedBackend {
   leaks(): string[]
   /**
    * Resolves once every token usage the backend recorded is in
-   * token-usage.json (its debounced flush ran; usage-flush.ts). The state
-   * dump waits for it.
+   * token-usage.json (its debounced flush ran; usage-flush.ts) and Studio's
+   * own settings writes have finished: one in flight has its temp file beside
+   * studio-client-settings.json. The state dump waits for it.
    */
   usageOnDisk(): Promise<void>
   /** Set when Studio is on a daemon of another computer: its `host:port`, as Studio names it. */
