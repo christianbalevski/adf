@@ -43,6 +43,7 @@ const BLOCKS: Record<number, [length: number, bytes: number]> = {
 
 /** The engine leaves this tensor on disk when it is larger than LAZY_MIN_BYTES (llama.cpp TENSOR_READ_LAZY). */
 const LAZY_TENSOR = 'per_layer_token_embd.weight'
+const DRAFT_TENSOR = /^blk\.\d+\.nextn\.eh_proj\.weight$/
 const LAZY_MIN_BYTES = 4 * 1024 ** 3
 
 /** A forward-only view of the file: holds one chunk, skips without reading. */
@@ -144,6 +145,8 @@ export interface GgufHeader {
   parameters: number
   /** Bytes of this file that the engine leaves on disk. */
   onDiskBytes: number
+  /** This file has the input layer of an MTP draft head, by which the engine knows one. */
+  draftHead: boolean
 }
 
 /**
@@ -153,7 +156,7 @@ export interface GgufHeader {
 export async function readGgufHeader(read: ReadRange, options: { stopAtTokenizer?: boolean } = {}): Promise<GgufHeader> {
   const reader = new Reader(read)
   const metadata: GgufMetadata = new Map()
-  const header: GgufHeader = { metadata, complete: false, parameters: 0, onDiskBytes: 0 }
+  const header: GgufHeader = { metadata, complete: false, parameters: 0, onDiskBytes: 0, draftHead: false }
 
   if (await reader.u32() !== MAGIC) throw new GgufError('The file is not a GGUF file.')
   const version = await reader.u32()
@@ -202,6 +205,7 @@ export async function readGgufHeader(read: ReadRange, options: { stopAtTokenizer
     const type = await reader.u32()
     reader.skip(8)
     header.parameters += values
+    if (DRAFT_TENSOR.test(name)) header.draftHead = true
     if (name === LAZY_TENSOR && BLOCKS[type]) {
       const bytes = values / BLOCKS[type][0] * BLOCKS[type][1]
       if (bytes > LAZY_MIN_BYTES) header.onDiskBytes += bytes
@@ -232,6 +236,7 @@ export function factsOf(header: GgufHeader, others: GgufHeader[] = []): MemoryFa
   }
   const onDisk = parts.reduce((sum, part) => sum + part.onDiskBytes, 0)
   if (onDisk > 0) facts.onDiskBytes = onDisk
+  if (parts.some((part) => part.draftHead)) facts.draftHead = true
   return facts
 }
 

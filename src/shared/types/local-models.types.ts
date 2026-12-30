@@ -33,7 +33,7 @@ export interface LocalModelOptions {
   context?: number
   /** KV cache precision, for K and V. */
   kvCache?: KvCacheType
-  /** Speculative decoding. Automatic: on when the model has a draft head on disk. */
+  /** Speculative decoding. Automatic: on with a draft head in its own file, off with one inside the model's file. */
   speculative?: boolean
   /** Layers on the GPU. Automatic: the engine decides from free memory. */
   gpuLayers?: number
@@ -144,6 +144,8 @@ export interface GgufFacts {
   tools?: boolean
   /** The chat template or metadata shows a reasoning mode. */
   reasoning?: boolean
+  /** The file has an MTP draft head of its own. Known once the file is on disk. */
+  draftHead?: boolean
 }
 
 // ---- Engine and models ------------------------------------------------------
@@ -200,7 +202,7 @@ export interface LocalModel {
   /** Short display name. */
   name: string
   source: 'download' | 'folder'
-  /** Folder models: the file. */
+  /** The model's file on the daemon's machine, the first one of a split model. */
   path?: string
   /** Hugging Face repository, when known. */
   repo?: string
@@ -215,7 +217,7 @@ export interface LocalModel {
   sizeBytes?: number
   facts?: GgufFacts
   vision: boolean
-  /** A draft head is on disk. */
+  /** A draft head is on disk, in its own file. */
   draft?: SidecarKind
   fit?: ModelFit
   /** While in memory: what it takes, measured where the system tells, else estimated. */

@@ -5,6 +5,7 @@
  */
 import { ADVANCED_OPTIONS } from '../../shared/local-models/advanced-options'
 import { cacheRamMib } from '../../shared/local-models/fit'
+import { draftsTokens } from '../../shared/local-models/speculative'
 import type { KvCacheType, LocalModelOptions, SidecarKind } from '../../shared/types/local-models.types'
 import { LocalModelsError } from './contract'
 
@@ -120,6 +121,8 @@ export interface PresetModel {
   /** Folder models: the files. A downloaded model is found by its id. */
   files?: { model: string; mmproj?: string }
   draft?: { kind: SidecarKind; path?: string }
+  /** The model's own file has an MTP draft head. */
+  draftHead?: boolean
 }
 
 export interface PresetSettings {
@@ -145,8 +148,8 @@ export interface Preset {
   sections: Map<string, string>
 }
 
-export function speculativeActive(model: Pick<PresetModel, 'options' | 'draft'>): boolean {
-  return model.draft !== undefined && model.options.speculative !== false
+export function speculativeActive({ options, draft, draftHead = false }: Pick<PresetModel, 'options' | 'draft' | 'draftHead'>): boolean {
+  return draftsTokens(options, { file: draft !== undefined, builtIn: draftHead })
 }
 
 export function buildPreset(settings: PresetSettings, models: PresetModel[]): Preset {
@@ -172,12 +175,17 @@ export function buildPreset(settings: PresetSettings, models: PresetModel[]): Pr
     else if (model.files?.mmproj) section.set('mmproj', model.files.mmproj)
     const idle = options.keepLoaded || settings.idleMinutes === 0 ? -1 : Math.round(settings.idleMinutes * 60)
     section.set('sleep-idle-seconds', String(idle))
-    const draft = speculativeActive(model) ? model.draft : undefined
-    if (draft?.path) section.set('spec-draft-model', draft.path)
-    if (draft) section.set('spec-type', `draft-${draft.kind}`)
+    const drafts = speculativeActive(model)
+    if (drafts && model.draft?.path) section.set('spec-draft-model', model.draft.path)
+    if (drafts) section.set('spec-type', `draft-${model.draft?.kind ?? 'mtp'}`)
     for (const { key, value } of options.advanced ?? []) {
-      const types = key === 'spec-type' && draft ? [section.get(key), ...value.split(',').filter((type) => type !== 'draft-mtp')] : [value]
-      section.set(key, types.join(','))
+      if (key !== 'spec-type' || (!drafts && options.speculative !== false)) {
+        section.set(key, value)
+        continue
+      }
+      // The Speculative setting decides about the draft head; the other types stay.
+      const types = [section.get(key), ...value.split(',').filter((type) => type !== 'draft-mtp')].filter((type) => type !== undefined)
+      if (types.length > 0) section.set(key, types.join(','))
     }
     sections.set(model.id, render(model.id, section))
   }

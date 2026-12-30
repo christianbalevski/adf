@@ -307,7 +307,7 @@ Credentials are stored in the ADF's `adf_identity` table (encrypted at rest), mi
 **Settings › Local models** downloads open-weight models and runs them on the server's computer with llama.cpp. The [Local Models guide](local-models.md) explains requirements, context, KV cache and speculative decoding.
 
 - **Machine**: the computer, the memory models can use, and the state of the engine.
-- **Models**: the installed ones. Load or unload a model, set its options, measure its speed, make it the default for new agents, delete it.
+- **Models**: the installed ones. Load or unload a model, set its options, measure its speed, make it the default for new agents, show its file in the folder, delete it. A model from an added folder cannot be deleted here.
 - **Browse**: recommended models and a search of Hugging Face. Each model has a label that says whether it fits this computer.
 - **Settings**: the folders with models, the Hugging Face token, the device, the limits, the engine's version, and the address and key for other apps.
 

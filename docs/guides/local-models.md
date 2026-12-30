@@ -131,7 +131,8 @@ adf models folders add ~/.lmstudio/models
 ```
 
 ADF reads GGUF files in added folders where they are. It never changes or
-deletes them, so LM Studio can go on using them. If you uninstall LM Studio,
+deletes them, so LM Studio can go on using them. To delete one, show it in its folder
+from the model's menu in Studio. If you uninstall LM Studio,
 keep this folder. MLX models in it are not listed.
 
 A model from a folder has its path in the folder as id. A vision
@@ -176,7 +177,11 @@ that is about 96 GB.
 
 The engine has no limit of its own, so ADF estimates what a model needs before it loads.
 On macOS and Linux it then reads what the engine's processes take and counts the larger number.
-`adf models` shows the memory in use. The following is not covered:
+`adf models` shows the memory in use. In Studio, a ring in the status bar shows it while
+the open agent uses a local model: hover or click for each model, the limit and the whole
+system. The ring is amber when the models take more than the limit, or the system is short of memory.
+
+The following is not covered:
 
 - A model that another app loads through the engine's server. It counts once it is loaded.
 - A prompt cache without a bound (`--set cache-ram=-1`).
@@ -194,7 +199,7 @@ adf models options <model> --reset                         # everything automati
 |--------|-----------|
 | Context (`--context`) | 64k tokens when that fits the memory, else 32k. Less when the model's own limit is smaller |
 | KV cache (`--kv-cache`) | `f16` |
-| Speculative decoding (`--speculative`) | On when the model has a draft head |
+| Speculative decoding (`--speculative`) | On with a draft head in its own file, off with one inside the model ([Speculative decoding](#speculative-decoding)) |
 | GPU layers (`--gpu-layers`) | The engine puts as many on the GPU as free memory allows |
 | Vision (`--vision`) | On when the model has a vision projector |
 | Keep loaded (`--keep-loaded`) | Off: the idle time applies |
@@ -204,6 +209,9 @@ example `--set temp=0.6` or `--set top-k=20`; `--unset name` removes it. ADF
 accepts options about memory, sampling, chat and speculative decoding. It refuses those with
 a setting of their own and those that take a path, an address or a key. The names are
 in llama.cpp's [server documentation](https://github.com/ggml-org/llama.cpp/tree/master/tools/server).
+In Studio they are in **Options › Advanced**: the common ones are fields, where empty
+is the engine's default, and **Add** sets any other. A temperature or top-p in the
+agent's own configuration is used before that of the model.
 
 A loaded model loads again with its new options on the next request.
 
@@ -252,11 +260,14 @@ when a repository has one, ADF downloads it with the model and uses it.
 `adf models benchmark <model>` measures the speed, and with a draft head also the speed
 without it. When it is slower on your computer, turn it off with `--speculative off`.
 
-Some repositories, often with `-MTP-GGUF` in the name, have the draft head inside the
-model's own file. ADF does not use it by itself. Turn it on with
-`--set spec-type=draft-mtp`, and run the benchmark with and without it.
+Some models have the draft head inside their own file. Once such a model is on the
+computer, **Speculative decoding** in its options shows **Automatic (off)**. Turn it on
+there or with `--speculative on`, and run the benchmark. It is off by default because the
+engine can stop or hang with the built-in head of some models, among them Qwen4 with
+`parallel` above 1. If that happens, turn it off, or set `parallel` to 1 or
+`--set spec-draft-n-max=1`.
 
-A model without a draft head can draft from the text it already has, which
+A model without a draft head shows **No draft head**. It can draft from the text it already has, which
 helps when it repeats long parts, such as code: `--set spec-type=ngram-mod`.
 
 ## Several agents

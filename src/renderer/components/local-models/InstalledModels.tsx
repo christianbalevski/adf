@@ -5,6 +5,8 @@ import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu'
 import { useConfirm } from '../common/ConfirmDialog'
 import { Tooltip } from '../common/Tooltip'
 import { PageSection, StateDot } from '../settings/page-section'
+import { reportFailure } from '../../stores/failure-notices.store'
+import { REVEAL_IN_FOLDER_LABEL } from '../../utils/platform'
 import { benchmarkModel, runLocalModels, saveLocalModelsSettings } from './local-models-state'
 import { NO_TOOLS_NOTE, foundFolderText, formatSize, formatSpeed, isInstalled, marks, modelFacts, modelStatus } from './local-models-view'
 import { ModelOptionsDialog } from './ModelOptionsDialog'
@@ -94,9 +96,10 @@ function ModelRow({ page, model, onOptions, onDelete }: { page: LocalModelsPageC
       { label: 'Use for new agents', disabled: isDefault || !page.setDefaultModel, onSelect: () => page.setDefaultModel?.(model.id) },
       { label: 'Benchmark', disabled: !!busy, onSelect: () => void benchmarkModel(api, model.id) },
     ] : []),
+    ...(installed && model.path ? [{ label: REVEAL_IN_FOLDER_LABEL, separatorBefore: true, onSelect: () => void api.revealInFolder(model.path!).catch((error: unknown) => reportFailure('Could not show the file', error)) }] : []),
     model.source === 'folder'
-      ? { label: 'Delete', disabled: true, separatorBefore: true, hint: 'Read from a folder. Delete the file there.', onSelect: () => {} }
-      : { label: 'Delete', danger: true, separatorBefore: installed, onSelect: onDelete },
+      ? { label: 'Delete', disabled: true, separatorBefore: !model.path, hint: 'Read from a folder. Delete the file there.', onSelect: () => {} }
+      : { label: 'Delete', danger: true, separatorBefore: installed && !model.path, onSelect: onDelete },
   ]
 
   return (
@@ -104,7 +107,7 @@ function ModelRow({ page, model, onOptions, onDelete }: { page: LocalModelsPageC
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <div className="min-w-[15rem] flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <Tooltip tip={model.path ?? model.id} className="flex min-w-0"><h3 className="truncate text-[13px] font-medium text-[var(--adf-ui-text)]">{model.name}</h3></Tooltip>
+            <Tooltip tip={model.source === 'folder' ? model.path ?? model.id : model.id} className="flex min-w-0"><h3 className="truncate text-[13px] font-medium text-[var(--adf-ui-text)]">{model.name}</h3></Tooltip>
             {isDefault && <span className="shrink-0 rounded bg-[var(--adf-ui-warning-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--adf-ui-warning)]">Default</span>}
           </div>
           <Facts items={[...modelFacts(model), ...marks(model.facts, model.vision)]} />

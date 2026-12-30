@@ -22808,6 +22808,10 @@
           "reasoning": {
             "type": "boolean",
             "description": "The chat template or metadata shows a reasoning mode"
+          },
+          "draftHead": {
+            "type": "boolean",
+            "description": "The file has an MTP draft head of its own. Known once the file is on disk"
           }
         }
       },
@@ -22830,7 +22834,7 @@
           },
           "speculative": {
             "type": "boolean",
-            "description": "Speculative decoding. Automatic: on when the model has a draft head on disk"
+            "description": "Speculative decoding. Automatic: on with a draft head in its own file, off with one inside the model's file"
           },
           "gpuLayers": {
             "type": "integer",
@@ -23126,7 +23130,7 @@
           },
           "path": {
             "type": "string",
-            "description": "Folder models: the file"
+            "description": "The model's file on the daemon's machine, the first one of a split model"
           },
           "repo": {
             "type": "string"
@@ -23178,7 +23182,7 @@
               "eagle3",
               "dspark"
             ],
-            "description": "A draft head is on disk"
+            "description": "A draft head is on disk, in its own file"
           },
           "fit": {
             "$ref": "#/components/schemas/LocalModelFit"

@@ -70,3 +70,22 @@ export const ADVANCED_OPTIONS: Readonly<Record<string, Check>> = {
   'spec-ngram-map-k-size-n': int(1, 1024), 'spec-ngram-map-k-size-m': int(1, 1024), 'spec-ngram-map-k-min-hits': int(1, 1024),
   'spec-ngram-map-k4v-size-n': int(1, 1024), 'spec-ngram-map-k4v-size-m': int(1, 1024), 'spec-ngram-map-k4v-min-hits': int(1, 1024),
 }
+
+/** The options most often set, which the clients show as empty fields. */
+export const COMMON_OPTIONS: readonly { key: string; tip: string }[] = [
+  { key: 'temp', tip: 'Randomness of the answer. The temperature of an agent comes first.' },
+  { key: 'top-k', tip: 'Chooses from the k most likely tokens. 0 turns it off.' },
+  { key: 'top-p', tip: 'Chooses from the most likely tokens that together reach this probability. 1 turns it off. The top-p of an agent comes first.' },
+  { key: 'min-p', tip: 'Leaves out tokens below this share of the most likely one. 0 turns it off.' },
+  { key: 'repeat-penalty', tip: 'Makes repeated tokens less likely. 1 turns it off.' },
+  { key: 'reasoning-budget', tip: 'Tokens the model may think for. -1 is no limit, 0 ends thinking at once.' },
+  { key: 'batch-size', tip: 'Tokens of a prompt the engine takes at a time.' },
+  { key: 'ubatch-size', tip: 'Tokens computed at a time. More can read prompts faster and uses more memory.' },
+  { key: 'threads', tip: 'CPU threads. -1 lets the engine choose.' },
+  { key: 'spec-draft-n-max', tip: 'Most tokens drafted at a time with speculative decoding.' },
+]
+
+/** The documentation of the options in one engine build. */
+export function optionDocsUrl(engineVersion: string): string {
+  return `https://github.com/ggml-org/llama.cpp/blob/${/^b\d+$/.test(engineVersion) ? engineVersion : 'master'}/tools/server/README.md`
+}

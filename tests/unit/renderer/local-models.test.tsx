@@ -15,13 +15,22 @@ import { LocalProviderForm } from '../../../src/renderer/components/local-models
 import { useCompactThreshold } from '../../../src/renderer/components/local-models/useCompactThreshold'
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
+import { REVEAL_IN_FOLDER_LABEL } from '../../../src/renderer/utils/platform'
 import { TurnPhase } from '../../../src/renderer/components/local-models/TurnPhase'
 import { ProvidersPanel } from '../../../src/renderer/components/providers/ProvidersPanel'
 import { addedProviders, settledDefaultId } from '../../../src/renderer/components/providers/local-provider'
+import type { ContextMenuItem } from '../../../src/renderer/components/common/ContextMenu'
 import { mount, settle, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 ;(globalThis as { React?: typeof React }).React = React
+
+// The shared menu's portal needs a browser DOM and has its own test.
+vi.mock('../../../src/renderer/components/common/ContextMenu', () => ({
+  ContextMenu: ({ position, items = [] }: { position: unknown; items?: ContextMenuItem[] }) => position
+    ? <div role="menu">{items.map((item) => <button key={item.label} role="menuitem" disabled={item.disabled} onClick={item.onSelect}>{item.label}</button>)}</div>
+    : null,
+}))
 
 const GB = 1e9
 const GIB = 2 ** 30
@@ -65,6 +74,11 @@ function fakeApi(state: LocalModelsState, answers: Record<string, unknown> = {})
 }
 
 let ui: Mounted | undefined
+/** One page at a time: a page that stays mounted goes on polling after its test. */
+function show(element: React.ReactNode): void {
+  ui?.unmount()
+  ui = mount(element)
+}
 beforeEach(() => { stubPanelWindow({}) })
 afterEach(() => {
   ui?.unmount()
@@ -79,11 +93,12 @@ const button = (label: string): HostNode => {
   expect(found.length, `button ${label}`).toBeGreaterThan(0)
   return found[0]
 }
+const select = (label: string): HostNode => ui!.find((n) => n.type === 'select' && n.props['aria-label'] === label)[0]
 const press = async (label: string) => { (button(label).props.onClick as (e: unknown) => void)({ currentTarget: { getBoundingClientRect: () => ({ right: 0, bottom: 0 }) } }); await settle() }
 
 async function openPage(api: AdfApi, props: Partial<React.ComponentProps<typeof LocalModelsPage>> = {}): Promise<void> {
-  stubPanelWindow({ localModels: api.localModels })
-  ui = mount(<LocalModelsPage serverName={null} providers={[]} setProviders={() => {}} defaultProviderId={undefined} setDefaultProviderId={() => {}} {...props} />)
+  stubPanelWindow({ localModels: api.localModels, revealInFolder: (api as Partial<AdfApi>).revealInFolder })
+  show(<LocalModelsPage serverName={null} providers={[]} setProviders={() => {}} defaultProviderId={undefined} setDefaultProviderId={() => {}} {...props} />)
   await settle()
 }
 
@@ -150,7 +165,7 @@ describe('the built-in provider in the list', () => {
     const { api } = fakeApi(machine())
     stubPanelWindow({ localModels: api.localModels })
     const local = { id: LOCAL_PROVIDER_ID, type: 'openai-compatible', preset: 'local-models', name: 'Local models', baseUrl: 'http://127.0.0.1:11535/v1', defaultModel: '' } as ProviderConfig
-    ui = mount(<ProvidersPanel loaded providers={[local]} setProviders={() => {}} defaultProviderId={undefined} setDefaultProviderId={() => {}} flushSave={() => {}} saveFailure={null} onOpenTemplate={() => {}} />)
+    show(<ProvidersPanel loaded providers={[local]} setProviders={() => {}} defaultProviderId={undefined} setDefaultProviderId={() => {}} flushSave={() => {}} saveFailure={null} onOpenTemplate={() => {}} />)
     await settle()
     expect(ui.text()).toContain('No providers yet')
     expect(ui.text()).toContain('Local models')
@@ -164,7 +179,7 @@ describe('the state store', () => {
     const { api } = fakeApi(machine({ models: [model()] }), { 'model.load': new Error('There is not enough memory.') })
     let seen: ReturnType<typeof useLocalModels> | undefined
     const Probe = () => { seen = useLocalModels(api); return null }
-    ui = mount(<Probe />)
+    show(<Probe />)
     await settle()
     const outcome = await runLocalModels(api, QWEN, 'model.load', { model: QWEN })
     await settle()
@@ -178,7 +193,7 @@ describe('the state store', () => {
     const { api } = fakeApi(machine(), { 'settings.update': () => new Promise((_resolve, reject) => { refuse = reject }) })
     let seen: ReturnType<typeof useLocalModels> | undefined
     const Probe = () => { seen = useLocalModels(api); return null }
-    ui = mount(<Probe />)
+    show(<Probe />)
     await settle()
     const saving = saveLocalModelsSettings(api, { parallel: 4 })
     await settle()
@@ -193,7 +208,7 @@ describe('the state store', () => {
     const { api, localModels } = fakeApi(machine(), { 'model.download': () => machine({ models: [model({ status: 'downloading' })] }) })
     let seen: ReturnType<typeof useLocalModels> | undefined
     const Probe = () => { seen = useLocalModels(api); return null }
-    ui = mount(<Probe />)
+    show(<Probe />)
     await settle()
     let late: (state: LocalModelsState) => void = () => {}
     localModels.mockImplementationOnce(() => new Promise((resolve) => { late = resolve as typeof late }))
@@ -243,14 +258,55 @@ describe('Settings → Local models', () => {
     const { api, calls } = fakeApi(machine({ models: [model({ options: { kvCache: 'q8_0' } })] }))
     await openPage(api)
     await press('Options for Qwen4-35B-A3B')
-    expect(ui!.text()).not.toContain('Speculative decoding')
-    const context = ui!.find((n) => n.type === 'select' && n.props['aria-label'] === 'Context')[0]
+    expect(select('Speculative decoding').props.disabled).toBe(true)
+    const context = select('Context')
     ;(context.props.onChange as (e: unknown) => void)({ target: { value: '32768' } })
     await settle()
     expect(calls.at(-1)).toEqual(['model.options', { model: QWEN, options: { kvCache: 'q8_0', context: 32768 } }])
     expect(ui!.text()).not.toContain('about 12,000 tokens')
     await press('Reset')
     expect(calls.at(-1)).toEqual(['model.options', { model: QWEN, options: {} }])
+  })
+
+  it('a draft head inside the model is off until it is turned on', async () => {
+    const { api, calls } = fakeApi(machine({ models: [model({ facts: { ...facts, draftHead: true } })] }))
+    await openPage(api)
+    await press('Options for Qwen4-35B-A3B')
+    expect(ui!.text()).toContain('Automatic ( off )')
+    ;(select('Speculative decoding').props.onChange as (e: unknown) => void)({ target: { value: 'on' } })
+    await settle()
+    expect(calls.at(-1)).toEqual(['model.options', { model: QWEN, options: { speculative: true } }])
+  })
+
+  it('Advanced: the common options are fields, empty is the default, and other rows stay', async () => {
+    const { api, calls } = fakeApi(machine({ models: [model({ options: { advanced: [{ key: 'seed', value: '7' }, { key: 'top-k', value: '20' }] } })] }))
+    await openPage(api)
+    await press('Options for Qwen4-35B-A3B')
+    const field = (label: string) => ui!.find((n) => n.type === 'input' && n.props['aria-label'] === label)[0]
+    const type = async (label: string, value: string) => {
+      ;(field(label).props.onChange as (e: unknown) => void)({ target: { value } }); await settle()
+      ;(field(label).props.onBlur as (e: unknown) => void)({}); await settle()
+    }
+    expect([field('temp').props.value, field('top-k').props.value, field('Option 1').props.value]).toEqual(['', '20', 'seed'])
+    expect(ui!.find((n) => n.type === 'a' && n.props.href === 'https://github.com/ggml-org/llama.cpp/blob/b1/tools/server/README.md')).toHaveLength(1)
+    // Leaving a field as it was saves nothing.
+    await type('top-k', '20')
+    expect(calls.filter(([op]) => op === 'model.options')).toHaveLength(0)
+    await type('temp', '0.6')
+    expect(calls.at(-1)).toEqual(['model.options', { model: QWEN, options: { advanced: [{ key: 'temp', value: '0.6' }, { key: 'top-k', value: '20' }, { key: 'seed', value: '7' }] } }])
+  })
+
+  it('the menu shows a model in its folder; only a download can be deleted', async () => {
+    const revealInFolder = vi.fn(async () => {})
+    const { api } = fakeApi(machine({ models: [model({ source: 'folder', path: '/Users/me/models/a.gguf' })] }))
+    await openPage({ ...api, revealInFolder } as unknown as AdfApi)
+    await press('More for Qwen4-35B-A3B')
+    const items = ui!.find((n) => n.props.role === 'menuitem')
+    expect(items.map((item) => item.children[0].text).slice(-2)).toEqual([REVEAL_IN_FOLDER_LABEL, 'Delete'])
+    expect(items.at(-1)!.props.disabled).toBe(true)
+    ;(items.at(-2)!.props.onClick as () => void)()
+    await settle()
+    expect(revealInFolder).toHaveBeenCalledWith('/Users/me/models/a.gguf')
   })
 
   it('settings that wait for a request to end are a notice, not a failure', async () => {
@@ -336,7 +392,7 @@ describe('the memory ring', () => {
 
   it('shows what the models take of what they can', async () => {
     const { api } = fakeApi(loaded(24))
-    ui = mount(<MemoryPill runtimeId="local" api={api} />)
+    show(<MemoryPill runtimeId="local" api={api} />)
     await settle()
     expect(ring()).toMatchObject({ 'data-memory-pill': 'normal', 'aria-label': 'Model memory: 24 GB of 32 GB' })
   })
@@ -366,7 +422,7 @@ describe('the turn\'s status line', () => {
   it('names the local model that loads; other providers and phases stay', async () => {
     const { api, localModels } = fakeApi(machine({ models: [model({ status: 'loading' })] }))
     stubPanelWindow({ localModels: api.localModels })
-    ui = mount(<><TurnPhase phase="Thinking…" model={{ provider: 'p1', model_id: 'm' }} /> <TurnPhase phase="Running fs_read" model={{ provider: LOCAL_PROVIDER_ID, model_id: QWEN }} /></>)
+    show(<><TurnPhase phase="Thinking…" model={{ provider: 'p1', model_id: 'm' }} /> <TurnPhase phase="Running fs_read" model={{ provider: LOCAL_PROVIDER_ID, model_id: QWEN }} /></>)
     await settle()
     expect(ui.text()).toBe('Thinking… Running fs_read')
     expect(localModels).not.toHaveBeenCalled()
@@ -378,7 +434,7 @@ describe('the turn\'s status line', () => {
   it('says how far a compaction has read', async () => {
     const { api } = fakeApi(machine({ models: [model({ status: 'loaded', promptProgress: 0.4 })] }))
     stubPanelWindow({ localModels: api.localModels })
-    ui = mount(<TurnPhase phase="Compacting…" model={{ provider: LOCAL_PROVIDER_ID, model_id: QWEN }} />)
+    show(<TurnPhase phase="Compacting…" model={{ provider: LOCAL_PROVIDER_ID, model_id: QWEN }} />)
     await settle()
     expect(ui.text()).toBe('Compacting · Reading the prompt… 40%')
   })
@@ -393,7 +449,7 @@ describe('the compaction point of a local model', () => {
     const using = (provider: string, compact_threshold?: number) =>
       useAgentStore.setState({ config: { model: { provider, model_id: QWEN }, context: { compact_threshold } } as unknown as AgentConfig })
     using(LOCAL_PROVIDER_ID)
-    ui = mount(<Probe />)
+    show(<Probe />)
     await settle()
     expect(seen).toMatchObject({ value: 12288 })
     expect(seen!.loweredFrom).toBeUndefined()

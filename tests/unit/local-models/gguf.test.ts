@@ -55,6 +55,13 @@ describe('readGgufFacts', () => {
     expect(found.onDiskBytes).toBe(1024 * 8 * 1024 * 1024 / 32 * 18)
   })
 
+  it('finds a draft head inside the model', async () => {
+    const tensor = (name: string) => ({ tensors: [{ name, dimensions: [8, 8], type: 1 }] })
+    expect((await facts(gguf(LLAMA_KEYS, tensor('blk.40.nextn.eh_proj.weight')))).draftHead).toBe(true)
+    // The metadata can name draft layers that the file leaves out.
+    expect((await facts(gguf({ ...LLAMA_KEYS, 'llama.nextn_predict_layers': u32(1) }, tensor('blk.40.attn_q.weight')))).draftHead).toBeUndefined()
+  })
+
   it.each([
     ['another file', gguf(LLAMA_KEYS, { magic: 1 })],
     ['another version', gguf(LLAMA_KEYS, { version: 1 })],

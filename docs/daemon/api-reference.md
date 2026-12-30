@@ -16309,7 +16309,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -16495,7 +16496,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -16673,7 +16675,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -16839,7 +16842,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -17005,7 +17009,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -17171,7 +17176,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -17347,7 +17353,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "downloads": 0,
@@ -17427,7 +17434,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "downloads": 0,
@@ -17503,7 +17511,8 @@ Example 200 (`application/json`):
     "expertCount": 0,
     "parameterCount": 0,
     "tools": true,
-    "reasoning": true
+    "reasoning": true,
+    "draftHead": true
   },
   "vision": true,
   "downloads": 0,
@@ -17669,7 +17678,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -17847,7 +17857,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -18019,7 +18030,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -18197,7 +18209,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -18375,7 +18388,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -18558,7 +18572,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -18787,7 +18802,8 @@ Example 200 (`application/json`):
         "expertCount": 0,
         "parameterCount": 0,
         "tools": true,
-        "reasoning": true
+        "reasoning": true,
+        "draftHead": true
       },
       "vision": true,
       "draft": "mmproj",
@@ -22813,6 +22829,7 @@ Facts of the GGUF header
 | `parameterCount` | number |  |  |
 | `tools` | boolean |  | The chat template handles tool calls |
 | `reasoning` | boolean |  | The chat template or metadata shows a reasoning mode |
+| `draftHead` | boolean |  | The file has an MTP draft head of its own. Known once the file is on disk |
 
 <a id="schema-localmodeloptions"></a>
 
@@ -22824,7 +22841,7 @@ Options of one model. An absent field is automatic
 |---|---|---|---|
 | `context` | integer |  | Tokens each request can use |
 | `kvCache` | `"f16"` \| `"q8_0"` \| `"q4_0"` |  | KV cache precision, for K and V |
-| `speculative` | boolean |  | Speculative decoding. Automatic: on when the model has a draft head on disk |
+| `speculative` | boolean |  | Speculative decoding. Automatic: on with a draft head in its own file, off with one inside the model's file |
 | `gpuLayers` | integer |  | Layers on the GPU. Automatic: the engine decides from free memory |
 | `vision` | boolean |  | Load the vision projector when the model has one. Automatic: on |
 | `keepLoaded` | boolean |  | The idle time does not unload the model |
@@ -22904,7 +22921,7 @@ Options of one model. An absent field is automatic
 | `id` | string | yes | The model id agents use: `<owner>/<repo>:<quant>` for a download, the path under the folder for a folder model. Case-sensitive |
 | `name` | string | yes |  |
 | `source` | `"download"` \| `"folder"` | yes |  |
-| `path` | string |  | Folder models: the file |
+| `path` | string |  | The model's file on the daemon's machine, the first one of a split model |
 | `repo` | string |  |  |
 | `quant` | string |  |  |
 | `status` | `"downloading"` \| `"paused"` \| `"unloaded"` \| `"loading"` \| `"loaded"` \| `"failed"` | yes | `paused`: a download that stopped and can continue |
@@ -22915,7 +22932,7 @@ Options of one model. An absent field is automatic
 | `sizeBytes` | integer |  |  |
 | `facts` | [LocalModelFacts](#schema-localmodelfacts) |  |  |
 | `vision` | boolean | yes |  |
-| `draft` | `"mmproj"` \| `"mtp"` \| `"dflash"` \| `"eagle3"` \| `"dspark"` |  | A draft head is on disk |
+| `draft` | `"mmproj"` \| `"mtp"` \| `"dflash"` \| `"eagle3"` \| `"dspark"` |  | A draft head is on disk, in its own file |
 | `fit` | [LocalModelFit](#schema-localmodelfit) |  |  |
 | `memoryBytes` | integer |  | While in memory: what it takes. An estimate, or what macOS or Linux measures when that is more |
 | `waitsForMemory` | boolean |  | A request waits until other models leave memory |

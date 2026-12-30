@@ -67,7 +67,7 @@ The new agent is **off**. It starts when you click **Start** or send it a messag
 - **Sidebar** (left): tracked folders and their agents, with a **Running** list at the top
 - **Center**: Home, the Mesh view, Settings, or the open agent's editor tabs
 - **Dock** (right): the open agent's **Overview**, **Loops**, **Inbox**, **Files** and **Agent** tabs; **Agent** has the **Timers**, **Identity**, **Skills** and **Config** sub-tabs
-- **Status bar** (bottom): save state, model and context gauge, **Logs** and **Tasks**, the version, and the runtime's **Mesh** and **Kill**
+- **Status bar** (bottom): save state, model and context gauge, the memory of [local models](local-models.md#memory-limit) while the agent uses one, **Logs** and **Tasks**, the version, and the runtime's **Mesh** and **Kill**
 
 [ADF Studio](../ADF_STUDIO_DOCS.md#anatomy-of-the-interface) describes each area.
 
