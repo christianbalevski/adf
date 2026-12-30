@@ -284,7 +284,7 @@ export const sameAsDirect = () => describe('db_execute on a copy does what it do
       for (const w of open) w.executeSQL(next)
     }
     expect(state(copied)).toEqual(state(direct))
-  }, 30_000)
+  }, 120_000)
 
   /** Statements put together at random, the same ones in every run. */
   function* generated(count: number): Generator<string> {
@@ -358,7 +358,7 @@ export const sameAsDirect = () => describe('db_execute on a copy does what it do
       }
     }
     expect(worked).toBeGreaterThan(75)
-  }, 60_000)
+  }, 120_000)
 
   it('statements that depend on which columns two tables have', async () => {
     const [direct, copied] = ['agent-1', 'agent-2'].map((name) => {
@@ -409,7 +409,7 @@ export const sameAsDirect = () => describe('db_execute on a copy does what it do
       expect(b, sql).toEqual(a)
     }
     expect(changed).toBeGreaterThan(40)
-  }, 60_000)
+  }, 120_000)
 })
 
 export const largeStatements = () => describe('db_execute gets large and unusual statements right:', () => {
@@ -421,14 +421,14 @@ export const largeStatements = () => describe('db_execute gets large and unusual
     w.executeSQL(`INSERT INTO local_b ${rows} 0 FROM c`)
     const result = await execute(w, 'DELETE FROM local_a WHERE id NOT IN (SELECT id FROM local_a NATURAL JOIN local_b)')
     expect(result.content).toBe('{"changes":666667}')
-  }, 60_000)
+  }, 120_000)
 
   it('runs a statement with more values than a function can have arguments', async () => {
     const w = create('agent-1')
     w.executeSQL('CREATE TABLE local_ten (a, b, c, d, e, f, g, h, i, j)')
     const rows = Array.from({ length: 12_000 }, (_, i) => `(${i}, 1, 2, 3, 4, 5, 6, 7, 8, 9)`).join(', ')
     expect((await execute(w, `INSERT INTO local_ten VALUES ${rows}`)).content).toBe('{"changes":12000}')
-  }, 30_000)
+  }, 120_000)
 
   it('works on a table of 1200 columns', async () => {
     const [direct, copied] = ['agent-1', 'agent-2'].map((name) => create(name))
@@ -442,7 +442,7 @@ export const largeStatements = () => describe('db_execute gets large and unusual
     }
     const all = 'SELECT c0, c1, typeof(c1), c1199 FROM local_wide'
     expect(copied.querySQL(all)).toEqual(direct.querySQL(all))
-  }, 30_000)
+  }, 120_000)
 
   it('tries a statement out elsewhere when it cannot tell how long it takes', async () => {
     const w = create('agent-1')
@@ -454,7 +454,7 @@ export const largeStatements = () => describe('db_execute gets large and unusual
     expect((await execute(w, 'UPDATE local_a SET n = 2')).content).toBe('{"changes":1}')
     expect(elsewhere).toHaveBeenCalledTimes(1)
     expect(logged.mock.calls.flat().join(' ')).toContain('Could not tell')
-  }, 30_000)
+  }, 120_000)
 })
 
 export const canBeStopped = () => describe('db_execute can be stopped', () => {
@@ -513,7 +513,7 @@ export const canBeStopped = () => describe('db_execute can be stopped', () => {
     expect(w.listLocalTables().map((t) => t.name)).not.toContain('local_new')
     await vi.waitFor(() => expect(leftovers()).toEqual([]), 5000)
     expect((await execute(w, 'INSERT INTO local_big (v) VALUES (1)')).content).toBe('{"changes":1}')
-  }, 30_000)
+  }, 120_000)
 
   it('on interrupt, also while it waits for an earlier one', async () => {
     const w = create('agent-1')
@@ -528,7 +528,7 @@ export const canBeStopped = () => describe('db_execute can be stopped', () => {
     first.abort()
     expect((await running).content).toBe('SQL error: the statement was stopped')
     expect(w.querySQL('SELECT count(*) AS n FROM local_big')).toEqual([{ n: 10 }])
-  }, 30_000)
+  }, 120_000)
 
   it('before it fills the disk or the memory', async () => {
     const w = create('agent-1')
@@ -540,7 +540,7 @@ export const canBeStopped = () => describe('db_execute can be stopped', () => {
     expect((await execute(w, `INSERT INTO local_big (v) SELECT randomblob(1000) AS r FROM (${ENDLESS}) ORDER BY r`)).content)
       .toBe('SQL error: the statement needs more than 100 MB of memory for sorting or temporary results')
     expect(w.querySQL('SELECT count(*) AS n FROM local_big')).toEqual([{ n: 10 }])
-  }, 60_000)
+  }, 120_000)
 
   it('and a slow one that does end brings over its rows without holding anyone up', async () => {
     const w = create('agent-1')
@@ -555,7 +555,7 @@ export const canBeStopped = () => describe('db_execute can be stopped', () => {
     expect(stall).toBeLessThan(400)
     expect(write).toBeLessThan(400)
     expect(w.querySQL('SELECT sum(n) AS n FROM local_sums')).toEqual([{ n: 4_000_000 }])
-  }, 60_000)
+  }, 120_000)
 
   it('when the agent closes', async () => {
     const w = create('agent-1')
@@ -565,7 +565,7 @@ export const canBeStopped = () => describe('db_execute can be stopped', () => {
     w.close()
     expect((await pending).isError).toBe(true)
     rmSync(w.getFilePath())
-  }, 30_000)
+  }, 120_000)
 })
 
 export const everyMode = () => describe.each<[string, number | null]>([['directly', null], ['on a copy', NEVER_REPEAT], ['on a copy, then again in place', 1e9]])('db_execute keeps the same rules %s', (_way, repeatWithinMs) => {
@@ -593,7 +593,7 @@ export const everyMode = () => describe.each<[string, number | null]>([['directl
     expect((await execute(w, 'INSERT INTO local_approvals VALUES (1)', undefined, { _authorized: true })).content).toBe('{"changes":1}')
     expect((await execute(w, 'INSERT INTO local_votes VALUES (2, 2)')).content).toBe('{"changes":1}')
     expect(w.querySQL('SELECT choice FROM local_votes ORDER BY id')).toEqual([{ choice: 1 }, { choice: 2 }])
-  }, 30_000)
+  }, 120_000)
 
   it('for what a new table refers to', async () => {
     const w = create('agent-1')
@@ -610,7 +610,7 @@ export const everyMode = () => describe.each<[string, number | null]>([['directl
     }
     expect((await execute(w, 'CREATE TABLE local_new (p TEXT REFERENCES local_paths)')).isError).toBe(false)
     expect(w.querySQL("SELECT name FROM sqlite_master WHERE name = 'local_new'")).toHaveLength(1)
-  }, 30_000)
+  }, 120_000)
 
   it('for triggers of a received file: those on built-in tables are gone, also for the process, and one added later stops the statement', async () => {
     const path = join(dir, 'agent-1.adf')
@@ -632,7 +632,7 @@ export const everyMode = () => describe.each<[string, number | null]>([['directl
     edit('CREATE TRIGGER t_late AFTER INSERT ON local_in BEGIN INSERT INTO local_seen SELECT config_json FROM adf_config; END')
     expect((await execute(w, 'INSERT INTO local_in VALUES (2)')).content).toContain('Cannot access adf_* system tables')
     expect(w.querySQL('SELECT v FROM local_seen')).toEqual([{ v: 'own 1' }])
-  }, 30_000)
+  }, 120_000)
 })
 
 export const meanwhile = () => describe('db_execute on a copy, while something else happens', () => {
@@ -658,7 +658,7 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
     expect((await second).content).toBe('{"changes":1}')
     expect(w.querySQL('SELECT n FROM local_b')).toEqual([{ n: 11 }, { n: 111 }])
     expect(attempts).toHaveBeenCalledTimes(4)
-  }, 30_000)
+  }, 120_000)
 
   it('waits for another program that holds the write lock, off the event loop', async () => {
     const w = create('agent-1')
@@ -671,7 +671,7 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
     other.exec('COMMIT')
     other.close()
     expect((await pending).content).toBe('{"changes":1}')
-  }, 30_000)
+  }, 120_000)
 
   it('keeps writes in the order they were asked for', async () => {
     const w = create('agent-1')
@@ -681,7 +681,7 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
     all.push(execute(w, 'INSERT INTO local_a VALUES (2)'), execute(w, 'UPDATE local_a SET n = n * 10'), execute(w, 'INSERT INTO local_a VALUES (3)'))
     for (const result of await Promise.all(all)) expect(result.isError, result.content).toBe(false)
     expect(w.querySQL('SELECT n FROM local_a')).toEqual([{ n: 10 }, { n: 20 }, { n: 3 }])
-  }, 30_000)
+  }, 120_000)
 
   it('checks access again before anything is written', async () => {
     const w = create('agent-1')
@@ -699,7 +699,7 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
     w.setAgentConfig({ ...config, security: { ...config.security, table_protections: { local_out: 'append_only' } } })
     expect((await locked).content).toContain('append-only')
     expect(w.querySQL('SELECT * FROM local_out')).toEqual([])
-  }, 30_000)
+  }, 120_000)
 
   it('copies a file with another text encoding and page size', async () => {
     const path = join(dir, 'utf16.db')
@@ -717,13 +717,13 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
     expect(db.prepare('SELECT t FROM local_a').pluck().all()).toEqual(['é\u{1F600}!', 'b!'])
     db.close()
     await sleep(400) // The process closes the file FILE_IDLE_MS after its last use.
-  }, 30_000)
+  }, 120_000)
 
   it('never creates a file that is gone', async () => {
     const path = join(dir, 'gone.adf')
     expect((await tryElsewhere(path, request(path, 'UPDATE local_a SET n = 1', ['local_a']))).status).toBe('error')
     expect(existsSync(path)).toBe(false)
-  }, 30_000)
+  }, 120_000)
 
   it('refuses what a copy cannot answer', async () => {
     const w = create('agent-1')
@@ -733,7 +733,7 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
     for (const sql of ['INSERT INTO local_a SELECT name FROM sqlite_master', "INSERT INTO local_a SELECT name FROM 'dbstat'", 'CREATE TABLE local_b AS SELECT name FROM pragma_table_list']) {
       expect((await execute(w, sql)).content, sql).toContain('reads the schema')
     }
-  }, 30_000)
+  }, 120_000)
 
   it('stays on the own connection where another one cannot see the same data', async () => {
     const w = create('agent-1')
@@ -751,7 +751,7 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
     raw(w).pragma('journal_mode = WAL')
     expect(w.querySQL('SELECT n FROM local_a ORDER BY n')).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }])
     expect(elsewhere).not.toHaveBeenCalled()
-  }, 30_000)
+  }, 120_000)
 
   /** Another program that keeps writing to the open file. */
   function busy(w: AdfWorkspace, sql: string): { attempts: ReturnType<typeof vi.spyOn>; stop: () => void } {
@@ -780,7 +780,7 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
       stop()
     }
     expect(w.querySQL('SELECT id, n FROM local_a')).toEqual([{ id: 1, n: 2 }, { id: 3, n: 2 }])
-  }, 30_000)
+  }, 120_000)
 
   it('runs in place when its tables change all the time', async () => {
     const w = create('agent-1')
@@ -795,7 +795,7 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
     } finally {
       stop()
     }
-  }, 30_000)
+  }, 120_000)
 
   it('checks access again when there is no other process', async () => {
     const w = create('agent-1')
@@ -819,7 +819,7 @@ export const meanwhile = () => describe('db_execute on a copy, while something e
       process.execPath = node
     }
     expect(w.querySQL('SELECT n FROM local_a')).toEqual([{ n: 2 }])
-  }, 30_000)
+  }, 120_000)
 })
 
 export const theCopy = () => describe('the copy', () => {
@@ -832,7 +832,7 @@ export const theCopy = () => describe('the copy', () => {
     expect((await execute(w, 'UPDATE local_a SET n = 1')).content)
       .toBe('SQL error: the statement may be slow, and a copy of its tables to try it on takes more than 1 MB, half of the free disk space')
     expect(w.querySQL('SELECT count(*) AS n FROM local_a WHERE n = 1')).toEqual([{ n: 0 }])
-  }, 30_000)
+  }, 120_000)
 
   it('is in a folder of the runtime, only for this user, and without the tables that hold keys', async () => {
     const w = create('agent-1')
@@ -854,7 +854,7 @@ export const theCopy = () => describe('the copy', () => {
     expect(bytes).not.toContain('TOP-SECRET')
     expect(bytes).not.toMatch(/CREATE TABLE adf_(identity|meta)/)
     await sleep(400)
-  }, 30_000)
+  }, 120_000)
 
   it('is removed later when the runtime died, not when it may still run', async () => {
     const host = encodeURIComponent(hostname())

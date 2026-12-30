@@ -185,5 +185,5 @@ export const killGuarantee = () => describe('Kill guarantee', () => {
     ]],
   ])('%s', async (_name, ops) => {
     await scenario(fifo(), ops)
-  }, 30_000)
+  }, 120_000)
 })

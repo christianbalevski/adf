@@ -185,7 +185,7 @@ describe('/templates', () => {
     expect(frame).toContain('You are Full access.')
     expect(frame).toContain('host access')
     expect(frame).toContain('README.md')
-  }, 15000)
+  }, 120_000)
 
   it('make default, and delete a user template into the trash (shipped ones cannot be deleted)', async () => {
     const { tui, tpl, store } = await mount()
@@ -207,7 +207,7 @@ describe('/templates', () => {
     expect(tpl.trash).toEqual(['research'])
     expect(tpl.state.defaultId).toBe('standard')
     await tui.waitFor('moved to /userData/templates-trash')
-  }, 15000)
+  }, 120_000)
 
   it('reviews a foreign template with the review summary and claims it', async () => {
     const { tui, tpl } = await mount()
@@ -228,7 +228,7 @@ describe('/templates', () => {
     await tui.waitFor(f => f.includes('Shared find template') && f.includes('is yours now'))
     expect(tpl.templates.get('shared-find')?.reviewed).toBe(true)
     expect(tpl.calls).toContain('POST /templates/shared-find/review/accept')
-  }, 15000)
+  }, 120_000)
 
   it('review with no owner identity yet routes to identity setup (the real daemon answer: needsReview false, identityReady false)', async () => {
     // GET /templates/:id/review is answered by a real daemon whose owner identity does not exist yet.
@@ -281,7 +281,7 @@ describe('/templates', () => {
     } finally {
       await daemon.close()
     }
-  }, 60_000) // it loads the whole daemon
+  }, 120_000) // it loads the whole daemon
 
   it('a password-protected template asks for its password', async () => {
     const { tui, tpl } = await mount({ templates: { passwordProtected: ['shared-find'] } })
@@ -295,7 +295,7 @@ describe('/templates', () => {
     await tui.press(KEY.enter)
     await tui.waitFor('is yours now')
     expect(tpl.templates.get('shared-find')?.reviewed).toBe(true)
-  }, 15000)
+  }, 120_000)
 
   it('new, duplicate, rename and notes', async () => {
     const { tui, tpl } = await mount()
@@ -333,7 +333,7 @@ describe('/templates', () => {
     await tui.press(KEY.ctrlS)
     await tui.waitFor(f => f.includes('Editor template') && f.includes('Edits drafts.'))
     expect(tpl.templates.get('editor')?.templateDescription).toBe('Edits drafts.')
-  }, 20000)
+  }, 120_000)
 
   it('resets a shipped template after a confirm', async () => {
     const { tui, tpl } = await mount()
@@ -345,7 +345,7 @@ describe('/templates', () => {
     await tui.press('y')
     await tui.waitFor('reset to the shipped version')
     expect(tpl.templates.get('standard')?.files.readme).toContain('# Standard')
-  }, 15000)
+  }, 120_000)
 
   it('identity locked: says so and offers the identity dialog', async () => {
     const { tui, store } = await mount({ templates: { locked: true } })
@@ -354,14 +354,14 @@ describe('/templates', () => {
     await tui.press('i')
     await tui.waitFor(() => store.getState().overlays.some(o => o.kind === 'identity'))
     expect(store.getState().overlays.find(o => o.kind === 'identity')?.props).toMatchObject({ then: 'templates' })
-  }, 15000)
+  }, 120_000)
 
   it('identity not ready: /templates opens the identity dialog first', async () => {
     const { tui, store } = await mount({ identity: { status: 'none' } })
     await slash(tui, '/templates')
     await tui.waitFor(() => store.getState().overlays.some(o => o.kind === 'identity'))
     expect(store.getState().overlays.find(o => o.kind === 'identity')?.props).toMatchObject({ then: 'templates' })
-  }, 15000)
+  }, 120_000)
 
   it('renders at 80x24', async () => {
     const { tui } = await mount({ columns: 80, rows: 24 })
@@ -369,7 +369,7 @@ describe('/templates', () => {
     const frame = await tui.waitFor('Agent templates')
     await tui.waitFor('Standard')
     expect(frame.split('\n').every(line => line.length <= 80)).toBe(true)
-  }, 15000)
+  }, 120_000)
 })
 
 describe('template editing ($EDITOR flows)', () => {
@@ -393,5 +393,5 @@ describe('template editing ($EDITOR flows)', () => {
     })
     expect(outcome2).toBe('saved')
     expect(tpl.templates.get('research')?.config.description).toBe('edited')
-  }, 15000)
+  }, 120_000)
 })

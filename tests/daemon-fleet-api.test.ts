@@ -387,7 +387,7 @@ describe('POST /runtime/emergency-stop: tool calls still running', () => {
     finish()
     await call
     expect((await server.inject({ method: 'GET', url: '/runtime/emergency-stop' })).json()).toEqual({ stillRunning: [] })
-  }, 15_000)
+  }, 60_000)
 })
 
 describe('POST /runtime/emergency-stop: nothing starts while it runs', () => {

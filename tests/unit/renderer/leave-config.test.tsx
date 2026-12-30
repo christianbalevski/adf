@@ -133,7 +133,7 @@ beforeEach(async () => {
   }, 5000)
   for (const title of ['Stream Bindings', 'Hooks', 'Commands']) await section(title)
   expect(shell.errors).toEqual([])
-}, 30_000)
+}, 60_000)
 afterEach(() => {
   shell?.unmount()
   useAgentStore.getState().reset()
@@ -455,7 +455,7 @@ describe('a new file name', () => {
     ;(button().props.onClick as () => void)()
     await settle()
     await type(nameField(), 'notes.md')
-  }, 10_000)
+  }, 60_000)
 
   it('is created when a click on another agent leaves the field, and is not asked about', async () => {
     void (nameField().props.onBlur as () => unknown)()

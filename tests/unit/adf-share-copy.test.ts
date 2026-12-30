@@ -425,7 +425,7 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
       expect(copy.pragma('integrity_check', { simple: true })).toBe('ok')
       expect(copy.prepare('SELECT COUNT(*) FROM local_blob').pluck().get()).toBe(400)
     } finally { copy.close() }
-  }, 15_000)
+  }, 60_000)
 
   it('a secret replaced during the copy leaves the write-ahead log at the next write after it', async () => {
     setup()

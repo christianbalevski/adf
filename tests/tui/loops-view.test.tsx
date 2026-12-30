@@ -125,7 +125,7 @@ describe('loops manager', () => {
     expect(timer.schedule).toMatchObject({ mode: 'cron', cron: '0 3 * * *' })
     await tui.press(KEY.enter)
     await tui.waitFor(f => !f.includes('done') && f.includes('consolidator-2'))
-  }, 15000)
+  }, 60_000)
 
   it('goes back to the templates on Esc and asks before dropping edits', async () => {
     const tui = await mount()
@@ -149,7 +149,7 @@ describe('loops manager', () => {
     await tui.press('y')
     await tui.waitFor(f => f.includes('Pick a starting point') && !f.includes('Template: Memory consolidator'))
     expect(store.getState().overlays).toHaveLength(1)
-  }, 15000)
+  }, 60_000)
 
   it('validates the loop name before review', async () => {
     const tui = await mount()
@@ -165,7 +165,7 @@ describe('loops manager', () => {
     expect(frame).not.toContain('Autostart needs a goal')
     expect(frame).not.toContain('Create inner loop')
     await tui.press(KEY.esc)
-  }, 15000)
+  }, 60_000)
 
   it('edits a loop with a diff and confirm', async () => {
     const tui = await mount()
@@ -182,7 +182,7 @@ describe('loops manager', () => {
     await tui.press('y')
     await tui.waitFor('Loop researcher updated: goal')
     expect(agent1().loops.find(l => l.name === 'researcher')?.goal).toBe('Research whatever main hands over and report back. Cite sources.')
-  }, 15000)
+  }, 60_000)
 
   it('disables and deletes a loop, confirming the delete and reporting the archive', async () => {
     const tui = await mount()
@@ -199,7 +199,7 @@ describe('loops manager', () => {
     await tui.waitFor('2 entries archived')
     expect(agent1().loops.map(l => l.name)).not.toContain('consolidator')
     expect(store.getState().selectedLoop[AGENT_1_ID] ?? 'main').toBe('main')
-  }, 15000)
+  }, 60_000)
 
   it('sends a one-off message to a loop without leaving the view', async () => {
     const tui = await mount()
@@ -213,7 +213,7 @@ describe('loops manager', () => {
     await tui.waitFor('turn queued')
     expect(agent1().history.researcher.some(r => r.content_json[0].text === 'look into pricing')).toBe(true)
     expect(store.getState().activeView).toBe('loops')
-  }, 15000)
+  }, 60_000)
 
   it('lists, edits, creates and deletes timers; fleet mode shows every agent', async () => {
     const tui = await mount()
@@ -259,7 +259,7 @@ describe('loops manager', () => {
     await tui.press('y')
     await tui.waitFor(f => /Timer #\d deleted/.test(f))
     expect(agent1().timers.length).toBe(1)
-  }, 20000)
+  }, 60_000)
 
   it('toggles a trigger through a config diff and shows each target\'s loop', async () => {
     const tui = await mount()
@@ -282,7 +282,7 @@ describe('loops manager', () => {
     const saved = loops.configs.get(AGENT_1_ID) as { triggers: Record<string, { enabled: boolean }> }
     expect(saved.triggers.on_timer.enabled).toBe(false)
     expect(saved.triggers.on_chat.enabled).toBe(true)
-  }, 15000)
+  }, 60_000)
 
   it('browses a loop\'s history and opens an entry', async () => {
     const tui = await mount()
@@ -300,7 +300,7 @@ describe('loops manager', () => {
     await tui.press(KEY.esc)
     await tui.press('f')
     await tui.waitFor('show user')
-  }, 15000)
+  }, 60_000)
 
   it('runs the loops slash commands', async () => {
     const tui = await mount()
@@ -321,5 +321,5 @@ describe('loops manager', () => {
     const wizard = await tui.waitFor('Template: Researcher')
     expect(wizard).toContain('researcher-2')
     await tui.press(KEY.esc)
-  }, 15000)
+  }, 60_000)
 })

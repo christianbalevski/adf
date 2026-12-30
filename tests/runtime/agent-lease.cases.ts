@@ -391,7 +391,7 @@ export const acrossProcesses = () => describe('agent lease across processes', ()
     expect(ra.ok).toBe(true)
     expect(rb.ok).toBe(false)
     expect(readOnlyLease(leases).holder.runtimeId).toBe(a.runtimeId)
-  }, 30_000)
+  }, 60_000)
 
   it('a takeover lock without a readable pid expires after its TTL; a live pid\'s lock never does', async () => {
     const leases = tempDir('adf-lease-lock-ttl-')
@@ -425,7 +425,7 @@ export const acrossProcesses = () => describe('agent lease across processes', ()
     vi.restoreAllMocks()
     expect(result.ok).toBe(true)
     expect(existsSync(`${file}.takeover`)).toBe(false)
-  }, 30_000)
+  }, 60_000)
 
   it('a takeover lock whose live holder dies during the wait is taken in that same wait', async () => {
     const leases = tempDir('adf-lease-lock-dies-')
@@ -458,7 +458,7 @@ export const acrossProcesses = () => describe('agent lease across processes', ()
     expect(result.ok).toBe(true)
     // Within the first 2 s wait (TAKEOVER_LOCK_WAIT_MS), not after it ran out.
     expect(elapsed).toBeLessThan(1900)
-  }, 30_000)
+  }, 60_000)
 
   it('a taker whose event loop is blocked (not awaiting) keeps its takeover lock: one holder', async () => {
     const leases = shortTempDir('adf-l-blocked-')

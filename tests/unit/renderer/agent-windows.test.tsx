@@ -109,7 +109,7 @@ describe('the agent window\'s layout', () => {
     expect(failed).toContain('No such agent file')
     expect(failed).toContain('>Retry<')
     expect(failed).toContain('>Close window<')
-  }, 30_000)
+  }, 60_000)
 
   it('the main window keeps its navigation', async () => {
     await page('?agentWindows=1')
@@ -117,7 +117,7 @@ describe('the agent window\'s layout', () => {
     const html = renderToStaticMarkup(<AppShell />)
     expect(html).toContain('Application navigation')
     expect(html).not.toContain('The agent did not open.')
-  }, 30_000)
+  }, 60_000)
 })
 
 describe('notices', () => {

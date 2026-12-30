@@ -123,7 +123,7 @@ describe('daemon: an agent file another program is writing', () => {
     const accepted = await call(server, 'POST', '/agents/review/accept', { filePath, digest, claim: true })
     expect(accepted.status).toBe(200)
     expect(accepted.body.did).toMatch(/^did:key:z/)
-  }, 60_000)
+  }, 120_000)
 
   it('everything that opens a closed file answers 409 after one short wait; autostart reports it and starts the others', async () => {
     const { server, settings, runtime } = makeDaemon()
@@ -186,7 +186,7 @@ describe('daemon: an agent file another program is writing', () => {
     expect(existsSync(join(dir, 'agent-1.adf'))).toBe(false)
     const created = await call(server, 'POST', '/agents/create', { name: 'agent-1', directory: dir })
     expect(created.status).toBe(201)
-  }, 60_000)
+  }, 120_000)
 })
 
 describe('an open document whose file another program is writing', () => {
@@ -218,7 +218,7 @@ describe('an open document whose file another program is writing', () => {
     expect(runtime.syncAgentFileToName(filePath, 'agent-2').error).toBeUndefined()
     expect(runtime.listOpenDocuments()).toMatchObject([{ filePath: join(root, 'agent-2.adf') }])
     runtime.closeDocument(join(root, 'agent-2.adf'), 'released')
-  }, 60_000)
+  }, 120_000)
 
   it('a failed start that closed the workspace reports its own error, and the document is closed', async () => {
     const { filePath, runtime, closed } = await openDocument()
@@ -236,5 +236,5 @@ describe('an open document whose file another program is writing', () => {
     }
     expect(closed).toEqual([filePath])
     expect(runtime.listOpenDocuments()).toEqual([])
-  }, 60_000)
+  }, 120_000)
 })

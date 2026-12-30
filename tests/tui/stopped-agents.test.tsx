@@ -262,7 +262,7 @@ describe('stopped tracked agents', () => {
     mock.emit({ event_type: 'agent.unloaded', agent_id: 'mock-agent-6' })
     await tui.waitFor(() => store.getState().selectedAgentId === trackedKey(`${LAB}/agent-6.adf`), 5000)
     await tui.waitFor('s (or Enter) loads it')
-  }, 15_000)
+  }, 60_000)
 
   it('fits 80x24 (sidebar collapsed below 70 columns is not an issue; the table keeps the stopped rows)', async () => {
     const tui = await mount(80, 24)

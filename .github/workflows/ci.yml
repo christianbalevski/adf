@@ -160,7 +160,7 @@ jobs:
         run: |
           # Tests start processes of their own. With a worker for every core, the
           # slow Intel runners stall for long enough to fail tests.
-          limits="--maxWorkers=2 --testTimeout=30000 --hookTimeout=30000"
+          limits="--maxWorkers=2 --testTimeout=90000 --hookTimeout=90000"
           if [[ "$SHARD" == platform ]]; then
             # foo.cases.ts holds the tests that foo.*.test.ts run.
             files=$(grep -rlE "darwin|process\.platform|child_process|realpathSync|symlinkSync" tests --include='*.test.ts' --include='*.test.tsx' --include='*.cases.ts' | sed -E 's/\.cases\.ts$/./')

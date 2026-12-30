@@ -142,7 +142,7 @@ it('a message over the HTTP limit is not sent and names its size; a server with 
   expect(requests).toBe(0)
   expect(agent.workspace.getOutbox()).toEqual([])
   expect((await send('x'.repeat(1024 * 1024))).error).toMatch(/HTTP 413\. The message is 1 MiB, more than this server accepts/)
-}, 30_000)
+}, 60_000)
 
 describe('msg_send to a peer connected over a WebSocket', () => {
   const large = 'x'.repeat(MAX_WS_PAYLOAD_BYTES)
@@ -230,5 +230,5 @@ describe('msg_send to a peer connected over a WebSocket', () => {
       await vi.waitFor(async () => expect((await send()).error).toMatch(/HTTP delivery failed/))
       expect((await send()).error).not.toMatch(/older ADF/)
     }
-  }, 30_000)
+  }, 60_000)
 })

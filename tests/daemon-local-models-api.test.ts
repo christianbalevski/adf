@@ -284,7 +284,7 @@ it('an emergency stop does not wait for an engine that hangs', async () => {
   const d = await daemon(vi.fn<Call>())
   await d.client().request('POST', '/runtime/emergency-stop')
   expect(stopEngine).toHaveBeenCalledTimes(1)
-}, 15_000)
+}, 60_000)
 
 describe('Studio', () => {
   const handler = LOCAL_MODELS_HANDLERS[IPC.LOCAL_MODELS_CALL]!

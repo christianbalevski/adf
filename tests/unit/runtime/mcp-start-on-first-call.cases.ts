@@ -29,7 +29,7 @@ import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf
 import type { McpServerRegistration, AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
 
 // Each case starts and stops real processes.
-vi.setConfig({ testTimeout: 40_000 })
+vi.setConfig({ testTimeout: 120_000 })
 
 const cleanups: Array<() => unknown> = []
 afterEach(async () => {

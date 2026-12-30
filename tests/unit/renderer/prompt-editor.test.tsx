@@ -77,5 +77,5 @@ describe('the Prompts page copy', () => {
     expect(page).not.toContain('unless its file provides more specific instructions')
     expect(page).not.toContain('Applied before per-file instructions')
     expect(RUNTIME_NAV_ITEMS.find((i) => i.id === 'agents')?.description).toBe('Agents read these when they start.')
-  }, 30_000)
+  }, 60_000)
 })

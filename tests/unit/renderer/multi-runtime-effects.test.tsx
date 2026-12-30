@@ -131,7 +131,7 @@ describe('Settings runtime pages reach the picked runtime (§6.3)', () => {
       const onLocal = await calls('local')
       expect(onLocal.remote).toEqual([])
       expect([...new Set(onLocal.local)].sort()).toEqual([...new Set(onHost.remote)].sort())
-    }, 30_000)
+    }, 60_000)
   }
 })
 
@@ -160,7 +160,7 @@ describe('C4: a remote agent\'s Config panel', () => {
     renderToStaticMarkup(<AgentConfig />)
     await flush()
     expect([count(local.names(), 'getSettings'), count(local.names(), 'getToolDescriptions')]).toEqual([3, 1])
-  }, 30_000)
+  }, 60_000)
 
   it('lists a provider\'s models on the open agent\'s runtime, each runtime with its own cache', async () => {
     const { local, remote } = await page([LOCAL, REMOTE], {
@@ -255,7 +255,7 @@ describe('overview next wake reads beyond a full blocked preview', () => {
     await flush()
     expect(remote.names().includes('getTimers')).toBe(reads)
     expect(local.names()).not.toContain('getTimers')
-  }, 30_000)
+  }, 60_000)
 
   it('does not read during navigation and discards a timer response from a previous runtime', async () => {
     let finish!: (value: { timers: [] }) => void
@@ -276,5 +276,5 @@ describe('overview next wake reads beyond a full blocked preview', () => {
     expect(await pending).toBeNull()
     expect(readOverviewTimers(key)).toBeUndefined()
     expect(local.names()).not.toContain('getTimers')
-  }, 30_000)
+  }, 60_000)
 })

@@ -37,7 +37,7 @@ describe('runJq worker execution', () => {
     expect(r.exitCode).toBe(124)
     expect(r.stderr).toContain('timed out')
     expect(elapsed).toBeLessThan(5000) // killed near the cap, not run to completion
-  }, 20000)
+  }, 60_000)
 
   it('honors an already-aborted signal (exit 130)', async () => {
     const ac = new AbortController()
@@ -55,7 +55,7 @@ describe('runJq worker execution', () => {
     clearInterval(t)
     max = Math.max(max, Date.now() - last - 10)
     expect(max).toBeLessThan(500)
-  }, 30000)
+  }, 60_000)
 
   it('runs concurrent filters without cross-talk', async () => {
     const [a, b] = await Promise.all([

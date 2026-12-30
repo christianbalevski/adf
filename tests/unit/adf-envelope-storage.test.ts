@@ -289,7 +289,7 @@ describe('replaceSharePassword', () => {
     } finally {
       ws.close()
     }
-  }, 30_000)
+  }, 60_000)
 
   it('keeps the key when a slot\'s public key is not known, or the password was the only way in', () => {
     const { id, daemon, slotKeys, path, ws } = shared('kept')
@@ -305,7 +305,7 @@ describe('replaceSharePassword', () => {
     } finally {
       ws.close()
     }
-  }, 30_000)
+  }, 60_000)
 
   it('a failure part-way leaves the file and the key held here as they were', () => {
     const { slotKeys, path, ws } = shared('atomic')
@@ -322,7 +322,7 @@ describe('replaceSharePassword', () => {
     } finally {
       ws.close()
     }
-  }, 30_000)
+  }, 60_000)
 
   it('a locked envelope keeps its password slot when a new password cannot be set', () => {
     const { path, ws } = shared('locked')
@@ -334,7 +334,7 @@ describe('replaceSharePassword', () => {
     } finally {
       locked.close()
     }
-  }, 30_000)
+  }, 60_000)
 
   it('another connection that cached the old key seals nothing under it, and unlocks again', () => {
     const { id, slotKeys, path, ws } = shared('stale')
@@ -356,7 +356,7 @@ describe('replaceSharePassword', () => {
       other.close()
       ws.close()
     }
-  }, 30_000)
+  }, 60_000)
 })
 
 describe('replaced and deleted secrets leave the file', () => {

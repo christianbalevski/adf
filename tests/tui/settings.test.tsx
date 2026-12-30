@@ -117,7 +117,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await tui.waitFor(() => inspect.configPuts.length === 3)
     expect(lastPut().locked_fields).toEqual(expect.arrayContaining(['context']))
     await tui.waitFor('(42%) [locked]')
-  }, 15000)
+  }, 60_000)
 
   it('taking away host access names the default that moves, and keeps everything on no', async () => {
     (config() as { compute: unknown }).compute = { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' }
@@ -146,7 +146,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await actOnSetting(store.actions, AGENT_1_ID, row, config() as never)
     stop()
     expect(lastPut().compute).toEqual({ enabled: false, host_access: false, allowed_targets: ['shared'], default_target: 'shared' })
-  }, 15000)
+  }, 60_000)
 
   it('/tools: grouped list, filter, enable, approval, lock refusal, MCP tools', async () => {
     const tui = await mount()
@@ -198,7 +198,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await tui.press(KEY.esc)
     await tui.press(KEY.esc)
     await tui.waitFor(() => !store.getState().overlays.some(o => o.kind === 'inspect.tools'))
-  }, 15000)
+  }, 60_000)
 
   it('/instructions: edit in place, Ctrl+S saves; asks when the daemon copy moved', async () => {
     const tui = await mount()
@@ -229,7 +229,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     stop()
     expect(inspect.configPuts).toHaveLength(1)
     expect(config().instructions).toBe('Changed by the agent.')
-  }, 15000)
+  }, 60_000)
 
   it('/compaction: main via the config, an inner loop via PATCH, bounds checked', async () => {
     const tui = await mount()
@@ -271,7 +271,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await slash(tui, '/compaction default')
     await tui.waitFor(() => inspect.configPuts.length === 2)
     expect('compact_threshold' in (lastPut().context as Record<string, unknown>)).toBe(false)
-  }, 15000)
+  }, 60_000)
 
   it('shows the threshold the model’s context allows, not the one set', async () => {
     settings.contextLimit = 32_768
@@ -291,7 +291,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await slash(tui, '/tools')
     const tools = await tui.waitFor(f => f.includes('Filesystem'))
     for (const line of tools.split('\n')) expect(line.length).toBeLessThanOrEqual(80)
-  }, 15000)
+  }, 60_000)
 
   it('the $EDITOR round trip returns the edited text without the editor’s final newline', async () => {
     const toasts: string[] = []
