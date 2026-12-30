@@ -4,6 +4,20 @@
 
 An `.adf` file holds one **localized agent**: an agent whose identity, state and behaviour are stored in a single `.adf` file, and which a conforming runtime can run from that file alone. The file is the agent's **body**; copying or moving the file copies or moves the agent ([what's inside](../ADF_SPEC_v0.2.md#13-one-file-one-agent)).
 
+## Virtual Workspace
+
+Every agent works in its own **virtual workspace**: files, database tables, code execution, timers, web APIs and messages. The runtime provides the workspace while the agent is loaded. The `.adf` file stores its state.
+
+An agent can also run commands on real machines. These are its compute environments, and the owner chooses which ones it can use.
+
+| Part | What it is | Where it is |
+|------|------------|-------------|
+| **Virtual workspace** | What the agent works in | Provided by the runtime |
+| **`.adf` file** | The stored state of the workspace ([what's inside](../ADF_SPEC_v0.2.md#13-one-file-one-agent)) | One file on disk |
+| **Compute environment** | A container, a VM, a server or the host computer ([guide](guides/compute.md)) | Outside the file |
+
+An agent needs no compute environment to use its virtual workspace. Its lambdas and `adf_shell` commands run in the runtime.
+
 ## Access Boundary
 
 An agent's file is modified only by its owner, by the runtime, or by the agent through tools and code. Other agents affect it only by sending messages. See [spec §1.1](../ADF_SPEC_v0.2.md#11-access-boundary).
@@ -62,5 +76,13 @@ Both scopes operate independently. When both fire for the same event, whichever 
 ## Portability
 
 Sharing the file shares the agent ([what's inside](../ADF_SPEC_v0.2.md#13-one-file-one-agent)). Messages address the agent by its DID and handle, so moving or renaming the file does not change its address. The config `id` is a 12-character local identifier, not the agent's identity. MCP server configurations travel with the file, but the servers may not be installed on another machine.
+
+On another computer, the agent continues from the state stored in the file. The file does not contain:
+
+- Code that is running, and data that code holds only in memory
+- Containers, VMs, project folders and other files in a compute environment
+- Provider keys and sign-ins from the app's Settings
+
+To keep the agent's identity on another computer, import the same owner identity (the 12 words) there. Without it, the agent must be claimed and gets a new DID. The spec has the [complete list](../ADF_SPEC_v0.2.md#16-portability).
 
 Cloning an agent in Studio copies the tables you select and gives the copy a new config `id`. Unless you keep the identity table, the copy also gets new signing keys and a new DID. The clone records the source's DID as its parent.

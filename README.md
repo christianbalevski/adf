@@ -33,6 +33,10 @@
   <sub>Where an agent lives. At t = 0 its parts are spread across systems run by other people. At t = 2026 they are held in one file, ava.adf.</sub>
 </p>
 
+Every agent has its own **virtual workspace**, with files, a database, code execution, timers and web APIs. The ADF runtime provides the workspace, and the `.adf` file stores its state.
+
+The agent can also work on real machines: your computer, a container or a server. You choose which ones, or keep it isolated. Move the file to another computer, and the agent continues where it left off ([what moves with the file](docs/guides/core-concepts.md#portability)).
+
 ![The ADF Studio window: the agent quick-orchid in the sidebar, the Loops tab in the center with the user's request, a collapsed "Instructions updated" block with its token count, assistant text, two fs_write tool calls and a sys_update_config call awaiting approval with Approve and Reject buttons, and the Overview tab on the right with the agent's levels and the pending approval under Upcoming.](docs/assets/screenshots/studio-agent-loop-approval.png)
 
 This repository contains the spec, the runtime daemon, the CLI, and ADF Studio for desktop and browser. Together they are the reference implementation of ADF.
