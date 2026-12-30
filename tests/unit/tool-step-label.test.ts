@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { hasStepLabel, toolStepLabel, writtenTarget } from '../../src/shared/utils/tool-step-label'
+import { hasStepLabel, ranInput, toolStepLabel, writtenTarget } from '../../src/shared/utils/tool-step-label'
 
 const tools = Object.keys(JSON.parse(readFileSync('tests/unit/__snapshots__/adf-tools.contract.json', 'utf8')) as object)
 
@@ -14,7 +14,20 @@ it.each([
   ['fs_write', { mode: 'edit', path: 'fox.md' }, 'Editing fox.md'],
   ['fs_write', undefined, 'Writing a file'],
   ['fs_read', { path: 'a/b/' }, 'Reading b'],
-  ['compute_exec', { command: 'npm test\nnpm run build' }, 'Running npm test'],
+  ['compute_exec', { command: 'npm test\nnpm run build' }, 'Running in compute: npm test'],
+  ['compute_exec', { command: 'npm test', target: 'host' }, 'Running on host: npm test'],
+  ['compute_exec', { command: 'npm test', target: 'isolated' }, 'Running in isolated container: npm test'],
+  ['compute_exec', { command: 'npm test', target: 'build-box' }, 'Running on build-box: npm test'],
+  ['adf_shell', { command: 'ls' }, 'Running in shell: ls'],
+  ['sys_code', { code: '1' }, 'Running code in sandbox'],
+  ['sys_lambda', { source: 'lib/utils.ts:parse' }, 'Calling utils.ts:parse'],
+  ['fs_transfer', { from: 'vfs', to: 'host', path: 'a/fox.md' }, 'Transferring from ADF to host: fox.md'],
+  ['fs_write', { mode: 'append', path: 'fox.md' }, 'Appending to fox.md'],
+  ['sys_set_state', { state: 'idle' }, 'Setting state to idle'],
+  ['db_query', { sql: 'SELECT 1' }, 'Querying the db'],
+  ['loop_manage', { action: 'create', config: { name: 'scout' } }, 'Creating loop scout'],
+  ['loop_manage', { action: 'delete', name: 'scout' }, 'Deleting loop scout'],
+  ['msg_update', { message_ids: 'm', status: 'archived' }, 'Archiving messages'],
   ['sys_fetch', { url: 'https://example.com/a?key=secret' }, 'Fetching example.com'],
   ['mcp_install', { url: 'https://example.com/mcp?key=secret' }, 'Installing example.com'],
   ['sys_fetch', { url: 'nonsense' }, 'Fetching a page'],
@@ -26,15 +39,17 @@ it.each([
 })
 
 it('never says a command or code runs while the model still writes it', () => {
-  expect(toolStepLabel('compute_exec', { command: 'npm test' }, 'writing')).toBe('Writing a command')
+  expect(toolStepLabel('compute_exec', { command: 'npm test' }, 'writing')).toBe('Writing a compute command')
   expect(toolStepLabel('sys_code', undefined, 'writing')).toBe('Writing code')
 })
 
 it.each([
   ['fs_write', { path: 'a/fox.md' }, 'Wrote fox.md'],
   ['fs_write', { mode: 'edit', path: 'fox.md' }, 'Edited fox.md'],
-  ['compute_exec', { command: 'npm test' }, 'Ran npm test'],
-  ['sys_code', {}, 'Ran code'],
+  ['compute_exec', { command: 'npm test' }, 'Ran in compute: npm test'],
+  ['sys_code', {}, 'Ran code in sandbox'],
+  ['sys_set_state', { state: 'idle' }, 'Set state to idle'],
+  ['fs_transfer', { from: 'shared', to: 'vfs', path: 'fox.md' }, 'Transferred from shared container to ADF: fox.md'],
   ['mcp_github_create_issue', {}, 'mcp_github_create_issue'],
 ])('%s %j is done as "%s"', (tool, input, text) => {
   expect(toolStepLabel(tool, input, 'done')).toBe(text)
@@ -43,7 +58,7 @@ it.each([
 it('says what failed, never that it was done', () => {
   expect(toolStepLabel('fs_write', { path: 'fox.md' }, 'failed')).toBe('Failed to write fox.md')
   expect(toolStepLabel('fs_write', { mode: 'edit', path: 'fox.md' }, 'failed')).toBe('Failed to edit fox.md')
-  expect(toolStepLabel('sys_code', {}, 'failed')).toBe('Failed to run code')
+  expect(toolStepLabel('sys_code', {}, 'failed')).toBe('Failed to run code in sandbox')
   expect(toolStepLabel('mcp_github_create_issue', {}, 'failed')).toBe('mcp_github_create_issue failed')
 })
 
@@ -52,9 +67,28 @@ it('has a past and a failed form for every built-in tool', () => {
   expect(tools.filter((tool) => !/^Failed to [a-z]/.test(toolStepLabel(tool, {}, 'failed')) || /^Failed to \w+ing\b/.test(toolStepLabel(tool, {}, 'failed')))).toEqual([])
 })
 
+it('never says the same for two tools', () => {
+  const x = { path: 'x', prefix: 'x', command: 'x', name: 'x', to_loop: 'x', recipient: 'x', url: 'https://x', key: 'x', source: 'x', id: 'x', state: 'x', package: 'x' }
+  // What installs or removes a package and an MCP server is clear from its name.
+  const others = tools.filter((tool) => !/^npm_/.test(tool))
+  for (const input of [{}, x]) {
+    for (const phase of ['writing', 'running', 'done', 'failed'] as const) {
+      const texts = others.map((tool) => toolStepLabel(tool, input, phase))
+      expect(texts.filter((text, i) => texts.indexOf(text) !== i)).toEqual([])
+    }
+  }
+})
+
+it('says where a command ran when the agent left it out', () => {
+  const ran = (input: object, result?: string) => toolStepLabel('compute_exec', ranInput('compute_exec', input, result), 'done')
+  expect(ran({ command: 'ls' }, '{"target":"shared","exit_code":0,"stdout":"cut')).toBe('Ran in shared container: ls')
+  expect(ran({ command: 'ls' }, 'compute_exec error: gone')).toBe('Ran in compute: ls')
+  expect(ran({ command: 'ls', target: 'host' }, '{"target":"shared"}')).toBe('Ran on host: ls')
+})
+
 it('writes the target as given', () => {
   expect(toolStepLabel('fs_write', { path: 'a/fox.md' }, 'done', 'a/fox.md')).toBe('Wrote a/fox.md')
-  expect(toolStepLabel('db_query', { sql: 'SELECT 1' }, 'done', 'SELECT 1')).toBe('Read the database')
+  expect(toolStepLabel('db_query', { sql: 'SELECT 1' }, 'done', 'SELECT 1')).toBe('Queried the db')
 })
 
 it('cuts a long target', () => {
@@ -65,6 +99,7 @@ it('finds the target in an unfinished call, never inside its content', () => {
   expect(writtenTarget('fs_write', '{"mode":"write","path":"fo')).toBeNull()
   expect(writtenTarget('fs_write', '{"_reason":"a \\"b\\"","mode":"edit", "path": "fox.md"')).toEqual({ mode: 'edit', path: 'fox.md' })
   expect(writtenTarget('fs_write', '{"content":"{\\"path\\":\\"wrong.md\\"}","path":"right.md"')).toEqual({ path: 'right.md' })
+  expect(writtenTarget('fs_transfer', '{"from":"vfs","to":"host","path":"fox.md"')).toEqual({ from: 'vfs', to: 'host', path: 'fox.md' })
   expect(writtenTarget('fs_write', '{"edits":[{"path":"wrong.md"}]')).toBeNull()
   expect(writtenTarget('msg_list', '{}')).toBeNull()
 })

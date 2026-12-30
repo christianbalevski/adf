@@ -61,7 +61,7 @@ import { submitOwnerCommand } from '../../utils/owner-command-submit'
 import { approvalFits, approvalText, approvalView } from '../../../shared/utils/approval-text'
 import { writeOut } from '../../../shared/utils/review-text'
 import { formatWorked, longTurns } from '../../utils/turn-times'
-import { toolStepLabel, type StepPhase } from '../../../shared/utils/tool-step-label'
+import { ranInput, toolStepLabel, type StepPhase } from '../../../shared/utils/tool-step-label'
 import { ApprovalText, useWholeOnScreen } from './ApprovalText'
 import { parseAuthorizeToken } from '../../../shared/utils/agent-commands'
 import { OwnerCommandRow } from './OwnerCommandRow'
@@ -311,7 +311,7 @@ function stepPhase(isError: boolean | null | undefined, input: Record<string, un
 }
 
 /** A step group's header: its last call that says something, and the reason the agent gave for it. */
-function getActivitySummary(entries: AgentLogEntry[], isError: (call: AgentLogEntry) => boolean | null): { label: string; reason: string; family: ToolFamily } {
+function getActivitySummary(entries: AgentLogEntry[], isError: (call: AgentLogEntry) => boolean | null, findPair: FindToolPair): { label: string; reason: string; family: ToolFamily } {
   const calls = entries.filter((entry) => entry.type === 'tool_call')
   const call = [...calls].reverse().find((entry) => {
     const name = entry.metadata?.name as string | undefined
@@ -320,7 +320,8 @@ function getActivitySummary(entries: AgentLogEntry[], isError: (call: AgentLogEn
   if (call) {
     const name = (call.metadata?.name as string | undefined) ?? 'tool'
     const input = getToolInputRecord(call)
-    return { label: toolStepLabel(name, input, stepPhase(isError(call), input)), reason: getToolReason(call), family: getToolFamily(name) }
+    const ran = ranInput(name, input, findPair(call.id)?.result?.content)
+    return { label: toolStepLabel(name, ran, stepPhase(isError(call), input)), reason: getToolReason(call), family: getToolFamily(name) }
   }
 
   const lastEntry = entries.at(-1)
@@ -398,6 +399,7 @@ export const LogEntryRow = memo(({
   isSuspendEntry,
   onSuspendRespond,
   toolResultIsError,
+  ranToolInput,
   toolResultImageUrl,
   toolResultAttachments,
   askAnswer,
@@ -429,6 +431,8 @@ export const LogEntryRow = memo(({
   isSuspendEntry?: boolean
   onSuspendRespond?: (resume: boolean) => void
   toolResultIsError?: boolean | null
+  /** The call's input with where it ran (ranInput). */
+  ranToolInput?: unknown
   toolResultImageUrl?: string | null
   /** References the tool result carries (a deleted one shows `[deleted: name]`). */
   toolResultAttachments?: DisplayAttachment[] | null
@@ -475,7 +479,7 @@ export const LogEntryRow = memo(({
   const approvalDescription = pendingApprovalRequestId && onApprovalRespond ? undefined : approvalText(pendingApprovalMeta)
   const phase = stepPhase(toolResultIsError, toolInputRecord)
   const inputTarget = getToolTarget(toolName, toolInputRecord)
-  const stepLabel = toolStepLabel(toolName, toolInput, phase, inputTarget)
+  const stepLabel = toolStepLabel(toolName, ranToolInput ?? toolInput, phase, inputTarget)
   // What the label leaves out: its target or, with neither target nor reason, the input itself.
   const unnamedTarget = stepLabel === toolStepLabel(toolName, undefined, phase) ? inputTarget : ''
   const hasInput = !!toolInputRecord && Object.keys(toolInputRecord).length > 0
@@ -1189,7 +1193,7 @@ function LoopStream({ loop }: { loop: string }) {
     const facts = {
       revision: group.revision,
       duration: getActivityDurationMs(group.entries, findPair),
-      summary: getActivitySummary(group.entries, callIsError),
+      summary: getActivitySummary(group.entries, callIsError, findPair),
       hasError: group.entries.some((entry) => callIsError(entry) === true),
     }
     groupFacts.current.set(group, facts)
@@ -2215,7 +2219,7 @@ function LoopStream({ loop }: { loop: string }) {
     const pairedResult = toolPair?.result
     const toolResultIsError = entry.type === 'tool_call' && pairedResult
       ? isShellFailure((entry.metadata?.name as string | undefined) ?? '', pairedResult)
-        || ((pairedResult.metadata?.isError as boolean | undefined) ?? null)
+        || ((pairedResult.metadata?.isError as boolean | undefined) ?? false)
       : null
     const askAnswer = entry.metadata?.askAnswer as string | undefined
     // An ask's stored tool result; an error result (bad input) is no answer.
@@ -2244,6 +2248,7 @@ function LoopStream({ loop }: { loop: string }) {
         isSuspendEntry={pendingSuspend === entry.id}
         onSuspendRespond={handleSuspendRespond}
         toolResultIsError={toolResultIsError}
+        ranToolInput={ranInput((entry.metadata?.name as string | undefined) ?? '', entry.metadata?.input, pairedResult?.content)}
         toolResultImageUrl={entry.type === 'tool_call' ? (toolPair?.result?.metadata?.imageUrl as string | undefined) ?? null : null}
         toolResultAttachments={entry.type === 'tool_call' ? (toolPair?.result?.metadata?.attachments as DisplayAttachment[] | undefined) ?? null : null}
         askAnswer={askAnswer ?? pairedAskAnswer}
@@ -2360,7 +2365,7 @@ function LoopStream({ loop }: { loop: string }) {
               const hasPending = group !== undefined && pendingGroups.has(group)
               const isLiveTail = group !== undefined && group === activeGroup
               const currentStep = isLiveTail && !activityExpanded ? group?.entries.find(entry => entry.id === activity.entryId) : undefined
-              const activitySummary = currentStep ? getActivitySummary([currentStep], callIsError) : facts?.summary
+              const activitySummary = currentStep ? getActivitySummary([currentStep], callIsError, findPair) : facts?.summary
               const activityAccent = facts?.hasError ? ERROR_TOOL_STYLE
                 : hasPending ? ATTENTION_TOOL_STYLE : TOOL_FAMILY_STYLES[activitySummary?.family ?? 'neutral']
               return (
