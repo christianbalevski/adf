@@ -67,7 +67,8 @@ Studio and the CLI share the same settings file and owner identity (OS keychain)
 - **Use an agent in other apps:** `adf connect` opens it in Claude Code, Codex, Cursor and other MCP apps, with the same instructions, memory and files ([guide](docs/cli/connect.md)).
 - **Browser Studio:** the same interface in a browser, on this computer or on a paired device. Each device chooses its own push alerts for approvals, questions and finished turns ([guide](docs/guides/studio-web.md)).
 - **Mesh view:** every agent is a tile on a hex map. Select groups of agents, send them messages and change their state with buttons or hotkeys.
-- **Model providers:** Anthropic, OpenAI, OpenRouter, any OpenAI-compatible endpoint (Ollama, LM Studio and others), a ChatGPT or Grok subscription via OAuth, or a Claude Pro/Max plan through your installed Claude Code. Local servers and their selected models need tool calling for agent tools; vision is needed only when the model must understand images or screenshots. See [local model requirements](docs/cli/models-and-providers.md#local-model-requirements).
+- **Local models:** ADF downloads and runs open-weight models on your own computer with llama.cpp, with no other program ([guide](docs/guides/local-models.md)).
+- **Model providers:** Anthropic, OpenAI, OpenRouter, any OpenAI-compatible endpoint (Ollama, LM Studio and others), a ChatGPT or Grok subscription via OAuth, or a Claude Pro/Max plan through your installed Claude Code. Such servers and their selected models need tool calling for agent tools; vision is needed only when the model must understand images or screenshots. See [local model requirements](docs/cli/models-and-providers.md#local-model-requirements).
 - **Built-in tools and services:** sandboxed code execution, lambdas, timers, triggers, skills, MCP servers, HTTP serving and WebSockets. An MCP server from Settings that runs on the host or holds your credentials starts for an agent only after you allow it for that agent ([guide](docs/guides/mcp-integration.md#allowing-an-agent-to-use-a-settings-server)).
 - **Compute:** a shared or isolated container, a private VM, or your own Docker and Podman containers and SSH servers. Each agent or template can have a network limit: no limit, allowed sites, or offline ([guide](docs/guides/compute.md)).
 - **Code path:** lambdas run on a trigger, a timer or a message, and middleware runs on the inbox, outbox, routes and fetches. A model turn runs only when a trigger, timer or message starts one.
@@ -240,6 +241,7 @@ mechanisms.
 | [Creating agents](docs/guides/creating-agents.md) | [Tools catalog](docs/guides/tools.md) |
 | [Browser Studio](docs/guides/studio-web.md) | [Shared Studio backend](docs/guides/studio-backend.md) |
 | [Daemon quick start](docs/daemon/getting-started.md) | [Security architecture](docs/guides/security-architecture.md) |
+| [Local models](docs/guides/local-models.md) | [Network traffic](docs/NETWORK.md) |
 | [Use an agent in other apps](docs/cli/connect.md) | [Compute and network limits](docs/guides/compute.md) |
 
 The full guide index is in [`docs/`](docs/index.md): messaging, code execution, MCP integration, compute, serving, timers, triggers, memory management, and more. Every guide is also fetchable as raw markdown, so agents can read their own documentation.

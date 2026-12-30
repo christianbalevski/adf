@@ -16,6 +16,7 @@ Most guides have YAML frontmatter (`type`, `description`, `see_also`) in the age
 - **creating-agents.md** — create an agent and configure its settings
 - **agent-templates.md** — the `.adf` files new agents are made from: the three Studio ships, what an instance carries, editing templates and taking one from someone else
 - **settings.md** — global app settings shared across all agents
+- **local-models.md** — run open-weight models on the server's own computer with the built-in engine: requirements, download, LM Studio's folder, context, KV cache, speculative decoding, use from other apps
 - **studio-backend.md** — where Studio runs agents (the local server, remote computers): upgrading, what moves, quitting, Studio and the terminal app together, version mismatch, recovery, and every message these show
 - **studio-web.md** — Browser Studio: `adf web`, pairing another device, HTTPS with Tailscale, installing on iPhone, push alerts, browser differences
 - **agent-states.md** — the agent lifecycle states and how to control them

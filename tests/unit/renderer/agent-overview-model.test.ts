@@ -287,9 +287,9 @@ describe('overviewFacts', () => {
 
 describe('header helpers', () => {
   it('labels agent state', () => {
-    expect(agentStatusLabel('active', { toolName: 'fs_write' })).toBe('Running fs_write')
+    expect(agentStatusLabel('active', { step: 'Writing notes.md' })).toBe('Writing notes.md')
     expect(agentStatusLabel('active')).toBe('Thinking')
-    expect(agentStatusLabel('active', { approvals: 2, toolName: 'fs_write' })).toBe('Awaiting input · 2 approvals')
+    expect(agentStatusLabel('active', { approvals: 2, step: 'Writing notes.md' })).toBe('Awaiting input · 2 approvals')
     expect(agentStatusLabel('active', { approvals: 1, asks: 1 })).toBe('Awaiting input · 1 approval, 1 question')
     expect(agentStatusLabel('active', { suspend: true })).toBe('Awaiting input')
     expect(agentStatusLabel('off', { approvals: 1 })).toBe('Stopped')

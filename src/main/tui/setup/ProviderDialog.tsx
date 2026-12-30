@@ -18,6 +18,7 @@ import { openAuth } from '../commands/builtin/auth'
 import type { OverlayProps } from '../views/types'
 import type { ProviderCatalogEntry } from '../../../shared/constants/provider-catalog'
 import { identityFirst } from './open'
+import { openModels } from '../models/open'
 import {
   PROVIDER_OVERLAY,
   findProviderRow,
@@ -27,6 +28,7 @@ import {
   providerInput,
   providerRows,
   validateProvider,
+  type ProviderChoiceRow,
   type ProviderFormValues,
 } from './provider'
 
@@ -36,6 +38,8 @@ type Step =
   | { kind: 'saving'; entry: ProviderCatalogEntry }
   | { kind: 'done'; provider: PublicProvider }
 
+const hasForm = (row: ProviderChoiceRow | undefined): row is ProviderChoiceRow => !!row && !row.signIn && !row.entry.builtIn
+
 const GROUP_LABEL: Record<string, string> = { subscription: 'sign in', api: 'API key', local: 'local', other: 'any URL' }
 
 export function ProviderDialog({ overlay, close, width, height }: OverlayProps) {
@@ -43,10 +47,10 @@ export function ProviderDialog({ overlay, close, width, height }: OverlayProps) 
   const store = useStore()
   const rows = useMemo(providerRows, [])
   const preset = findProviderRow(String((overlay.props as { preset?: string } | undefined)?.preset ?? ''))
-  const [step, setStep] = useState<Step>(preset && !preset.signIn ? { kind: 'form', entry: preset.entry } : { kind: 'pick' })
+  const [step, setStep] = useState<Step>(hasForm(preset) ? { kind: 'form', entry: preset.entry } : { kind: 'pick' })
   const [index, setIndex] = useState(() => Math.max(0, rows.findIndex(r => r.entry.group === 'api')))
   // The key: component state only.
-  const [values, setValues] = useState<FormValues>(() => (preset && !preset.signIn ? initialValues(preset.entry) : {}))
+  const [values, setValues] = useState<FormValues>(() => (hasForm(preset) ? initialValues(preset.entry) : {}))
   const [errors, setErrors] = useState<Record<string, string | undefined>>({})
   const [formError, setFormError] = useState<string | null>(null)
   const alive = useRef(true)
@@ -56,6 +60,7 @@ export function ProviderDialog({ overlay, close, width, height }: OverlayProps) 
   const inner = dialogWidth - 4
 
   const choose = (row: (typeof rows)[number]) => {
+    if (row.entry.builtIn) { close(); openModels(store); return }
     if (row.signIn) { close(); openAuth(store.actions, { login: row.signIn }); return }
     setValues(initialValues(row.entry)); setErrors({}); setFormError(null)
     setStep({ kind: 'form', entry: row.entry })
@@ -115,7 +120,7 @@ export function ProviderDialog({ overlay, close, width, height }: OverlayProps) 
     const listHeight = Math.max(3, Math.min(rows.length, height - 9))
     return (
       <Modal title="Connect a model" width={dialogWidth} hints={[{ keys: 'up down', label: 'move' }, { keys: '/', label: 'filter' }, { keys: 'enter', label: 'choose' }, { keys: 'esc', label: 'cancel' }]}>
-        <Text color={theme.color.muted} wrap="truncate-end">Subscriptions sign in; APIs take a key, stored in the daemon’s secret store.</Text>
+        <Text color={theme.color.muted} wrap="truncate-end">Local models run here; subscriptions sign in; APIs take a key.</Text>
         <List
           items={rows}
           getKey={r => r.entry.key}
@@ -130,7 +135,7 @@ export function ProviderDialog({ overlay, close, width, height }: OverlayProps) 
             <Text wrap="truncate-end" inverse={theme.mono && selected}>
               <Text color={selected ? theme.color.accent : theme.color.dim}>{selected ? theme.glyph.pointer : ' '} </Text>
               <Text bold={selected} color={selected ? theme.color.accent : theme.color.text}>{r.entry.label.padEnd(22)}</Text>
-              <Text color={theme.color.muted}>{(GROUP_LABEL[r.entry.group] ?? '').padEnd(9)}</Text>
+              <Text color={theme.color.muted}>{(r.entry.builtIn ? 'built in' : GROUP_LABEL[r.entry.group] ?? '').padEnd(9)}</Text>
               <Text color={theme.color.dim}>{r.entry.description}</Text>
             </Text>
           )}

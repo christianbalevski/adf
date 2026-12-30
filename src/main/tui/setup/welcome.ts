@@ -40,7 +40,7 @@ export function welcomeSteps(facts: WelcomeFacts): WelcomeStep[] {
   const steps: WelcomeStep[] = []
   if (facts.identityReady === false) steps.push({ id: 'identity', label: 'Set up your identity', shown: '/identity', run: '/identity', done: false })
   steps.push(
-    { id: 'model', label: 'Connect a model', shown: '/login chatgpt · /provider add', run: '/provider add', done: facts.modelReady },
+    { id: 'model', label: 'Connect a model', shown: '/models on this computer · /login chatgpt · /provider add', run: '/provider add', done: facts.modelReady },
     { id: 'agent', label: 'Create an agent', shown: '/new', run: '/new', done: facts.agentLoaded },
     { id: 'messaging', label: 'Connect a channel', shown: '/channels add  Telegram · Discord · Slack · Email · WhatsApp', run: '/channels add', done: facts.messagingConnected },
     { id: 'tasks', label: 'Give it tasks', shown: 'chat with it, or schedule a loop  /loop new', run: '/loop new', done: facts.tasksGiven },
@@ -60,6 +60,8 @@ export interface WelcomeExtras {
   adapters: Record<string, string[]>
   /** agentId → timer count. */
   timers: Record<string, number>
+  /** A local model is installed, so that the built-in provider can run an agent. */
+  localModel?: boolean
 }
 
 const EMPTY_EXTRAS: WelcomeExtras = { adapters: {}, timers: {} }
@@ -82,7 +84,7 @@ export function welcomeFacts(state: Pick<TuiState, 'identity' | 'auth' | 'agents
   })
   return {
     identityReady: state.identity ? state.identity.status === 'ready' : null,
-    modelReady: signedIn || keyed,
+    modelReady: signedIn || keyed || extras.localModel === true,
     agentLoaded: ids.length > 0,
     messagingConnected: messaging,
     tasksGiven: tasks,

@@ -653,7 +653,7 @@ describe('request guard token matrix (§4.4, §4.5)', () => {
   })
 
   it('a device token is refused on every local-only and management route, from any listener', () => {
-    for (const path of ['/identity/import', '/identity/unlock', '/daemon/shutdown', '/agents/x/identity/reveal', '/settings/providers/keys/reveal', '/client/reload-credentials', '/remote-access', '/remote-access/devices', '/remote-access/devices/abcdefghij', '/remote-access/pairing', '/remote-access/pairing/claims/c1', '/remote-access/tailscale-serve']) {
+    for (const path of ['/identity/import', '/identity/unlock', '/daemon/shutdown', '/agents/x/identity/reveal', '/settings/providers/keys/reveal', '/local-models/engine/key', '/client/reload-credentials', '/remote-access', '/remote-access/devices', '/remote-access/devices/abcdefghij', '/remote-access/pairing', '/remote-access/pairing/claims/c1', '/remote-access/tailscale-serve']) {
       expect(isLocalOnlyRoute(path)).toBe(true)
       for (const conn of [local, remote]) {
         expect(guard().authenticate('POST', path, bearer(DEVICE), conn).rejection).toMatchObject({ status: 403, body: { code: 'device_token_refused' } })

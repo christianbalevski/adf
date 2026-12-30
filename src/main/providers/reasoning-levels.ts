@@ -107,6 +107,14 @@ export function grokLevels(modelId: string): ReasoningLevels | undefined {
   return levels ? { levels } : undefined
 }
 
+/**
+ * Local models. Most chat templates only turn thinking on or off, and the
+ * engine can limit it to a token budget. gpt-oss also has levels.
+ */
+export function localLevels(modelId: string): ReasoningLevels {
+  return { levels: /gpt-oss/i.test(modelId) ? ['low', 'medium', 'high'] : [], budget: true }
+}
+
 /** Levels for each model the function knows, keyed by id. */
 export function levelsFor(models: string[], lookup: (id: string) => ReasoningLevels | undefined): Record<string, ReasoningLevels> {
   const out: Record<string, ReasoningLevels> = {}

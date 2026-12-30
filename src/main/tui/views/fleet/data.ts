@@ -13,6 +13,10 @@ import type { Refreshed } from '../../state/agent-reads'
 import type { TuiStore } from '../../state/store'
 import type { DaemonClient } from '../../api/client'
 import type { RuntimeOverview, Timer } from '../../api/types'
+import * as localModelsNs from '../../../../shared/types/local-models.types'
+import { cjs } from '../../interop'
+
+const { LOCAL_MODELS_SETTINGS_KEY } = cjs(localModelsNs)
 
 export const FLEET_DATA_KEY = 'fleet.data'
 
@@ -26,6 +30,8 @@ export interface AgentExtras {
 export interface FleetData {
   agents: Record<string, AgentExtras>
   runtime?: RuntimeOverview
+  /** The local models setting: the built-in provider counts only when it can run an agent. */
+  localModels?: unknown
   runtimeError?: string
   runtimeAt?: number
 }
@@ -99,8 +105,11 @@ function createPoller(store: TuiStore): Poller {
   const refreshRuntime = async () => {
     const client = store.client
     try {
-      const runtime = await client.runtime()
-      if (!stopped && store.isCurrentClient(client)) write(store, data => ({ ...data, runtime, runtimeError: undefined, runtimeAt: Date.now() }))
+      const [runtime, localModels] = await Promise.all([
+        client.runtime(),
+        client.setting(LOCAL_MODELS_SETTINGS_KEY).then(r => r.value, () => undefined),
+      ])
+      if (!stopped && store.isCurrentClient(client)) write(store, data => ({ ...data, runtime, localModels, runtimeError: undefined, runtimeAt: Date.now() }))
     } catch (err) {
       if (!stopped && store.isCurrentClient(client)) write(store, data => ({ ...data, runtimeError: err instanceof Error ? err.message : String(err), runtimeAt: Date.now() }))
     }

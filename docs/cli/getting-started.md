@@ -30,7 +30,7 @@ are, and a checklist.
 ```text
  Get started
  › ○ Set up your identity   /identity
-   ○ Connect a model        /login chatgpt · /provider add
+   ○ Connect a model        /models on this computer · /login chatgpt · /provider add
    ○ Create an agent        /new
    ○ Connect a channel      /channels add  Telegram · Discord · Slack · Email · WhatsApp
    ○ Give it tasks          chat with it, or schedule a loop  /loop new
@@ -62,6 +62,8 @@ One-shot: `adf identity new`, `adf identity restore`, `adf identity`.
 
 ## 3. Connect a model
 
+- **On this computer:** `/models`, then `→` to **Find**, and download a model. ADF
+  runs it itself. See [Local Models](../guides/local-models.md).
 - **ChatGPT or Grok subscription:** `/login chatgpt` opens your browser;
   `/login grok` shows a device code to approve in any browser.
 - **Claude Pro or Max plan:** install
@@ -72,14 +74,14 @@ One-shot: `adf identity new`, `adf identity restore`, `adf identity`.
   OpenAI-compatible URL): `/provider add`, pick the provider and paste its
   API key. The key is kept in the daemon's secret store. It is not written to
   the settings file.
-- **Local server** (Ollama, LM Studio, or any OpenAI-compatible chat server):
+- **Another local server** (Ollama, LM Studio, or any OpenAI-compatible chat server):
   start the server and load a model, then use `/provider add` with its API
   base URL and model ID. Both the server and model need tool calling for
   agent tools. Vision is needed only to understand images or screenshots;
   a key is needed only if the server requires one. See
   [Local model requirements](models-and-providers.md#local-model-requirements).
 
-One-shot: `adf auth login chatgpt`, `adf auth login grok`, `adf auth login
+One-shot: `adf models`, `adf auth login chatgpt`, `adf auth login grok`, `adf auth login
 claude`, `adf providers`.
 More in [Models and providers](models-and-providers.md).
 

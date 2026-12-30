@@ -10,7 +10,7 @@ import { useCompactNavigationStore } from '../../stores/compact-navigation.store
 import { lacksSeq, pickOldestSeq } from '../../hooks/live-seq'
 import { rebindPendingRequests } from '../../hooks/approval-target'
 import { captureAgentView, isCurrentAgentView } from '../../utils/agent-view'
-import { sendQueuedMessages, type ComposerDelivery } from '../../utils/queued-delivery'
+import { deliverAfterCompaction, sendQueuedMessages, type ComposerDelivery } from '../../utils/queued-delivery'
 import { sendComposerMessage, type SendRoute } from '../../utils/composer-send'
 import { composerMedia, gateAttachments, type RefusedAttachment } from '../../utils/attachment-gate'
 import type { LoopMedia } from '../../../shared/types/media.types'
@@ -20,7 +20,10 @@ import { loopColor } from '../../utils/loop-color'
 import { getLoopActivity, isSystemNotice } from '../../utils/loop-activity'
 import { contextLabel, describeWake } from '../../utils/loop-labels'
 import { createTranscriptRows, isLoopMessageEntry, TranscriptProjection, type DisplayItem, type FindToolPair, type TranscriptActivity } from '../../utils/transcript-projection'
-import { LOOP_ERROR_ACTION_LABELS, actionableErrorId, errorAction, isMissingProvider, type LoopErrorAction } from '../../utils/loop-error'
+import { LOOP_ERROR_ACTION_LABELS, actionableErrorId, errorAction, isMissingProvider, missingLocalModel, type LoopErrorAction } from '../../utils/loop-error'
+import { runLocalModels } from '../local-models/local-models-state'
+import { openLocalModels } from '../local-models/open-local-models'
+import { StepLine } from './StepLine'
 import { restoreDraft, sendWithRecovery } from '../../utils/send-recovery'
 import { SKILLS_REGISTRY_PATH, parseSkillsRegistry, type RegistryEntry } from '../../utils/skills-panel'
 import {
@@ -57,6 +60,8 @@ import { ApprovalReviewDialog, type ReviewCall } from './ApprovalReviewDialog'
 import { submitOwnerCommand } from '../../utils/owner-command-submit'
 import { approvalFits, approvalText, approvalView } from '../../../shared/utils/approval-text'
 import { writeOut } from '../../../shared/utils/review-text'
+import { formatWorked, longTurns } from '../../utils/turn-times'
+import { ranOn, toolStepLabel, type StepPhase } from '../../../shared/utils/tool-step-label'
 import { ApprovalText, useWholeOnScreen } from './ApprovalText'
 import { parseAuthorizeToken } from '../../../shared/utils/agent-commands'
 import { OwnerCommandRow } from './OwnerCommandRow'
@@ -69,9 +74,7 @@ import {
   ERROR_TOOL_STYLE,
   getToolFamily,
   getToolTarget,
-  humanizeToolName,
   isShellFailure,
-  formatShellCommand,
   formatActivityDuration,
   type ToolFamily,
 } from './tool-presentation'
@@ -300,40 +303,30 @@ const ARCHIVE_END_ITEM: DisplayItem = {
 
 const LOW_SIGNAL_ACTIVITY_TOOLS = new Set(['msg_update', 'sys_get_meta', 'sys_set_meta', 'sys_delete_meta'])
 
-function getActivitySummary(entries: AgentLogEntry[]): { label: string; family: ToolFamily } {
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]
-    if (entry.type !== 'tool_call') continue
-    const name = entry.metadata?.name as string | undefined
-    if (!name || LOW_SIGNAL_ACTIVITY_TOOLS.has(name)) continue
-    const reason = getToolReason(entry)
-    if (reason) return { label: reason, family: getToolFamily(name) }
-  }
+/** How a call ended; `running` without a result. */
+function stepPhase(isError: boolean | null | undefined, input: Record<string, unknown> | null): StepPhase {
+  if (isError === true) return 'failed'
+  // A background call returned only its task.
+  return isError === false && input?._async !== true ? 'done' : 'running'
+}
 
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]
-    if (entry.type !== 'tool_call') continue
-    const reason = getToolReason(entry)
-    const name = (entry.metadata?.name as string | undefined) ?? ''
-    if (reason) return { label: reason, family: getToolFamily(name) }
-  }
-
-  const toolCalls = entries.filter((entry) => entry.type === 'tool_call')
-  const usefulFallback = [...toolCalls].reverse().find((entry) => {
+/** A step group's header: its last call that says something, and the reason the agent gave for it. */
+function getActivitySummary(entries: AgentLogEntry[], isError: (call: AgentLogEntry) => boolean | null, findPair: FindToolPair): { label: string; reason: string; family: ToolFamily } {
+  const calls = entries.filter((entry) => entry.type === 'tool_call')
+  const call = [...calls].reverse().find((entry) => {
     const name = entry.metadata?.name as string | undefined
     return name && !LOW_SIGNAL_ACTIVITY_TOOLS.has(name)
-  }) ?? toolCalls.at(-1)
-  if (usefulFallback) {
-    const name = (usefulFallback.metadata?.name as string | undefined) ?? ''
-    return { label: humanizeToolName(name), family: getToolFamily(name) }
+  }) ?? calls.at(-1)
+  if (call) {
+    const name = (call.metadata?.name as string | undefined) ?? 'tool'
+    const input = getToolInputRecord(call)
+    const target = ranOn(name, input, findPair(call.id)?.result?.content)
+    return { label: toolStepLabel(name, target ? { ...input, target } : input, stepPhase(isError(call), input)), reason: getToolReason(call), family: getToolFamily(name) }
   }
 
   const lastEntry = entries.at(-1)
-  if (lastEntry?.type === 'context') {
-    return { label: contextLabel(lastEntry), family: 'neutral' }
-  }
-  if (lastEntry?.type === 'thinking') return { label: 'Thinking', family: 'neutral' }
-  return { label: 'Working', family: 'neutral' }
+  if (lastEntry?.type === 'context') return { label: contextLabel(lastEntry), reason: '', family: 'neutral' }
+  return { label: lastEntry?.type === 'thinking' ? 'Thinking' : 'Working', reason: '', family: 'neutral' }
 }
 
 function getActivityDurationMs(entries: AgentLogEntry[], findPair: FindToolPair): number | null {
@@ -406,6 +399,7 @@ export const LogEntryRow = memo(({
   isSuspendEntry,
   onSuspendRespond,
   toolResultIsError,
+  toolRanOn,
   toolResultImageUrl,
   toolResultAttachments,
   askAnswer,
@@ -437,6 +431,8 @@ export const LogEntryRow = memo(({
   isSuspendEntry?: boolean
   onSuspendRespond?: (resume: boolean) => void
   toolResultIsError?: boolean | null
+  /** Where a command ran, when its input does not say (ranOn). */
+  toolRanOn?: string
   toolResultImageUrl?: string | null
   /** References the tool result carries (a deleted one shows `[deleted: name]`). */
   toolResultAttachments?: DisplayAttachment[] | null
@@ -470,9 +466,6 @@ export const LogEntryRow = memo(({
   )
   const toolInputRecord = getToolInputRecord(entry)
   const toolReason = getToolReason(entry)
-  const shellCommand = toolName === 'adf_shell'
-    ? formatShellCommand(toolInputRecord?.command as string | undefined)
-    : ''
   // The call stands in full above the approval controls. A row without them
   // has the question as its title, which is one line.
   const pendingCall = useMemo(
@@ -484,9 +477,16 @@ export const LogEntryRow = memo(({
   // Approves only what is on screen at that moment; else it opens the whole call.
   const approveShown = (approve: () => void) => { if (shown.now()) approve(); else onToolClick(entry) }
   const approvalDescription = pendingApprovalRequestId && onApprovalRespond ? undefined : approvalText(pendingApprovalMeta)
-  const toolSummary = writeOut(approvalDescription || toolReason || shellCommand || summarizeToolInput(toolInput))
-  // Only shown alongside a reason — the no-reason fallback already surfaces the input.
-  const toolTarget = !approvalDescription && toolReason ? writeOut(getToolTarget(toolName, toolInputRecord)) : ''
+  const phase = stepPhase(toolResultIsError, toolInputRecord)
+  const inputTarget = getToolTarget(toolName, toolInputRecord)
+  const stepLabel = toolStepLabel(toolName, toolRanOn ? { ...toolInputRecord, target: toolRanOn } : toolInput, phase, inputTarget)
+  // What the label leaves out: its target or, with neither target nor reason, the input itself.
+  const unnamedTarget = stepLabel === toolStepLabel(toolName, undefined, phase) ? inputTarget : ''
+  const hasInput = !!toolInputRecord && Object.keys(toolInputRecord).length > 0
+  const toolSummary = writeOut(approvalDescription || stepLabel)
+  const toolDetail = approvalDescription ? '' : writeOut(toolReason || unnamedTarget
+    || (hasInput && stepLabel === toolStepLabel(toolName, undefined, phase) ? summarizeToolInput(toolInput) : ''))
+  const toolTarget = !approvalDescription && toolReason ? writeOut(unnamedTarget) : ''
   const toolFamilyStyle = TOOL_FAMILY_STYLES[getToolFamily(toolName)]
   const toolAccent = toolResultIsError === true
     ? ERROR_TOOL_STYLE
@@ -508,14 +508,6 @@ export const LogEntryRow = memo(({
     ? toolInputRecord.value.trim()
     : ''
   const showStatusChange = entry.type === 'tool_call' && statusValue.length > 0 && toolResultIsError === false
-  // Only replace the JSON fallback for an ordinary, completed whole-file read.
-  // Keep the full path (two directories can contain a notes.md) and inspector.
-  const readPath = toolName === 'fs_read' && toolResultIsError === false && !continuing
-    && !pendingApprovalRequestId && !pendingApprovalMeta && !pendingAsk && !approvalStatus
-    && !entry.metadata?.outOfBand && !overrideOutcome && !approvalEndedBy && !entry.metadata?.interrupted
-    && typeof toolInputRecord?.path === 'string' && toolInputRecord.path.length <= 100 && toolInputRecord.path.trim()
-    && Object.keys(toolInputRecord).length === 1
-    ? writeOut(toolInputRecord.path) : null
   const message = entry.type === 'user' || entry.type === 'text' || (entry.type === 'tool_call' && toolName === 'say')
 
   return (
@@ -640,16 +632,7 @@ export const LogEntryRow = memo(({
       )}
       {entry.type === 'tool_call' && toolName !== 'say' && !showStatusChange && (
         <>
-          {readPath ? (
-            <button type="button" data-file-read aria-haspopup="dialog" title="Show call and result"
-              onClick={() => onToolClick(entry)}
-              className={`flex max-w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[13px] leading-5 text-[var(--ink-muted)] ${LOG_ROW_HOVER}`}>
-              <svg aria-hidden="true" className="shrink-0" width="10" height="10" viewBox="0 0 10 10" fill="none">
-                <path d="m3.5 2 3 3-3 3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              Read <bdi className="min-w-0 whitespace-pre-wrap font-mono text-xs text-[var(--ink)] [overflow-wrap:anywhere]">{readPath}</bdi>
-            </button>
-          ) : <div
+          <div
             className={`group cursor-pointer overflow-hidden ${
               compact ? `rounded border-l ${toolRail}` : `rounded-lg border ${toolRail === 'border-transparent' ? 'border-[var(--rule)]' : toolRail}`
             } transition-colors duration-[var(--dur-fast)] ease-[var(--ease)] ${
@@ -674,10 +657,11 @@ export const LogEntryRow = memo(({
             <div className="flex min-w-0 items-center gap-2 px-1.5 py-1">
               <span
                 className="min-w-0 flex-1 truncate font-mono text-xs leading-5 text-[var(--ink-muted)]"
-                title={toolSummary}
+                title={[toolName, toolSummary, toolDetail].filter(Boolean).join(' · ')}
               >
                 <span className={continuing ? 'inline-block max-w-full truncate align-bottom' : undefined}>
                   {toolSummary}
+                  {toolDetail && <span className="ml-2 text-[var(--ink-faint)]">{toolDetail}</span>}
                 </span>
               </span>
               {toolTarget && (
@@ -688,14 +672,12 @@ export const LogEntryRow = memo(({
                   {toolTarget}
                 </span>
               )}
-              <span
-                className={`max-w-[35%] shrink-0 truncate font-mono text-[11px] ${
-                  toolResultIsError === true || pendingApprovalRequestId ? toolAccent.name : 'text-[var(--ink-faint)]'
-                }`}
-                title={toolName}
-              >
-                {toolName}
-              </span>
+              {/* Named where the owner decides. */}
+              {(approvalDescription || pendingApprovalRequestId) && (
+                <span className={`max-w-[35%] shrink-0 truncate font-mono text-[11px] ${toolAccent.name}`} title={toolName}>
+                  {toolName}
+                </span>
+              )}
               {toolResultIsError === true && <span className="shrink-0 text-[var(--adf-ui-danger)]" title="Error">&#x2718;</span>}
             </div>
             {!pendingApprovalRequestId && overrideOutcome && (
@@ -744,7 +726,7 @@ export const LogEntryRow = memo(({
                 )}
               </div>
             )}
-          </div>}
+          </div>
           {entry.metadata?.name === 'ask' && askCard && <div className="mt-1">{askCard}</div>}
           {entry.metadata?.name !== 'ask' && toolResultImageUrl && (
             <div className="mt-1">
@@ -928,6 +910,14 @@ export const LogEntryRow = memo(({
   )
 })
 
+function QueueIcon() {
+  return (
+    <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <path d="M4 5.25h12M4 10h12M4 14.75h7.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 /**
  * One loop's stream + composer. `loop` selects the store slice AND the target
  * of every send, so main's tab is byte-for-byte the pre-loops behaviour and a
@@ -979,6 +969,8 @@ function LoopStream({ loop }: { loop: string }) {
   // keystroke, and selecting it re-rendered this whole stream on each.
   const hasConfig = useAgentStore((s) => s.config !== null)
   const model = useAgentStore((s) => s.config?.model)
+  const compactionModel = useAgentStore((s) => s.config?.context?.compaction_model)
+  const writingCall = useAgentStore((s) => selectLoopSlice(s, loop).writingCall)
   const commands = useAgentStore((s) => s.config?.commands)
   const hostAutonomous = useAgentStore((s) => s.config?.autonomous === true)
   const sideLoopConfig = useAgentStore((s) => (isMainLoop ? undefined : s.config?.loops?.find((l) => l.name === loop)))
@@ -1147,6 +1139,16 @@ function LoopStream({ loop }: { loop: string }) {
   const isActive = state === 'active'
   // A turn that can be stopped: working, or waiting on the owner (approval, question, suspend).
   const turnRunning = state === 'active' || state === 'suspended'
+  /** How long a long turn worked, by the item it ended on. */
+  const workedFor = useMemo(() => {
+    const times = new Map<string, number>()
+    const add = (projection: TranscriptProjection, turns: Map<string, number>) => {
+      for (const [entryId, ms] of turns) times.set(projection.groupFor(entryId)?.id ?? projection.displayId(entryId), ms)
+    }
+    add(archivedProjection, longTurns(archive.entries, true))
+    add(liveProjection, longTurns(log, turnRunning || starting))
+    return times
+  }, [archivedProjection, archive.entries, liveProjection, log, structuralVersion, turnRunning, starting])
   // Side loops never inherit the host's autonomy (derive-loop-config).
   const autonomous = isMainLoop ? hostAutonomous : sideLoopConfig?.autonomous === true
   // The main process refuses a send to a disabled loop ("loop is disabled"),
@@ -1160,7 +1162,10 @@ function LoopStream({ loop }: { loop: string }) {
     starting,
     waiting: pendingApprovals.size > 0 || pendingAsks.size > 0 || pendingSuspend !== null,
     autonomous,
-  }), [log, structuralVersion, isActive, starting, pendingApprovals, pendingAsks, pendingSuspend, autonomous])
+    writingCall,
+  }), [log, structuralVersion, isActive, starting, pendingApprovals, pendingAsks, pendingSuspend, autonomous, writingCall])
+  // No message reaches the model until the history is rewritten: the composer only queues.
+  const compacting = activity.step?.kind === 'compacting'
 
   // The streaming entry is mutated in place, so the grouping passes above hold
   // the object it had when it was appended. Swap the live one back in at the
@@ -1177,22 +1182,23 @@ function LoopStream({ loop }: { loop: string }) {
     summary: ReturnType<typeof getActivitySummary>
     hasError: boolean
   }>())
+  /** Whether the call failed; null without a result. */
+  const callIsError = useCallback((call: AgentLogEntry): boolean | null => {
+    const result = findPair(call.id)?.result
+    return result ? result.metadata?.isError === true || isShellFailure((call.metadata?.name as string | undefined) ?? '', result) : null
+  }, [findPair])
   const getGroupFacts = useCallback((group: TranscriptActivity) => {
     const cached = groupFacts.current.get(group)
     if (cached?.revision === group.revision) return cached
     const facts = {
       revision: group.revision,
       duration: getActivityDurationMs(group.entries, findPair),
-      summary: getActivitySummary(group.entries),
-      hasError: group.entries.some((entry) => {
-        const result = findPair(entry.id)?.result
-        return result != null && (result.metadata?.isError === true
-          || isShellFailure((entry.metadata?.name as string | undefined) ?? '', result))
-      }),
+      summary: getActivitySummary(group.entries, callIsError, findPair),
+      hasError: group.entries.some((entry) => callIsError(entry) === true),
     }
     groupFacts.current.set(group, facts)
     return facts
-  }, [findPair])
+  }, [findPair, callIsError])
   const pendingGroups = useMemo(() => {
     const groups = new Set<TranscriptActivity>()
     for (const id of [...pendingApprovals.keys(), ...pendingAsks.keys()]) {
@@ -1539,9 +1545,10 @@ function LoopStream({ loop }: { loop: string }) {
   // and pushes the tail under the fold. Re-pin whenever the total changes, but
   // only if the user was already at the bottom (never fight a scrolled-up user).
   const virtualTotalSize = virtualizer.getTotalSize()
+  const showsStep = activity.step !== null
   useEffect(() => {
     if (followTail.current) schedulePin()
-  }, [virtualTotalSize, activity.phase, schedulePin])
+  }, [virtualTotalSize, showsStep, schedulePin])
 
   // The composer grows as the user types (up to MAX_INPUT_ROWS), shrinking the
   // log viewport above it. scrollTop doesn't move on resize, so without this
@@ -1688,9 +1695,15 @@ function LoopStream({ loop }: { loop: string }) {
 
   /** The `/compact` command, also behind an error row's Compact. */
   const runCompact = useCallback(async () => {
-    const result = await openApi()?.compactLoop()
-    if (!result?.success) say(`/compact — ${result?.error ?? 'no agent is running.'}`)
-  }, [say])
+    // The status line shows the one that runs.
+    if (compacting) return
+    try {
+      const result = await openApi()?.compactLoop()
+      if (!result?.success) say(`/compact — ${result?.error ?? 'no agent is running.'}`)
+    } finally {
+      if (agentKeyOpen) deliverAfterCompaction(agentKeyOpen, loop)
+    }
+  }, [say, compacting, agentKeyOpen, loop])
 
   const buildAttachment = useCallback(async (file: File): Promise<PendingAttachment | null> => {
     const mimeType = inferMimeType(file)
@@ -1763,7 +1776,7 @@ function LoopStream({ loop }: { loop: string }) {
    */
   const sendUserMessage = async (message: string, content: ContentBlock[], previews: string[], delivery: ComposerDelivery = 'send'): Promise<SendRoute> => {
     pinToBottom()
-    return sendComposerMessage({ filePath, runtimeId: openRuntime, loop, loopState: state, agentState, delivery }, message, content, previews)
+    return sendComposerMessage({ filePath, runtimeId: openRuntime, loop, loopState: state, agentState, delivery, compacting }, message, content, previews)
   }
 
   // A failed send puts what the owner wrote back in the composer (this tab's
@@ -1961,6 +1974,12 @@ function LoopStream({ loop }: { loop: string }) {
       // The sheet sets up this window's runtime; another runtime's agent gets its runtime's Providers page.
       if (isMissingProvider(entry.content) && providerSheetReaches(openRuntime)) void useAppStore.getState().requestProviderSetup('provider_missing', filePath)
       else useAppStore.getState().openSettingsAt('providers')
+    } else if (action === 'download-model' || action === 'local-models') {
+      // The page shows the download, or why it did not start.
+      const missing = action === 'download-model' ? missingLocalModel(entry.content) : null
+      const api = openApi()
+      if (missing && api) void runLocalModels(api, missing, 'model.download', { model: missing })
+      openLocalModels(openRuntime)
     } else if (action === 'compact') {
       void runCompact()
     } else {
@@ -2200,7 +2219,7 @@ function LoopStream({ loop }: { loop: string }) {
     const pairedResult = toolPair?.result
     const toolResultIsError = entry.type === 'tool_call' && pairedResult
       ? isShellFailure((entry.metadata?.name as string | undefined) ?? '', pairedResult)
-        || ((pairedResult.metadata?.isError as boolean | undefined) ?? null)
+        || ((pairedResult.metadata?.isError as boolean | undefined) ?? false)
       : null
     const askAnswer = entry.metadata?.askAnswer as string | undefined
     // An ask's stored tool result; an error result (bad input) is no answer.
@@ -2229,6 +2248,7 @@ function LoopStream({ loop }: { loop: string }) {
         isSuspendEntry={pendingSuspend === entry.id}
         onSuspendRespond={handleSuspendRespond}
         toolResultIsError={toolResultIsError}
+        toolRanOn={ranOn((entry.metadata?.name as string | undefined) ?? '', entry.metadata?.input, pairedResult?.content)}
         toolResultImageUrl={entry.type === 'tool_call' ? (toolPair?.result?.metadata?.imageUrl as string | undefined) ?? null : null}
         toolResultAttachments={entry.type === 'tool_call' ? (toolPair?.result?.metadata?.attachments as DisplayAttachment[] | undefined) ?? null : null}
         askAnswer={askAnswer ?? pairedAskAnswer}
@@ -2337,13 +2357,15 @@ function LoopStream({ loop }: { loop: string }) {
               const row = rows.rowAt(virtualItem.index)
               if (!row) return null
               const { item: displayItem, child, windowed } = row
+              const endsItem = displayItem.kind === 'entry' || (windowed ? false : child === undefined || child === displayItem.entries.length - 1)
+              const worked = endsItem ? workedFor.get(displayItem.id) : undefined
               const group = displayItem.kind === 'activity' && child === undefined ? displayItem : undefined
               const facts = group && getGroupFacts(group)
               const activityExpanded = group !== undefined && isGroupExpanded(group)
               const hasPending = group !== undefined && pendingGroups.has(group)
               const isLiveTail = group !== undefined && group === activeGroup
               const currentStep = isLiveTail && !activityExpanded ? group?.entries.find(entry => entry.id === activity.entryId) : undefined
-              const activitySummary = currentStep ? getActivitySummary([currentStep]) : facts?.summary
+              const activitySummary = currentStep ? getActivitySummary([currentStep], callIsError, findPair) : facts?.summary
               const activityAccent = facts?.hasError ? ERROR_TOOL_STYLE
                 : hasPending ? ATTENTION_TOOL_STYLE : TOOL_FAMILY_STYLES[activitySummary?.family ?? 'neutral']
               return (
@@ -2391,10 +2413,11 @@ function LoopStream({ loop }: { loop: string }) {
                         {!activityExpanded && <span
                           data-agent-continuing={isLiveTail || undefined}
                           className="min-w-0 flex-1 truncate text-left"
-                          title={activitySummary?.label}
+                          title={[activitySummary?.label, activitySummary?.reason].filter(Boolean).join(' · ')}
                         >
                           <span className={isLiveTail ? 'inline-block max-w-full truncate align-bottom' : undefined}>
                             {activitySummary?.label}
+                            {activitySummary?.reason && <span className="ml-2 text-[var(--ink-faint)]">{activitySummary.reason}</span>}
                           </span>
                           {isLiveTail && <span className="sr-only"> — agent continuing</span>}
                         </span>}
@@ -2407,15 +2430,20 @@ function LoopStream({ loop }: { loop: string }) {
                      </div>
                     </div>
                   )}
+                  {worked !== undefined && (
+                    <div data-turn-worked className="flex items-center gap-2 px-4 pb-1 pt-2 text-[10px] text-[var(--ink-faint)]">
+                      <span className="h-px flex-1 bg-[var(--rule)]" />
+                      <span className="tabular-nums">Worked for {formatWorked(worked)}</span>
+                      <span className="h-px flex-1 bg-[var(--rule)]" />
+                    </div>
+                  )}
                 </div>
               )
             })}
           </div>
         )}
-        {activity.phase && (
-          <div className="px-4 py-2 font-mono text-xs text-[var(--ink-muted)]" role="status">
-            {activity.phase}
-          </div>
+        {activity.step && (
+          <StepLine step={activity.step} model={(activity.step.kind === 'compacting' ? compactionModel : null) ?? sideLoopConfig?.model ?? model} />
         )}
       </div>
       </div>
@@ -2513,14 +2541,16 @@ function LoopStream({ loop }: { loop: string }) {
                   {messageQueue.map((msg, index) => (
                     <div key={msg.id} data-queued-message className="flex flex-wrap items-center gap-x-1 rounded-[var(--radius-sm)] border border-[var(--rule)] bg-[var(--paper-sunken)] px-1.5 py-0.5 text-xs">
                       <span className="min-w-0 flex-1 truncate text-[var(--ink)]">{msg.text}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleInterruptSend(msg.id)}
-                        title="Delivered at the agent's next step without stopping its work. Use Stop to interrupt."
-                        className="min-h-7 px-1 font-medium text-[var(--blue)] hover:underline"
-                      >
-                        Send now
-                      </button>
+                      {!compacting && (
+                        <button
+                          type="button"
+                          onClick={() => handleInterruptSend(msg.id)}
+                          title="Delivered at the agent's next step without stopping its work. Use Stop to interrupt."
+                          className="min-h-7 px-1 font-medium text-[var(--blue)] hover:underline"
+                        >
+                          Send now
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`Remove queued message ${index + 1}`}
@@ -2730,7 +2760,7 @@ function LoopStream({ loop }: { loop: string }) {
                     </Button>
                   </Tooltip>
                 )}
-                {turnRunning && (
+                {turnRunning && !compacting && (
                   <Tooltip tip="Queue for after this turn" shortcut={formatKey(QUEUE_MESSAGE, IS_MAC)} className="mb-1 flex shrink-0">
                     <Button
                       type="button"
@@ -2740,14 +2770,12 @@ function LoopStream({ loop }: { loop: string }) {
                       className="w-[var(--adf-ui-control-height)] px-0 [&_svg]:shrink-0"
                       aria-label="Queue message"
                     >
-                      <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                        <path d="M4 5.25h12M4 10h12M4 14.75h7.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
-                      </svg>
+                      <QueueIcon />
                     </Button>
                   </Tooltip>
                 )}
                 <Tooltip
-                  tip={isActive ? 'Send at the next safe step' : agentState === 'off' ? 'Start agent' : 'Send'}
+                  tip={compacting ? 'Queue' : isActive ? 'Send at the next safe step' : agentState === 'off' ? 'Start agent' : 'Send'}
                   shortcut={compactComposer ? undefined : 'Enter'}
                   className="mb-1 flex shrink-0"
                 >
@@ -2756,11 +2784,13 @@ function LoopStream({ loop }: { loop: string }) {
                     disabled={!canSubmit}
                     variant="primary"
                     className="w-[var(--adf-ui-control-height)] px-0 [&_svg]:shrink-0"
-                    aria-label={agentState === 'off' ? 'Start agent' : 'Send'}
+                    aria-label={compacting ? 'Queue message' : agentState === 'off' ? 'Start agent' : 'Send'}
                   >
-                    <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                      <path d="M10 16V4m0 0L5.25 8.75M10 4l4.75 4.75" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
+                    {compacting ? <QueueIcon /> : (
+                      <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M10 16V4m0 0L5.25 8.75M10 4l4.75 4.75" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    )}
                   </Button>
                 </Tooltip>
               </div>

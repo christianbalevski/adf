@@ -69,6 +69,7 @@ import { stripHistory } from './agent-history'
 import { openAdfForWrite } from './schema-guard'
 import { agentTemplateFilesDir } from './agent-template-files'
 import { applyDefaultProviderToOptions, resolveDefaultProvider } from './apply-default-provider'
+import { LOCAL_MODELS_SETTINGS_KEY } from '../../shared/types/local-models.types'
 import { AgentReviews, deriveReviewIdentity } from '../services/agent-review'
 import type { FileOwnership } from '../services/owner-identity.service'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
@@ -1290,7 +1291,7 @@ export class AgentTemplatesService {
   }
 
   private defaultProvider(appProviders: ProviderConfig[]): ProviderConfig | undefined {
-    return resolveDefaultProvider(appProviders, this.deps.settings.get('defaultProviderId') as string | undefined)
+    return resolveDefaultProvider(appProviders, this.deps.settings.get('defaultProviderId') as string | undefined, this.deps.settings.get(LOCAL_MODELS_SETTINGS_KEY))
   }
 
   /** Not contradicted by the file: when ownership cannot be checked here, the owner DID it names stands. */

@@ -250,6 +250,9 @@ describe('settings model: compaction, messaging, host, locks', () => {
     expect(rows.find(r => r.id === 'visibility')).toMatchObject({ value: 'lan', warn: true })
     expect(rows.find(r => r.id === 'instructions')).toMatchObject({ value: '2 lines, 21 chars', hint: '“Be brief.”' })
     expect(rows.find(r => r.id === 'compaction')?.value).toBe('main at 100k (default) · in use 25k (25%)')
+    const set = ok(setMainThreshold(config(), 80_000)).config
+    const local = settingRows(set, { context: { main: 12_000 }, thresholds: { main: { value: 24_000, loweredFrom: 80_000 } } })
+    expect(local.find(r => r.id === 'compaction')?.value).toBe('main at 24k (80k is too much for the model’s context) · in use 12k (50%)')
   })
 })
 

@@ -7,8 +7,11 @@ import type { LLMProvider } from './provider.interface'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { AgentProviderKeySource, ProviderConfig } from '../../shared/types/ipc.types'
 import { catalogEntryForProvider } from '../../shared/constants/provider-catalog'
-import { AiSdkProvider } from './ai-sdk-provider'
-import { ALL_MEDIA, IMAGE_ONLY_MEDIA } from './media-capabilities'
+import { LOCAL_PROVIDER_BASE_URL, LOCAL_PROVIDER_ID } from '../../shared/types/local-models.types'
+import { getLocalModelsGateway } from '../local-models/contract'
+import { createLocalModelsFetch } from '../local-models/request-fetch'
+import { AiSdkProvider, LLAMA_OPTIONS_KEY } from './ai-sdk-provider'
+import { ALL_MEDIA, IMAGE_AND_AUDIO_MEDIA, IMAGE_ONLY_MEDIA } from './media-capabilities'
 import { recordProviderOrigin } from './provider-origin'
 import { ProviderNotFoundError } from './provider-selection'
 import { getTokenCounterService } from '../services/token-counter.service'
@@ -109,6 +112,16 @@ function normalizeBaseUrl(url: string | undefined): string {
 }
 
 /**
+ * Whether an entry is the built-in local provider: its id AND its fixed
+ * address. An agent file can hold any entry, so one with this id and another
+ * address, or with this preset only, is an ordinary OpenAI-compatible
+ * provider and never gets the engine's address or key.
+ */
+export function isLocalModelsEntry(entry: Pick<ProviderConfig, 'type' | 'baseUrl'> & { id?: string }): boolean {
+  return entry.id === LOCAL_PROVIDER_ID && entry.type === 'openai-compatible' && normalizeBaseUrl(entry.baseUrl) === LOCAL_PROVIDER_BASE_URL
+}
+
+/**
  * Whether an agent's key-less provider copy may use the runtime's key for the
  * same id. Only when the copy would send it to the SAME endpoint: same type,
  * and — for types that honor baseUrl — the same base URL. Matching on id
@@ -180,6 +193,8 @@ export function agentProviderKeySource(
   // Subscriptions authenticate through the app's own sign-in (the auth
   // manager singleton); an agent's copy of one is settings only.
   if (entry.type === 'chatgpt-subscription' || entry.type === 'grok-subscription' || entry.type === 'claude-subscription') return 'app_sign_in'
+  // Its engine's key never leaves the daemon; one stored in the file is not used.
+  if (isLocalModelsEntry(entry)) return 'not_needed'
   const purpose = `provider:${entry.id}:apiKey`
   const stored = workspace.getIdentityDecrypted(purpose, derivedKey)
   if (stored) return 'agent'
@@ -206,6 +221,7 @@ export function resolveAgentProviderConfig(
 ): ProviderConfig | undefined {
   const adfProvider = config.providers?.find(p => p.id === config.model.provider)
   if (!adfProvider) return undefined
+  if (isLocalModelsEntry(adfProvider)) return { ...adfProvider, apiKey: '' }
   const purpose = `provider:${adfProvider.id}:apiKey`
   const stored = workspace.getIdentityDecrypted(purpose, derivedKey)
   if (stored) return { ...adfProvider, apiKey: stored }
@@ -431,6 +447,29 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
     const provider = getOpenRouterProvider(cfg.apiKey || undefined, cfg.baseUrl || undefined)
     const model = provider(modelId, openrouterSettings) as LanguageModel
     return new AiSdkProvider(model, displayName, modelId, delayMs, { providerId: providerKey, providerType: cfg.type, reasoningStyle: 'openrouter', promptCaching, media: OPENROUTER_MEDIA })
+  }
+
+  if (isLocalModelsEntry(cfg)) {
+    const provider = openaiCompatibleSdk().createOpenAICompatible({
+      name: LLAMA_OPTIONS_KEY,
+      baseURL: LOCAL_PROVIDER_BASE_URL,
+      fetch: createLocalModelsFetch(),
+      includeUsage: true,
+      ...(hasExtraParams ? { transformRequestBody: (body: Record<string, unknown>) => applyProviderBodyParams(body, extraParams) } : {}),
+    })
+    return new AiSdkProvider(provider(modelId) as LanguageModel, displayName, modelId, delayMs, {
+      providerId: providerKey,
+      providerType: cfg.type,
+      reasoningStyle: 'llama',
+      sendThinking: true,
+      // Always a stream: a whole answer can take many minutes. It also skips
+      // the preflight request, which would load the model and replace the
+      // prompt cache of the loop that uses it.
+      streamOnly: true,
+      // The engine's video input is not the OpenAI-style part ADF sends.
+      media: IMAGE_AND_AUDIO_MEDIA,
+      contextLimit: () => getLocalModelsGateway()?.contextLimit(modelId),
+    })
   }
 
   // Scope the SDK's pre-serialization hook to this provider instance.

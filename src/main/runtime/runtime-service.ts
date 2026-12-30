@@ -18,6 +18,8 @@ import { mcpToolPrefix, restrictingMcpServer } from '../../shared/utils/tool-dec
 import { removeMcpServerHome } from '../services/mcp-server-home'
 import { teardownRemovedLoopsOffline } from '../adf/loop-teardown'
 import { resolveDefaultProvider } from '../adf/apply-default-provider'
+import { LOCAL_MODELS_SETTINGS_KEY } from '../../shared/types/local-models.types'
+import type { EffectiveCompactThreshold } from '../../shared/utils/compact-threshold'
 import { canProvisionWorkspaceIdentity, ensureWorkspaceIdentity, unlockWorkspaceEnvelopes } from './identity-provisioner'
 import { encrypt } from '../crypto/identity-crypto'
 import { envelopeFromAlgo } from '../crypto/envelope-crypto'
@@ -3468,7 +3470,7 @@ export class RuntimeService extends EventEmitter {
    * GET /agents/:id/context). `breakdown` is null when that loop has no live
    * executor (disabled, never woken, idle-swept) or it is half-initialized.
    */
-  getAgentContextBreakdown(agentId: string, loop?: string): { agentId: string; loop: string; config: AgentConfig; breakdown: import('../../shared/types/ipc.types').ContextBreakdown | null } {
+  getAgentContextBreakdown(agentId: string, loop?: string): { agentId: string; loop: string; config: AgentConfig; breakdown: import('../../shared/types/ipc.types').ContextBreakdown | null; threshold?: EffectiveCompactThreshold; agentThreshold?: EffectiveCompactThreshold } {
     const target = this.requireTarget(agentId)
     const loopName = this.targetLoopName(target, loop)
     // An open document has no executor to measure: breakdown null (as a loop that is not running).
@@ -3480,6 +3482,9 @@ export class RuntimeService extends EventEmitter {
       loop: loopName,
       config: managed.agent.workspace.getAgentConfig(),
       breakdown: executor?.getContextBreakdown() ?? null,
+      // After the breakdown, which measures the prompt and tools.
+      threshold: executor?.getCompactThreshold(),
+      agentThreshold: managed.agent.executor.getCompactThreshold(),
     }
   }
 
@@ -4638,7 +4643,7 @@ export class RuntimeService extends EventEmitter {
     createAdfTool.onAutostartChild = async (childPath) => this.startCreatedChildAgent(childPath)
     createAdfTool.getDefaultProvider = () => {
       const providers = (this.settings?.get('providers') as ProviderConfig[] | undefined) ?? []
-      return resolveDefaultProvider(providers, this.settings?.get('defaultProviderId') as string | undefined)
+      return resolveDefaultProvider(providers, this.settings?.get('defaultProviderId') as string | undefined, this.settings?.get(LOCAL_MODELS_SETTINGS_KEY))
     }
     createAdfTool.getStudioTemplate = () => {
       const filePath = this.childTemplatePath?.()

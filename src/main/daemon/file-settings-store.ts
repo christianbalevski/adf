@@ -11,6 +11,8 @@ import { applyNetworkEdit } from '../services/network-rules'
 import { writeJsonAtomic, readJsonOrQuarantine } from '../utils/atomic-json'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE, type ProviderKeyVault } from './provider-key-vault'
 import { CLIENT_SETTINGS_KEYS } from '../../shared/constants/client-settings-keys'
+import { MOVED_PROVIDER_ID, seedBuiltInProvider, withBuiltInProvider } from '../local-models/built-in-provider'
+import { LOCAL_PROVIDER_ID } from '../../shared/types/local-models.types'
 
 function recordQuarantine(originalPath: string, quarantinedTo: string): void {
   console.error(
@@ -59,6 +61,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
   private writeBlocked = false
   /** Holds the keys of providers marked `apiKeyStorage: 'secret-store'` (see provider-key-vault.ts). */
   private providerKeys: ProviderKeyVault | null = null
+  private movedKeyChecked = false
   /** Client keys present in the file (read or written here); others are defaults only and never written. */
   private readonly clientKeysOnDisk = new Set<string>()
   /** The keys the file held when this store opened it: none when it was missing or damaged. The others are defaults. */
@@ -84,6 +87,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
     const { changedKeys } = applySettingsMigrations(this.data)
     // A migration of a client key the file does not hold is Studio's to run on its own file.
     const toSave = changedKeys.filter((key) => !CLIENT_KEYS.includes(key) || this.clientKeysOnDisk.has(key))
+    toSave.push(...seedBuiltInProvider(this.data))
     if (toSave.length > 0) this.save(toSave)
   }
 
@@ -106,6 +110,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
     const merged: Record<string, unknown> = { ...createSettingsDefaults(), ...data }
     for (const key of this.pendingKeys) merged[key] = this.data[key]
     applySettingsMigrations(merged)
+    seedBuiltInProvider(merged)
     this.data = merged
     this.lastSynced = disk
   }
@@ -113,6 +118,28 @@ export class FileSettingsStore implements ProviderSettingsStore {
   /** Attach the daemon secret store that holds `apiKeyStorage: 'secret-store'` provider keys. */
   setProviderKeyVault(vault: ProviderKeyVault | null): void {
     this.providerKeys = vault
+    this.movedKeyChecked = false
+  }
+
+  /**
+   * An owner's own provider that had the id of the built-in one has a new id
+   * (withBuiltInProvider), and its stored key goes with it. The built-in one has
+   * no key, so one under its id is the other's. Once, as soon as the vault opens.
+   */
+  private moveKeyOfLocal(): void {
+    const keys = this.providerKeys
+    if (this.movedKeyChecked || !keys?.available()) return
+    const moved = Array.isArray(this.data.providers) && this.data.providers.some((p: ProviderConfig | null) => p?.id === MOVED_PROVIDER_ID && p.apiKeyStorage === SECRET_STORE_KEY_STORAGE)
+    if (!moved) return
+    this.movedKeyChecked = true
+    try {
+      const key = keys.get(LOCAL_PROVIDER_ID)
+      if (key === null) return
+      if (keys.get(MOVED_PROVIDER_ID) === null) keys.set(MOVED_PROVIDER_ID, key)
+      keys.delete(LOCAL_PROVIDER_ID)
+    } catch (err) {
+      console.warn(`[FileSettingsStore] The stored key of provider "${MOVED_PROVIDER_ID}" could not be moved to its new id: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   get providerKeyVault(): ProviderKeyVault | null {
@@ -143,7 +170,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
     // partial body cannot erase hostAccessEnabled/hostApproved/executionTargets.
     // Onto the file as it is now: a host approval removed there stays removed.
     this.refreshFromDiskIfChanged()
-    this.data[key] = this.merged(key, key === 'providers' ? this.sealProviderKeys(value) : value)
+    this.data[key] = this.merged(key, key === 'providers' ? this.sealProviderKeys(withBuiltInProvider(value, this.data.providers)) : value)
     this.save([key])
   }
 
@@ -158,9 +185,9 @@ export class FileSettingsStore implements ProviderSettingsStore {
   }
 
   delete(key: string): void {
-    // Removing every provider removes their stored keys too (sealProviderKeys).
-    if (key === 'providers') this.sealProviderKeys([])
-    delete this.data[key]
+    // Removing every provider removes their stored keys too (sealProviderKeys); the built-in one stays.
+    if (key === 'providers') this.data.providers = this.sealProviderKeys(withBuiltInProvider([], this.data.providers))
+    else delete this.data[key]
     this.save([key])
   }
 
@@ -168,7 +195,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
     this.refreshFromDiskIfChanged()
     // All or nothing: every value is checked before the vault or memory changes.
     const merged = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, this.merged(key, value)]))
-    if ('providers' in merged) merged.providers = this.sealProviderKeys(merged.providers)
+    if ('providers' in merged) merged.providers = this.sealProviderKeys(withBuiltInProvider(merged.providers, this.data.providers))
     Object.assign(this.data, merged)
     this.save(Object.keys(values))
   }
@@ -176,6 +203,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
   getProvider(id: string): ProviderConfig | undefined {
     const providers = (this.data.providers as ProviderConfig[] | undefined) ?? []
     const provider = providers.find(provider => provider.id === id)
+    this.moveKeyOfLocal()
     return provider ? this.withVaultKey(provider) : undefined
   }
 
@@ -197,6 +225,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
 
   private withVaultKeys(providers: unknown): unknown {
     if (!Array.isArray(providers) || !this.providerKeys) return providers
+    this.moveKeyOfLocal()
     return providers.map(entry => (entry && typeof entry === 'object' ? this.withVaultKey(entry as ProviderConfig) : entry))
   }
 
@@ -218,6 +247,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
    * `apiKeyStatus` (added to reads) is dropped when a client echoes it back.
    */
   private sealProviderKeys(value: unknown): unknown {
+    this.moveKeyOfLocal()
     const entriesOf = (list: unknown): ProviderConfig[] => (Array.isArray(list) ? list : []).filter(p => p && typeof p === 'object')
     const before = new Map(entriesOf(this.data.providers).map(p => [p.id, p]))
     const entries = entriesOf(value)
@@ -369,6 +399,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
           if (key in this.data) merged[key] = this.data[key]
           else delete merged[key]
         }
+        seedBuiltInProvider(merged)
         this.data = merged
       }
     }

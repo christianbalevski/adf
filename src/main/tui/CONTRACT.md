@@ -133,6 +133,9 @@ interface OverlayProps { overlay: Overlay; close(): void; width: number; height:
   Studio in `src/shared/utils/skills-panel.ts` / `skill-preview.ts`).
   `context` (`src/main/tui/context/`: one loop's context usage from GET
   /agents/:id/context; `openContext(store, {agentId, loop})`).
+  `models` (`src/main/tui/models/`: local models; `openModels(store, {tab?,
+  query?})`; its tab, search and last state live in view state, so a
+  confirmation can cover it).
   `fleet.track` with props `{ folder, result? }` lists a tracked folder's
   agents and their next step (`openFolderAgents(store, folder, result?)` in
   `views/fleet/folders.ts`). Openers that take
@@ -400,6 +403,9 @@ track the real shapes.
 - API-key providers: `addProvider({type, name?, baseUrl?, defaultModel?,
   preset?, apiKey?})` (POST /runtime/providers: the key goes to the daemon's
   secret store, never the settings file, never returned) · `removeProvider(id)`
+- local models: `localModels(op, args?)` (one call for every /local-models
+  route; long work resolves when it is done). Words and option parsing come
+  from `src/main/cli/models-text.ts`, shared with `adf models`.
 - diagnostics: `agentRuntime agentTriggers agentMcp agentAdapters agentWs`
 - escape hatch: `request<T>(method, path, {query, body})`
 
@@ -565,6 +571,8 @@ belong in `helpKeys` (/help, which filters as you type).
   `tests/tui/fixtures/setup-daemon.ts` (`createSetupFetch(opts, next)`):
   channels (credentials, attach / detach, live state that comes up after a
   poll) and POST/DELETE /runtime/providers with the keys kept apart.
+  `tests/tui/fixtures/local-models-daemon.ts` (`createLocalModelsFetch(fake,
+  next)`: the /local-models routes over the CLI tests' `fakeLocalModels`).
   `tests/tui/fixtures/templates-daemon.ts` (`createTemplatesFetch({locked?,
   passwordProtected?}, next)`: every /templates route in memory, `trash`,
   `state.defaultId`); `tests/tui/fixtures/settings-daemon.ts` (tools catalog,

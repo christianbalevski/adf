@@ -1042,6 +1042,69 @@ body > canvas {
   .adf-orbital-strip { animation: none; }
 }
 
+/* The status line's avatar plays one move after another (step-moves.ts). Each
+   starts and ends at rest, so the next one follows without a jump. */
+.adf-step-avatar {
+  transform-origin: 50% 90%;
+  animation: var(--step-move) var(--step-time) ease-in-out;
+}
+/* An orbital's glow ends at its square: without the corners a tilt shows no box. */
+.adf-step-avatar > :is(img, .adf-orbital-strip) {
+  mask-image: radial-gradient(circle, #000 64%, transparent 74%);
+}
+@keyframes adf-step-sway {
+  0%, 85%, 100% { transform: rotate(0deg); }
+  15%, 55% { transform: rotate(-10deg); }
+  35%, 72% { transform: rotate(10deg); }
+}
+@keyframes adf-step-bounce {
+  0%, 20%, 38%, 52%, 100% { transform: translateY(0) scale(1, 1); }
+  5%, 23%, 41% { transform: translateY(0) scale(1.12, 0.86); }
+  12% { transform: translateY(-6px) scale(0.96, 1.05); }
+  30% { transform: translateY(-4px) scale(0.98, 1.03); }
+  46% { transform: translateY(-2px) scale(1, 1); }
+}
+@keyframes adf-step-jump {
+  0%, 60%, 100% { transform: translateY(0) scale(1, 1); }
+  14% { transform: translateY(0) scale(1.2, 0.74); }
+  30% { transform: translateY(-8px) scale(0.92, 1.1); }
+  44% { transform: translateY(0) scale(1.14, 0.82); }
+}
+@keyframes adf-step-twirl {
+  0% { transform: perspective(80px) rotateY(0deg); }
+  60%, 100% { transform: perspective(80px) rotateY(720deg); }
+}
+/* Turns about its middle: 40% above the origin the squash needs. */
+@keyframes adf-step-flip {
+  0%, 60%, 100% { transform: translateY(0) translateY(-40%) rotate(0deg) translateY(40%) scale(1, 1); }
+  12% { transform: translateY(0) translateY(-40%) rotate(0deg) translateY(40%) scale(1.16, 0.78); }
+  28% { transform: translateY(-9px) translateY(-40%) rotate(180deg) translateY(40%) scale(1, 1); animation-timing-function: ease-in; }
+  44% { transform: translateY(0) translateY(-40%) rotate(360deg) translateY(40%) scale(1, 1); }
+  50% { transform: translateY(0) translateY(-40%) rotate(360deg) translateY(40%) scale(1.12, 0.84); }
+  59.99% { transform: translateY(0) translateY(-40%) rotate(360deg) translateY(40%) scale(1, 1); }
+}
+@keyframes adf-step-shift {
+  0%, 80%, 100% { transform: translateX(0) skewX(0deg); }
+  12% { transform: translateX(-2px) skewX(8deg); }
+  22%, 34% { transform: translateX(-5px) skewX(0deg); }
+  46% { transform: translateX(0) skewX(-8deg); }
+  56%, 66% { transform: translateX(5px) skewX(0deg); }
+}
+@keyframes adf-step-phase {
+  0%, 80%, 100% { opacity: 1; filter: blur(0); transform: scale(1); }
+  25% { opacity: 0.25; filter: blur(1.5px); transform: scale(1.2); }
+  45% { opacity: 1; filter: blur(0); transform: scale(0.94); }
+  62% { opacity: 0.5; filter: blur(0.75px); transform: scale(1.1); }
+}
+@keyframes adf-step-breathe {
+  0%, 90%, 100% { transform: scale(1); }
+  25%, 65% { transform: scale(1.16); }
+  45% { transform: scale(0.92); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .adf-step-avatar { animation: none; }
+}
+
 /* Brand .pulse-ring (BRAND.md section 8): one 1.1 s ring to draw the eye once.
    Used on the overview orbital when an agent levels up. Reduced motion shows
    a static 3 px ring for as long as the class is applied. */

@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 364 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 383 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -51,6 +51,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Fleet](#tag-fleet) (13)
 - [Dashboard](#tag-dashboard) (3)
 - [Registries](#tag-registries) (6)
+- [Local models](#tag-local-models) (19)
 - [Jobs](#tag-jobs) (2)
 - [Agent files](#tag-agent-files) (28)
 - [Client (internal)](#tag-client-internal) (13)
@@ -12502,7 +12503,7 @@ Example 200 (`application/json`):
 
 **Emergency stop**
 
-Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Last, every tool call still in flight is aborted and given 5 s to return. Any part left running or failed makes the answer `success: false` naming it, and so does a tool call still running (`stillRunning`); GET /runtime/emergency-stop says when those have returned.
+Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, the local models engine, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Last, every tool call still in flight is aborted and given 5 s to return. Any part left running or failed makes the answer `success: false` naming it, and so does a tool call still running (`stillRunning`); GET /runtime/emergency-stop says when those have returned.
 
 Operation `emergencyStop` · bearer token
 
@@ -16159,6 +16160,2547 @@ Example 200 (`application/json`):
   "contentBase64": "string",
   "size": 0,
   "error": "string"
+}
+```
+
+<a id="tag-local-models"></a>
+
+## Local models
+
+Models that run on the daemon's computer: the llama.cpp engine, the model catalog, downloads and options. Agents use them through the built-in provider `local`.
+
+| Method | Path | Summary |
+|---|---|---|
+| GET | [`/local-models`](#op-getlocalmodels) | Read the state of local models |
+| PATCH | [`/local-models/settings`](#op-updatelocalmodelssettings) | Change the settings of local models |
+| POST | [`/local-models/engine/install`](#op-installlocalmodelsengine) | Install the engine |
+| POST | [`/local-models/engine/check`](#op-checklocalmodelsengine) | Look for a newer engine |
+| POST | [`/local-models/engine/start`](#op-startlocalmodelsengine) | Start the engine |
+| POST | [`/local-models/engine/stop`](#op-stoplocalmodelsengine) | Stop the engine |
+| GET | [`/local-models/engine/log`](#op-getlocalmodelsenginelog) | Read the engine log |
+| GET | [`/local-models/engine/key`](#op-getlocalmodelsenginekey) | Read the address and key of the engine's server (local callers only) |
+| GET | [`/local-models/catalog/tested`](#op-listtestedlocalmodels) | List the models tested with ADF |
+| GET | [`/local-models/catalog`](#op-searchlocalmodels) | Search Hugging Face for GGUF models |
+| GET | [`/local-models/catalog/detail`](#op-getlocalmodelscatalogentry) | Read one repository of the catalog |
+| POST | [`/local-models/models/download`](#op-downloadlocalmodel) | Start or continue a download |
+| POST | [`/local-models/models/pause`](#op-pauselocalmodeldownload) | Pause a download |
+| DELETE | [`/local-models/models`](#op-deletelocalmodel) | Delete a downloaded model |
+| POST | [`/local-models/models/load`](#op-loadlocalmodel) | Load a model into memory |
+| POST | [`/local-models/models/unload`](#op-unloadlocalmodel) | Unload a model from memory |
+| PUT | [`/local-models/models/options`](#op-setlocalmodeloptions) | Set the options of a model |
+| POST | [`/local-models/models/benchmark`](#op-benchmarklocalmodel) | Measure the speed of a model |
+| PUT | [`/local-models/token`](#op-sethuggingfacetoken) | Store a Hugging Face token |
+
+<a id="op-getlocalmodels"></a>
+
+### GET `/local-models`
+
+**Read the state of local models**
+
+Settings, engine, hardware and models, with the progress of downloads, installs and loads. Poll it to follow them. It starts nothing.
+
+Operation `getLocalModels` · bearer token
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-updatelocalmodelssettings"></a>
+
+### PATCH `/local-models/settings`
+
+**Change the settings of local models**
+
+Sets the fields that the body has. An empty `modelsDir` takes the default folder again. Options of one model have their own route, PUT /local-models/models/options. With a device token, a new folder must exist inside a folder that GET /fs/browse lists. An unknown field is refused.
+
+Operation `updateLocalModelsSettings` · bearer token
+
+**Request body** (optional): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean |  | Off: the engine does not start and the provider offers no models |
+| `modelsDir` | string |  | Folder of downloaded models. Absent: `<user data>/local-models/models` |
+| `folders` | string[] |  | More folders to read GGUF files from. They are never written to |
+| `device` | `"auto"` \| `"gpu"` \| `"cpu"` |  |  |
+| `parallel` | integer |  | Requests a model runs at the same time |
+| `maxLoaded` | integer |  | Models in memory at the same time |
+| `idleMinutes` | integer |  | Minutes without a request before a model leaves memory; 0 = never |
+| `port` | integer |  | Port of the engine's server. When it is in use, the engine takes a free one |
+
+```json
+{
+  "idleMinutes": 10
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State after the change |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-installlocalmodelsengine"></a>
+
+### POST `/local-models/engine/install`
+
+**Install the engine**
+
+Downloads the llama.cpp build of this ADF release, or `version`. Answers when the install started; `engine.progress` shows how far it is.
+
+Operation `installLocalModelsEngine` · bearer token
+
+**Request body** (optional): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string |  | A llama.cpp build |
+
+```json
+{
+  "version": "b13663"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-checklocalmodelsengine"></a>
+
+### POST `/local-models/engine/check`
+
+**Look for a newer engine**
+
+Asks GitHub for the latest llama.cpp release. `engine.update` names a build that can be installed.
+
+Operation `checkLocalModelsEngine` · bearer token
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-startlocalmodelsengine"></a>
+
+### POST `/local-models/engine/start`
+
+**Start the engine**
+
+The engine also starts by itself when an agent uses a local model.
+
+Operation `startLocalModelsEngine` · bearer token
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-stoplocalmodelsengine"></a>
+
+### POST `/local-models/engine/stop`
+
+**Stop the engine**
+
+Unloads every model and ends the engine. A download stops and can continue.
+
+Operation `stopLocalModelsEngine` · bearer token
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-getlocalmodelsenginelog"></a>
+
+### GET `/local-models/engine/log`
+
+**Read the engine log**
+
+The last lines that the engine printed.
+
+Operation `getLocalModelsEngineLog` · bearer token
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | object | Lines, oldest first |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "lines": [
+    "string"
+  ]
+}
+```
+
+<a id="op-getlocalmodelsenginekey"></a>
+
+### GET `/local-models/engine/key`
+
+**Read the address and key of the engine's server (local callers only)**
+
+For other apps on the same computer. Local callers that present this run's local proof (`X-ADF-Local-Proof`) only, in every mode; the token alone gets 403 `loopback_only`, a device token 403 `device_token_refused`. `Cache-Control: no-store`.
+
+Operation `getLocalModelsEngineKey` · bearer token
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | object | Address and key |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Not a local caller (`loopback_only`): the request came from another machine, through a proxy (forwarded headers), or — with `ADF_DAEMON_BEHIND_PROXY` — without this machine's `X-ADF-Local-Proof`. Owner secrets and shutdown are handled on the daemon host only. Or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "url": "string",
+  "key": "string"
+}
+```
+
+<a id="op-listtestedlocalmodels"></a>
+
+### GET `/local-models/catalog/tested`
+
+**List the models tested with ADF**
+
+The list ships with ADF. `recommendedModel` is the id to download on this computer.
+
+Operation `listTestedLocalModels` · bearer token
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsCatalogPage](#schema-localmodelscatalogpage) | Models |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "entries": [
+    {
+      "repo": "string",
+      "name": "string",
+      "owner": "string",
+      "description": "string",
+      "tested": true,
+      "recommendedModel": "string",
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "downloads": 0,
+      "likes": 0,
+      "updatedAt": "string",
+      "gated": true,
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "sizeBytes": 0
+    }
+  ],
+  "cursor": "string"
+}
+```
+
+<a id="op-searchlocalmodels"></a>
+
+### GET `/local-models/catalog`
+
+**Search Hugging Face for GGUF models**
+
+The daemon asks Hugging Face, with the stored token when there is one.
+
+Operation `searchLocalModels` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `query` | query | string |  | Words to look for |
+| `sort` | query | `"trending"` \| `"downloads"` \| `"recent"` |  | Order |
+| `cursor` | query | string |  | `cursor` of the page before |
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsCatalogPage](#schema-localmodelscatalogpage) | Models |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "entries": [
+    {
+      "repo": "string",
+      "name": "string",
+      "owner": "string",
+      "description": "string",
+      "tested": true,
+      "recommendedModel": "string",
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "downloads": 0,
+      "likes": 0,
+      "updatedAt": "string",
+      "gated": true,
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "sizeBytes": 0
+    }
+  ],
+  "cursor": "string"
+}
+```
+
+<a id="op-getlocalmodelscatalogentry"></a>
+
+### GET `/local-models/catalog/detail`
+
+**Read one repository of the catalog**
+
+Its files with their size and fit on this computer.
+
+Operation `getLocalModelsCatalogEntry` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `repo` | query | string | yes | Hugging Face repository, `<owner>/<name>` |
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsCatalogDetail](#schema-localmodelscatalogdetail) | Repository |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "repo": "string",
+  "name": "string",
+  "owner": "string",
+  "description": "string",
+  "tested": true,
+  "recommendedModel": "string",
+  "facts": {
+    "architecture": "string",
+    "contextLength": 0,
+    "blockCount": 0,
+    "embeddingLength": 0,
+    "headCount": 0,
+    "headCountKv": 0,
+    "keyLength": 0,
+    "valueLength": 0,
+    "slidingWindow": 0,
+    "expertCount": 0,
+    "parameterCount": 0,
+    "tools": true,
+    "reasoning": true
+  },
+  "vision": true,
+  "downloads": 0,
+  "likes": 0,
+  "updatedAt": "string",
+  "gated": true,
+  "fit": {
+    "verdict": "fits",
+    "bytes": 0,
+    "context": 0
+  },
+  "sizeBytes": 0,
+  "files": [
+    {
+      "model": "string",
+      "quant": "string",
+      "sizeBytes": 0,
+      "files": 0,
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "recommended": true,
+      "installed": true
+    }
+  ],
+  "sidecars": [
+    "mmproj"
+  ],
+  "licence": "string",
+  "url": "string"
+}
+```
+
+<a id="op-downloadlocalmodel"></a>
+
+### POST `/local-models/models/download`
+
+**Start or continue a download**
+
+Answers when the download started. Installs the engine first when it is missing. The download goes on when the client goes away.
+
+Operation `downloadLocalModel` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `model` | string | yes | Model id. Case-sensitive |
+
+```json
+{
+  "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-pauselocalmodeldownload"></a>
+
+### POST `/local-models/models/pause`
+
+**Pause a download**
+
+POST /local-models/models/download continues it.
+
+Operation `pauseLocalModelDownload` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `model` | string | yes | Model id. Case-sensitive |
+
+```json
+{
+  "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-deletelocalmodel"></a>
+
+### DELETE `/local-models/models`
+
+**Delete a downloaded model**
+
+Deletes a download, finished or not. A folder model is refused with 409 `not_deletable`.
+
+Operation `deleteLocalModel` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `model` | query | string | yes | Model id. Case-sensitive |
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-loadlocalmodel"></a>
+
+### POST `/local-models/models/load`
+
+**Load a model into memory**
+
+Starts the engine when it does not run. A model also loads by itself on its first request.
+
+Operation `loadLocalModel` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `model` | string | yes | Model id. Case-sensitive |
+
+```json
+{
+  "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State with the model loaded |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-unloadlocalmodel"></a>
+
+### POST `/local-models/models/unload`
+
+**Unload a model from memory**
+
+It loads again on its next request.
+
+Operation `unloadLocalModel` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `model` | string | yes | Model id. Case-sensitive |
+
+```json
+{
+  "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-setlocalmodeloptions"></a>
+
+### PUT `/local-models/models/options`
+
+**Set the options of a model**
+
+Replaces all options of the model; `{}` makes them automatic. A loaded model takes them with its next request, after it loads again. 400 `bad_option` names an option that is refused.
+
+Operation `setLocalModelOptions` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `model` | string | yes |  |
+| `options` | [LocalModelOptions](#schema-localmodeloptions) | yes |  |
+
+```json
+{
+  "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M",
+  "options": {
+    "context": 16384,
+    "kvCache": "q8_0"
+  }
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
+}
+```
+
+<a id="op-benchmarklocalmodel"></a>
+
+### POST `/local-models/models/benchmark`
+
+**Measure the speed of a model**
+
+Loads the model and generates text with it. With a draft head, it measures speculative decoding on and off.
+
+Operation `benchmarkLocalModel` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `model` | string | yes | Model id. Case-sensitive |
+
+```json
+{
+  "model": "unsloth/Qwen3-0.6B-GGUF:Q4_K_M"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsBenchmark](#schema-localmodelsbenchmark) | Speed |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "model": "string",
+  "promptPerSecond": 0,
+  "tokensPerSecond": 0,
+  "withoutSpeculative": 0
+}
+```
+
+<a id="op-sethuggingfacetoken"></a>
+
+### PUT `/local-models/token`
+
+**Store a Hugging Face token**
+
+For gated models. The token goes to the secret store of the daemon (the OS keychain, or the passphrase file of the owner). It is not returned. An empty token removes the stored one.
+
+Operation `setHuggingFaceToken` · bearer token
+
+**Request body** (required): object
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `token` | string | yes |  |
+
+```json
+{
+  "token": ""
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [LocalModelsState](#schema-localmodelsstate) | State |
+| 202 | [JobAccepted](#schema-jobaccepted) | The answer takes longer than a few seconds: poll GET /jobs/{jobId}. The finished job's `result` is `{ok: true, result}` with the body of the 200 answer, or `{ok: false, status, error, code}`. |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | Refused by a guard, or `gated`: the model needs an accepted licence and a Hugging Face token |
+| 404 | [ErrorResponse](#schema-errorresponse) | `model_not_found`: no such model or repository |
+| 409 | [ErrorResponse](#schema-errorresponse) | `disabled`, `engine_not_installed`, `engine_busy`, `model_not_installed`, `not_deletable` (a folder model) or `secret_store_locked` |
+| 429 | [ErrorResponse](#schema-errorresponse) | Too many jobs run on this daemon at once (128) |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 501 | [ErrorResponse](#schema-errorresponse) | `unsupported_platform`: there is no engine for this computer |
+| 502 | [ErrorResponse](#schema-errorresponse) | `engine_failed`, `model_load_failed`, or `network`: Hugging Face or GitHub did not answer |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+| 507 | [ErrorResponse](#schema-errorresponse) | `not_enough_disk` |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "settings": {
+    "enabled": true,
+    "modelsDir": "string",
+    "folders": [
+      "string"
+    ],
+    "device": "auto",
+    "parallel": 0,
+    "maxLoaded": 0,
+    "idleMinutes": 0,
+    "port": 0,
+    "models": {}
+  },
+  "engine": {
+    "status": "unsupported",
+    "version": "string",
+    "pinnedVersion": "string",
+    "update": {
+      "version": "string",
+      "tested": true,
+      "downloadBytes": 0
+    },
+    "downloadBytes": 0,
+    "progress": {
+      "doneBytes": 0,
+      "totalBytes": 0,
+      "bytesPerSecond": 0
+    },
+    "url": "string",
+    "portTaken": true,
+    "pending": true,
+    "error": "string"
+  },
+  "hardware": {
+    "platform": "string",
+    "arch": "string",
+    "cpu": "string",
+    "cores": 0,
+    "ramBytes": 0,
+    "unifiedMemory": true,
+    "gpus": [
+      {
+        "device": "string",
+        "name": "string",
+        "totalBytes": 0,
+        "freeBytes": 0,
+        "integrated": true
+      }
+    ],
+    "backend": "metal",
+    "usableBytes": 0
+  },
+  "models": [
+    {
+      "id": "string",
+      "name": "string",
+      "source": "download",
+      "path": "string",
+      "repo": "string",
+      "quant": "string",
+      "status": "downloading",
+      "error": "string",
+      "progress": {
+        "doneBytes": 0,
+        "totalBytes": 0,
+        "bytesPerSecond": 0
+      },
+      "loadProgress": 0,
+      "promptProgress": 0,
+      "sizeBytes": 0,
+      "facts": {
+        "architecture": "string",
+        "contextLength": 0,
+        "blockCount": 0,
+        "embeddingLength": 0,
+        "headCount": 0,
+        "headCountKv": 0,
+        "keyLength": 0,
+        "valueLength": 0,
+        "slidingWindow": 0,
+        "expertCount": 0,
+        "parameterCount": 0,
+        "tools": true,
+        "reasoning": true
+      },
+      "vision": true,
+      "draft": "mmproj",
+      "fit": {
+        "verdict": "fits",
+        "bytes": 0,
+        "context": 0
+      },
+      "context": 0,
+      "options": {
+        "context": 0,
+        "kvCache": "f16",
+        "speculative": true,
+        "gpuLayers": 0,
+        "vision": true,
+        "keepLoaded": true,
+        "advanced": [
+          {
+            "key": "string",
+            "value": "string"
+          }
+        ]
+      },
+      "tokensPerSecond": 0,
+      "tested": true
+    }
+  ],
+  "modelsDir": "string",
+  "freeDiskBytes": 0,
+  "foundFolders": [
+    {
+      "path": "string",
+      "app": "string",
+      "models": 0
+    }
+  ],
+  "hasHfToken": true
 }
 ```
 
@@ -20098,6 +22640,250 @@ Example 200 (`application/octet-stream`):
 ## Schemas
 
 Reusable shapes referenced above. Error bodies share [ErrorResponse](#schema-errorresponse).
+
+<a id="schema-localmodeltransfer"></a>
+
+### LocalModelTransfer
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `doneBytes` | integer | yes |  |
+| `totalBytes` | integer | yes |  |
+| `bytesPerSecond` | number |  |  |
+
+<a id="schema-localmodelfit"></a>
+
+### LocalModelFit
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `verdict` | `"fits"` \| `"slow"` \| `"too-large"` \| `"unknown"` | yes | `fits`: runs on the fast device. `slow`: runs partly or completely on the CPU. `too-large`: not enough memory. `unknown`: no size data |
+| `bytes` | number | yes | Estimated memory at `context` tokens |
+| `context` | integer | yes |  |
+
+<a id="schema-localmodelfacts"></a>
+
+### LocalModelFacts
+
+Facts of the GGUF header
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `architecture` | string |  |  |
+| `contextLength` | integer |  |  |
+| `blockCount` | integer |  |  |
+| `embeddingLength` | integer |  |  |
+| `headCount` | integer |  |  |
+| `headCountKv` | integer |  |  |
+| `keyLength` | integer |  |  |
+| `valueLength` | integer |  |  |
+| `slidingWindow` | integer |  |  |
+| `expertCount` | integer |  |  |
+| `parameterCount` | number |  |  |
+| `tools` | boolean |  | The chat template handles tool calls |
+| `reasoning` | boolean |  | The chat template or metadata shows a reasoning mode |
+
+<a id="schema-localmodeloptions"></a>
+
+### LocalModelOptions
+
+Options of one model. An absent field is automatic
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `context` | integer |  | Tokens each request can use |
+| `kvCache` | `"f16"` \| `"q8_0"` \| `"q4_0"` |  | KV cache precision, for K and V |
+| `speculative` | boolean |  | Speculative decoding. Automatic: on when the model has a draft head on disk |
+| `gpuLayers` | integer |  | Layers on the GPU. Automatic: the engine decides from free memory |
+| `vision` | boolean |  | Load the vision projector when the model has one. Automatic: on |
+| `keepLoaded` | boolean |  | The idle time does not unload the model |
+| `advanced` | object[] |  | Other `llama-server` options. Options that ADF sets itself are refused |
+| `advanced[].key` | string | yes | Long name without dashes in front |
+| `advanced[].value` | string | yes | One line |
+
+<a id="schema-localmodelssettings"></a>
+
+### LocalModelsSettings
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean | yes | Off: the engine does not start and the provider offers no models |
+| `modelsDir` | string |  | Folder of downloaded models. Absent: `<user data>/local-models/models` |
+| `folders` | string[] | yes | More folders to read GGUF files from. They are never written to |
+| `device` | `"auto"` \| `"gpu"` \| `"cpu"` | yes |  |
+| `parallel` | integer | yes | Requests a model runs at the same time |
+| `maxLoaded` | integer | yes | Models in memory at the same time |
+| `idleMinutes` | integer | yes | Minutes without a request before a model leaves memory; 0 = never |
+| `port` | integer | yes | Port of the engine's server. When it is in use, the engine takes a free one |
+| `models` | map<string, [LocalModelOptions](#schema-localmodeloptions)> | yes | Model id → options |
+
+<a id="schema-localmodelsengine"></a>
+
+### LocalModelsEngine
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `status` | `"unsupported"` \| `"not-installed"` \| `"installing"` \| `"stopped"` \| `"starting"` \| `"running"` \| `"failed"` | yes |  |
+| `version` | string |  | Installed llama.cpp build |
+| `pinnedVersion` | string | yes | The build this ADF release is tested with |
+| `update` | object |  | Another build that can be installed |
+| `update.version` | string | yes |  |
+| `update.tested` | boolean | yes |  |
+| `update.downloadBytes` | integer | yes |  |
+| `downloadBytes` | integer |  | Size of the first install |
+| `progress` | [LocalModelTransfer](#schema-localmodeltransfer) |  | Of the install |
+| `progress.doneBytes` | integer | yes |  |
+| `progress.totalBytes` | integer | yes |  |
+| `progress.bytesPerSecond` | number |  |  |
+| `url` | string |  | The server's address when it runs |
+| `portTaken` | boolean |  | The configured port was in use |
+| `pending` | boolean |  | Changed settings wait for the current request to end |
+| `error` | string |  |  |
+
+<a id="schema-localmodelshardware"></a>
+
+### LocalModelsHardware
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `platform` | string | yes |  |
+| `arch` | string | yes |  |
+| `cpu` | string | yes |  |
+| `cores` | integer | yes |  |
+| `ramBytes` | integer | yes |  |
+| `unifiedMemory` | boolean | yes | GPU and CPU share one memory |
+| `gpus` | object[] | yes |  |
+| `gpus[].device` | string | yes |  |
+| `gpus[].name` | string | yes |  |
+| `gpus[].totalBytes` | integer | yes |  |
+| `gpus[].freeBytes` | integer | yes |  |
+| `gpus[].integrated` | boolean | yes | Shares system memory and is not used in automatic mode |
+| `backend` | `"metal"` \| `"vulkan"` \| `"cpu"` | yes | What the engine runs on with the current settings |
+| `usableBytes` | integer | yes | Memory a model can use on the fast device |
+
+<a id="schema-localmodel"></a>
+
+### LocalModel
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes | The model id agents use: `<owner>/<repo>:<quant>` for a download, the path under the folder for a folder model. Case-sensitive |
+| `name` | string | yes |  |
+| `source` | `"download"` \| `"folder"` | yes |  |
+| `path` | string |  | Folder models: the file |
+| `repo` | string |  |  |
+| `quant` | string |  |  |
+| `status` | `"downloading"` \| `"paused"` \| `"unloaded"` \| `"loading"` \| `"loaded"` \| `"failed"` | yes | `paused`: a download that stopped and can continue |
+| `error` | string |  |  |
+| `progress` | [LocalModelTransfer](#schema-localmodeltransfer) |  |  |
+| `loadProgress` | number |  | 0 to 1 while `loading` |
+| `promptProgress` | number |  | 0 to 1 while the model reads the prompt of a request, without the part it kept from the last one |
+| `sizeBytes` | integer |  |  |
+| `facts` | [LocalModelFacts](#schema-localmodelfacts) |  |  |
+| `vision` | boolean | yes |  |
+| `draft` | `"mmproj"` \| `"mtp"` \| `"dflash"` \| `"eagle3"` \| `"dspark"` |  | A draft head is on disk |
+| `fit` | [LocalModelFit](#schema-localmodelfit) |  |  |
+| `context` | integer |  | Tokens each request can use |
+| `options` | [LocalModelOptions](#schema-localmodeloptions) | yes |  |
+| `tokensPerSecond` | number |  | From the last request or benchmark in this daemon run |
+| `tested` | boolean |  |  |
+
+<a id="schema-localmodelsstate"></a>
+
+### LocalModelsState
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settings` | [LocalModelsSettings](#schema-localmodelssettings) | yes |  |
+| `engine` | [LocalModelsEngine](#schema-localmodelsengine) | yes |  |
+| `hardware` | [LocalModelsHardware](#schema-localmodelshardware) | yes |  |
+| `models` | [LocalModel](#schema-localmodel)[] | yes |  |
+| `modelsDir` | string | yes |  |
+| `freeDiskBytes` | number |  |  |
+| `foundFolders` | object[] | yes | Model folders of other apps on this computer that are not in `settings.folders` |
+| `foundFolders[].path` | string | yes |  |
+| `foundFolders[].app` | string | yes |  |
+| `foundFolders[].models` | integer | yes |  |
+| `hasHfToken` | boolean | yes | A Hugging Face token is stored |
+
+<a id="schema-localmodelscatalogentry"></a>
+
+### LocalModelsCatalogEntry
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `repo` | string | yes | Hugging Face repository |
+| `name` | string | yes |  |
+| `owner` | string | yes |  |
+| `description` | string |  | Tested entries only |
+| `tested` | boolean | yes |  |
+| `recommendedModel` | string |  | Tested entries: the model id to download on this computer |
+| `facts` | [LocalModelFacts](#schema-localmodelfacts) | yes |  |
+| `vision` | boolean | yes |  |
+| `downloads` | integer |  |  |
+| `likes` | integer |  |  |
+| `updatedAt` | string |  |  |
+| `gated` | boolean | yes | Needs an accepted licence and a Hugging Face token |
+| `fit` | [LocalModelFit](#schema-localmodelfit) |  | Best fit over the repository's files; absent in search results |
+| `fit.verdict` | `"fits"` \| `"slow"` \| `"too-large"` \| `"unknown"` | yes | `fits`: runs on the fast device. `slow`: runs partly or completely on the CPU. `too-large`: not enough memory. `unknown`: no size data |
+| `fit.bytes` | number | yes | Estimated memory at `context` tokens |
+| `fit.context` | integer | yes |  |
+| `sizeBytes` | integer |  |  |
+
+<a id="schema-localmodelscatalogpage"></a>
+
+### LocalModelsCatalogPage
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `entries` | [LocalModelsCatalogEntry](#schema-localmodelscatalogentry)[] | yes |  |
+| `cursor` | string |  | Pass back to get the next page |
+
+<a id="schema-localmodelscatalogdetail"></a>
+
+### LocalModelsCatalogDetail
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `repo` | string | yes | Hugging Face repository |
+| `name` | string | yes |  |
+| `owner` | string | yes |  |
+| `description` | string |  | Tested entries only |
+| `tested` | boolean | yes |  |
+| `recommendedModel` | string |  | Tested entries: the model id to download on this computer |
+| `facts` | [LocalModelFacts](#schema-localmodelfacts) | yes |  |
+| `vision` | boolean | yes |  |
+| `downloads` | integer |  |  |
+| `likes` | integer |  |  |
+| `updatedAt` | string |  |  |
+| `gated` | boolean | yes | Needs an accepted licence and a Hugging Face token |
+| `fit` | [LocalModelFit](#schema-localmodelfit) |  | Best fit over the repository's files; absent in search results |
+| `fit.verdict` | `"fits"` \| `"slow"` \| `"too-large"` \| `"unknown"` | yes | `fits`: runs on the fast device. `slow`: runs partly or completely on the CPU. `too-large`: not enough memory. `unknown`: no size data |
+| `fit.bytes` | number | yes | Estimated memory at `context` tokens |
+| `fit.context` | integer | yes |  |
+| `sizeBytes` | integer |  |  |
+| `files` | object[] | yes |  |
+| `files[].model` | string | yes | The id to download |
+| `files[].quant` | string | yes |  |
+| `files[].sizeBytes` | integer | yes |  |
+| `files[].files` | integer | yes | Shards of this quant |
+| `files[].fit` | [LocalModelFit](#schema-localmodelfit) | yes |  |
+| `files[].recommended` | boolean | yes |  |
+| `files[].installed` | boolean | yes |  |
+| `sidecars` | `"mmproj"` \| `"mtp"` \| `"dflash"` \| `"eagle3"` \| `"dspark"`[] | yes | Sidecars the repository offers |
+| `licence` | string |  |  |
+| `url` | string | yes |  |
+
+<a id="schema-localmodelsbenchmark"></a>
+
+### LocalModelsBenchmark
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `model` | string | yes |  |
+| `promptPerSecond` | number | yes | Prompt tokens per second |
+| `tokensPerSecond` | number | yes | Generated tokens per second |
+| `withoutSpeculative` | number |  | Generated tokens per second without speculative decoding; only when the model has a draft head |
 
 <a id="schema-abortresponse"></a>
 

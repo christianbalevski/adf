@@ -43,6 +43,17 @@ export interface ClaudeAuthStatusView {
   flowError?: string
 }
 
+/** How `localModels` rejects: `message` is the sentence to show, also as String(failure). */
+export interface LocalModelsFailure {
+  message: string
+  /** A LocalModelsErrorCode, or the daemon's code for a refused request. */
+  code?: string
+  toString(): string
+}
+
+/** The answer of the LOCAL_MODELS_CALL channel; `adfApi.localModels` returns `result` or throws the failure. */
+export type LocalModelsAnswer = { ok: true; result: unknown } | { ok: false; error: string; code?: string }
+
 export interface AdfApi {
   // App
   getAppVersion: () => Promise<string>
@@ -240,6 +251,10 @@ export interface AdfApi {
   // Stream bindings that run a program on the runtime's computer
   listHostBindings: (args?: { agent?: string; environment?: boolean }) => Promise<import('../shared/types/host-bindings.types').HostBindingList>
   setHostBinding: (change: import('../shared/types/host-bindings.types').HostBindingChange) => Promise<{ success: boolean; error?: string }>
+
+  // Local models
+  /** One operation of the runtime's local models. A refusal rejects with a LocalModelsFailure: `message` is the sentence to show, `code` the reason. */
+  localModels: import('../shared/types/local-models.types').LocalModelsCall
 
   // Agents that use an MCP server of the runtime's settings
   listMcpAccess: (args?: { agent?: string }) => Promise<import('../shared/types/mcp-access.types').McpAccessList>

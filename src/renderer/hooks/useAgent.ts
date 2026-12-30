@@ -14,7 +14,9 @@ import { nanoid } from 'nanoid'
 import type { AskQuestion } from '../../shared/utils/ask-form'
 import { findApprovalTargetEntry } from './approval-target'
 import { interruptedBlockIndexes, lacksSeq, pendingBlockIndexes, pendingToolResultIndexes } from './live-seq'
-import { deliverQueuedMessages } from '../utils/queued-delivery'
+import { deliverAfterCompaction, deliverQueuedMessages } from '../utils/queued-delivery'
+import { compactsBetweenTurns } from '../utils/loop-activity'
+import type { WatchedTurn } from '../utils/turn-times'
 import { openAgentKey, openApi, useOpenRuntime } from '../utils/runtime-api'
 import { captureAgentView, isCurrentAgentView } from '../utils/agent-view'
 
@@ -61,6 +63,12 @@ export function applyConfig(config: AgentConfig | null): void {
   if (store.config && config && JSON.stringify(store.config) === JSON.stringify(config)) return
   store.setConfig(config)
 }
+
+/** After one of these the model no longer writes the call `tool_call_writing` announced. */
+const ENDS_WRITING_CALL: ReadonlySet<AgentExecutionEvent['type']> = new Set([
+  'state_changed', 'text_delta', 'text_delta_batch', 'thinking_delta', 'thinking_delta_batch',
+  'tool_call_start', 'turn_complete', 'error', 'chat_updated',
+])
 
 /**
  * Build the agent-event handler.
@@ -138,6 +146,16 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
     store.stampSeq(pendingBlockIndexes(log), seq, loop)
   }
 
+  /** Notes on the turn's last row when it ran: the rows alone lose the start of a turn whose history was compacted. */
+  const endWatchedTurn = (endedAt: number, loop: string): void => {
+    const store = useAgentStore.getState()
+    const { workingSince, log } = selectLoopSlice(store, loop)
+    if (workingSince === null) return
+    const turn: WatchedTurn = { ...(workingSince && { startedAt: workingSince }), endedAt }
+    store.updateEntryAt(log.length - 1, (entry) => { entry.metadata = { ...entry.metadata, turn } }, loop)
+    store.setWorkingSince(null, loop)
+  }
+
   /** `metadata.seq` for an entry whose row was persisted before the event. */
   const seqMeta = (payload: { seq?: unknown }): { seq: number } | undefined =>
     typeof payload.seq === 'number' ? { seq: payload.seq } : undefined
@@ -151,11 +169,16 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
     // otherwise, so side-loop streams can never splice into main's log.
     const loop = event.loop ?? MAIN_LOOP
     const slice = selectLoopSlice(agentStore, loop)
+    if (ENDS_WRITING_CALL.has(event.type)) agentStore.setWritingCall(null, loop)
+    const compacting = compactsBetweenTurns(slice)
 
     switch (event.type) {
       case 'state_changed': {
         const payload = event.payload as { state: string; recovery_at?: number | null }
         const displayState = toDisplayState(payload.state)
+        const running = displayState === 'active' || displayState === 'suspended'
+        if (running && slice.workingSince === null) agentStore.setWorkingSince(event.timestamp, loop)
+        else if (!running) endWatchedTurn(event.timestamp, loop)
         agentStore.setState(payload.state, loop, payload.recovery_at)
 
         // The executor stopped waiting on its ask (answered, stop, interrupt):
@@ -258,6 +281,14 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
             timestamp: event.timestamp
           }, loop)
         }
+        break
+      }
+
+      case 'tool_call_writing': {
+        // Sent again with `input` once the model has written what the call is for.
+        const { name, input } = event.payload as { name: string; input?: unknown }
+        const begun = input === undefined ? null : selectLoopSlice(agentStore, loop).writingCall
+        agentStore.setWritingCall({ tool: name, since: begun?.tool === name ? begun.since : event.timestamp, ...(input !== undefined && { input }) }, loop)
         break
       }
 
@@ -454,6 +485,8 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         if (turnPayload.targetState) {
           const target = turnPayload.targetState as AgentState
           if ([...AGENT_STATES, 'error'].includes(target)) {
+            // Before the state: off forgets the turn's start.
+            if (target === 'off') endWatchedTurn(event.timestamp, loop)
             agentStore.setState(target, loop)
           }
         }
@@ -678,6 +711,11 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         useEditorTabsStore.getState().updateTabFromExternal(payload.path, payload.content, payload.revision !== undefined ? { revision: payload.revision, writer: payload.writer } : undefined)
         break
       }
+    }
+
+    if (compacting && !compactsBetweenTurns(selectLoopSlice(useAgentStore.getState(), loop))) {
+      const key = openAgentKey()
+      if (key) deliverAfterCompaction(key, loop)
     }
   }
 }

@@ -288,4 +288,20 @@ describe('OrbitalCreature', () => {
       expect(hib.out.spin).toBeLessThan(off.out.spin)
     })
   })
+
+  it('dances while compacting: hops, leans to both sides and spins', () => {
+    const c = new OrbitalCreature({ size: 64, ...QUIET_CREATURE })
+    c.setMood(0, creatureMoodFor('compacting'))
+    let left = 0, right = 0, height = 0, spin = 0
+    run(c, 0, 5000, () => {
+      left = Math.min(left, c.out.rot)
+      right = Math.max(right, c.out.rot)
+      height = Math.min(height, c.out.y)
+      spin = Math.max(spin, c.out.spin)
+    })
+    expect(left).toBeLessThan(-0.05)
+    expect(right).toBeGreaterThan(0.05)
+    expect(height).toBeLessThan(-2)
+    expect(spin).toBeGreaterThan(2)
+  })
 })

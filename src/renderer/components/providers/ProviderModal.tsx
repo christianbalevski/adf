@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProviderConfig, ProviderKeyStatus } from '../../../shared/types/ipc.types'
 import {
+  LOCAL_MODELS_CATALOG_ENTRY,
   PROVIDER_CATALOG,
   PROVIDER_CATALOG_GROUPS,
   catalogEntryForProvider,
@@ -17,6 +18,9 @@ import { providerDotClass, providerStatusLabel, type ProviderTestStatus } from '
 import { hasCredential, keyProblemText, shownStatus, storedKeyProblem } from './provider-ready'
 import { editPlaceholderField } from '../../utils/placeholder-field'
 import { PickerTile } from '../common/PickerTile'
+import { isLocalProvider, providerIcon } from './local-provider'
+import { ProviderSaveError } from './ProviderSaveError'
+import { LocalProviderForm } from '../local-models/LocalProviderForm'
 
 export interface SubscriptionAuthState {
   authenticated: boolean
@@ -57,7 +61,7 @@ export interface ModelListState {
   loading?: boolean
 }
 
-interface ProviderModalProps {
+export interface ProviderModalProps {
   open: boolean
   onClose: () => void
   /** null = choose a provider to add */
@@ -88,7 +92,9 @@ interface ProviderModalProps {
    * Done on the form. Defaults to onClose; the at-need sheet passes its own
    * so "Done" (apply and start) and Escape/X (cancel) can differ.
    */
-  onDone?: () => void
+  onDone?: (model?: string) => void
+  /** Offers Local models first in the picker (the at-need sheet). In Settings it has its own row instead. */
+  onPickLocal?: () => void
   /**
    * Done stays disabled until the provider has a key or a sign-in and a
    * default model, with this text under the model field. The at-need sheet
@@ -105,7 +111,8 @@ export function ProviderModal(props: ProviderModalProps) {
   return (
     <Dialog open={open} onClose={onClose} title={title} wide lightDismiss={!provider}>
       {props.intro && <p className="mb-3 text-[12px] text-[var(--adf-ui-text-muted)]">{props.intro}</p>}
-      {provider ? <ProviderForm key={provider.id} {...props} provider={provider} entry={entry} /> : <ProviderPicker onPick={props.onPick} />}
+      {provider && isLocalProvider(provider) ? <LocalProviderForm {...props} provider={provider} />
+        : provider ? <ProviderForm key={provider.id} {...props} provider={provider} entry={entry} /> : <ProviderPicker onPick={props.onPick} onPickLocal={props.onPickLocal} />}
     </Dialog>
   )
 }
@@ -114,13 +121,14 @@ export function ProviderModal(props: ProviderModalProps) {
 // Picker
 // ---------------------------------------------------------------------------
 
-function ProviderPicker({ onPick }: { onPick: (entry: ProviderCatalogEntry) => void }) {
+function ProviderPicker({ onPick, onPickLocal }: { onPick: (entry: ProviderCatalogEntry) => void; onPickLocal?: () => void }) {
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
   const visible = useMemo(
     () => (q ? PROVIDER_CATALOG.filter((e) => `${e.label} ${e.description} ${e.type}`.toLowerCase().includes(q)) : PROVIDER_CATALOG),
     [q],
   )
+  const showLocal = !!onPickLocal && 'local models built in download llama.cpp gguf offline'.includes(q)
 
   return (
     <div className="space-y-3">
@@ -133,6 +141,22 @@ function ProviderPicker({ onPick }: { onPick: (entry: ProviderCatalogEntry) => v
         aria-label="Search providers"
       />
       <div className="max-h-[60vh] space-y-4 overflow-y-auto pr-1">
+        {showLocal && (
+          <section>
+            <div className="mb-1.5 flex items-baseline gap-2">
+              <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--adf-ui-text-muted)]">Built in</h3>
+              <span className="text-[11px] text-[var(--adf-ui-text-subtle)]">No account or key</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <PickerTile
+                icon={<BrandMark iconKey={providerIcon(LOCAL_MODELS_CATALOG_ENTRY)} label={LOCAL_MODELS_CATALOG_ENTRY.label} size={28} />}
+                title={LOCAL_MODELS_CATALOG_ENTRY.label}
+                detail="Download a model and run it on the server."
+                onClick={() => onPickLocal?.()}
+              />
+            </div>
+          </section>
+        )}
         {PROVIDER_CATALOG_GROUPS.map((group) => {
           const entries = visible.filter((e) => e.group === group.id)
           if (entries.length === 0) return null
@@ -156,7 +180,7 @@ function ProviderPicker({ onPick }: { onPick: (entry: ProviderCatalogEntry) => v
             </section>
           )
         })}
-        {visible.length === 0 && (
+        {visible.length === 0 && !showLocal && (
           <p className="py-6 text-center text-[12px] text-[var(--adf-ui-text-subtle)]">
             Nothing matches. Any endpoint that speaks the OpenAI API works with the OpenAI-compatible tile.
           </p>
@@ -177,15 +201,6 @@ function Field({ label, hint, children }: { label: string; hint?: React.ReactNod
       {children}
       {hint && <p className="mt-0.5 text-[10.5px] text-[var(--adf-ui-text-subtle)]">{hint}</p>}
     </div>
-  )
-}
-
-/** A refused save, on the provider's row and atop its form: the edits shown are not saved. */
-export function ProviderSaveError({ message }: { message: string }) {
-  return (
-    <p role="alert" className="rounded-[var(--adf-ui-control-radius)] bg-[var(--adf-ui-danger-subtle)] px-3 py-2 text-[12px] leading-5 text-[var(--adf-ui-danger)]">
-      Not saved: {message}
-    </p>
   )
 }
 
@@ -359,7 +374,7 @@ function ProviderForm({
         <Button variant="ghost" size="compact" className="text-[var(--adf-ui-danger)]" onClick={onRemove}>Remove provider</Button>
         <span className="flex items-center gap-2">
           {doneReason && <span className="text-[11px] text-[var(--adf-ui-text-subtle)]">{doneReason}</span>}
-          <Button variant="primary" onClick={onDone ?? onClose} disabled={doneBlocked}>Done</Button>
+          <Button variant="primary" onClick={() => (onDone ?? onClose)()} disabled={doneBlocked}>Done</Button>
         </span>
       </div>
     </div>

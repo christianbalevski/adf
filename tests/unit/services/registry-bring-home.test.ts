@@ -34,7 +34,7 @@ beforeEach(() => {
 afterEach(() => { rmSync(root, { recursive: true, force: true }) })
 
 const providers: ProviderConfig[] = [
-  { id: 'local', type: 'openai-compatible', name: 'Local', baseUrl: 'http://127.0.0.1:1/v1' },
+  { id: 'own', type: 'openai-compatible', name: 'Local', baseUrl: 'http://127.0.0.1:1/v1' },
   { id: 'anthropic', type: 'anthropic', name: 'Anthropic', baseUrl: '', apiKey: 'sk-ant-SECRET', defaultModel: 'claude-x' },
 ]
 
@@ -62,7 +62,7 @@ describe('bringRegistryAgentHome', () => {
     const ws2 = AdfWorkspace.open(join(folder, 'agent-1 (2).adf'))
     try {
       // No default id: the first provider; it has no default model, so the author's is kept.
-      expect(ws2.getAgentConfig().model).toMatchObject({ provider: 'local', model_id: 'author-model' })
+      expect(ws2.getAgentConfig().model).toMatchObject({ provider: 'own', model_id: 'author-model' })
       expect(ws2.getAgentConfig().name).toBe('agent-1 (2)')
     } finally {
       ws2.close()

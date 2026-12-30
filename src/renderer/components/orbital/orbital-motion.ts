@@ -15,6 +15,7 @@ export type OrbitalMotionState =
   | 'idle'
   | 'thinking'
   | 'tool'
+  | 'compacting'
   | 'error'
 
 export interface OrbitalMotion {
@@ -38,6 +39,7 @@ export function orbitalMotion(state: OrbitalMotionState): OrbitalMotion {
     case 'thinking':
       return { spin: 0.4, phase: 1, alpha: 1 }
     case 'tool':
+    case 'compacting':
       return { spin: 0.4, phase: 4, alpha: 1 }
     case 'idle':
     case 'error':
@@ -70,6 +72,7 @@ const MOODS = {
   idle: CALM_MOOD,
   thinking: { ...CALM_MOOD, turn: 2.5, phase: 2, beats: false, awake: true, active: true },
   tool: { ...CALM_MOOD, turn: 3, phase: 4, beats: false, awake: true, spins: true, active: true },
+  compacting: { ...CALM_MOOD, turn: 3, phase: 4, beats: false, awake: true, dances: true, active: true },
   waiting: { ...CALM_MOOD, phase: 1.2, beats: false, awake: true, attentive: true },
   error: { ...CALM_MOOD, turn: 0.3, phase: 0.3, alpha: 0.8, beats: false },
   off: { ...CALM_MOOD, beats: false, sleep: 1 },
@@ -79,7 +82,7 @@ const MOODS = {
 /**
  * How an alive orbital acts out an agent's state, on top of its own life
  * (OrbitalCreature.setMood): thinking turns and cycles faster, a tool faster
- * still with an occasional spin, waiting on the user (approval, ask) perks up
+ * still with an occasional spin, compacting dances, waiting on the user (approval, ask) perks up
  * and looks at them, an error goes still-ish and a little dim, stopped dozes,
  * hibernating dozes deeper. Returns shared constants: compare by identity.
  */
@@ -88,6 +91,7 @@ export function creatureMoodFor(state: OrbitalMotionState, waiting = false): Cre
   switch (state) {
     case 'thinking':
     case 'tool':
+    case 'compacting':
     case 'error':
     case 'hibernate':
       return MOODS[state]

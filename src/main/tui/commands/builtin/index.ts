@@ -13,7 +13,7 @@ import { TERMINAL_SETUP_OVERLAY } from '../../app/terminal-setup'
 import { identityActions, identityCommand, newAgentCommand } from './identity'
 import { authActions, authCommand, loginCommand, logoutCommand } from './auth'
 import { copySiteCommand, openSiteCommand, webActions, webCommand } from './web'
-import { channelsCommand, mcpCommand, providerCommand, setupActions, welcomeCommand } from './setup'
+import { channelsCommand, mcpCommand, modelsCommand, providerCommand, setupActions, welcomeCommand } from './setup'
 import { templatesActions, templatesCommand } from './templates'
 import { skillsActions, skillsCommand } from './skills'
 import { contextActions, contextCommand } from './context'
@@ -231,6 +231,7 @@ const commands: SlashCommand[] = [
   welcomeCommand,
   channelsCommand,
   providerCommand,
+  modelsCommand,
   mcpCommand,
   templatesCommand,
   skillsCommand,

@@ -18,7 +18,7 @@
  * Options scale it down for a smaller, quieter orbital (amplitude, gaze
  * range, beat spacing, doze delay). A mood (`setMood`, see creatureMoodFor in
  * orbital-motion.ts) layers an agent's real state on top: turn and phase
- * speed, dimming, forced doze, attentive perk hops, occasional tool spins,
+ * speed, dimming, forced doze, attentive perk hops, occasional tool spins, a dance,
  * and a small settle hop when a turn ends.
  *
  * `out` is one object reused every frame; nothing allocates per step.
@@ -77,12 +77,14 @@ export interface CreatureMood {
   attentive: boolean
   /** Occasional small spins (running a tool). */
   spins: boolean
+  /** Hops from side to side with a spin at every fourth hop (compacting). */
+  dances: boolean
   /** A turn is running; leaving it settles with a small hop. */
   active: boolean
 }
 
 export const CALM_MOOD: CreatureMood = {
-  turn: 1, phase: 1, alpha: 1, beats: true, awake: false, sleep: 0, attentive: false, spins: false, active: false
+  turn: 1, phase: 1, alpha: 1, beats: true, awake: false, sleep: 0, attentive: false, spins: false, dances: false, active: false
 }
 
 /** Base axial turn, rad/s. Slow: the shape should read as resting, not busy. */
@@ -102,6 +104,8 @@ export const ATTEND_SPREAD_MS = 1200
 /** Tool: a small spin every TOOL_SPIN_MIN_MS + up to TOOL_SPIN_SPREAD_MS. */
 export const TOOL_SPIN_MIN_MS = 3500
 export const TOOL_SPIN_SPREAD_MS = 4000
+/** Dance: one hop per step, leaning to the other side each time. */
+export const DANCE_STEP_MS = 620
 
 interface Hop { t0: number; dur: number; h: number }
 type BeatKind = 'spin' | 'look'
@@ -122,6 +126,8 @@ export class OrbitalCreature {
   private mood: CreatureMood = CALM_MOOD
   private nextAttend = 0
   private nextToolSpin = 0
+  private nextDance = 0
+  private danceStep = 0
   private started = false
   private clock = 0
   private lastActivity = 0
@@ -229,6 +235,7 @@ export class OrbitalCreature {
     if (prev === mood) return
     this.mood = mood
     if (mood.attentive && !prev.attentive) this.nextAttend = now + 400
+    if (mood.dances && !prev.dances) { this.nextDance = now; this.danceStep = 0 }
     if (mood.spins && !prev.spins) this.nextToolSpin = now + 1500 + this.rand() * 2000
     // Not into an error or a doze: those stay still.
     if (prev.active && !mood.active && mood.sleep === 0 && mood.turn >= 1) this.hop(now, 0.07, 300)
@@ -266,6 +273,11 @@ export class OrbitalCreature {
       if (m.spins && now >= this.nextToolSpin) {
         this.spin(2.5 * amp)
         this.nextToolSpin = now + TOOL_SPIN_MIN_MS + this.rand() * TOOL_SPIN_SPREAD_MS
+      }
+      if (m.dances && now >= this.nextDance) {
+        this.hop(now, 0.1, 300)
+        if (++this.danceStep % 4 === 0) this.spin(5 * amp)
+        this.nextDance = now + DANCE_STEP_MS
       }
     }
 
@@ -364,6 +376,7 @@ export class OrbitalCreature {
     gx *= this.gazeRange
     gy *= this.gazeRange
     if (this.hasPointer) leanT = clamp(this.px / 500, -1, 1) * LEAN_MAX * amp
+    if (m.dances) leanT = (this.danceStep % 2 ? 1 : -1) * LEAN_MAX * 1.5 * amp
     if (dz > 0.01) {
       gx = lerp(gx, 0, dz)
       gy = lerp(gy, 0.55, dz)

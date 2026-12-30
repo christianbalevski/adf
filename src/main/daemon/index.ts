@@ -67,6 +67,9 @@ import { testSeamsAllowed } from '../utils/test-seams'
 import { STALE_SNAPSHOT_MS, sweepStaleSnapshots } from './file-ops'
 import { maxDepthOf, storedDirs } from './tracked-dirs'
 import { removeTrialLeftovers } from '../adf/db-trial'
+import { setLocalModelsGateway } from '../local-models/contract'
+import { createDaemonLocalModels } from './local-models-wiring'
+import { getUserDataPath } from '../utils/user-data-path'
 
 // Defined by the builds that ship the daemon (electron.vite.config.ts for
 // out/main/daemon.js, scripts/build-npm.mjs for the npm package).
@@ -82,6 +85,7 @@ process.stderr?.on('error', () => {})
 // Ctrl+C or crash during boot still exits instead of leaking children. Once
 // the host exists, they run its bounded shutdown.
 const FATAL_SHUTDOWN_BUDGET_MS = 20_000
+const LOCAL_MODELS_STOP_MS = 5_000
 let hostForShutdown: { stop(): Promise<void> } | null = null
 let shutdownStarted = false
 
@@ -214,6 +218,9 @@ settings.setProviderKeyVault(ownerIdentity.providerKeys)
   const initial = ownerIdentity.refresh()
   console.log(`[ADF Daemon] Owner identity: ${initial.status}${initial.ownerDid ? ` (${initial.ownerDid})` : ''}, ${initial.storage} storage — ${initial.message}`)
 }
+// Models that run on this computer. Nothing loads or starts until one is used.
+const localModels = createDaemonLocalModels({ userDataDir: getUserDataPath(), settings, vault: ownerIdentity.providerKeys })
+setLocalModelsGateway(localModels.gateway)
 // Unlock cascade: Studio's runtime key when adopted (design daemon-backend.md
 // §5.3), then the daemon's own runtime-enc-key, then the owner key.
 setWorkspaceIdentityHooks(ownerIdentity.workspaceHooks())
@@ -485,7 +492,7 @@ const daemon = new DaemonHost({
   // Services the W1-D gap routes reach (routes/gap-deps.ts): emergency stop
   // stops the mesh server and sandbox workers; MCP admin shares the uv
   // install and the app-level OAuth store (DaemonAppOAuthStore) the builder uses.
-  routes: { startedBy, gaps: daemonGapRouteDeps({ codeSandboxService, meshServer, uvManager, mcpAppOAuthStore: ownerIdentity.mcpOAuth }), trackedDirWatcher, remoteAccess, computeTransfer },
+  routes: { startedBy, gaps: daemonGapRouteDeps({ codeSandboxService, meshServer, uvManager, mcpAppOAuthStore: ownerIdentity.mcpOAuth }), trackedDirWatcher, remoteAccess, computeTransfer, localModels },
   // POST/DELETE /tracked-dirs: the mesh resolves agents by tracked root, so
   // it must see the new list now, not at the next boot.
   onTrackedDirectoriesChanged: (dirs) => meshManager.setTrackedDirectories(dirs),
@@ -550,6 +557,8 @@ const daemon = new DaemonHost({
   onShutdown: [
     // Agent teardown records final outcomes after the initial durability flush.
     () => approvalHub.flushPersistence(),
+    // After the agents, whose requests it answers. One that does not end in time is killed with the tracked children below.
+    () => withDeadline(localModels.close(), LOCAL_MODELS_STOP_MS, () => console.warn('[ADF Daemon] The local models engine is still stopping; it is killed.')),
     () => trackedDirWatcher.close(),
     () => agentFactory.stopTemplatesWatcher(),
     () => wsConnectionManager.stopAll(),
@@ -659,6 +668,7 @@ withSource('system:daemon', () => {
       approvalHub.initializePersistence(`${settingsPath}.notifications.json`)
       sweepMcpSignIns({ store: ownerIdentity.mcpOAuth, settings, onReady: (listener) => ownerIdentity.onReady(listener) })
       console.log(`[ADF Daemon] Listening on http://${address.host}:${address.port}`)
+      void localModels.stopLeftover().catch(err => console.warn('[ADF Daemon] Leftover local models engine:', err instanceof Error ? err.message : err))
       // Stale scratch belongs to dead processes; it does not gate readiness.
       void purgeStaleProcessDirs().catch(err => console.warn('[ADF Daemon] Stale scratch purge failed:', err))
       console.log(`[ADF Daemon] Settings: ${settings.filePath ?? '(memory)'}`)

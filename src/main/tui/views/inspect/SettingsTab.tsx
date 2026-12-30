@@ -18,6 +18,7 @@ import { MAIN_LOOP } from '../../api/types'
 import type { AgentConfig } from '../../api/types'
 import type { TuiActions } from '../../state/store'
 import type { DaemonClient } from '../../api/client'
+import { useThresholds } from '../../context/thresholds'
 import { useInspectState } from './state'
 import {
   contextTokens, setAutonomous, setAutostart, setHostAccess, setInboxMode, setNewMcpToolsRestricted, setReceive,
@@ -123,7 +124,8 @@ export function SettingsTab({ agentId, width, height, focused }: { agentId: stri
     void loadContextUsage(client, agentId, loopNames).then(context => setExtras(e => ({ ...e, context })))
   }, [loopNames.join(',')])
 
-  const rows = config ? settingRows(config, extras) : []
+  const thresholds = useThresholds(agentId, config, [MAIN_LOOP])
+  const rows = config ? settingRows(config, { ...extras, thresholds }) : []
   const index = Math.min(inspect.settingsIndex ?? 0, Math.max(0, rows.length - 1))
 
   useKeys((input, key) => {

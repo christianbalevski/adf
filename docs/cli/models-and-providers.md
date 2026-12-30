@@ -1,13 +1,29 @@
 # Models and providers
 
-An agent needs a model provider: an API key, a local model server, or a
-Claude, ChatGPT or Grok subscription signed in on the daemon.
+An agent needs a model provider: a model that ADF runs on the daemon's
+computer, an API key, another local model server, or a Claude, ChatGPT or Grok
+subscription signed in on the daemon.
+
+## Local models
+
+ADF downloads open-weight models and runs them itself. `/models` opens them in
+the terminal app:
+
+| Tab | What it does |
+|---|---|
+| **Installed** | The models on the daemon's computer. `Enter` gives one to the selected agent › loop, `Space` loads or unloads it, `e` opens its options, `p` pauses or continues a download, `b` measures its speed, `d` deletes it (asks) |
+| **Find** | Recommended models, each with a label that says whether it fits. Type to search Hugging Face. `Enter` lists the files, and `Enter` on a file downloads it |
+| **Engine** | The engine, the computer and the folders. `s` starts or stops the engine, `u` updates it, `e` opens the settings, `f` adds LM Studio's folder when there is one |
+
+`←` and `→` change the tab. `/models <words>` opens a search. One-shot: `adf
+models` ([commands](reference.md)). The guide is
+[Local Models](../guides/local-models.md).
 
 ## API keys and local servers
 
 `/provider add` (or the welcome's "Connect a model", or the palette) lists
-every provider Studio knows: subscriptions first (they open the sign-in
-dialog), then APIs (Anthropic, OpenAI, OpenRouter, Gemini, Groq, …), local
+every provider Studio knows: Local models first (it opens `/models`), then
+subscriptions (they open the sign-in dialog), APIs (Anthropic, OpenAI, OpenRouter, Gemini, Groq, …), local
 servers (Ollama, LM Studio, …) and any OpenAI-compatible URL. `/` filters.
 The form asks for a name, the base URL when needed, the API key (as dots,
 with where to get one) and an optional default model.
@@ -21,7 +37,7 @@ only "has a key"). When that store is locked, the identity dialog opens first.
 |---|---|
 | `/provider add [preset]` | Add one |
 | `/provider list` | Runtime › Providers: every provider and which agents use it |
-| `/provider remove <id>` | Remove it and its key (asks) |
+| `/provider remove <id>` | Remove it and its key (asks). Local models is built in and stays |
 
 Desktop Studio and the terminal app use the same daemon's provider settings
 and secret store. Browser Studio uses those settings too; see
@@ -30,6 +46,9 @@ and secret store. Browser Studio uses those settings too; see
 One-shot: `adf providers` (providers and which agent resolves to which).
 
 ## Local model requirements
+
+These apply to a server you run yourself. ADF's own [local models](#local-models)
+need no server.
 
 You can use any local server that implements the OpenAI-compatible chat API,
 including Ollama and LM Studio. Start the server, load a model, then choose

@@ -35,6 +35,7 @@ import { getFleetBurnService } from '../services/fleet-burn.service'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { fitCompactionTranscript, buildCompactionUserMessage, COMPACTION_FOOTER } from './compaction-prompt'
 import { approvalQuestion } from '../../shared/utils/approval-text'
+import { TARGET_SEARCH_CHARS, writtenTarget } from '../../shared/utils/tool-step-label'
 import { sliceWellFormed, toWellFormed } from '../../shared/utils/well-formed'
 import { DEFAULT_COMPACTION_PROMPT, DEFAULT_DYNAMIC_PROMPTS, DEFAULT_TOOL_PROMPTS } from '../../shared/constants/adf-defaults'
 import { nanoid } from 'nanoid'
@@ -59,6 +60,9 @@ import { withLoop, withSource, withTurn } from './execution-context'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { RuntimeGate } from './runtime-gate'
 import { ToolRepetitionMonitor } from './tool-repetition-monitor'
+import { ContextOverflowError, isContextOverflow } from '../providers/context-overflow'
+import { DEFAULT_COMPACT_THRESHOLD } from '../../shared/utils/context-breakdown'
+import { effectiveCompactThreshold, type EffectiveCompactThreshold } from '../../shared/utils/compact-threshold'
 import { currentResourceWriter, documentRevision } from './resource-revisions'
 import { SystemDispatchQueue, SystemDispatchDroppedError, MAX_QUEUE_DEPTH } from './system-dispatch-limits'
 import { isTextMime, isVisionMime, isAudioInputMime, isVideoInputMime, formatSize, mimeToExt } from '../tools/built-in/mime-utils'
@@ -205,6 +209,14 @@ const MEMORY_FLUSH_EMERGENCY_FACTOR = 1.3
 // is emitted.
 const COMPACTION_TEXT_BUDGET = 8_192
 const COMPACTION_REASONING_HEADROOM = 20_000
+// For a model whose context limit is known: requests stay below these shares
+// of it, since token counts before a call are estimates; and one tool result
+// or file read may take this share at most, or two of them would not fit.
+const CONTEXT_FILL_LIMIT = 0.95
+const COMPACTION_FILL_LIMIT = 0.9
+const RESULT_CONTEXT_SHARE = 0.25
+/** The least room for history and a reply beside the instructions and tools. */
+const MIN_CONTEXT_ROOM = 1_024
 
 /**
  * A tool result's JSON body, parsed once and shared by every media extractor
@@ -403,6 +415,8 @@ export function timerTriggerText(timer: { payload?: string | null }): string {
 }
 
 export function isTransientProviderError(error: unknown, message: string): boolean {
+  // Its message holds token counts, which can read as a status: "12,503".
+  if (isContextOverflow(error)) return false
   const msg = message.toLowerCase()
 
   // A known HTTP status is authoritative: 408/429/5xx are transient, anything
@@ -720,6 +734,7 @@ export class AgentExecutor extends EventEmitter {
   // the brick-on-error path so a follow-up failure surfaces to the model
   // instead of moving the executor into the terminal `error` state.
   private _inImageRecovery = false
+  private _inOverflowRecovery = false
   // Automatic recovery from transient provider errors (config.recovery).
   // The transient-error branch arms a backoff timer that re-runs the failed
   // dispatch; any fresh dispatch, abort, or owner state change cancels it.
@@ -923,11 +938,28 @@ export class AgentExecutor extends EventEmitter {
    */
   getContextGauge(): { tokens: number; threshold: number } | undefined {
     try {
-      const threshold = this.config.context?.compact_threshold ?? this.config.model.compact_threshold ?? 100000
-      return { tokens: this.readContextBaselineTokens() ?? 0, threshold }
+      return { tokens: this.readContextBaselineTokens() ?? 0, threshold: this.getCompactThreshold().value }
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * The point this loop compacts at: the owner's setting or the default, and
+   * lower when the model's context is too small for it. `fixedTokens`: what
+   * the instructions and tools take; without it, the last measured size.
+   */
+  getCompactThreshold(fixedTokens?: number): EffectiveCompactThreshold {
+    const limit = this.provider?.contextLimit?.()
+    const fixed = fixedTokens
+      ?? (limit && this.systemPromptCache && this.toolSnapshotCache ? this.getRequestOverheadTokens() : 0)
+    return effectiveCompactThreshold(this.config.context?.compact_threshold ?? this.config.model.compact_threshold, limit, fixed)
+  }
+
+  /** A per-result token limit, lowered when the model's context is small. */
+  private fitResultLimit(maxTokens: number): number {
+    const limit = this.provider?.contextLimit?.()
+    return limit ? Math.min(maxTokens, Math.floor(limit * RESULT_CONTEXT_SHARE)) : maxTokens
   }
 
   /**
@@ -2641,7 +2673,6 @@ export class AgentExecutor extends EventEmitter {
       // prior turn exists. Reading the newest loop row's usage here was the
       // bug: after a voluntary compaction that row honestly reports the
       // pre-compaction context, which re-triggered compaction on a tiny loop.
-      const compactThreshold = this.config.context?.compact_threshold ?? this.config.model.compact_threshold ?? 100000
       let chatTokens = this.readContextBaselineTokens()
         ?? this.estimateRequestMessageTokens()
 
@@ -2698,6 +2729,19 @@ export class AgentExecutor extends EventEmitter {
 
         activeTurns++
 
+        // Read at every step: the owner can change the model or its context
+        // during a turn, and a local model's context is known once it loaded.
+        const contextLimit = this.provider?.contextLimit?.()
+        const fixedTokens = contextLimit ? this.getRequestOverheadTokens() : 0
+        if (contextLimit && fixedTokens + MIN_CONTEXT_ROOM > contextLimit) {
+          throw new ContextOverflowError(
+            `This agent's instructions and tools take ${fixedTokens.toLocaleString('en-US')} tokens, and the context of ${this.provider?.modelId} is ${contextLimit.toLocaleString('en-US')}. ` +
+            'Set a larger context for the model, or turn off tools the agent does not need.', false)
+        }
+        const { value: compactThreshold, loweredFrom } = this.getCompactThreshold(fixedTokens)
+        const loweredNote = loweredFrom === undefined ? ''
+          : ` (at ${compactThreshold.toLocaleString('en-US')} tokens, not the ${loweredFrom.toLocaleString('en-US')} set: the model's context is ${contextLimit?.toLocaleString('en-US')})`
+
         // Auto-compact when the threshold is reached (agent didn't compact
         // voluntarily). NOT gated on the loop_compact tool being in the agent's
         // toolset — summarization only needs the provider, so an agent without
@@ -2717,7 +2761,7 @@ export class AgentExecutor extends EventEmitter {
           } else {
             this.emitEvent({
               type: 'context_injected',
-              payload: { category: 'status', content: 'Auto-compacting conversation history...' },
+              payload: { category: 'status', content: `Auto-compacting conversation history${loweredNote}...` },
               timestamp: Date.now()
             })
             chatTokens = await this.forceCompact(`auto: ${chatTokens} >= ${compactThreshold}`)
@@ -2740,7 +2784,8 @@ export class AgentExecutor extends EventEmitter {
         this.flushOwnerCommandRecords()
         // Owner chats that arrived while the agent worked join here, at the
         // same safe boundary, as their own user rows after the tool results.
-        if (!opts?.nested && this.deliverQueuedChats('next_step') > 0) {
+        // A nested retry is the rest of its turn, so it takes them too.
+        if (this.deliverQueuedChats('next_step') > 0) {
           // New owner input starts a fresh response/recovery window. Delivery
           // drains pendingChats, so the post-response queue check cannot see it.
           consecutiveTextOnly = 0
@@ -2817,7 +2862,11 @@ export class AgentExecutor extends EventEmitter {
           // During the memory-flush grace turn the preflight compacts only at
           // an emergency bound above the normal threshold, so the nudge turn
           // isn't immediately killed by the same threshold that triggered it.
-          const emergencyBound = Math.min(compactThreshold + MEMORY_FLUSH_EMERGENCY_MARGIN, Math.floor(compactThreshold * MEMORY_FLUSH_EMERGENCY_FACTOR))
+          const emergencyBound = Math.min(
+            compactThreshold + MEMORY_FLUSH_EMERGENCY_MARGIN,
+            Math.floor(compactThreshold * MEMORY_FLUSH_EMERGENCY_FACTOR),
+            contextLimit ? Math.max(compactThreshold, Math.floor(contextLimit * CONTEXT_FILL_LIMIT)) : Infinity,
+          )
           const preflightBound = this.memoryFlushNudgeIssued ? emergencyBound : compactThreshold
           const atEmergencyBound = preflightTokens >= emergencyBound
           // Try again only if this turn reaches the emergency bound for the first time.
@@ -2826,7 +2875,7 @@ export class AgentExecutor extends EventEmitter {
             attemptedEmergencyCompaction ||= atEmergencyBound
             this.emitEvent({
               type: 'context_injected',
-              payload: { category: 'status', content: 'Compacting conversation history (context limit reached)…' },
+              payload: { category: 'status', content: `Compacting conversation history (context limit reached)${loweredNote}…` },
               timestamp: Date.now()
             })
             const previousPromptCache = this.systemPromptCache
@@ -2909,6 +2958,8 @@ export class AgentExecutor extends EventEmitter {
         this.inFlightOutput = inFlight
         const callStart = performance.now()
         let firstDeltaAt: number | undefined
+        /** The call being written, until its target is known. */
+        let writingCall: { name: string; json: string } | null = null
         // Every loop row in this request (after the pre-LLM hook) has now
         // been put to the model (modelSeenSeq): a queued kick for one of
         // them owes nothing.
@@ -2941,6 +2992,20 @@ export class AgentExecutor extends EventEmitter {
             inFlight.thinking += delta
             this.deltaQueue.push({ type: 'thinking', text: delta })
             this.scheduleDeltaFlush()
+          },
+          onToolCallStart: (name: string) => {
+            if (callSignal?.aborted) return
+            // After the text that came before it.
+            this.flushDeltaBuffer()
+            this.emitEvent({ type: 'tool_call_writing', payload: { name }, timestamp: Date.now() })
+            writingCall = { name, json: '' }
+          },
+          onToolCallDelta: (json: string) => {
+            if (callSignal?.aborted || !writingCall) return
+            writingCall.json += json
+            const input = writtenTarget(writingCall.name, writingCall.json)
+            if (input) this.emitEvent({ type: 'tool_call_writing', payload: { name: writingCall.name, input }, timestamp: Date.now() })
+            if (input || writingCall.json.length > TARGET_SEARCH_CHARS) writingCall = null
           }
         }, turnId ? { turn_id: turnId } : undefined)
         const callEnd = performance.now()
@@ -2962,6 +3027,8 @@ export class AgentExecutor extends EventEmitter {
         this._recoveryAttempts = 0
         this._recoveryFirstFailureAt = null
         this._recoveryGaveUp = false
+        // The compacted request fit: a later one that does not may compact again.
+        this._inOverflowRecovery = false
         // A turn that got a real answer clears the cooldown anchor too: the
         // next outage starts from a full attempt budget with no waiting period.
         this._lastRecoveryAttemptAt = null
@@ -3598,6 +3665,11 @@ export class AgentExecutor extends EventEmitter {
               // that produced the preserved batch) for the legacy re-append
               // path only; the context baseline is written separately from
               // the post-compaction estimate and never read from that row.
+              this.emitEvent({
+                type: 'context_injected',
+                payload: { category: 'status', content: 'Compacting conversation history...' },
+                timestamp: Date.now()
+              })
               chatTokens = await this.forceCompact('voluntary loop_compact', {
                 instructions: compactionInstructions,
                 preserveCount: 2,
@@ -3807,6 +3879,20 @@ export class AgentExecutor extends EventEmitter {
         // provider auth/transient, trigger image stripping, or clean tool
         // blocks. A scheduled structural retry is the only recovery here.
         return
+      } else if (isContextOverflow(error) && error.compactable !== false && !this._inOverflowRecovery && await this.compactAfterOverflow(errorMsg)) {
+        // Interrupted or stopped while it compacted: the finally block ends the turn.
+        if (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped') return
+        this._inOverflowRecovery = true
+        try {
+          // Lets the nested turn in without announcing idle: the turn goes on, and
+          // clients send what waits for its end when they see one.
+          this.state = 'idle'
+          // History already contains the original trigger message — don't re-add it.
+          await this.executeTurn(dispatch, { skipTriggerMessage: true, nested: true })
+          return
+        } finally {
+          this._inOverflowRecovery = false
+        }
       } else if (isAuthError(error, errorMsg)) {
         // Credentials became invalid mid-session (revoked key, depleted balance, etc.).
         // Surface a clear, actionable message and reset the validation flag so the
@@ -3896,7 +3982,7 @@ export class AgentExecutor extends EventEmitter {
         errorMsg.includes('Tool result is missing') ||
         errorMsg.includes('No tool call found')
 
-      const hasImageBlocks = this.tryStripImageBlocksAndRetry(errorMsg)
+      const hasImageBlocks = !isContextOverflow(error) && this.tryStripImageBlocksAndRetry(errorMsg)
 
       // Image errors are recoverable user-content issues; don't move into the
       // terminal `error` state. Tool-mismatch and unknown errors still brick.
@@ -5328,7 +5414,7 @@ export class AgentExecutor extends EventEmitter {
     const totalLines = lines.length
     const totalChars = content.length
     const approxTokens = Math.ceil(totalChars / 4)
-    const maxTokens = this.config.limits?.max_file_read_tokens ?? 30000
+    const maxTokens = this.fitResultLimit(this.config.limits?.max_file_read_tokens ?? 30000)
 
     // Token limit guard
     if (approxTokens > maxTokens) {
@@ -5435,7 +5521,7 @@ export class AgentExecutor extends EventEmitter {
   }
 
   private enforceToolResultLimit(result: ToolResult, toolName: string, remedy = NARROW_RESULT): ToolResult {
-    const maxTokens = this.config.limits?.max_tool_result_tokens ?? 16000
+    const maxTokens = this.fitResultLimit(this.config.limits?.max_tool_result_tokens ?? 16000)
     const content = result.content
 
     // Fast path: if chars/4 is well under limit, definitely safe
@@ -5491,7 +5577,7 @@ export class AgentExecutor extends EventEmitter {
 
   /** Apply the same char limit used by enforceToolResultLimit to arbitrary trigger/context strings. */
   private applyContentLimit(text: string): string {
-    const maxTokens = this.config.limits?.max_tool_result_tokens ?? 16000
+    const maxTokens = this.fitResultLimit(this.config.limits?.max_tool_result_tokens ?? 16000)
     const charLimit = maxTokens * 3
     if (text.length <= charLimit) return text
     return text.slice(0, charLimit) + `\n\n[TRUNCATED — content exceeded ${maxTokens.toLocaleString()} token limit]`
@@ -5877,6 +5963,22 @@ export class AgentExecutor extends EventEmitter {
   }
 
   /**
+   * The engine refused a request that does not fit its context. True when the
+   * history is now compacted, or the turn was ended while it compacted.
+   */
+  private async compactAfterOverflow(detail: string): Promise<boolean> {
+    if (!this.provider || this.compactionFailedThisTurn) return false
+    this.emitEvent({
+      type: 'context_injected',
+      payload: { category: 'status', content: `Compacting conversation history and trying again. ${detail}` },
+      timestamp: Date.now()
+    })
+    await this.forceCompact(`overflow: ${detail}`)
+    // Ending the turn aborts the summary, which then counts as failed.
+    return !this.compactionFailedThisTurn || this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped'
+  }
+
+  /**
    * Summarize the conversation, clear the loop, and restore from the summary.
    * Shared by the top-of-loop auto-compact, the pre-flight context guard, and
    * the voluntary loop_compact tool. A failed summary preserves history.
@@ -5900,6 +6002,8 @@ export class AgentExecutor extends EventEmitter {
       instructions?: string
       preserveCount?: number
       preservedFirstMeta?: { model: string; tokens: LoopTokenUsage }
+      /** The summary request itself did not fit: send less of the history. */
+      afterOverflow?: boolean
     }
   ): Promise<number> {
     const workspace = this.session.getWorkspace()
@@ -5922,7 +6026,7 @@ export class AgentExecutor extends EventEmitter {
     // Named before the try so a failed build is logged against the override.
     const override = this.config.context?.compaction_model
     const defaultOutputBudget = COMPACTION_TEXT_BUDGET + COMPACTION_REASONING_HEADROOM
-    const compactionMaxTokens = override?.max_tokens && override.max_tokens > 0
+    let compactionMaxTokens = override?.max_tokens && override.max_tokens > 0
       ? Math.min(defaultOutputBudget, Math.floor(override.max_tokens))
       : defaultOutputBudget
     let compactionInputBudget = 0
@@ -5933,12 +6037,21 @@ export class AgentExecutor extends EventEmitter {
       // This is a planning allowance, not discovered model capacity. A small
       // trigger can mean "compact often", so keep a modest input floor. A
       // different summarizer must not blindly inherit a large host allowance.
-      const hostAllowance = this.config.context?.compact_threshold ?? this.config.model.compact_threshold ?? 100_000
+      const hostAllowance = this.config.context?.compact_threshold ?? this.config.model.compact_threshold ?? DEFAULT_COMPACT_THRESHOLD
       const sameModel = !override || (override.provider === this.config.model.provider
         && override.model_id === this.config.model.model_id)
       const allowance = override?.compact_threshold
         ?? (sameModel ? hostAllowance : Math.min(hostAllowance, 100_000))
-      compactionInputBudget = Math.max(8_192, Math.floor(allowance - compactionMaxTokens - 1_024))
+      const contextLimit = summarizer.contextLimit?.()
+      if (contextLimit) {
+        // The capacity is known: plan with it, not with the allowance.
+        compactionMaxTokens = Math.min(compactionMaxTokens, Math.floor(contextLimit / 4))
+        compactionInputBudget = Math.floor(contextLimit * COMPACTION_FILL_LIMIT) - compactionMaxTokens
+        if (override?.compact_threshold) compactionInputBudget = Math.min(compactionInputBudget, override.compact_threshold)
+      } else {
+        compactionInputBudget = Math.max(8_192, Math.floor(allowance - compactionMaxTokens - 1_024))
+      }
+      if (opts?.afterOverflow) compactionInputBudget = Math.floor(compactionInputBudget * 0.6)
       const tokenizerProvider = summarizer.providerType ?? summarizer.providerId
         ?? override?.provider ?? this.config.model.provider
       // Serialize conversation history as a text transcript. Role tags carry
@@ -6056,6 +6169,7 @@ export class AgentExecutor extends EventEmitter {
         throw new Error(`summarizer did not finish its briefing (stop reason: ${compactionResponse.stop_reason}); history preserved`)
       }
     } catch (error) {
+      if (isContextOverflow(error) && !opts?.afterOverflow) return this.forceCompact(reason, { ...opts, afterOverflow: true })
       // No summary → no compaction. Wiping history behind a blank briefing
       // costs the agent its entire context; aborting only costs a retry at the
       // next threshold check.
@@ -6092,6 +6206,13 @@ export class AgentExecutor extends EventEmitter {
       if (this.lastCompactionFailureDetail !== detail) {
         this.lastCompactionFailureDetail = detail
         this.addRuntimeNotice(`[System] Compaction failed: ${detail}. Your history is preserved; compaction will be retried.`)
+      } else {
+        // The model knows; the owner's view still has to learn that this attempt ended.
+        this.emitEvent({
+          type: 'context_injected',
+          payload: { category: 'status', content: `Compaction failed again: ${detail}` },
+          timestamp: Date.now()
+        })
       }
       this.emitRuntimeEvent('loop.compaction_failed', { reason: detail, trigger: reason })
       return this.estimateRequestMessageTokens()
@@ -6788,11 +6909,15 @@ export class AgentExecutor extends EventEmitter {
         threshold: compactThreshold.toLocaleString(),
         tokens_until: tokensUntilThreshold.toLocaleString(),
       })
-      if (tokensUntilThreshold <= 5000 && tokensUntilThreshold > 0 && this.compactionWarningTier !== 'imminent') {
+      // In a small model context the fixed distances would warn from the first request on.
+      const scale = this.provider?.contextLimit?.() ? Math.min(1, compactThreshold / DEFAULT_COMPACT_THRESHOLD) : 1
+      const softAt = 15000 * scale
+      const imminentAt = 5000 * scale
+      if (tokensUntilThreshold <= imminentAt && tokensUntilThreshold > 0 && this.compactionWarningTier !== 'imminent') {
         this.compactionWarningTier = 'imminent'
         const warning = this.dynamicPrompt('dyn_context_warning_imminent', warningVars())
         if (warning) parts.push(warning)
-      } else if (tokensUntilThreshold <= 15000 && tokensUntilThreshold > 5000 && this.compactionWarningTier === 'none') {
+      } else if (tokensUntilThreshold <= softAt && tokensUntilThreshold > imminentAt && this.compactionWarningTier === 'none') {
         this.compactionWarningTier = 'soft'
         const warning = this.dynamicPrompt('dyn_context_warning_soft', warningVars())
         if (warning) parts.push(warning)

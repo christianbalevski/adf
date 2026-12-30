@@ -26,6 +26,8 @@ import type { SecretStorageView } from '../../../shared/types/secret-storage.typ
 import { McpStatusDashboard } from '../mcp/McpStatusDashboard'
 import { ChannelsPanel } from '../adapters/ChannelsPanel'
 import { ProvidersPanel } from '../providers/ProvidersPanel'
+import { settledDefaultId } from '../providers/local-provider'
+import { LocalModelsPage } from '../local-models/LocalModelsPage'
 import { saveProviderList, type ProviderListSnapshot, type ProviderSaveFailure } from '../providers/provider-save'
 import { AboutTab, UpdatesGroup } from './AboutTab'
 import { AgentTemplatesTab } from './AgentTemplatesTab'
@@ -92,6 +94,7 @@ function SettingsNavIcon({ section }: { section: SettingsTab }) {
     agents: <><path d="M4 17V7l4 3 4-3v10" /><path d="M15 8h5M15 12h5M15 16h5" /></>,
     template: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6" /><path d="M12 12v6M9 15h6" /></>,
     providers: <><path d="M8 12h8" /><path d="M12 8v8" /><rect x="4" y="4" width="16" height="16" rx="4" /></>,
+    'local-models': <><rect x="6" y="6" width="12" height="12" rx="2" /><path d="M10 10h4v4h-4zM9 6V3M15 6V3M9 21v-3M15 21v-3M6 9H3M6 15H3M21 9h-3M21 15h-3" /></>,
     packages: <><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" /><path d="m4.5 7.7 7.5 4.2 7.5-4.2M12 12v9" /></>,
     mcps: <><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M8 17v2a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-2" /><rect x="4" y="7" width="16" height="10" rx="2" /></>,
     skills: <><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19v15H6.5A2.5 2.5 0 0 0 4 20.5Z" /><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H19v3H6.5" /><path d="M9 7.5h6" /></>,
@@ -1159,16 +1162,9 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
       setProviders(loadedProviders)
       savedProviders.current = { providers: loadedProviders, defaultProviderId: (settings.defaultProviderId as string | undefined) || undefined }
       // Hydration fixup: if providers exist but no default is set (existing users
-      // before this feature shipped), pick the first one. The auto-save effect
-      // will persist this back to disk on the next debounce tick.
-      const loadedDefault = (settings.defaultProviderId as string | undefined) ?? undefined
-      if (loadedDefault && loadedProviders.some((p) => p.id === loadedDefault)) {
-        setDefaultProviderId(loadedDefault)
-      } else if (loadedProviders.length > 0) {
-        setDefaultProviderId(loadedProviders[0].id)
-      } else {
-        setDefaultProviderId(undefined)
-      }
+      // before this feature shipped), pick the first one the owner added. The
+      // auto-save effect will persist this back to disk on the next debounce tick.
+      setDefaultProviderId(settledDefaultId(loadedProviders, settings.defaultProviderId as string | undefined))
       setMcpServers((settings.mcpServers as McpServerRegistration[]) ?? [])
       savedLists.current = settingsListsOf(settings as unknown as Record<string, unknown>)
       setAdapterRegistrations((settings.adapters as AdapterRegistration[]) ?? [])
@@ -1957,6 +1953,18 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
               flushSave={flushSave}
               saveFailure={providerSaveFailure}
               onOpenTemplate={() => setActiveTab('template')}
+            />
+          )}
+
+          {/* Local models tab */}
+          {activeTab === 'local-models' && (
+            <LocalModelsPage
+              key={runtimeId}
+              serverName={remote ? runtimeName : null}
+              providers={providers}
+              setProviders={setProviders}
+              defaultProviderId={defaultProviderId}
+              setDefaultProviderId={setDefaultProviderId}
             />
           )}
 

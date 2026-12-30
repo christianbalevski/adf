@@ -22,6 +22,7 @@ import { bringRegistryAgentHome } from '../../services/registry-bring-home'
 import { getUserDataPath } from '../../utils/user-data-path'
 import { defaultAgentsFolderName } from '../../utils/agents-folder-name'
 import type { ProviderConfig } from '../../../shared/types/ipc.types'
+import { LOCAL_MODELS_SETTINGS_KEY } from '../../../shared/types/local-models.types'
 import { gapDeps } from './gap-deps'
 import type { DaemonRouteContext } from './index'
 
@@ -102,6 +103,7 @@ export function registerRegistryRoutes(server: FastifyInstance, ctx: DaemonRoute
       },
       providers: (settings?.get('providers') as ProviderConfig[] | undefined) ?? [],
       defaultProviderId: settings?.get('defaultProviderId') as string | undefined,
+      localModels: settings?.get(LOCAL_MODELS_SETTINGS_KEY),
     })
     if (result.success) console.log(`[ADF Daemon] Registry agent "${id}" brought home: ${result.filePath}`)
     return result

@@ -50,6 +50,8 @@ import type { RemoteAccessService } from '../remote-access/service'
 import { registerHostBindingRoutes } from './host-binding-routes'
 import { registerMcpAccessRoutes } from './mcp-access-routes'
 import { registerHarnessRoutes } from './harness-routes'
+import { registerLocalModelsRoutes } from './local-models-routes'
+import type { LocalModelsService } from '../../local-models/contract'
 
 /** Dependencies of route modules that DaemonHttpApiOptions does not carry. Every field is optional. */
 export interface DaemonRouteDeps {
@@ -69,6 +71,8 @@ export interface DaemonRouteDeps {
   remoteAccess?: RemoteAccessService
   /** POST /agents/:id/compute/transfer: runs the copy with the agent's own compute capabilities. Absent: 503. */
   computeTransfer?: ComputeTransfer
+  /** Local models (local-models-wiring.ts): the service, loaded on first use, and the engine's stop for emergency stop. Absent: 503. */
+  localModels?: { service(): Promise<Pick<LocalModelsService, 'call'>>; stopEngine(): Promise<void> }
 }
 
 export interface DaemonRouteContext {
@@ -116,6 +120,7 @@ export const DAEMON_ROUTE_MODULES: readonly DaemonRouteModule[] = [
   registerHostBindingRoutes,
   registerMcpAccessRoutes,
   registerHarnessRoutes,
+  (server, ctx) => registerLocalModelsRoutes(server, ctx),
 ]
 
 export function registerDaemonRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {

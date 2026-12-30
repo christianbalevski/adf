@@ -16,6 +16,7 @@ import type { ApprovalEndedBy, ApprovalMeta, GenerationTiming } from '../../shar
 import type { AskQuestion } from '../../shared/utils/ask-form'
 import type { AskDraft } from '../components/agent/AskForm'
 import { toDisplayState } from '../../shared/utils/display-state'
+import { isCompactingNotice, type WritingCall } from '../utils/loop-activity'
 import { gateStateOf, type GateFacts } from '../../shared/utils/trigger-gate'
 
 /** A tool call awaiting HIL approval, with why + whether "Always approve" is allowed. */
@@ -173,6 +174,10 @@ export interface LoopSlice {
   /** Timing of THIS loop's last completed call (null until one completes).
    *  Display only: comes off `response_metadata`, never stored in the file. */
   generationTiming: GenerationTiming | null
+  /** The tool call the model writes now; its row comes with `tool_call_start`. */
+  writingCall: WritingCall | null
+  /** When the running turn began; null between turns, 0 for one that began before the agent was opened. */
+  workingSince: number | null
 }
 
 function emptySlice(): LoopSlice {
@@ -191,7 +196,23 @@ function emptySlice(): LoopSlice {
     pendingSuspend: null,
     tokenUsage: { input: 0, output: 0 },
     tokenEstimate: null,
-    generationTiming: null
+    generationTiming: null,
+    writingCall: null,
+    workingSince: null
+  }
+}
+
+/** A stopped agent's events can end before its turn or compaction does: nothing of it may reach the next run. */
+function cutOff(slice: LoopSlice): Partial<LoopSlice> {
+  const last = slice.log.at(-1)
+  return {
+    workingSince: null,
+    writingCall: null,
+    ...(last && isCompactingNotice(last) && {
+      log: [...slice.log.slice(0, -1), { ...last, metadata: { ...last.metadata, cutOff: true } }],
+      logVersion: slice.logVersion + 1,
+      structuralVersion: slice.structuralVersion + 1,
+    }),
   }
 }
 
@@ -287,6 +308,8 @@ interface AgentStoreState extends LoopSlice {
   setTokenUsage: (usage: TokenUsage, loop?: string) => void
   setTokenEstimate: (estimate: number | null, loop?: string) => void
   setGenerationTiming: (timing: GenerationTiming | null, loop?: string) => void
+  setWritingCall: (call: WritingCall | null, loop?: string) => void
+  setWorkingSince: (at: number | null, loop?: string) => void
   /** Record which loop tab the user switched to. No-op guard elsewhere: a name
    *  that later stops existing falls back to main via `dropLoop`. */
   setViewedLoop: (loop: string) => void
@@ -373,6 +396,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     tokenUsage: { input: 0, output: 0 },
     tokenEstimate: null,
     generationTiming: null,
+    workingSince: null,
+    writingCall: null,
     pendingApprovals: new Map(),
     pendingAsks: new Map(),
     pendingSuspend: null,
@@ -381,7 +406,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       const gate = gateStateOf(state)
       const at = gate === 'error' ? recoveryAt ?? null : null
       const display = toDisplayState(state) as AgentState
-      patchSlice(loop, () => ({ state: display, gate, recoveryAt: at }))
+      patchSlice(loop, (s) => ({ ...(display === 'off' && cutOff(s)), state: display, gate, recoveryAt: at }))
+      if (display === 'off' && isMainLoop(loop)) for (const name of Object.keys(get().sideLoops)) patchSlice(name, cutOff)
       // It is about this run: the next start builds the saved model.
       if (isMainLoop(loop) && display === 'off') set({ modelNotInEffect: undefined })
       if (!isMainLoop(loop)) set((s) => ({ loopGateFacts: { ...s.loopGateFacts, [loop!]: { state: gate, recoveryAt: at } } }))
@@ -393,7 +419,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     // hooks/live-seq.ts), so a dropped head would stay reachable instead of
     // leaving the window with no cursor to name.
     addLogEntry: (entry, loop) => patchSlice(loop, (s) => ({
-      log: [...s.log, entry],
+      // The time a turn took goes on over a message it reads.
+      log: [...s.log, entry.type === 'user' && s.workingSince !== null ? { ...entry, metadata: { ...entry.metadata, duringTurn: true } } : entry],
       logVersion: s.logVersion + 1,
       structuralVersion: s.structuralVersion + 1
     }), true),
@@ -495,6 +522,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     setTokenUsage: (usage, loop) => patchSlice(loop, () => ({ tokenUsage: usage })),
     setTokenEstimate: (estimate, loop) => patchSlice(loop, () => ({ tokenEstimate: estimate })),
     setGenerationTiming: (timing, loop) => patchSlice(loop, () => ({ generationTiming: timing })),
+    setWorkingSince: (workingSince, loop) => patchSlice(loop, () => ({ workingSince })),
+    setWritingCall: (writingCall, loop) => {
+      if (selectLoopSlice(get(), loop).writingCall !== writingCall) patchSlice(loop, () => ({ writingCall }))
+    },
     setViewedLoop: (loop) => set({ viewedLoop: loop || MAIN_LOOP }),
     addPendingApproval: (logEntryId, requestId, meta, loop) => patchSlice(loop, (s) => {
       const next = new Map(s.pendingApprovals)

@@ -294,6 +294,9 @@ export const IPC = {
   MCP_ACCESS_LIST: 'adf:mcp-access:list',
   MCP_ACCESS_SET: 'adf:mcp-access:set',
 
+  // Local models: every operation, { op, args } (LocalModelsOps)
+  LOCAL_MODELS_CALL: 'local-models:call',
+
   // Sandbox packages
   SANDBOX_CHECK_MISSING: 'adf:sandbox:check-missing',
   SANDBOX_INSTALL_PACKAGES: 'adf:sandbox:install-packages',

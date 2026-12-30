@@ -14,6 +14,8 @@ import type { InternalFileBatchInput } from '../types/file-batch.types'
 import { EventStream, clientFrameDedupeKey, isClientFrame, isRedirect, redirectMessage, type EventStreamOptions, type StreamFrame } from './sse'
 import { normalizeRuntime } from './normalize'
 import type { AskAnswer } from '../utils/ask-form'
+import type { LocalModelsCall, LocalModelsOp, LocalModelsResult } from '../types/local-models.types'
+import { LOCAL_MODELS_ROUTES } from './local-models'
 import {
   DaemonError,
   MAIN_LOOP,
@@ -207,6 +209,9 @@ function originOf(url: string): string | null {
     return null
   }
 }
+
+/** Between two reads of a job that has not finished. */
+const JOB_POLL_MS = 1_000
 
 /** Limited access first waits for an agent that is loading (the daemon's LOAD_WAIT_MS). */
 const LIMIT_ACCESS_TIMEOUT_MS = 60_000
@@ -1142,6 +1147,28 @@ export class DaemonClient {
   /** One loop's context breakdown: categories (biggest `items` per category), compact threshold, total. */
   agentContext(agentId: string, loop?: string, items?: number): Promise<import('./types').AgentContextResult> {
     return this.get(`/agents/${enc(agentId)}/context`, { loop: loop && loop !== MAIN_LOOP ? loop : undefined, items })
+  }
+
+  // --- local models (/local-models) ------------------------------------------
+
+  /**
+   * One operation of the local models (LOCAL_MODELS_ROUTES). A model load or a
+   * benchmark can take minutes: the daemon then answers with a job, and this
+   * reads the job until it ends, so the promise is the operation's own.
+   */
+  readonly localModels: LocalModelsCall = async <Op extends LocalModelsOp>(op: Op, ...rest: unknown[]): Promise<LocalModelsResult<Op>> => {
+    const { method, path, args } = LOCAL_MODELS_ROUTES[op]
+    const answer = await this.request<LocalModelsResult<Op> | { jobId: string }>(method, path, args === 'query' ? { query: rest[0] as Query } : args === 'body' ? { body: rest[0] ?? {} } : {})
+    if (!('jobId' in answer)) return answer
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, JOB_POLL_MS))
+      const job = await this.get<{ state: string; error?: string; result?: unknown }>(`/jobs/${enc(answer.jobId)}`)
+      if (job.state === 'running') continue
+      if (job.state !== 'succeeded') throw new DaemonError(job.error ?? 'The operation did not finish.', 500, { code: 'internal_error' })
+      const outcome = job.result as { ok: true; result: LocalModelsResult<Op> } | { ok: false; status: number; error: string; code: string }
+      if (!outcome.ok) throw new DaemonError(outcome.error, outcome.status, { error: outcome.error, code: outcome.code })
+      return outcome.result
+    }
   }
 
   // --- agent vitals (/vitals) ------------------------------------------------

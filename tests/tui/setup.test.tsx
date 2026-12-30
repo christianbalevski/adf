@@ -118,9 +118,11 @@ describe('channels + provider models', () => {
     expect(adapterLiveState({ configured: [], states: [{ type: 'telegram', status: 'error', error: 'bad' }] }, 'telegram')).toEqual({ status: 'error', error: 'bad' })
   })
 
-  it('lists subscriptions (sign in) before API providers and validates the form', () => {
+  it('lists Local models, then subscriptions (sign in), then API providers, and validates the form', () => {
     const rows = providerRows()
-    expect(rows[0].signIn).toBe('chatgpt')
+    expect(rows[0].entry).toMatchObject({ key: 'local-models', builtIn: true })
+    expect(rows[1].signIn).toBe('chatgpt')
+    expect(findProviderRow('openai-compatible')?.entry.builtIn).toBeUndefined()
     expect(rows.find(r => r.entry.key === 'openrouter')?.signIn).toBeUndefined()
     const groq = findProviderRow('groq')!.entry
     expect(validateProvider(groq, { name: '', baseUrl: groq.baseUrl!, apiKey: '', defaultModel: '' })).toEqual({ apiKey: 'Paste the API key.' })

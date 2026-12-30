@@ -2,14 +2,17 @@
 // Studio's provider catalog (shared/constants/provider-catalog.ts); the key
 // goes to POST /runtime/providers, which keeps it in the daemon secret store
 // (OS keychain or the owner's passphrase file), never in the settings file,
-// and never sends it back. Subscriptions (ChatGPT, Grok, Claude) sign in via /login.
+// and never sends it back. Subscriptions (ChatGPT, Grok, Claude) sign in via /login;
+// Local models, which the daemon runs itself, are in /models.
 
 import * as catalogNs from '../../../shared/constants/provider-catalog'
 import type { ProviderCatalogEntry } from '../../../shared/constants/provider-catalog'
+import * as localNs from '../../../shared/types/local-models.types'
 import type { AddProviderInput } from '../api/types'
 import { cjs } from '../interop'
 
-const { PROVIDER_CATALOG } = cjs(catalogNs)
+const { LOCAL_MODELS_CATALOG_ENTRY, PROVIDER_CATALOG } = cjs(catalogNs)
+const { LOCAL_PROVIDER_ID } = cjs(localNs)
 
 export const PROVIDER_OVERLAY = 'provider.add'
 
@@ -29,22 +32,25 @@ export interface ProviderChoiceRow {
   signIn?: 'chatgpt' | 'grok' | 'claude'
 }
 
-/** Subscriptions first (they sign in), then APIs, local servers, other. */
+/** The built-in Local models provider cannot be removed. */
+export const isBuiltIn = (provider: { id?: unknown }): boolean => provider.id === LOCAL_PROVIDER_ID
+
+/** Local models, subscriptions (they sign in), then APIs, local servers, other. */
 export function providerRows(): ProviderChoiceRow[] {
   const order: Record<string, number> = { subscription: 0, api: 1, local: 2, other: 3 }
-  return [...PROVIDER_CATALOG]
+  return [{ entry: LOCAL_MODELS_CATALOG_ENTRY }, ...[...PROVIDER_CATALOG]
     .filter(e => e.group === 'subscription' || API_TYPES.has(e.type))
     .sort((a, b) => (order[a.group] ?? 9) - (order[b.group] ?? 9))
     .map(entry => ({
       entry,
       ...(SIGN_IN[entry.type] ? { signIn: SIGN_IN[entry.type] } : {}),
-    }))
+    }))]
 }
 
 export function findProviderRow(key: string | undefined): ProviderChoiceRow | undefined {
   if (!key) return undefined
   const wanted = key.trim().toLowerCase()
-  return providerRows().find(r => r.entry.key === wanted || r.entry.label.toLowerCase() === wanted || r.entry.type === wanted)
+  return providerRows().find(r => r.entry.key === wanted || r.entry.label.toLowerCase() === wanted || (!r.entry.builtIn && r.entry.type === wanted))
 }
 
 /** A local server or the generic OpenAI-compatible entry may run without a key. */

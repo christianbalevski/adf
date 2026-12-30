@@ -274,6 +274,16 @@ describe('Inspect › Settings against the mock daemon', () => {
     expect('compact_threshold' in (lastPut().context as Record<string, unknown>)).toBe(false)
   }, 15000)
 
+  it('shows the threshold the model’s context allows, not the one set', async () => {
+    settings.contextLimit = 32_768
+    config().context = { compact_threshold: 80_000 }
+    const tui = await mount()
+    await slash(tui, '/compaction')
+    const frame = await tui.waitFor(f => f.includes('Compaction ·') && f.includes('is too much'))
+    expect(frame).toMatch(/main\s+(?!80k)\d/)
+    expect(frame).toContain('main (80k is too much for the model’s context)')
+  })
+
   it('fits 80x24: settings rows and the tools dialog stay readable', async () => {
     const tui = await mount({ columns: 80, rows: 24 })
     await slash(tui, '/inspect settings')

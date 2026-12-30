@@ -20,6 +20,7 @@ import { WELCOME_OVERLAY } from '../setup/welcome'
 import { CHANNELS_OVERLAY } from '../setup/channels'
 import { PROVIDER_OVERLAY } from '../setup/provider'
 import { MCP_OVERLAY } from '../setup/open'
+import { MODELS_OVERLAY } from '../models/open'
 import { ContextDialog } from '../context/ContextDialog'
 
 export { SHELL_KEYS } from './shell-keys'
@@ -62,6 +63,7 @@ const BUILTIN_OVERLAYS: Record<string, ComponentType<OverlayProps>> = {
   [MCP_OVERLAY]: lazyOverlay(async () => (await import('../setup/McpDialog')).McpDialog),
   templates: lazyOverlay(async () => (await import('../templates/TemplatesDialog')).TemplatesDialog),
   skills: lazyOverlay(async () => (await import('../skills/SkillsDialog')).SkillsDialog),
+  [MODELS_OVERLAY]: lazyOverlay(async () => (await import('../models/ModelsDialog')).ModelsDialog),
   context: ContextDialog,
 }
 

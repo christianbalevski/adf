@@ -1,6 +1,7 @@
 import { nanoid } from 'nanoid'
 import { useAgentStore, selectLoopSlice, MAIN_LOOP, type AgentState } from '../stores/agent.store'
 import { useMessageQueueStore, queuedLoops, selectQueue, sameAgentPath, heldForOwner, MAX_AUTOMATIC_SENDS, type QueuedMessage } from '../stores/message-queue.store'
+import { useBackgroundAgentsStore } from '../stores/background-agents.store'
 import type { BackgroundAgentStatus, RendererBackgroundAgentEvent } from '../../shared/types/ipc.types'
 import type { ContentBlock } from '../../shared/types/provider.types'
 import { attachmentMetadata } from '../../shared/utils/file-ref'
@@ -41,6 +42,18 @@ export function deliverQueuedMessages(filePath: string, loop: string, opts: { au
   if (queue.length === 0) return false
   sendQueuedMessages(filePath, loop, queue)
   return true
+}
+
+/**
+ * Send what waited for a /compact. It runs between turns, so no turn end
+ * follows it. A loop that works by now sends its queue when it is idle.
+ */
+export function deliverAfterCompaction(filePath: string, loop: string): void {
+  const state = sameAgentPath(openAgentKey(), filePath)
+    ? selectLoopSlice(useAgentStore.getState(), loop).state
+    : useBackgroundAgentsStore.getState().agents.find((a) => sameAgentPath(a.filePath, filePath))?.state
+  if (!state || state === 'active' || state === 'suspended' || state === 'off') return
+  deliverQueuedMessages(filePath, loop, { automatic: true })
 }
 
 /**

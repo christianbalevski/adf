@@ -8,7 +8,8 @@ This guide covers creating an agent in ADF Studio and getting its first answer, 
 2. One of:
    - a ChatGPT, Grok or Claude (Pro or Max, through [Claude Code](https://code.claude.com/docs/en/setup)) plan to sign in with;
    - an API key for Anthropic, OpenAI, OpenRouter or any OpenAI-compatible API;
-   - a model server reachable from the daemon's computer, such as Ollama or LM Studio.
+   - a model that ADF downloads and runs on the daemon's computer ([Local Models](guides/local-models.md));
+   - another model server reachable from the daemon's computer, such as Ollama or LM Studio.
 
 Studio asks for it the first time you send a task.
 

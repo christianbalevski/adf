@@ -1,5 +1,6 @@
 import type { ProviderConfig } from '../../../shared/types/ipc.types'
 import { rebaseById, rebaseValue } from '../../utils/list-rebase'
+import { settledDefaultId } from './local-provider'
 
 /** The providers part of a settings save. */
 export interface ProviderListSnapshot {
@@ -66,6 +67,6 @@ export async function saveProviderList(
 export function rebaseProviderList(saved: ProviderListSnapshot, attempted: ProviderListSnapshot, latest: ProviderListSnapshot): ProviderListSnapshot {
   const providers = rebaseById(saved.providers, attempted.providers, latest.providers)
   let defaultProviderId = rebaseValue(saved.defaultProviderId ?? '', attempted.defaultProviderId ?? '', latest.defaultProviderId ?? '') || undefined
-  if (defaultProviderId && !providers.some((p) => p.id === defaultProviderId)) defaultProviderId = providers[0]?.id
+  if (defaultProviderId && !providers.some((p) => p.id === defaultProviderId)) defaultProviderId = settledDefaultId(providers, undefined)
   return { providers, defaultProviderId }
 }

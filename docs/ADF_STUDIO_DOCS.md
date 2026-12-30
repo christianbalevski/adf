@@ -27,14 +27,14 @@ below uses desktop screenshots and menu names; Browser Studio shares the UI.
 
 ## Setting Up a Provider
 
-An agent needs a provider before it can run. Home opens the provider sheet when you send a task with none ready. To add one ahead of time:
+An agent needs a provider before it can run. **Local models** is built in: download a model under **Settings › Local models** and agents can use it ([Local Models](guides/local-models.md)). The others need an account or a server of your own. Home opens the provider sheet when you send a task with none ready. To add one ahead of time:
 
 1. Open **Settings** (the gear in the title bar, or `Cmd/Ctrl + ,`).
 2. Go to **Providers**.
 3. Click **Add provider**. A catalog opens with one tile per service, grouped as:
    - **Subscriptions**: ChatGPT Plus/Pro and SuperGrok/X Premium, via OAuth sign-in (flat-rate, no API key); Claude Pro/Max, signed in through your installed Claude Code (2.1.248 or newer), drawing on the plan's limits.
    - **APIs**: Anthropic, OpenAI, OpenRouter, Gemini, xAI, Mistral, Groq and the other hosted endpoints (API key).
-   - **Local**: LM Studio, Ollama, vLLM, llama.cpp and others, with the usual localhost base URL prefilled.
+   - **Local**: servers you run yourself, such as LM Studio, Ollama, vLLM and llama.cpp, with the usual localhost base URL prefilled.
    - **Other**: any endpoint that supports the OpenAI API, with a base URL you enter.
 4. Click a tile. The provider is created and its configure modal opens: enter the key or complete the sign-in, optionally set a default model, and click **Done**.
 

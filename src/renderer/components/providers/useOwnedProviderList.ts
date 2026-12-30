@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ProviderConfig } from '../../../shared/types/ipc.types'
+import { LOCAL_MODELS_SETTINGS_KEY } from '../../../shared/types/local-models.types'
 import { sameContent } from '../../utils/list-rebase'
 import { rebaseProviderList, saveProviderList, type ProviderListSnapshot, type ProviderSaveFailure } from './provider-save'
 import { useSettingsApi } from '../settings/settings-runtime'
@@ -19,6 +20,8 @@ export function useOwnedProviderList() {
   const api = useSettingsApi()
   const [providers, setProvidersState] = useState<ProviderConfig[]>([])
   const [defaultProviderId, setDefaultProviderIdState] = useState<string | undefined>(undefined)
+  /** The runtime's `localModels` settings: whether the built-in local provider can run (provider-availability.ts). */
+  const [localModels, setLocalModels] = useState<unknown>(undefined)
   const [loaded, setLoaded] = useState(false)
   const loadedRef = useRef(false)
   /** True once the owner edited the list; a load never sets it, so a load is never written back. */
@@ -42,6 +45,7 @@ export function useOwnedProviderList() {
   const load = useCallback(async () => {
     const s = await api.getSettings()
     setProvidersState(s.providers ?? [])
+    setLocalModels((s as Record<string, unknown>)[LOCAL_MODELS_SETTINGS_KEY])
     setDefaultProviderIdState(s.defaultProviderId || undefined)
     savedRef.current = { providers: s.providers ?? [], defaultProviderId: s.defaultProviderId || undefined }
     setSaveFailure(null)
@@ -86,5 +90,5 @@ export function useOwnedProviderList() {
     return () => { if (saveTimer.current) clearTimeout(saveTimer.current) }
   }, [providers, defaultProviderId, flushSave])
 
-  return { providers, setProviders, defaultProviderId, setDefaultProviderId, loaded, load, flushSave, saveFailure }
+  return { providers, localModels, setProviders, defaultProviderId, setDefaultProviderId, loaded, load, flushSave, saveFailure }
 }

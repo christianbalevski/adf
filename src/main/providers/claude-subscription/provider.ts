@@ -246,7 +246,7 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
     const config = sessionConfig(this.modelId, options)
     const key = hashConfig(config)
     const fps = options.messages.map(cachedFingerprint)
-    const callbacks = { onTextDelta: options.onTextDelta, onThinkingDelta: options.onThinkingDelta }
+    const callbacks = { onTextDelta: options.onTextDelta, onThinkingDelta: options.onThinkingDelta, onToolCallStart: options.onToolCallStart, onToolCallDelta: options.onToolCallDelta }
 
     const oneShot = options.oneShot === true
     // A one-shot neither continues nor replaces a conversation.

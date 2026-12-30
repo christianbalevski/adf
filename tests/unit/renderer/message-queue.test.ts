@@ -112,6 +112,31 @@ describe('loop composer delivery', () => {
     expect(main.invokeAgent).toHaveBeenLastCalledWith('later', AGENT_1, content, 'main')
   })
 
+  it('holds every message during a compaction in a turn until the turn ends', async () => {
+    await main.openFile(AGENT_1)
+    const content: ContentBlock[] = [{ type: 'text', text: 'next' }]
+    await sendComposerMessage({ filePath: AGENT_1, loop: 'main', loopState: 'active', agentState: 'active', delivery: 'send', compacting: true }, 'next', content, [])
+    expect(main.invokeAgent).not.toHaveBeenCalled()
+    expect(queued(AGENT_1).map(m => m.text)).toEqual(['next'])
+    main.pushForeground(idle())
+    expect(main.invokeAgent).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['is done', { type: 'chat_updated', payload: { uiLog: [], contextBaseline: 10 } }],
+    ['failed', { type: 'context_injected', payload: { category: 'status', content: 'Compaction failed again: x' } }],
+  ])('sends what waited for a /compact between turns once it %s', async (_how, end) => {
+    await main.openFile(AGENT_2)
+    main.pushForeground({ type: 'context_injected', timestamp: 1, payload: { category: 'status', content: 'Compacting conversation history (manual: owner /compact)...' } })
+    const content: ContentBlock[] = [{ type: 'text', text: 'next' }]
+    await sendComposerMessage({ filePath: AGENT_2, loop: 'main', loopState: 'idle', agentState: 'idle', compacting: true }, 'next', content, [])
+    expect(main.invokeAgent).not.toHaveBeenCalled()
+    main.pushForeground({ ...end, timestamp: 2 } as AgentExecutionEvent)
+    expect(main.invokeAgent).toHaveBeenCalledTimes(1)
+    expect(main.invokeAgent).toHaveBeenCalledWith('next', AGENT_2, content, 'main')
+    expect(queued(AGENT_2)).toEqual([])
+  })
+
   it('sends immediately when there is no running turn to wait for', async () => {
     await main.openFile(AGENT_2)
     const content: ContentBlock[] = [{ type: 'text', text: 'start' }]

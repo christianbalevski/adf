@@ -25,8 +25,10 @@ import type { PromptCompletion, ViewDefinition, ViewProps } from '../types'
 import { TranscriptItemView } from './Transcript'
 import { LoopTabs } from './LoopTabs'
 import { Dock, dockCall, dockHeight, topCard, type DockAction, type DockModel } from './Dock'
+import { useLocalWait } from '../../models/waiting'
 import { Footer } from './Footer'
 import { loopContextPercent } from '../../context/model'
+import { useThresholds } from '../../context/thresholds'
 import { ApprovalDetailsOverlay, DENY_OVERLAY, DETAILS_OVERLAY, DenyOverlay } from './overlays'
 import { alwaysApprove, readApproval, rejectWithFeedback } from './approvals'
 import { ASK_PROGRESS_KEY, askProgress, pendingAskFor, replyToAsk, skipAsk } from './asks'
@@ -166,8 +168,10 @@ function ChatView({ width: paneWidth, height, focused }: ViewProps) {
 
   const tabs = loopTabs(agent)
   const running = loopRunning(agent, loop) || transcript.live
+  const waiting = useLocalWait(client, agent && modelInUse(agent, loopName), running)
   const state = loopStateLabel(agent, loop, loopName)
   const turn = chat.turns[key]
+  const thresholds = useThresholds(agentId ?? '', agent?.config, [loopName], turn?.lastInput !== undefined)
   const turnStart = running ? (turn && turn.endedAt === undefined ? turn.startedAt : mountedAt.current) : null
   const tasks = pendingTasksFor(agent, loopName)
   const asks = pendingAsksFor(agent, loopName, transcripts)
@@ -530,7 +534,7 @@ function ChatView({ width: paneWidth, height, focused }: ViewProps) {
       {/* Keyed by width: after some resize sequences ink reuses a stale layout
           for the card and drops its title line; a fresh subtree lays out clean. */}
       <Dock key={`dock:${width}`} model={dockModel} width={width} height={height} focused={focused} agentLabel={loopName === MAIN_LOOP ? label : `${label} ${g.pointer} ${loopName}`} onAction={dockAction} />
-      <Footer width={width} running={running} state={state} turn={turn} since={mountedAt.current} model={model} error={transcript.error} contextPercent={loopContextPercent(agent.config, loopName, turn?.lastInput)} />
+      <Footer width={width} running={running} state={state} turn={turn} since={mountedAt.current} model={model} error={transcript.error} contextPercent={loopContextPercent(agent.config, loopName, turn?.lastInput, thresholds[loopName]?.value)} waiting={waiting} />
       {late ? <LateKeys handler={inputKeys} layer="input" /> : null}
     </Box>
   )

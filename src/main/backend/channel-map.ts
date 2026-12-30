@@ -38,6 +38,7 @@
  */
 
 import { IPC, type IpcChannel } from '../../shared/constants/ipc-channels'
+import { LOCAL_MODELS_ROUTES } from '../../shared/daemon-client/local-models'
 
 /**
  * String channels used without an `IPC` constant. A new raw
@@ -385,6 +386,11 @@ export const CHANNEL_MAP = {
   [IPC.HOST_BINDINGS_SET]: proxied('invoke', ['PUT /host-bindings']),
   [IPC.MCP_ACCESS_LIST]: proxied('invoke', ['GET /mcp-access']),
   [IPC.MCP_ACCESS_SET]: proxied('invoke', ['PUT /mcp-access']),
+
+  // --- Local models ----------------------------------------------------------
+  [IPC.LOCAL_MODELS_CALL]: proxied('invoke', [
+    ...Object.values(LOCAL_MODELS_ROUTES).map((route) => `${route.method} ${route.path}`), 'GET /jobs/:jobId',
+  ], { note: 'One channel for every operation. An answer that takes more than a few seconds becomes a job; the daemon client polls GET /jobs/:jobId.' }),
 
   // --- Compute ---------------------------------------------------------------
   [IPC.COMPUTE_STATUS]: proxied('invoke', ['GET /compute/status']),

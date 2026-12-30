@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3'
 import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
+import { LOCAL_PROVIDER_ID } from '../../../src/shared/types/local-models.types'
 import { appSettings, hashOf, rows, storedConfig, storedKeys } from '../harness/checks'
 import { APP_API_KEY, MOCK_PROVIDER_ID } from '../harness/fixtures'
 import { MOCK_MODEL_ID } from '../harness/mock-llm'
@@ -17,6 +18,13 @@ type Provider = Record<string, unknown> & { id: string; apiKey?: string }
 async function appProviders(ctx: ScenarioContext): Promise<Provider[]> {
   const settings = await ctx.invoke<{ providers?: Provider[] }>(IPC.SETTINGS_GET)
   return settings.providers ?? []
+}
+
+/** The entries the owner added: every list also holds the built-in one, once. */
+function added(providers: unknown): Provider[] {
+  const list = providers as Provider[]
+  expect(list.filter((p) => p.id === LOCAL_PROVIDER_ID)).toHaveLength(1)
+  return list.filter((p) => p.id !== LOCAL_PROVIDER_ID)
 }
 
 /** What a read of a stored key shows: the key on this computer, never one of a remote daemon. */
@@ -45,25 +53,25 @@ export const providerRoundTripScenario: Scenario = {
   reveals: (remote) => (remote ? [] : [[IPC.SETTINGS_GET, APP_API_KEY], [IPC.SETTINGS_GET, 'sk-second']]),
   async run(ctx) {
     const providers = await appProviders(ctx)
-    expect(providers).toMatchObject([{ id: MOCK_PROVIDER_ID, name: 'Mock LLM', apiKey: shownKey(ctx, APP_API_KEY) }])
-    const added: Provider = { id: SECOND_ID, type: 'openai-compatible', preset: 'custom', name: 'Second LLM', baseUrl: ctx.llm.baseUrl, apiKey: 'sk-second', defaultModel: 'second-model', params: [{ key: 'temperature', value: '0.3' }] }
+    expect(added(providers)).toMatchObject([{ id: MOCK_PROVIDER_ID, name: 'Mock LLM', apiKey: shownKey(ctx, APP_API_KEY) }])
+    const second: Provider = { id: SECOND_ID, type: 'openai-compatible', preset: 'custom', name: 'Second LLM', baseUrl: ctx.llm.baseUrl, apiKey: 'sk-second', defaultModel: 'second-model', params: [{ key: 'temperature', value: '0.3' }] }
     // pick(): persist the new entry right away.
-    await ctx.invoke(IPC.SETTINGS_SET, { providers: [...providers, added], defaultProviderId: MOCK_PROVIDER_ID })
+    await ctx.invoke(IPC.SETTINGS_SET, { providers: [...providers, second], defaultProviderId: MOCK_PROVIDER_ID })
     // The form edits the first provider's name; the debounced save writes the list as the renderer holds it.
     const read = await appProviders(ctx)
-    expect(read.map((p) => [p.id, p.apiKey])).toEqual([[MOCK_PROVIDER_ID, shownKey(ctx, APP_API_KEY)], [SECOND_ID, shownKey(ctx, 'sk-second')]])
+    expect(added(read).map((p) => [p.id, p.apiKey])).toEqual([[MOCK_PROVIDER_ID, shownKey(ctx, APP_API_KEY)], [SECOND_ID, shownKey(ctx, 'sk-second')]])
     const edited = read.map((p) => (p.id === MOCK_PROVIDER_ID ? { ...p, name: 'Mock LLM (edited)' } : p))
     await ctx.invoke(IPC.SETTINGS_SET, { providers: edited, defaultProviderId: MOCK_PROVIDER_ID })
     expect(await ctx.invoke(IPC.MODELS_LIST, { provider: MOCK_PROVIDER_ID })).toMatchObject({ models: [MOCK_MODEL_ID] })
     expect(await ctx.refused(IPC.MODELS_LIST, { provider: 'no-such-provider' })).toMatchObject({ models: [], error: 'Provider "no-such-provider" not found in settings.' })
     await ctx.invoke(IPC.SETTINGS_SET, { theme: 'dark' })
-    expect(await ctx.invoke(IPC.SETTINGS_GET)).toMatchObject({ theme: 'dark', defaultProviderId: MOCK_PROVIDER_ID, providers: [{ name: 'Mock LLM (edited)' }, { name: 'Second LLM' }] })
+    const saved = await ctx.invoke<{ providers: Provider[] }>(IPC.SETTINGS_GET)
+    expect(saved).toMatchObject({ theme: 'dark', defaultProviderId: MOCK_PROVIDER_ID })
+    expect(added(saved.providers)).toMatchObject([{ name: 'Mock LLM (edited)' }, { name: 'Second LLM' }])
   },
   check(run) {
-    expect(appSettings(run)).toMatchObject({
-      defaultProviderId: MOCK_PROVIDER_ID,
-      providers: [{ id: MOCK_PROVIDER_ID, name: 'Mock LLM (edited)', apiKey: APP_API_KEY }, { id: SECOND_ID, name: 'Second LLM', apiKey: 'sk-second' }],
-    })
+    expect(appSettings(run)).toMatchObject({ defaultProviderId: MOCK_PROVIDER_ID })
+    expect(added(appSettings(run).providers)).toMatchObject([{ id: MOCK_PROVIDER_ID, name: 'Mock LLM (edited)', apiKey: APP_API_KEY }, { id: SECOND_ID, name: 'Second LLM', apiKey: 'sk-second' }])
     // The theme is this Studio's own setting, not the daemon's.
     expect(appSettings(run)).not.toHaveProperty('theme')
     expect(run.state.userDataJson['studio-client-settings.json']).toMatchObject({ theme: 'dark' })
@@ -109,7 +117,7 @@ export const agentProviderKeyScenario: Scenario = {
   check(run) {
     expect(storedKeys(run, 'agent-1')).toEqual({})
     expect(storedConfig(run, 'agent-1').providers ?? []).toEqual([])
-    expect(appSettings(run)).toMatchObject({ providers: [{ id: MOCK_PROVIDER_ID, apiKey: APP_API_KEY }] })
+    expect(added(appSettings(run).providers)).toMatchObject([{ id: MOCK_PROVIDER_ID, apiKey: APP_API_KEY }])
   },
 }
 

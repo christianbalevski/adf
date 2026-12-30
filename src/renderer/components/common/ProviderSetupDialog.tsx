@@ -8,6 +8,7 @@ import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 import { useProviderManager } from '../providers/useProviderManager'
 import { useOwnedProviderList } from '../providers/useOwnedProviderList'
 import { ProviderModal } from '../providers/ProviderModal'
+import { isLocalProvider, settledDefaultId } from '../providers/local-provider'
 
 /**
  * Provider at the moment of need. Mounted once in AppShell; opens whenever a
@@ -64,7 +65,7 @@ export function ProviderSetupDialog() {
       // `remove` updates state; persist the post-removal list directly so the
       // rollback does not depend on a debounce that unmounting may cancel.
       const rest = providers.filter((p) => p.id !== added)
-      const nextDefault = defaultProviderId === added ? rest[0]?.id : defaultProviderId
+      const nextDefault = defaultProviderId === added ? settledDefaultId(rest, undefined) : defaultProviderId
       try { await window.adfApi.setSettings({ providers: rest, defaultProviderId: nextDefault ?? '' }) } catch { /* the list is re-read next time */ }
     } else {
       closeModal()
@@ -73,10 +74,10 @@ export function ProviderSetupDialog() {
   }, [closeModal, defaultProviderId, providers, remove, resolveProviderSetup])
 
   /** Done: the provider is saved; point the blocked agent at it and let the start retry. */
-  const done = useCallback(async () => {
+  const done = useCallback(async (picked?: string) => {
     const provider = m.editing
     if (!provider) { await cancel(); return }
-    const model = (provider.defaultModel ?? '').trim()
+    const model = (picked ?? provider.defaultModel ?? '').trim()
     if (!model) { setError('Pick a model first.'); return }
     setError(null)
     try {
@@ -100,6 +101,7 @@ export function ProviderSetupDialog() {
 
   if (!request) return null
 
+  const local = providers.find(isLocalProvider)
   const forNewAgent = request.reason === 'no_provider'
   const who = forNewAgent ? 'The new agent' : agentName ?? 'This agent'
   const foreground = useDocumentStore.getState().filePath
@@ -118,11 +120,12 @@ export function ProviderSetupDialog() {
       open={m.modalOpen}
       onClose={() => { void cancel() }}
       onPick={onPick}
-      onDone={() => { void done() }}
+      onDone={(model) => { void done(model) }}
+      onPickLocal={local ? () => openRow(local.id) : undefined}
       requireDefaultModel={forNewAgent ? 'New agents start on this model.' : `Becomes ${who}'s model.`}
       intro={
         <>
-          {reason} Credentials are stored in app settings, not in the agent file.
+          {reason}{m.editing && isLocalProvider(m.editing) ? '' : ' Credentials are stored in app settings, not in the agent file.'}
           {error && <span className="block pt-1 text-[var(--adf-ui-danger)]">{error}</span>}
         </>
       }

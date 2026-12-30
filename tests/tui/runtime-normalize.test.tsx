@@ -48,12 +48,15 @@ beforeEach(async () => { mock = await startMockDaemon({ stepMs: 5 }) })
 afterEach(async () => { ui?.unmount(); ui = null; store?.stop(); await mock.close() })
 
 describe('Fleet with a partial runtime overview', () => {
-  it('renders instead of crashing (providers: {}, network: {})', async () => {
+  it.each([
+    ['providers: {}, network: {}', {}],
+    ['the local provider without a model', { providers: [{ id: 'local', name: 'Local models', defaultModel: '' }] }],
+  ])('counts no provider and does not crash (%s)', async (_, providers) => {
     const base = globalThis.fetch.bind(globalThis)
     const partial: typeof fetch = async (input, init) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
       if ((init?.method ?? 'GET') === 'GET' && url.pathname === '/runtime') {
-        return new Response(JSON.stringify({ daemon: { uptime: 60, pid: 4242 }, settings: {}, providers: {}, auth: {}, mcp: {}, adapters: {}, network: {}, compute: null, agents: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        return new Response(JSON.stringify({ daemon: { uptime: 60, pid: 4242 }, settings: {}, providers, auth: {}, mcp: {}, adapters: {}, network: {}, compute: null, agents: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
       return base(input, init)
     }

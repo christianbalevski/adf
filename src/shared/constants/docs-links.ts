@@ -85,6 +85,7 @@ export const DOCS = {
   settingsUsage: guideUrl('settings', 'usage'),
   settingsIdentity: guideUrl('settings', 'identity'),
   settingsProviders: guideUrl('settings', 'providers'),
+  localModels: guideUrl('local-models'),
   settingsProviderCopies: guideUrl('settings', 'per-adf-provider-configurations'),
   settingsPackages: guideUrl('code-execution', 'standard-library-packages'),
   settingsMcp: guideUrl('settings', 'mcp-servers'),

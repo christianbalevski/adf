@@ -14,6 +14,7 @@
  * is copied into agent.providers.
  */
 
+import { pickDefaultProvider } from '../../shared/local-models/provider-availability'
 import type { ProviderConfig } from '../../shared/types/ipc.types'
 import type { AdfProviderConfig, AgentTemplate, CreateAgentOptions, ModelConfig } from '../../shared/types/adf-v02.types'
 
@@ -51,19 +52,17 @@ function toAdfProviderConfig(p: ProviderConfig): AdfProviderConfig {
 }
 
 /**
- * Pick the app-level default provider: the one marked default in settings, or —
- * when none is marked — the first configured provider. Agents created without
- * model details always inherit a working provider as long as one exists.
+ * The app-level default provider: the one marked default in settings, or the
+ * first one that can run (pickDefaultProvider). Agents created without model
+ * details inherit a working provider as long as one exists. `localModels`: the
+ * settings value of that name.
  */
 export function resolveDefaultProvider(
   providers: ProviderConfig[],
-  defaultProviderId: string | undefined
+  defaultProviderId: string | undefined,
+  localModels?: unknown,
 ): ProviderConfig | undefined {
-  if (defaultProviderId) {
-    const match = providers.find((p) => p.id === defaultProviderId)
-    if (match) return match
-  }
-  return providers[0]
+  return pickDefaultProvider(providers, defaultProviderId, localModels)
 }
 
 export function applyDefaultProviderToOptions(

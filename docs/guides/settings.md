@@ -76,14 +76,14 @@ Per-agent DIDs and keystores are managed separately in the dock's **Agent → Id
 
 ## Providers
 
-Providers are the LLM services that agents call. An agent needs at least one configured provider to run a turn. The `providers` config section is on [`sys_update_config`](tools.md#sys_update_config)'s immutable deny list: an agent cannot write it, and there is no approval for it. The owner sets up providers. Agents can set their own `model.provider` and `model.model_id`.
+Providers are the LLM services that agents call. An agent needs at least one configured provider to run a turn. **Local models** is always in the list: it runs models on the server's own computer and has its own page ([Local models](#local-models)). The `providers` config section is on [`sys_update_config`](tools.md#sys_update_config)'s immutable deny list: an agent cannot write it, and there is no approval for it. The owner sets up providers. Agents can set their own `model.provider` and `model.model_id`.
 
 An agent uses its own provider, else its template's, else the server default. The server default is the provider marked **Default** on this page (**Make default for new agents** in its dialog), or the first one. In an agent's Config, the Provider list groups the providers stored on the agent (**On this agent**) and the ones set up here but not stored on it (**Server**; they do not go with the file).
 
 ### Adding a Provider
 
 1. Go to **Settings > Providers**
-2. Click **Add provider**. A picker lists everything you can connect, grouped as **Subscriptions** (Claude, ChatGPT, Grok — sign in, no key), **APIs** (Anthropic, OpenAI, OpenRouter, Gemini, xAI, Mistral, DeepSeek, Groq, Cerebras, Together, Fireworks, and other hosted endpoints), **Local** (LM Studio, Ollama, vLLM, llama.cpp, …), and **Other** (any OpenAI-compatible URL).
+2. Click **Add provider**. A picker lists everything you can connect, grouped as **Subscriptions** (Claude, ChatGPT, Grok — sign in, no key), **APIs** (Anthropic, OpenAI, OpenRouter, Gemini, xAI, Mistral, DeepSeek, Groq, Cerebras, Together, Fireworks, and other hosted endpoints), **Local** (servers you run yourself: LM Studio, Ollama, vLLM, llama.cpp, …), and **Other** (any OpenAI-compatible URL).
 3. Pick a tile. The provider is created with its base URL prefilled and a default name (`Groq`, then `Groq 2`, …) and its configure modal opens. You can rename it, and you can add the same service more than once for separate accounts.
 
 Every provider row opens the same modal, in two parts:
@@ -106,7 +106,7 @@ Most tiles use the same OpenAI-compatible provider with a different base URL and
 
 ### Provider Types
 
-> **Model requirement: tool calling.** ADF gives the model its capabilities (built-in tools, messaging, memory and file writes, MCP tools, spawning agents) as native tool (function) calls. There is no text-based fallback. Both the server and the selected model need tool calling for agent tools, including local open-weight models served through any OpenAI-compatible chat server such as Ollama, LM Studio, vLLM or llama.cpp. A model without tool calling cannot run a standard agent: every request carries the enabled tools' definitions, which such models typically reject (Ollama answers "does not support tools"). It can chat only if every tool is disabled. Triggers, timers, lambdas and middleware run in the runtime and keep working regardless of the model. Vision is optional for text and tool work; understanding images or screenshots needs image support in both the server and model, enabled in the agent's model settings. Audio and video input need the corresponding support, and reasoning controls depend on the provider. When choosing a local model, pick one whose model card lists tool or function calling support (older llama.cpp server builds also need `--jinja`).
+> **Model requirement: tool calling.** ADF gives the model its capabilities (built-in tools, messaging, memory and file writes, MCP tools, spawning agents) as native tool (function) calls. There is no text-based fallback. Both the server and the selected model need tool calling for agent tools, including open-weight models run by [Local models](#local-models) or served through any OpenAI-compatible chat server such as Ollama, LM Studio, vLLM or llama.cpp. A model without tool calling cannot run a standard agent: every request carries the enabled tools' definitions, which such models typically reject (Ollama answers "does not support tools"). It can chat only if every tool is disabled. Triggers, timers, lambdas and middleware run in the runtime and keep working regardless of the model. Vision is optional for text and tool work; understanding images or screenshots needs image support in both the server and model, enabled in the agent's model settings. Audio and video input need the corresponding support, and reasoning controls depend on the provider. When choosing a local model, pick one whose model card lists tool or function calling support (older llama.cpp server builds also need `--jinja`).
 
 **Anthropic** — Claude models. Uses the Anthropic API format.
 
@@ -301,6 +301,17 @@ Per-ADF provider configs are managed from:
 When you save a model whose provider can't be used, a running agent stays on its old model. **Agent → Config** says so until the saved model is in use. Fix the provider, then click **Try again**. If the provider was deleted, choose a provider again, even when you added it again.
 
 Credentials are stored in the ADF's `adf_identity` table (encrypted at rest), mirroring the pattern used for MCP server and channel adapter credentials. ADF files with stored provider configurations will continue to work independently, even if the provider is not listed in the app-wide settings.
+
+## Local models
+
+**Settings › Local models** downloads open-weight models and runs them on the server's computer with llama.cpp. The [Local Models guide](local-models.md) explains requirements, context, KV cache and speculative decoding.
+
+- **Machine**: the computer, the memory models can use, and the state of the engine.
+- **Models**: the installed ones. Load or unload a model, set its options, measure its speed, make it the default for new agents, delete it.
+- **Browse**: recommended models and a search of Hugging Face. Each model has a label that says whether it fits this computer.
+- **Settings**: the folders with models, the Hugging Face token, the device, the limits, the engine's version, and the address and key for other apps.
+
+The provider **Local models** cannot be removed. It counts as a provider that is set up once a model is installed.
 
 ## MCP Servers
 

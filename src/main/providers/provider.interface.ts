@@ -13,6 +13,10 @@ export interface CreateMessageOptions {
   signal?: AbortSignal
   onTextDelta?: (delta: string) => void
   onThinkingDelta?: (delta: string) => void
+  /** The model began to write a call of this tool. */
+  onToolCallStart?: (name: string) => void
+  /** The next piece of that call's input JSON. The whole input is in the response. */
+  onToolCallDelta?: (json: string) => void
   /** @deprecated Use `reasoning.max_tokens`. Still honored as a legacy Anthropic budget. */
   thinkingBudget?: number
   /** Provider-agnostic reasoning config; normalized per provider via reasoningStyle. */
@@ -48,6 +52,11 @@ export interface LLMProvider {
    *  connector itself (media-capabilities.ts connectorMedia reads it).
    *  Absent: image, audio and video. */
   readonly media?: MediaSupport
+
+  /** Tokens one request to the model can use, prompt and reply together.
+   *  Absent or undefined: not known. Read before every request, as the owner
+   *  can change it while the agent runs. */
+  contextLimit?(): number | undefined
 
   createMessage(options: CreateMessageOptions): Promise<LLMResponse>
   validateConfig(): Promise<{ valid: boolean; error?: string }>

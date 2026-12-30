@@ -335,7 +335,8 @@ export function overviewFacts(v: FactsInput, now: number): Fact[] {
 
 export interface StatusOpts {
   starting?: boolean
-  toolName?: string | null
+  /** What the current tool call does. */
+  step?: string | null
   /** Pending approvals and asks, every loop. */
   approvals?: number
   asks?: number
@@ -347,7 +348,7 @@ export interface StatusOpts {
 }
 
 /**
- * The card face's state line: "Running fs_write", "Awaiting input ·
+ * The card face's state line: "Writing notes.md", "Awaiting input ·
  * 2 approvals", "Wakes in 56 min", "Stopped". Plain idle is '' (the
  * titlebar's dot says it).
  */
@@ -366,7 +367,7 @@ export function agentStatusLabel(state: AgentState | null | undefined, opts: Sta
     : ''
   switch (state) {
     case 'active':
-      return opts.toolName ? `Running ${opts.toolName}` : 'Thinking'
+      return opts.step || 'Thinking'
     case 'idle': {
       // The titlebar's dot already says idle; only the wake time is news here.
       if (!wake) return ''

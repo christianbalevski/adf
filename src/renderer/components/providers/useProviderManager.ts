@@ -6,6 +6,7 @@ import { generateProviderId, type ProviderTestStatus } from './provider-status'
 import { countOverrides } from './override-utils'
 import { rebaseProviderList, type ProviderSaveFailure } from './provider-save'
 import { recommendedModel, storedKeyProblem } from './provider-ready'
+import { addedProviders, settledDefaultId } from './local-provider'
 import type { ClaudeAuthStatusView } from '../../../preload/api'
 import { useSettingsApi } from '../settings/settings-runtime'
 import { invalidateProviderModels } from '../../hooks/useProviderModels'
@@ -340,14 +341,16 @@ export function useProviderManager({ providers, setProviders, defaultProviderId,
       params: [],
     }
     const next = [...current, created]
-    const nextDefault = current.length === 0 ? created.id : defaultProviderId
+    // The first one added is the default, unless the owner chose the built-in local provider.
+    const first = addedProviders(current).length === 0 && !defaultProviderId
+    const nextDefault = first ? created.id : defaultProviderId
     // Claim the row's status before the list re-renders: the first-sight test
     // effect skips ids it already has a status for, so it can't race the save
     // below and pin a bogus result on a provider main hasn't seen yet. A fresh
     // provider has no key and no session — "Not configured" is the truth.
     setStatus((s) => ({ ...s, [created.id]: 'unconfigured' }))
     setProviders(next)
-    if (current.length === 0) setDefaultProviderId(created.id)
+    if (first) setDefaultProviderId(created.id)
     // Persist before opening the form. A debounced save can't be relied on
     // here: the form's open effect immediately asks main for models, and
     // main reads providers from settings on disk, not from renderer state.
@@ -371,7 +374,7 @@ export function useProviderManager({ providers, setProviders, defaultProviderId,
     if (confirm && !window.confirm(`Remove ${p?.name || 'this provider'}? Agents that carry their own copy keep working; agents using the app default will need another provider.`)) return false
     const next = providersRef.current.filter((x) => x.id !== id)
     setProviders(next)
-    if (defaultProviderId === id) setDefaultProviderId(next[0]?.id)
+    if (defaultProviderId === id) setDefaultProviderId(settledDefaultId(next, undefined))
     setModalOpen(false)
     setEditingId(null)
     return true

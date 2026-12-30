@@ -33,9 +33,10 @@ export function availableAdfPath(dir: string, baseName: string): string {
 export interface BringHomeOptions {
   /** The agents folder, created if missing. Called after the registry file resolved. */
   agentsFolder: () => string
-  /** settings.providers and settings.defaultProviderId. */
+  /** settings.providers, settings.defaultProviderId and settings.localModels. */
   providers: ProviderConfig[]
   defaultProviderId?: string
+  localModels?: unknown
 }
 
 export async function bringRegistryAgentHome(
@@ -59,7 +60,7 @@ export async function bringRegistryAgentHome(
       const config = ws.getAgentConfig()
       config.id = nanoid(12)
       config.name = basename(dest, '.adf')
-      const defaultProvider = resolveDefaultProvider(opts.providers, opts.defaultProviderId)
+      const defaultProvider = resolveDefaultProvider(opts.providers, opts.defaultProviderId, opts.localModels)
       const patched = applyDefaultProviderToOptions(
         { name: config.name, model: config.model, providers: config.providers },
         defaultProvider

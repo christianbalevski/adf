@@ -19,6 +19,7 @@ import {
   type CompactThresholdSource,
   type ContextCategory,
 } from '../../shared/utils/context-breakdown'
+import type { EffectiveCompactThreshold } from '../../shared/utils/compact-threshold'
 import { RuntimeLoopError } from '../runtime/runtime-service'
 import { serverError } from './routes/route-helpers'
 
@@ -26,7 +27,17 @@ import { serverError } from './routes/route-helpers'
 export interface ContextRouteRuntime {
   /** A running agent or an open document (D4): a document reads as not available (no executor). */
   getAgentOrDocument(agentId: string): unknown
-  getAgentContextBreakdown(agentId: string, loop?: string): { agentId: string; loop: string; config: AgentConfig; breakdown: ContextBreakdown | null }
+  getAgentContextBreakdown(agentId: string, loop?: string): AgentContextInput
+}
+
+interface AgentContextInput {
+  agentId: string
+  loop: string
+  config: AgentConfig
+  breakdown: ContextBreakdown | null
+  /** The points this loop and the main one really compact at; absent without an executor. */
+  threshold?: EffectiveCompactThreshold
+  agentThreshold?: EffectiveCompactThreshold
 }
 
 export interface AgentContextResult {
@@ -39,6 +50,10 @@ export interface AgentContextResult {
   /** The point this loop auto-compacts at, and where that number comes from. */
   compactThreshold: number
   compactThresholdSource: CompactThresholdSource
+  /** The threshold set for the loop, when the model's context is too small for it and `compactThreshold` is lower. */
+  compactThresholdLoweredFrom?: number
+  /** Tokens one request to the model can use, when known. */
+  contextLimit?: number
   /** The agent's (host loop's) threshold, for comparison with a loop override. */
   agentCompactThreshold: number
   /** What the next request would carry (sum of categories); null when unavailable. */
@@ -55,11 +70,12 @@ const DEFAULT_ITEMS = 12
 const MAX_ITEMS = 200
 
 export function buildAgentContext(
-  input: { agentId: string; loop: string; config: AgentConfig; breakdown: ContextBreakdown | null },
+  input: AgentContextInput,
   maxItems = DEFAULT_ITEMS,
 ): AgentContextResult {
   const { config, breakdown, loop } = input
-  const threshold = resolveCompactThreshold(config, loop)
+  const configured = resolveCompactThreshold(config, loop)
+  const threshold = input.threshold ?? { value: configured.value }
   const declared = loop === 'main' ? undefined : config.loops?.find(l => l.name === loop)
   const model = declared?.model ?? config.model
   const total = breakdown ? contextTotal(breakdown) : null
@@ -69,8 +85,10 @@ export function buildAgentContext(
     available: breakdown !== null,
     model: { provider: model?.provider ?? null, modelId: model?.model_id ?? null },
     compactThreshold: threshold.value,
-    compactThresholdSource: threshold.source,
-    agentCompactThreshold: resolveCompactThreshold(config).value,
+    compactThresholdSource: configured.source,
+    ...(threshold.loweredFrom !== undefined ? { compactThresholdLoweredFrom: threshold.loweredFrom } : {}),
+    ...(threshold.contextLimit !== undefined ? { contextLimit: threshold.contextLimit } : {}),
+    agentCompactThreshold: input.agentThreshold?.value ?? resolveCompactThreshold(config).value,
     totalTokens: total,
     percent: total === null ? null : Math.round((total / Math.max(1, threshold.value)) * 100),
     categories: breakdown ? contextCategories(breakdown, maxItems) : [],

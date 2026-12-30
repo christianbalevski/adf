@@ -18,7 +18,7 @@ import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
 
 type Step = {
   /** Deltas the provider streams before it returns or throws. */
-  stream?: Array<{ kind: 'text' | 'thinking', text: string }>
+  stream?: Array<{ kind: 'text' | 'thinking' | 'call' | 'input', text: string }>
   /** Throw a transient error after streaming. */
   fail?: boolean
   content?: ContentBlock[]
@@ -35,6 +35,8 @@ class ScriptedProvider implements LLMProvider {
     this.calls++
     for (const d of step.stream ?? []) {
       if (d.kind === 'text') opts.onTextDelta?.(d.text)
+      else if (d.kind === 'call') opts.onToolCallStart?.(d.text)
+      else if (d.kind === 'input') opts.onToolCallDelta?.(d.text)
       else opts.onThinkingDelta?.(d.text)
     }
     if (step.fail) {
@@ -65,7 +67,8 @@ function makeWorkspace(name: string) {
 
 async function buildAgent(name: string, provider: LLMProvider, recovery = false) {
   const { filePath, workspace } = makeWorkspace(name)
-  const config = workspace.getAgentConfig()
+  const stored = workspace.getAgentConfig()
+  const config = { ...stored, tools: stored.tools.map(t => (t.name === 'loop_compact' ? { ...t, enabled: true } : t)) }
   const agent = await new AgentRuntimeBuilder({ networks: new AgentNetworks() }).build({
     workspace,
     filePath,
@@ -152,6 +155,87 @@ describe('AgentExecutor: a whole reply with no deltas reaches live chat', () => 
       expect(provider.calls).toBe(2)
       // The failed attempt's partial stays shown; the retry's reply follows once.
       expect(joined(before, 'text_delta_batch')).toBe('partial retry reply')
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('announces a call when the model starts to write it, after the text before it', async () => {
+    const provider = new ScriptedProvider([
+      {
+        stream: [{ kind: 'text', text: 'On it.' }, { kind: 'call', text: 'sys_get_config' }],
+        content: [{ type: 'text', text: 'On it.' }, { type: 'tool_use', id: 'call-1', name: 'sys_get_config', input: {} }],
+      },
+      { content: [{ type: 'text', text: 'Done.' }] },
+    ])
+    const { agent, events } = await buildAgent('writing', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      const at = events.findIndex(e => e.type === 'tool_call_writing')
+      expect(events[at].payload).toEqual({ name: 'sys_get_config' })
+      expect(joined(events.slice(0, at), 'text_delta_batch')).toBe('On it.')
+      expect(events.findIndex(e => e.type === 'tool_call_start')).toBeGreaterThan(at)
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('says once what the call is for, as soon as the model has written it', async () => {
+    const input = { mode: 'write', path: 'docs/fox.md', content: 'A fox.' }
+    const provider = new ScriptedProvider([
+      {
+        stream: [{ kind: 'call', text: 'fs_write' }, ...['{"mode":"wri', 'te","path":"docs/f', 'ox.md","con', 'tent":"A fox."}'].map(text => ({ kind: 'input' as const, text }))],
+        content: [{ type: 'tool_use', id: 'call-1', name: 'fs_write', input }],
+      },
+      { content: [{ type: 'text', text: 'Done.' }] },
+    ])
+    const { agent, events } = await buildAgent('writing-target', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      expect(events.filter(e => e.type === 'tool_call_writing').map(e => e.payload)).toEqual([
+        { name: 'fs_write' },
+        { name: 'fs_write', input: { mode: 'write', path: 'docs/fox.md' } },
+      ])
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('announces the compaction the agent asked for', async () => {
+    const provider = new ScriptedProvider([
+      { content: [{ type: 'tool_use', id: 'call-1', name: 'loop_compact', input: {} }] },
+      { content: [{ type: 'text', text: 'Briefing.' }] },
+      { content: [{ type: 'text', text: 'Done.' }] },
+    ])
+    const { agent, events } = await buildAgent('compacts', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      const notice = events.findIndex(e => e.type === 'context_injected' && /^Compacting/.test(String((e.payload as { content?: unknown }).content)))
+      expect(notice).toBeGreaterThan(-1)
+      expect(events.findIndex(e => e.type === 'chat_updated')).toBeGreaterThan(notice)
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('delivers a chat sent during that compaction after it, in the same turn', async () => {
+    let compacted = false
+    let sent = false
+    const seen: Array<{ compacted: boolean; chat: boolean }> = []
+    const provider = new ScriptedProvider([
+      { content: [{ type: 'tool_use', id: 'call-1', name: 'loop_compact', input: {} }] },
+      { content: [{ type: 'text', text: 'Briefing.' }] },
+      { content: [{ type: 'text', text: 'Done.' }] },
+    ])
+    const { agent, events } = await buildAgent('chat-in-compaction', provider)
+    const answer = provider.createMessage.bind(provider)
+    provider.createMessage = async (opts) => {
+      seen.push({ compacted, chat: JSON.stringify(opts.messages).includes('and then this') })
+      if (seen.length === 2 && !sent) {
+        sent = true
+        void agent.executor.executeTurn(chatDispatch('and then this'))
+      }
+      return answer(opts)
+    }
+    agent.executor.on('event', (e: AgentExecutionEvent) => { if (e.type === 'chat_updated') compacted = true })
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      expect(seen).toEqual([
+        { compacted: false, chat: false }, { compacted: false, chat: false }, { compacted: true, chat: true },
+      ])
+      expect(events.filter(e => e.type === 'turn_complete')).toHaveLength(1)
     } finally { await agent.disposeAsync() }
   })
 

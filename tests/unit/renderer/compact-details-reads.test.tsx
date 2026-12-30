@@ -122,7 +122,7 @@ it('the overview does not render for each log entry while closed', async () => {
   await settle()
   expect(dock.text()).toBe(shown)
   await drawer(true)
-  expect(dock.text()).toContain('fs_read')
+  expect(dock.text()).toContain('Reading a file')
 })
 
 it('the desktop dock reads whatever the phone navigation says', async () => {

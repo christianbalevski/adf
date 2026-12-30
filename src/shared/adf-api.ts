@@ -6,7 +6,8 @@ import type { InboxQuery, OutboxQuery } from './types/adf.types'
 import type { SubscriptionUsageHistoryRequest, SubscriptionUsageState } from './types/subscription-usage.types'
 import type { ResourceWriter } from './types/resource-revision.types'
 import type { InternalFileBatchInput } from './types/file-batch.types'
-import type { AdfApi } from '../preload/api'
+import type { AdfApi, LocalModelsAnswer, LocalModelsFailure } from '../preload/api'
+import type { LocalModelsResult } from './types/local-models.types'
 import type { AskAnswer } from './utils/ask-form'
 import type { ConnectionAddRequest, ConnectionsView, RuntimesMoved } from './types/connection.types'
 import type { OrbitalCacheRequest } from './utils/orbital-cache-key'
@@ -195,6 +196,15 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.HOST_BINDINGS_LIST, args),
   setHostBinding: (change) =>
     ipcRenderer.invoke(IPC.HOST_BINDINGS_SET, change),
+
+  // Local models
+  localModels: async (op, ...args) => {
+    const answer: LocalModelsAnswer = await ipcRenderer.invoke(IPC.LOCAL_MODELS_CALL, { op, args: args[0] })
+    if (answer.ok) return answer.result as LocalModelsResult<typeof op>
+    // Not an Error: Electron's context bridge copies an Error without its `code`, a plain object whole.
+    const { error, code } = answer
+    throw { message: error, ...(code ? { code } : {}), toString: () => error } satisfies LocalModelsFailure
+  },
 
   // Agents that use an MCP server of the runtime's settings
   listMcpAccess: (args) =>

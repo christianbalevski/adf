@@ -49,9 +49,10 @@ Select which LLM provider to use. Configure at least one provider in [Settings](
 
 Supported provider types:
 
+- **Local models** — models that ADF runs on the server's own computer ([Local Models](local-models.md))
 - **Anthropic** — Claude models with an API key
 - **OpenAI** — OpenAI models with an API key
-- **OpenAI Compatible** — any API that follows the OpenAI format, such as a local model server
+- **OpenAI Compatible** — any API that follows the OpenAI format, such as Ollama or LM Studio
 - **OpenRouter** — models of several vendors with an OpenRouter key
 - **ChatGPT Subscription**, **Grok Subscription**, **Claude Subscription** — sign in with a subscription; no API key is needed
 

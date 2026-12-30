@@ -191,7 +191,8 @@ An agent can write small scripts (lambdas) that the runtime executes in a sandbo
 ## Models and cost
 
 - **Any major provider** — Anthropic, OpenAI, OpenRouter, and 25+ OpenAI-compatible services (Gemini, xAI, Mistral, DeepSeek, Groq, Cerebras, Together, Fireworks, Perplexity, Azure, and more).
-- **Local models** — LM Studio, Ollama, vLLM, llama.cpp, or any custom URL. Tools work with any model that has native tool calling ([details](guides/settings.md#provider-types)).
+- **Local models** — ADF downloads open-weight models and runs them on your computer with llama.cpp, on the GPU or the CPU, with a label that shows which ones fit ([guide](guides/local-models.md)). The same models are available to other apps on the computer through an OpenAI-compatible API.
+- **Other local servers** — LM Studio, Ollama, vLLM, llama.cpp, or any custom URL. Tools work with any model that has native tool calling ([details](guides/settings.md#provider-types)).
 - **Subscriptions instead of API keys** — sign in with a ChatGPT Plus/Pro account or an xAI account and use the flat-rate allowance; the agent can see how much of the ChatGPT allowance is left. A Claude Pro/Max plan works through the user's installed Claude Code, which handles the sign-in; ADF never sees Claude credentials.
 - **Multiple accounts per service** — with per-agent overrides so one agent can use a different key, model, or parameters.
 - **Reasoning controls** — one setting for thinking effort and budget; effort is the model's own level name, sent to each provider's mechanism as stored.

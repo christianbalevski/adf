@@ -113,7 +113,7 @@ export function readLocalProof(settingsDir: string, port: number = DEFAULT_PORT)
  * Routes the daemon answers for local callers only, where a client on this
  * machine sends the local proof: owner secrets and shutdown (proof required
  * behind a proxy), owner import, trust-daemon / untrust-daemon and the
- * stored-value reveal routes, agent values and app provider keys, the
+ * stored-value reveal routes, agent values, app provider keys and the local models key, the
  * remote-access management routes and the discovery feed (proof required in
  * every mode). A client
  * never sends the proof for another route. A device token is refused on
@@ -131,6 +131,8 @@ export function isLocalOnlyRoute(path: string): boolean {
     || /^\/agents\/[^/]+\/identity\/reveal$/.test(p)
     || p === '/files/agent/identity/reveal'
     || p === '/settings/providers/keys/reveal'
+    // The key of the local models engine.
+    || p === '/local-models/engine/key'
     // Remote access management (remote-access.md §4.5): device tokens, pairing, the toggle.
     || p === '/remote-access'
     || p.startsWith('/remote-access/')
