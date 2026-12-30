@@ -14,6 +14,8 @@ Use these names. Do not introduce synonyms.
 |------|---------|
 | **localized agent** | An agent whose identity, state and behaviour are stored in a single `.adf` file, and which a conforming runtime can run from that file alone. |
 | **body** | The `.adf` file of a localized agent. |
+| **virtual workspace** | What the runtime provides to one agent: files, database tables, code execution, timers, web APIs and messages. The `.adf` file stores its state. |
+| **compute environment** | A container, VM, server or host computer where an agent runs commands. The folder it starts in is its **working directory**. |
 | **loop** | A conversation stream inside one agent: the **main loop** or an **inner loop**. User docs may write "inner loops (side loops)" on first use. |
 | **turn** | One run of a loop, from the message, trigger or timer that starts it until the loop stops. |
 | **transcript** | A loop's stored conversation history: its rows in `adf_loop`. |

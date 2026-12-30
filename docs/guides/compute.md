@@ -20,7 +20,7 @@ ADF-managed Podman is the recommended configuration because ADF manages setup, l
 ADF creates the shared container when an agent first needs it. After that, the container starts with the daemon. **This is the default installation environment for local MCP servers without agent isolation**, both for servers that an agent installs with `mcp_install` and for servers that you add in Settings. In both cases, Host is set per server, or for every server with the owner's setting **MCP servers on the host** (see [below](#mcp-server-execution-location)). The curated registry servers that cannot work in a container declare the host as their location (see the [MCP integration guide](mcp-integration.md#run-location)).
 
 - **Scope:** All agents share one container
-- **Workspace:** `/workspace/{agentId}/` — each agent gets its own directory
+- **Working directory:** `/workspace/{agentId}/` — each agent gets its own directory
 - **Use case:** MCP server execution, shared utilities, inter-agent file exchange via the shared filesystem
 - **Network:** Network-isolated from other agents' containers (new containers only — see [Security Considerations](#security-considerations))
 - **Risk level:** Low — agents can see each other's workspace directories but the container itself is isolated from the host
@@ -30,7 +30,7 @@ ADF creates the shared container when an agent first needs it. After that, the c
 Setting `compute.enabled` to `true` makes a dedicated container available on demand. The first isolated command, transfer, MCP connection or Computer tab request starts it. An isolated MCP server that connects at startup counts as immediate use. Servers pinned to `shared` still run in `adf-mcp`. Loading an agent or reading its tool descriptions alone does not start a container.
 
 - **Scope:** One container per agent
-- **Workspace:** `/workspace/` — the agent owns the entire workspace
+- **Working directory:** `/workspace/` — no other agent uses this container
 - **Use case:** Agents that need a clean environment, custom packages, or shouldn't interfere with other agents' MCP servers
 - **Network:** Network-isolated from other agents' containers (new containers only — see [Security Considerations](#security-considerations))
 - **Risk level:** Low — isolated from other agents and the host
@@ -217,7 +217,7 @@ Under **Advanced → External targets**, use a local engine or a saved Docker co
 Direct execution on the host operating system. Requires both `compute.host_access` on the agent config AND **Host access** in Settings > Compute > Advanced (the Settings side is owner-only — not agent-writable; ask your principal).
 
 - **Scope:** Full host access with the user's OS privileges
-- **Workspace:** `workspaces/{agentId}/` inside ADF Studio's app-data folder (default working directory for `compute_exec`). The app-data folder is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds, and the `adf` command on a computer without ADF Studio, use `adf-studio` instead of `ADF Studio`.
+- **Working directory:** `workspaces/{agentId}/` inside ADF Studio's app-data folder (the default for `compute_exec`). The app-data folder is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds, and the `adf` command on a computer without ADF Studio, use `adf-studio` instead of `ADF Studio`.
 - **Use case:** Agents that need access to host resources, local services, or hardware
 - **Risk level:** **High** — see [Security Considerations](#security-considerations)
 - **Two-level gate:** If either the agent or runtime setting is off, host is unavailable. If the default target is unavailable, the command fails and no other target is used.
