@@ -9,7 +9,7 @@ import { editInstructionsExternally } from '../../src/main/tui/views/inspect/set
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createInspectFixture, type InspectFixture } from './fixtures/inspect-daemon'
 import { createSettingsFixture, type SettingsFixture } from './fixtures/settings-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', right: '\u001b[C', ctrlS: '\u0013' }
 
@@ -62,7 +62,7 @@ describe('Inspect › Settings against the mock daemon', () => {
 
   async function focusMain() {
     store.actions.setFocus('main')
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
   }
 
   function answerConfirms(answers: boolean[]) {
@@ -103,7 +103,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await tui.press(KEY.up)
     const stop = answerConfirms([false, true])
     await tui.press(' ')
-    await new Promise(resolve => setTimeout(resolve, 150))
+    await settleFor(150)
     expect(inspect.configPuts).toHaveLength(1)
     await tui.press(' ')
     await tui.waitFor(() => inspect.configPuts.length === 2)
@@ -204,7 +204,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     const tui = await mount()
     await slash(tui, '/instructions')
     await tui.waitFor(f => f.includes('Instructions ·') && f.includes('Keep the standings API notes tidy.'))
-    await new Promise(resolve => setTimeout(resolve, 60)) // the editor's key handler registers after its first frame
+    await settleFor(60) // the editor's key handler registers after its first frame
     await tui.type(' Always cite sources.')
     await tui.waitFor('tidy. Always cite sources.')
     await tui.press(KEY.enter) // a newline, not a save
@@ -220,7 +220,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     // Someone else changes them while the dialog is open: confirm before overwriting.
     await slash(tui, '/instructions')
     await tui.waitFor('Be brief.')
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
     config().instructions = 'Changed by the agent.'
     await tui.type('!')
     const stop = answerConfirms([false])
@@ -234,10 +234,9 @@ describe('Inspect › Settings against the mock daemon', () => {
   it('/compaction: main via the config, an inner loop via PATCH, bounds checked', async () => {
     const tui = await mount()
     await slash(tui, '/compaction')
-    let frame = await tui.waitFor(f => f.includes('Compaction ·') && f.includes('consolidator'))
+    let frame = await tui.waitFor(f => f.includes('Compaction ·') && f.includes('consolidator') && f.includes('42k 42%'))
     expect(frame).toMatch(/main\s+100k \(default\)/)
     expect(frame).toMatch(/consolidator\s+100k \(inherits main\)/)
-    expect(frame).toContain('42k 42%')
 
     // main: 80k → context.compact_threshold only.
     const before = JSON.parse(JSON.stringify(config())) as Record<string, unknown>

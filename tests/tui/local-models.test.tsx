@@ -8,7 +8,7 @@ import { openWelcome } from '../../src/main/tui/setup/open'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createAuthFetch } from './fixtures/auth-daemon'
 import { createLocalModelsFetch } from './fixtures/local-models-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 import { GB, GEMMA, NEW_REPO, QWEN, fakeLocalModels, localModel, type FakeLocalModels } from '../unit/local-models/cli-fixture'
 
 const KEY = { enter: '\r', esc: '\u001b', tab: '\t', ctrlS: '\u0013', down: '\u001b[B', up: '\u001b[A', left: '\u001b[D', right: '\u001b[C' }
@@ -39,7 +39,7 @@ async function mount(fake: FakeLocalModels, onlyProvider = false): Promise<{ tui
 async function slash(tui: RenderedTui, text: string) {
   store!.actions.prefillPrompt('')
   await tui.waitFor(() => store!.getState().focus === 'input')
-  await new Promise(resolve => setTimeout(resolve, 40))
+  await settleFor(40)
   await tui.type(text)
   await tui.waitFor(text)
   await tui.press(KEY.enter)
@@ -136,7 +136,7 @@ describe('/models', () => {
     await tui.press(KEY.right)
     await tui.waitFor('Phi 5')
     await tui.press(KEY.enter)
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
     await tui.press(KEY.esc)
     await tui.waitFor('Phi 5')
     await tui.press(KEY.right)
@@ -144,7 +144,7 @@ describe('/models', () => {
     await tui.press('e')
     await tui.waitFor('Local model settings')
     answer()
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await settleFor(100)
     expect(tui.lastFrame()).toContain('Local model settings')
     expect(tui.lastFrame()).not.toContain('does not answer')
   }, 15000)
@@ -162,7 +162,7 @@ describe('/models', () => {
     const reads = fake.calls.length
     fake.state.settings.maxLoaded = 4
     await tui.waitFor(() => fake.calls.length > reads, 8000)
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
     await tui.press(KEY.tab)
     await tui.press(KEY.tab)
     await tui.press(KEY.tab)
@@ -209,7 +209,7 @@ describe('the built-in provider', () => {
     const { tui, store } = await mount(fake, true)
     openWelcome(store)
     await tui.waitFor('Connect a model')
-    await new Promise(resolve => setTimeout(resolve, 150))
+    await settleFor(150)
     expect(tui.lastFrame()).not.toMatch(/✓ Connect a model/)
     await tui.press(KEY.esc)
     fake.state.models = [localModel()]

@@ -18,7 +18,7 @@ import { approvalView, wrapRows, type ApprovalView } from '../../src/shared/util
 import { describeHostCommand } from '../../src/shared/utils/mcp-host-approval'
 import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from '../unit/renderer/support/host-render'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 ;(globalThis as { React?: typeof React }).React = React
 
@@ -332,7 +332,7 @@ describe('TUI at 80x24', () => {
     store.actions.setFocus('main')
     // The status bar does not know the card's size: y opens this call.
     expect(await tui!.waitFor((f) => f.includes('y read or approve'))).not.toContain('y approve')
-    await new Promise((r) => setTimeout(r, 60))
+    await settleFor(60)
     await tui!.press('y')
     expect(tasks()[0].status).toBe('pending_approval')
     await readThrough(c)
@@ -347,7 +347,7 @@ describe('TUI at 80x24', () => {
     await tui!.press('\r')
     await tui!.waitFor((f) => f.includes('Tasks ') && f.includes('1/1'))
     store.actions.setFocus('main')
-    await new Promise((r) => setTimeout(r, 60))
+    await settleFor(60)
     await tui!.press('y')
     expect(tasks()[0].status).toBe('pending_approval')
     await readThrough(c)

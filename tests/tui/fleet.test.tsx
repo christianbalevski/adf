@@ -14,7 +14,7 @@ import { readFleetData, refreshFleetData } from '../../src/main/tui/views/fleet/
 import type { ViewDefinition } from '../../src/main/tui/views/types'
 import { startMockDaemon, AGENT_1_ID, type MockDaemon } from './fixtures/mock-daemon'
 import { createFleetFetch, AGENT_3_ID, type FleetMock } from './fixtures/fleet-mock'
-import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, wrapped, type RenderedTui } from './fixtures/render'
 
 const KEY = { tab: '\t', enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', right: '\u001b[C', left: '\u001b[D' }
 
@@ -82,7 +82,7 @@ async function focusSidebar(tui: RenderedTui) {
 
 async function typePrompt(tui: RenderedTui, text: string) {
   store.actions.setFocus('input')
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await settleFor(50)
   await tui.type(text)
   await tui.press(KEY.enter)
 }

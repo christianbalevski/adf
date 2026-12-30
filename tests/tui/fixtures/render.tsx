@@ -59,6 +59,16 @@ export function wrapped(text: string): (frame: string) => boolean {
   return frame => frame.includes(text) || flat(frame).includes(want)
 }
 
+/**
+ * Wait `ms` for timers, then for the renders and requests they cause. The
+ * sleep alone is not enough: on a busy machine it can end before the key it
+ * follows was handled.
+ */
+export async function settleFor(ms: number): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms))
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve))
+}
+
 export interface RenderedTui {
   lastFrame(): string
   frames: string[]
@@ -86,7 +96,6 @@ export function renderTui(node: ReactElement, size: { columns?: number; rows?: n
     exitOnCtrlC: false,
     patchConsole: false,
   })
-  const tick = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms))
   return {
     lastFrame: () => stdout.lastFrame(),
     frames: stdout.frames,
@@ -95,11 +104,11 @@ export function renderTui(node: ReactElement, size: { columns?: number; rows?: n
     },
     async press(input) {
       stdin.write(input)
-      await tick(30)
+      await settleFor(30)
     },
     async type(text) {
       stdin.write(text)
-      await tick(40)
+      await settleFor(40)
     },
     async waitFor(test, timeoutMs = 3000) {
       const match = typeof test === 'string' ? (frame: string) => frame.includes(test) : test
@@ -107,7 +116,7 @@ export function renderTui(node: ReactElement, size: { columns?: number; rows?: n
       while (Date.now() < deadline) {
         const frame = stdout.lastFrame()
         if (match(frame)) return frame
-        await tick()
+        await new Promise(resolve => setTimeout(resolve, 20))
       }
       throw new Error(`Timed out waiting for frame. Last frame:\n${stdout.lastFrame()}`)
     },

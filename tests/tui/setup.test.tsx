@@ -16,7 +16,7 @@ import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-da
 import { createIdentityFetch, type IdentityMockOptions } from './fixtures/identity-daemon'
 import { createSetupFetch, type SetupMock, type SetupMockOptions } from './fixtures/setup-daemon'
 import { createAuthFetch } from './fixtures/auth-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { tab: '\t', enter: '\r', esc: '\u001b', ctrlS: '\u0013', down: '\u001b[B', up: '\u001b[A' }
 
@@ -53,12 +53,12 @@ async function mount(options: MountOptions = {}): Promise<{ tui: RenderedTui; se
   return { tui: ui, setup, store }
 }
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+const settle = () => settleFor(60)
 
 async function slash(tui: RenderedTui, text: string) {
   store!.actions.prefillPrompt('')
   await tui.waitFor(() => store!.getState().focus === 'input')
-  await new Promise(resolve => setTimeout(resolve, 40))
+  await settleFor(40)
   await tui.type(text)
   await tui.waitFor(text)
   await tui.press(KEY.enter)

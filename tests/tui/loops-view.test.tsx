@@ -6,7 +6,7 @@ import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createLoopsMock, type LoopsMock } from './fixtures/loops-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { tab: '\t', enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', right: '\u001b[C', left: '\u001b[D', ctrlS: '\u0013' }
 
@@ -42,7 +42,7 @@ const agent1 = () => mock.agents.get(AGENT_1_ID)!
 /** Focus the prompt and let it re-render before keys arrive. */
 async function focusPrompt() {
   store.actions.setFocus('input')
-  await new Promise(resolve => setTimeout(resolve, 60))
+  await settleFor(60)
 }
 
 /** Close the dialog's result screen and wait until it is gone, so the next key reaches the list. */

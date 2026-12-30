@@ -16,7 +16,7 @@ import chat from '../../src/main/tui/views/chat/index'
 import files from '../../src/main/tui/views/files/index'
 import { OWNER_LOCKED_TEXT } from '../../src/shared/utils/review-text'
 import { MOCK_AGENTS_DIR, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, wrapped, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', end: '\u001b[F' }
 const LAB = '/home/owner/lab'
@@ -222,7 +222,7 @@ describe('stopped tracked agents', () => {
   it('the sidebar lists them under their folder; Enter on one starts it', async () => {
     const tui = await mount()
     store.actions.setFocus('sidebar')
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await settleFor(50)
     await tui.press(KEY.end)
     await tui.waitFor(() => store.getState().selectedAgentId === trackedKey(`${LAB}/agent-5.adf`))
     await tui.press(KEY.up)

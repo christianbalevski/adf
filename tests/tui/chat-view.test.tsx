@@ -9,7 +9,7 @@ import { transcriptKey } from '../../src/main/tui/state/types'
 
 const NEWLINE = String.fromCharCode(10)
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 import { addAsk, addPendingTask, seedHistory, triggerFetch, type CapturedCall } from './fixtures/chat-script'
 
 const KEY = {
@@ -332,7 +332,7 @@ describe('chat view', () => {
     addAsk(mock, AGENT_1_ID, 'ask_4', 'Proceed?')
     await tui.waitFor('(+1 question waiting)')
     await tui.press(KEY.enter)
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await settleFor(100)
     expect(mock.requests).not.toContain(`POST /agents/${AGENT_1_ID}/asks/ask_4/respond`)
   })
 

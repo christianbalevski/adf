@@ -11,7 +11,7 @@ import { formatCount } from '../../src/main/tui/ui/text'
 import type { AgentConfig } from '../../src/shared/types/adf-v02.types'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { mockBreakdown } from './fixtures/context-mock'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', right: '\u001b[C', ctrlRight: '\u001b[1;5C' }
 
@@ -40,7 +40,7 @@ async function mount(options: { view?: 'chat' | 'fleet'; columns?: number; rows?
 async function slash(tui: RenderedTui, text: string) {
   store!.actions.prefillPrompt('')
   await tui.waitFor(() => store!.getState().focus === 'input')
-  await new Promise(resolve => setTimeout(resolve, 40))
+  await settleFor(40)
   await tui.type(text)
   await tui.waitFor(text)
   await tui.press(KEY.enter)

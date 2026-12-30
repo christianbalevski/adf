@@ -13,7 +13,7 @@ import { startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createIdentityFetch, type IdentityMockOptions } from './fixtures/identity-daemon'
 import { validConfig } from './fixtures/inspect-daemon'
 import { createTemplatesFetch, type TemplatesMock, type TemplatesMockOptions } from './fixtures/templates-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', ctrlS: '\u0013' }
 
@@ -43,7 +43,7 @@ async function mount(options: { identity?: IdentityMockOptions; templates?: Temp
 async function slash(tui: RenderedTui, text: string) {
   store!.actions.prefillPrompt('')
   await tui.waitFor(() => store!.getState().focus === 'input')
-  await new Promise(resolve => setTimeout(resolve, 40))
+  await settleFor(40)
   await tui.type(text)
   await tui.waitFor(text)
   await tui.press(KEY.enter)
@@ -281,7 +281,7 @@ describe('/templates', () => {
     } finally {
       await daemon.close()
     }
-  }, 20000)
+  }, 60_000) // it loads the whole daemon
 
   it('a password-protected template asks for its password', async () => {
     const { tui, tpl } = await mount({ templates: { passwordProtected: ['shared-find'] } })

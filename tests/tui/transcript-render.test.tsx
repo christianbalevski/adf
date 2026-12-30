@@ -11,7 +11,7 @@ import type { UmbilicalEvent } from '../../src/main/tui/api/types'
 import { TranscriptItemView } from '../../src/main/tui/views/chat/Transcript'
 import { isExpandable, itemHeight, itemText, lastReply, toolArgs, toolView } from '../../src/main/tui/views/chat/model'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 import { TASK_REF, addBackgroundTask, pushRow, pushToolCall, seedToolHistory, toolItem } from './fixtures/transcript-fixtures'
 
 let mock: MockDaemon | null = null
@@ -137,7 +137,7 @@ describe('async tool results', () => {
     expect(calls[0]).toMatchObject({ status: 'running', async: true, taskRef: TASK_REF })
     expect(calls[0].result).toBeUndefined()
     // Its task row says running too: still running once the lookup is back.
-    await new Promise(resolve => setTimeout(resolve, 50))
+    await settleFor(50)
     expect(tools().find(t => t.toolUseId === 'tu_live')!.status).toBe('running')
     expect(tui.lastFrame()).not.toContain('→ {"task_id"')
     mock.emit({ event_type: 'tool.failed', agent_id: AGENT_1_ID, payload: { id: 'tu_live', name: 'sys_fetch', input: {}, result: { content: 'HTTP 503', isError: true }, isError: true } })
