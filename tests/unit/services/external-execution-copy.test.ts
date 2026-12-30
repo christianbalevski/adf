@@ -126,6 +126,19 @@ describe('container copies', () => {
     expect(readFileSync(at('three/src/sub/a.txt'), 'utf8')).toBe('hello')
   })
 
+  it('keeps what the target sent when it is read only after the program ended', async () => {
+    fake({ send: await archiveOf(at('src'), 'src') })
+    const result = await runCopyProcess('docker', ['cp', 'x', '-'], new AbortController().signal, {
+      output: async (stdout) => {
+        const child = vi.mocked(trackChild).mock.results.at(-1)!.value as ChildProcess
+        await vi.waitFor(() => expect(child.exitCode).toBe(0), PATIENCE)
+        await unpackTar(stdout, at('late'), false)
+      },
+    })
+    expect(result.code).toBe(0)
+    expect(readFileSync(at('late/src/sub/a.txt'), 'utf8')).toBe('hello')
+  })
+
   it('uses the tar in the container when Podman on Windows has no "-"', async () => {
     fake({ noDash: true, receive: at('received.tar') })
     await service.copyTo(podman, at('src'), 'out')
