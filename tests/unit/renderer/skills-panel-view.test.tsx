@@ -13,7 +13,7 @@ import { beginAgentSwitch, endAgentSwitch, useEditorTabsStore } from '../../../s
 import type { AdfApi } from '../../../src/preload/api'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ContextMenuItem } from '../../../src/renderer/components/common/ContextMenu'
-import { mount, type Mounted } from './support/host-render'
+import { mount, settleFor, type Mounted } from './support/host-render'
 
 /**
  * The real Skills panel, mounted (support/host-render.ts), over real
@@ -41,7 +41,7 @@ vi.mock('../../../src/renderer/components/common/ContextMenu', () => ({
 
 import { SkillsPanel } from '../../../src/renderer/components/agent/SkillsPanel'
 
-const settle = async (ms = 60) => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, ms / 5)) }
+const settle = (ms = 60) => settleFor(ms)
 
 let failNextList = false
 const dirs: string[] = []

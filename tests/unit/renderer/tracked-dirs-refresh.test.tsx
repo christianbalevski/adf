@@ -4,14 +4,14 @@
  */
 import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { mount } from './support/host-render'
+import { mount, settleFor } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 ;(globalThis as { React?: typeof React }).React = React
 
 const DIR = '/agents'
 const files = () => [{ filePath: '/agents/agent-1.adf', fileName: 'agent-1.adf', agentName: 'agent-1' }]
-const settle = () => new Promise((r) => setTimeout(r, 20))
+const settle = () => settleFor(20)
 let reads: string[]
 
 async function load() {

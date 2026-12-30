@@ -4,7 +4,7 @@ import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import { useInboxStore } from '../../../src/renderer/stores/inbox.store'
 import { clearDockState } from '../../../src/renderer/stores/dock-panel-state'
 import type { InboxMessage, InboxQuery, OutboxQuery } from '../../../src/shared/types/adf.types'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { mount, settleFor, type HostNode, type Mounted } from './support/host-render'
 
 // Use the real virtualizer with a fixed viewport and simulated scroll events.
 // The in-memory renderer has no browser layout or ResizeObserver.
@@ -35,7 +35,7 @@ vi.mock('../../../src/renderer/utils/runtime-api', () => ({
 
 import { InboxPanel } from '../../../src/renderer/components/inbox/InboxPanel'
 
-const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 5)) }
+const settle = () => settleFor(25)
 
 const stored: InboxMessage[] = Array.from({ length: 150 }, (_, i) => ({
   id: `m${i}`, from: 'agent-2', content: `body ${i}`, received_at: 1000 + i, status: i % 2 ? 'read' : 'unread',

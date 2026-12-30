@@ -15,7 +15,7 @@ import { useInboxStore } from '../../../src/renderer/stores/inbox.store'
 import '../../../src/renderer/components/agent/overview/AgentOverview'
 import '../../../src/renderer/components/inbox/InboxPanel'
 import { RightDock } from '../../../src/renderer/components/layout/RightDock'
-import { mount, type Mounted } from './support/host-render'
+import { mount, settleFor, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 vi.mock('../../../src/renderer/components/layout/StatusBar', () => ({ StatusBar: () => null }))
@@ -30,7 +30,7 @@ vi.mock('@tanstack/react-virtual', async (importOriginal) => {
 ;(globalThis as { React?: typeof React }).React = React
 
 const config = { ...(JSON.parse(JSON.stringify(DEFAULT_AGENT_CONFIG)) as AgentConfig), id: 'agent-1', name: 'agent-1' }
-const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms))
+const settle = (ms = 30) => settleFor(ms)
 let calls: string[]
 let polls: Array<() => void>
 let changed: Array<(event: { scope: string }) => void>

@@ -108,6 +108,16 @@ export async function settle(): Promise<void> {
   }
 }
 
+/**
+ * Wait `ms` for the timers of the component or a mock, then for the renders
+ * they cause. The sleep alone is not enough: on a busy machine it can end
+ * before React has drawn what was typed.
+ */
+export async function settleFor(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms))
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve))
+}
+
 export function mount(element: ReactNode): Mounted {
   const root: HostNode = { type: '#root', props: {}, children: [] }
   const errors: unknown[] = []

@@ -1,6 +1,6 @@
 import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mount, type Mounted } from './support/host-render'
+import { mount, settleFor, type Mounted } from './support/host-render'
 
 ;(globalThis as { React?: typeof React }).React = React
 
@@ -9,7 +9,7 @@ vi.mock('../../../src/renderer/components/settings/settings-runtime', () => ({ u
 import { SkillSourceCount } from '../../../src/renderer/components/settings/SkillSourceCount'
 
 let ui: Mounted | undefined
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+const settle = () => settleFor(20)
 afterEach(() => { expect(ui?.errors).toEqual([]); ui?.unmount(); api.getSkillsCatalog.mockReset() })
 
 describe('saved skill source counts', () => {

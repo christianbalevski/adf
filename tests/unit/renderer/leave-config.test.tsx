@@ -20,7 +20,7 @@ import { useFailureNoticesStore } from '../../../src/renderer/stores/failure-not
 import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ModelNotInEffect } from '../../../src/shared/utils/model-not-in-effect'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { mount, settleFor, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 vi.mock('../../../src/renderer/components/layout/TitleBar', () => ({ TitleBar: () => null }))
@@ -63,7 +63,7 @@ let stored: AgentConfig
 let revision: number
 let confirm: ReturnType<typeof vi.fn<(message: string) => boolean>>
 
-const settle = () => new Promise((r) => setTimeout(r, 20))
+const settle = () => settleFor(20)
 const notices = () => useFailureNoticesStore.getState().notices.map((n) => n.text)
 const node = (match: (n: HostNode) => boolean): HostNode => shell.find(match)[0]
 const allowlist = () => node((n) => n.type === 'textarea' && String(n.props.placeholder).startsWith('127.0.0.1:9000'))

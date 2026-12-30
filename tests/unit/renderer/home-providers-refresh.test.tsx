@@ -1,7 +1,7 @@
 import React from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { HomeProvidersProvider, useHomeProviders, type HomeProviders } from '../../../src/renderer/components/home/HomeProviders'
-import { mount, type Mounted } from './support/host-render'
+import { mount, settleFor, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -31,6 +31,6 @@ it('reports a failed first load, and keeps a loaded list when a refresh on focus
   const calls = getSettings.mock.calls.length
   fire('focus')
   await vi.waitFor(() => expect(getSettings.mock.calls.length).toBeGreaterThan(calls))
-  await new Promise(done => setTimeout(done, 20))
+  await settleFor(20)
   expect(home).toMatchObject({ loadFailed: false, selectedReady: true })
 })
