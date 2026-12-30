@@ -98,7 +98,9 @@ This appends a `Signed-off-by:` line to your commit.
 ## Tests
 
 Unit tests are in `tests/unit/`. `npm test` runs them and the tests under
-`tests/integration/`. A test that depends on external infrastructure (network
+`tests/integration/`, without `tests/studio-daemon/`, which needs a build and
+runs in CI. `npm run test:changed` runs the tests that import a file changed
+since the branch left `main`; `npm test -- <file>` runs one file. A test that depends on external infrastructure (network
 relays, signing keys, third-party APIs) goes under `tests/integration/` and
 must skip itself unless an environment variable enables it
 (`describe.skipIf`); document the variable and the credentials needed at the

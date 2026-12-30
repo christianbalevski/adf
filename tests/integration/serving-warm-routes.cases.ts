@@ -88,7 +88,7 @@ async function serve(opts: { maxWorkers?: number; timeout?: number } = {}) {
   }
 }
 
-describe('warm API routes', () => {
+export const warmRoutes = () => describe('warm API routes', () => {
   it('a request to a route that is not warm does not remove their sandbox', async () => {
     const { get } = await serve()
     expect(await get('warm')).toBe('1')
@@ -104,7 +104,7 @@ describe('warm API routes', () => {
   }, 30_000)
 })
 
-describe('requests that overlap on routes that are not warm', () => {
+export const overlap = () => describe('requests that overlap on routes that are not warm', () => {
   const pause = (ms: number) => new Promise(done => setTimeout(done, ms))
 
   it('do not see the globalThis of each other, and the end of one does not end the other', async () => {
@@ -125,7 +125,7 @@ describe('requests that overlap on routes that are not warm', () => {
   }, 30_000)
 })
 
-describe('many requests to routes that are not warm', () => {
+export const manyRequests = () => describe('many requests to routes that are not warm', () => {
   it('leave workers for the lambdas of other agents', async () => {
     const { request, otherAgent, sandbox } = await serve({ maxWorkers: 4 })
     const burst = Array.from({ length: 12 }, () => request('slow'))
@@ -146,7 +146,9 @@ describe('many requests to routes that are not warm', () => {
     expect(refused[0].headers.get('retry-after')).toBe('10')
     expect((await first).status).toBe(200)
   }, 60_000)
+})
 
+export const disconnects = () => describe('many requests to routes that are not warm', () => {
   it('of clients that disconnected do not run on and do not wait', async () => {
     const { request, get, sandbox, logs } = await serve({ maxWorkers: 4, timeout: 20_000 })
     const clients = new AbortController()

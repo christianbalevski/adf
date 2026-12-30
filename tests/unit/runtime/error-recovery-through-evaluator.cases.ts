@@ -139,7 +139,7 @@ function outcome(agent: Agent, workspace: AdfWorkspace, provider: FlakyProvider,
   }
 }
 
-describe('background triggers reach an agent in error through the evaluator', () => {
+export const backgroundTriggers = () => describe('background triggers reach an agent in error through the evaluator', () => {
   beforeEach(() => clearAllUmbilicalBuses())
 
   it('after the attempt cap and the 30-minute cooldown, a due timer is the recovery probe', async () => {
@@ -308,6 +308,10 @@ describe('background triggers reach an agent in error through the evaluator', ()
       await agent.disposeAsync()
     }
   })
+})
+
+export const ownActivity = () => describe('background triggers reach an agent in error through the evaluator', () => {
+  beforeEach(() => clearAllUmbilicalBuses())
 
   // The agent's own activity while it is in error: its LLM calls and its error
   // logs. Provider never heals. Pass: provider calls stay within 1 (the turn
@@ -469,7 +473,7 @@ class RateLimitedProvider implements LLMProvider {
   async validateConfig() { return { valid: true } }
 }
 
-describe('a provider give-up does not wake the agent through its own on_logs target', () => {
+export const providerGiveUp = () => describe('a provider give-up does not wake the agent through its own on_logs target', () => {
   beforeEach(() => clearAllUmbilicalBuses())
 
   const executorErrors = { level: ['error'], origin: ['executor'] }

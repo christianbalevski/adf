@@ -3,7 +3,7 @@ import { describe, it, expect, afterAll, afterEach } from 'vitest'
 import { createServer, type Server } from 'node:http'
 import { existsSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { z } from 'zod'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import { ToolRegistry, stopToolCalls, stoppedToolCallsRunning } from '../../../src/main/tools/tool-registry'
@@ -103,7 +103,7 @@ describe('Kill stops tool calls in flight', () => {
 
     const running = await stopToolCalls(50)
     expect(ignoring.aborted()).toBe(true)
-    expect(running).toEqual([`ignores_abort (${ws.getFilePath().split('/').pop()})`])
+    expect(running).toEqual([`ignores_abort (${basename(ws.getFilePath())})`])
     expect(stoppedToolCallsRunning()).toEqual(running)
 
     ignoring.finish()

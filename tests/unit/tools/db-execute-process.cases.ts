@@ -74,7 +74,7 @@ afterEach(() => {
 
 afterAll(() => shutdownDbReaders())
 
-describe('db_execute on a copy does what it does directly', () => {
+export const sameAsDirect = () => describe('db_execute on a copy does what it does directly', () => {
   function seed(w: AdfWorkspace): void {
     const run = (sql: string, params?: unknown[]) => w.executeSQL(sql, params)
     run('CREATE TABLE local_types (id INTEGER PRIMARY KEY, i INTEGER, r REAL, t TEXT, b BLOB, n NUMERIC, x)')
@@ -412,7 +412,7 @@ describe('db_execute on a copy does what it does directly', () => {
   }, 60_000)
 })
 
-describe('db_execute gets large and unusual statements right:', () => {
+export const largeStatements = () => describe('db_execute gets large and unusual statements right:', () => {
   it('deletes what a NATURAL JOIN does not find', async () => {
     const w = create('agent-1')
     for (const table of ['local_a', 'local_b']) w.executeSQL(`CREATE TABLE ${table} (id INTEGER PRIMARY KEY, kind)`)
@@ -457,7 +457,7 @@ describe('db_execute gets large and unusual statements right:', () => {
   }, 30_000)
 })
 
-describe('db_execute can be stopped', () => {
+export const canBeStopped = () => describe('db_execute can be stopped', () => {
   /** Runs it while the runtime keeps writing to the same agent, and reports the worst either had to wait. */
   async function alongside(w: AdfWorkspace, run: () => ReturnType<typeof execute>) {
     let last = performance.now()
@@ -568,7 +568,7 @@ describe('db_execute can be stopped', () => {
   }, 30_000)
 })
 
-describe.each<[string, number | null]>([['directly', null], ['on a copy', NEVER_REPEAT], ['on a copy, then again in place', 1e9]])('db_execute keeps the same rules %s', (_way, repeatWithinMs) => {
+export const everyMode = () => describe.each<[string, number | null]>([['directly', null], ['on a copy', NEVER_REPEAT], ['on a copy, then again in place', 1e9]])('db_execute keeps the same rules %s', (_way, repeatWithinMs) => {
   const start = (w: AdfWorkspace) => {
     trial.repeatWithinMs = repeatWithinMs ?? 0
     vi.spyOn(w.getDatabase(), 'isQuickWrite').mockReturnValue(repeatWithinMs === null)
@@ -635,7 +635,7 @@ describe.each<[string, number | null]>([['directly', null], ['on a copy', NEVER_
   }, 30_000)
 })
 
-describe('db_execute on a copy, while something else happens', () => {
+export const meanwhile = () => describe('db_execute on a copy, while something else happens', () => {
   const slow = (w: AdfWorkspace) => {
     trial.repeatWithinMs = NEVER_REPEAT
     return vi.spyOn(w.getDatabase(), 'isQuickWrite').mockReturnValue(false)
@@ -822,7 +822,7 @@ describe('db_execute on a copy, while something else happens', () => {
   }, 30_000)
 })
 
-describe('the copy', () => {
+export const theCopy = () => describe('the copy', () => {
   it('may not take more than the free space allows', async () => {
     const w = create('agent-1')
     w.executeSQL('CREATE TABLE local_a (n)')

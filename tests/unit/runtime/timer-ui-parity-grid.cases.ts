@@ -31,6 +31,9 @@
  * instead of running), so a cell never changes the facts of the next one.
  * hibernate and suspended are published by hand on the two paths the executor
  * uses (the evaluator's setDisplayState and the store's setState).
+ *
+ * Each main state is its own test file, so the grid runs in parallel;
+ * timer-ui-parity-grid.coverage.test.ts checks that every main state has one.
  */
 import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { describe, expect, it, afterAll, vi } from 'vitest'
@@ -66,7 +69,7 @@ type Agent = Awaited<ReturnType<AgentRuntimeBuilder['build']>>
 type Executor = Agent['executor']
 type Pool = { getRuntime: (n: string) => { executor: Executor }; sideLoopStates: () => Record<string, string>; sideLoopRecoveryAt?: () => Record<string, number> }
 
-const MAIN_STATES = ['idle', 'hibernate', 'suspended', 'off', 'busy', 'error-budget', 'error-cooldown', 'error-auth', 'error-slot'] as const
+export const MAIN_STATES = ['idle', 'hibernate', 'suspended', 'off', 'busy', 'error-budget', 'error-cooldown', 'error-auth', 'error-slot'] as const
 const INNER_STATES = ['idle', 'busy', 'error-failed', 'error-auth', 'not-started'] as const
 const TARGETS = { both: ['system', 'agent'], agent: ['agent'], system: ['system'] } as const
 const SCOPES = [['agent'], ['system'], ['system', 'agent'], ['agent', 'system']] as const
@@ -218,11 +221,12 @@ async function runCells(label: string, agent: Agent, workspace: AdfWorkspace, ou
   return cells
 }
 
-describe('timer UI ↔ runtime parity grid', { timeout: 600_000 }, () => {
-  it('the Timers tab and the Overview predict, at every cell, what the runtime does on the next tick (live and after a re-attach)', async () => {
-    const mismatches: Mismatch[] = []
-    let cells = 0
-    for (const main of MAIN_STATES) {
+/** Every cell of the grid for one main state. */
+export function describeGrid(main: typeof MAIN_STATES[number]) {
+  describe(`timer UI ↔ runtime parity grid, main ${main}`, { timeout: 600_000 }, () => {
+    it('the Timers tab and the Overview predict, at every cell, what the runtime does on the next tick (live and after a re-attach)', async () => {
+      const mismatches: Mismatch[] = []
+      let cells = 0
       for (const inner of INNER_STATES) {
         for (const [tname, targets] of Object.entries(TARGETS)) {
           const { agent, workspace, pool } = await buildCase(main, inner, targets)
@@ -237,21 +241,21 @@ describe('timer UI ↔ runtime parity grid', { timeout: 600_000 }, () => {
           }
         }
       }
-    }
-    const byKind: Record<string, number> = {}
-    for (const x of mismatches) {
-      const kind = x.cell.replace(/ scopes=\S+/, '').replace(/ (live|reattach)/, '')
-      byKind[kind] = (byKind[kind] ?? 0) + 1
-    }
-    console.log('GRID cells', cells, 'mismatches', mismatches.length, JSON.stringify(byKind))
-    for (const x of mismatches.slice(0, 40)) console.log('GRID-MISMATCH', JSON.stringify(x))
-    expect(cells).toBe(MAIN_STATES.length * INNER_STATES.length * 3 * 2 * SCOPES.length * LOOPS.length)
-    // Known gap, reported for a decision rather than patched: an inner loop
-    // whose runtime failed to build (loop_start_failed) publishes no fact the
-    // UI can read, so the UI predicts a fire the runtime holds. Every other
-    // cell must match.
-    const knownGap = (cell: string) => cell.includes('inner=not-started') && cell.includes('loop=side')
-    expect(mismatches.filter(x => !knownGap(x.cell))).toEqual([])
-    console.log('GRID known gap (inner runtime not started)', mismatches.filter(x => knownGap(x.cell)).length)
+      const byKind: Record<string, number> = {}
+      for (const x of mismatches) {
+        const kind = x.cell.replace(/ scopes=\S+/, '').replace(/ (live|reattach)/, '')
+        byKind[kind] = (byKind[kind] ?? 0) + 1
+      }
+      console.log('GRID cells', cells, 'mismatches', mismatches.length, JSON.stringify(byKind))
+      for (const x of mismatches.slice(0, 40)) console.log('GRID-MISMATCH', JSON.stringify(x))
+      expect(cells).toBe(INNER_STATES.length * 3 * 2 * SCOPES.length * LOOPS.length)
+      // Known gap, reported for a decision rather than patched: an inner loop
+      // whose runtime failed to build (loop_start_failed) publishes no fact the
+      // UI can read, so the UI predicts a fire the runtime holds. Every other
+      // cell must match.
+      const knownGap = (cell: string) => cell.includes('inner=not-started') && cell.includes('loop=side')
+      expect(mismatches.filter(x => !knownGap(x.cell))).toEqual([])
+      console.log('GRID known gap (inner runtime not started)', mismatches.filter(x => knownGap(x.cell)).length)
+    })
   })
-})
+}

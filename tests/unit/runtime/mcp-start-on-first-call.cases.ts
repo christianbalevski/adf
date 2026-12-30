@@ -148,7 +148,7 @@ async function waitFor(predicate: () => boolean, ms = 15_000): Promise<void> {
   throw new Error('Timed out waiting for condition')
 }
 
-describe('a local server whose tools are known', () => {
+export const knownTools = () => describe('a local server whose tools are known', () => {
   it('starts no process at load, and is neither failed nor watched', async () => {
     const file = await agentFile(['one', 'two'])
     const offered = await file.known()
@@ -459,7 +459,7 @@ describe('a local server whose tools are known', () => {
   })
 })
 
-describe('every start uses what is set at that moment', () => {
+export const currentSettings = () => describe('every start uses what is set at that moment', () => {
   type Setup = { settings: Settings; networks: AgentNetworks; file: Awaited<ReturnType<typeof agentFile>>; id: string }
   type Env = Awaited<ReturnType<Setup['file']['load']>>
   const registration = (file: Setup['file'], label: string, runLocation = 'host') =>
@@ -602,7 +602,7 @@ describe('every start uses what is set at that moment', () => {
   })
 })
 
-describe('a server that is neither in Settings nor has a source', () => {
+export const noSource = () => describe('a server that is neither in Settings nor has a source', () => {
   const crash = async (env: Awaited<ReturnType<Awaited<ReturnType<typeof agentFile>>['load']>>, restarts: number) => {
     const server = (env.manager as unknown as { servers: Map<string, { restartCount: number; transport: { close(): Promise<void> } }> }).servers.get('one')!
     server.restartCount = restarts
@@ -655,7 +655,7 @@ describe('a server that is neither in Settings nor has a source', () => {
   })
 })
 
-describe('what a start refuses', () => {
+export const refusals = () => describe('what a start refuses', () => {
   it.each(['--from ./tools who', 'C:\\tools\\who', './who'])('a Python package that could not be installed (%s), at load and at a restart', async (pkg) => {
     const file = await agentFile(['one'], { command: undefined, args: [], pypi_package: pkg, source: `uvx:${pkg}` })
     const env = await file.load(ON_HOST, { podmanService: noPodman })
@@ -686,7 +686,7 @@ describe('what a start refuses', () => {
 })
 
 // The server of this block is set up in Settings and approved for the host.
-describe('a server that still starts at load', () => {
+export const startsAtLoad = () => describe('a server that still starts at load', () => {
   it('of an agent with a network limit: a refusal shows at load, not at the first call', async () => {
     const file = await agentFile(['one'])
     await file.known()
@@ -765,7 +765,7 @@ describe('a server that still starts at load', () => {
   })
 })
 
-describe('a server that is not set up: its entry was written by hand, or its registration was deleted', () => {
+export const notSetUp = () => describe('a server that is not set up: its entry was written by hand, or its registration was deleted', () => {
   type Env = Awaited<ReturnType<Awaited<ReturnType<typeof agentFile>>['load']>>
   const registered = (script: string, label = 'one') => ({
     ...ON_HOST, mcpServers: [{ id: 'one', name: 'one', type: 'custom', command: process.execPath, args: [script, label], runLocation: 'host' }],
@@ -940,7 +940,7 @@ describe('a server that is not set up: its entry was written by hand, or its reg
   })
 })
 
-it.each([['slow', { delayMs: 800 }, 1], ['queued', { delayMs: 800 }, 8], ['failed', { fail: true }, 1]] as const)(
+export const delayedStarts = () => it.each([['slow', { delayMs: 800 }, 1], ['queued', { delayMs: 800 }, 8], ['failed', { fail: true }, 1]] as const)(
   'a server that is set up and only %s keeps its tools as they were', async (_name, behavior, count) => {
     const file = await agentFile(Array.from({ length: count }, (_, i) => `s${i}`))
     await file.known()

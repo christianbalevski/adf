@@ -156,14 +156,17 @@ afterEach(() => {
   RuntimeGate._resetForTests()
 })
 
-describe('Kill guarantee', () => {
+/** Random orderings. The 100 runs are split over four files, each with its own seed. */
+export const randomInterleavings = (numRuns: number) => describe('Kill guarantee', () => {
   it('holds for random interleavings of Kills, starts, loads, opens and autostarts', async () => {
     await fc.assert(
       fc.asyncProperty(fc.scheduler(), fc.array(op, { minLength: 1, maxLength: 16 }), (s, ops) => scenario(s, ops)),
-      { numRuns: 100 },
+      { numRuns },
     )
   }, 120_000)
+})
 
+export const killGuarantee = () => describe('Kill guarantee', () => {
   // Reaching these needs one exact order of steps, which random runs rarely hit.
   it.each<[string, Op[]]>([
     ['an autostart asked for during a Kill whose scan finishes afterwards', [
