@@ -81,12 +81,12 @@ const rowProps = {
   expandedTriggers: new Set<string>(), onToggleTrigger: vi.fn(),
 }
 
-it('a successful read keeps its path and opens the original inspector', () => {
+it('a finished step says what was done to what, and opens the inspector', () => {
   const row = mount(<LogEntryRow {...rowProps} />)
   try {
     expect(row.errors).toEqual([])
     expect(row.text()).toBe('Read /drafts/notes.md')
-    const [inspect] = row.find(n => n.type === 'button' && n.props['aria-haspopup'] === 'dialog')
+    const [inspect] = row.find(n => n.props.role === 'button')
     ;(inspect.props.onClick as () => void)()
     expect(rowProps.onToolClick).toHaveBeenCalledWith(call)
   } finally {
@@ -94,18 +94,21 @@ it('a successful read keeps its path and opens the original inspector', () => {
   }
 })
 
-it('keeps details for live, ranged, reasoned, interrupted, failed or gated calls', () => {
-  const withMeta = (meta: Record<string, unknown>) => ({ entry: { ...call, metadata: { ...call.metadata, ...meta } } })
-  for (const change of [
-    { toolResultIsError: null }, { toolResultIsError: true }, { continuing: true },
-    { pendingApprovalRequestId: 'p' }, withMeta({ overrideOutcome: 'denied' }),
-    withMeta({ interrupted: true }), withMeta({ outOfBand: true }), withMeta({ approvalEndedBy: 'stop' }),
-    withMeta({ input: { path, start_line: 2 } }), withMeta({ input: { path, _reason: 'Find launch details' } }),
-    withMeta({ name: 'unknown' }),
-  ]) {
-    const html = renderToStaticMarkup(<LogEntryRow {...rowProps} {...change} />)
-    expect(html).not.toContain('data-file-read')
-    expect(html).toContain('role="button"')
+it.each([
+  ['running', {}, { toolResultIsError: undefined }, 'Writing /drafts/notes.md'],
+  ['done', {}, {}, 'Wrote /drafts/notes.md'],
+  ['with a reason', { input: { path, _reason: 'Save the draft' } }, {}, 'Wrote /drafts/notes.md Save the draft'],
+  ['failed', {}, { toolResultIsError: true }, 'Writing /drafts/notes.md failed ✘'],
+  ['in the background', { input: { path, _async: true } }, {}, 'Writing /drafts/notes.md'],
+  ['naming no target', { name: 'db_query', input: { sql: 'SELECT 1' } }, {}, 'Read the database SELECT 1'],
+  ['of an MCP server', { name: 'mcp_shop_find', input: { q: 'fox' } }, {}, 'Used shop find {"q":"fox"}'],
+] as const)('a step %s', (_, meta, props, text) => {
+  const entry = { ...call, metadata: { ...call.metadata, name: 'fs_write', ...meta } }
+  const row = mount(<LogEntryRow {...rowProps} entry={entry} {...props} />)
+  try {
+    expect(row.text().replace(/\s+/g, ' ').trim()).toBe(text)
+  } finally {
+    row.unmount()
   }
 })
 
@@ -117,7 +120,7 @@ it('a pending read with an oversized argument requires full review even if a res
   />)
   expect(html).toContain('data-approval-text="clipped"')
   expect(html).toContain('Awaiting approval')
-  expect(html).not.toContain('data-file-read')
+  expect(html).toContain('>fs_read<')
 })
 
 it('puts send failures in the queue itself and names the remove action', () => {

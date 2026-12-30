@@ -70,6 +70,7 @@ export interface TurnCallbacks {
   onTextDelta?: (delta: string) => void
   onThinkingDelta?: (delta: string) => void
   onToolCallStart?: (name: string) => void
+  onToolCallDelta?: (json: string) => void
 }
 
 export interface ToolOutcome {
@@ -736,6 +737,7 @@ export class ClaudeCodeSession {
           cb?.onThinkingDelta?.(d.thinking)
         } else if (d.type === 'input_json_delta' && d.partial_json) {
           block.json += d.partial_json
+          if (block.type === 'tool_use') cb?.onToolCallDelta?.(d.partial_json)
         }
         return
       }

@@ -35,6 +35,7 @@ import { getFleetBurnService } from '../services/fleet-burn.service'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { fitCompactionTranscript, buildCompactionUserMessage, COMPACTION_FOOTER } from './compaction-prompt'
 import { approvalQuestion } from '../../shared/utils/approval-text'
+import { TARGET_SEARCH_CHARS, writtenTarget } from '../../shared/utils/tool-step-label'
 import { sliceWellFormed, toWellFormed } from '../../shared/utils/well-formed'
 import { DEFAULT_COMPACTION_PROMPT, DEFAULT_DYNAMIC_PROMPTS, DEFAULT_TOOL_PROMPTS } from '../../shared/constants/adf-defaults'
 import { nanoid } from 'nanoid'
@@ -2954,6 +2955,8 @@ export class AgentExecutor extends EventEmitter {
         this.inFlightOutput = inFlight
         const callStart = performance.now()
         let firstDeltaAt: number | undefined
+        /** The call being written, until its target is known. */
+        let writingCall: { name: string; json: string } | null = null
         // Every loop row in this request (after the pre-LLM hook) has now
         // been put to the model (modelSeenSeq): a queued kick for one of
         // them owes nothing.
@@ -2992,6 +2995,14 @@ export class AgentExecutor extends EventEmitter {
             // After the text that came before it.
             this.flushDeltaBuffer()
             this.emitEvent({ type: 'tool_call_writing', payload: { name }, timestamp: Date.now() })
+            writingCall = { name, json: '' }
+          },
+          onToolCallDelta: (json: string) => {
+            if (callSignal?.aborted || !writingCall) return
+            writingCall.json += json
+            const input = writtenTarget(writingCall.name, writingCall.json)
+            if (input) this.emitEvent({ type: 'tool_call_writing', payload: { name: writingCall.name, input }, timestamp: Date.now() })
+            if (input || writingCall.json.length > TARGET_SEARCH_CHARS) writingCall = null
           }
         }, turnId ? { turn_id: turnId } : undefined)
         const callEnd = performance.now()

@@ -798,6 +798,7 @@ export class AiSdkProvider implements LLMProvider {
     const reasoningSanitizer = createReasoningDeltaSanitizer()
     let lastReasoningId: string | undefined
     let reasoningEmitted = false
+    let writingCallId: string | undefined
     for await (const part of result.fullStream) {
       partCount++
       partTypes[part.type] = (partTypes[part.type] ?? 0) + 1
@@ -817,7 +818,10 @@ export class AiSdkProvider implements LLMProvider {
           reasoningEmitted = true
         }
       } else if (part.type === 'tool-input-start') {
+        writingCallId = part.id
         options.onToolCallStart?.(part.toolName)
+      } else if (part.type === 'tool-input-delta') {
+        if (part.id === writingCallId) options.onToolCallDelta?.(part.delta)
       } else if (part.type === 'error') {
         logger.error(`[AiSdkProvider] Stream error: ${extractErrorMessage(part.error)}`, { category: 'Provider' })
         // Surface streaming errors with the full readable message and the

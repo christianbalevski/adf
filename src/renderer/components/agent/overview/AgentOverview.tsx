@@ -104,6 +104,7 @@ import {
   type PowerItem
 } from './agent-overview-model'
 import { servesHttp } from '../../../../shared/utils/serving'
+import { toolStepLabel } from '../../../../shared/utils/tool-step-label'
 import { openApi, openAgentKey, useOpenAgentKey } from '../../../utils/runtime-api'
 import { captureAgentView, isCurrentAgentView } from '../../../utils/agent-view'
 import { useGateFacts, useTimerContext } from '../../../hooks/useTimerContext'
@@ -146,18 +147,19 @@ function useLiveActivity(nextWakeAt: number | undefined, now: number, starting: 
   const approvals = useAgentStore((s) => s.pendingApprovals.size + Object.values(s.sideLoops).reduce((n, l) => n + l.pendingApprovals.size, 0))
   const asks = useAgentStore((s) => s.pendingAsks.size + Object.values(s.sideLoops).reduce((n, l) => n + l.pendingAsks.size, 0))
   const suspend = useAgentStore((s) => s.pendingSuspend !== null)
-  const writingCall = useAgentStore((s) => s.writingCall)
+  const writingCall = useAgentStore((s) => (visible ? s.writingCall : null))
 
   return useMemo(() => {
     const waiting = approvals > 0 || asks > 0 || suspend
     const activity = getLoopActivity(log, { active: state === 'active', starting, waiting, writingCall })
-    const toolName = activity.step?.kind === 'tool' ? activity.step.tool : null
-    const compacting = activity.step?.kind === 'compacting'
+    const current = activity.step
+    const step = current?.kind === 'tool' || current?.kind === 'call' ? toolStepLabel(current.tool, current.input, current.kind === 'call' ? 'writing' : 'running') : null
+    const compacting = current?.kind === 'compacting'
     return {
       state,
       compacting,
-      label: compacting ? 'Compacting' : agentStatusLabel(state, { starting, toolName, approvals, asks, suspend, nextWakeAt, now }),
-      toolRunning: toolName !== null,
+      label: compacting ? 'Compacting' : agentStatusLabel(state, { starting, step, approvals, asks, suspend, nextWakeAt, now }),
+      toolRunning: current?.kind === 'tool',
       waiting
     }
     // structuralVersion: the log array is mutated in place for streamed deltas.

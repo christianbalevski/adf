@@ -112,6 +112,7 @@ describe('requests to a local model', () => {
 
   it('reads a tool call, and says when the model starts to write it', async () => {
     const started: string[] = []
+    const written: string[] = []
     const { origin, seen } = await engine(res => stream(res,
       chunk({ tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name: 'fs_read', arguments: '{"path":' } }] }),
       chunk({ tool_calls: [{ index: 0, function: { arguments: '"notes.txt"}' } }] }), chunk({}, 'tool_calls'), lastChunk()))
@@ -121,9 +122,11 @@ describe('requests to a local model', () => {
       system: '', messages: HELLO,
       tools: [{ name: 'fs_read', description: 'Read a file', input_schema: { type: 'object', properties: { path: { type: 'string' } } } }],
       onToolCallStart: name => started.push(name),
+      onToolCallDelta: json => written.push(json),
     })
 
     expect(started).toEqual(['fs_read'])
+    expect(written.join('')).toBe('{"path":"notes.txt"}')
     expect(reply.stop_reason).toBe('tool_use')
     expect(reply.content).toEqual([expect.objectContaining({ type: 'tool_use', id: 'call-1', name: 'fs_read', input: { path: 'notes.txt' } })])
     expect((seen[0].body.tools as unknown[])).toHaveLength(1)

@@ -472,8 +472,8 @@ These executor notifications have no umbilical event of their own:
   `message.received`.
 - **`chat_updated`, `autosaved`, `response_metadata`** — UI-only. Model-call
   metadata (model, token usage, cost) is in `llm.completed`.
-- **`tool_call_writing`** — UI-only. The model started to write a tool call; the
-  call itself is in `tool.started`.
+- **`tool_call_writing`** — UI-only. The model started to write a tool call, sent
+  again once the call names its target; the call itself is in `tool.started`.
 - **`text_delta` / `thinking_delta`** — available as `turn.delta` when
   `umbilical.stream_deltas` is on.
 

@@ -18,7 +18,7 @@ import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
 
 type Step = {
   /** Deltas the provider streams before it returns or throws. */
-  stream?: Array<{ kind: 'text' | 'thinking' | 'call', text: string }>
+  stream?: Array<{ kind: 'text' | 'thinking' | 'call' | 'input', text: string }>
   /** Throw a transient error after streaming. */
   fail?: boolean
   content?: ContentBlock[]
@@ -36,6 +36,7 @@ class ScriptedProvider implements LLMProvider {
     for (const d of step.stream ?? []) {
       if (d.kind === 'text') opts.onTextDelta?.(d.text)
       else if (d.kind === 'call') opts.onToolCallStart?.(d.text)
+      else if (d.kind === 'input') opts.onToolCallDelta?.(d.text)
       else opts.onThinkingDelta?.(d.text)
     }
     if (step.fail) {
@@ -172,6 +173,25 @@ describe('AgentExecutor: a whole reply with no deltas reaches live chat', () => 
       expect(events[at].payload).toEqual({ name: 'sys_get_config' })
       expect(joined(events.slice(0, at), 'text_delta_batch')).toBe('On it.')
       expect(events.findIndex(e => e.type === 'tool_call_start')).toBeGreaterThan(at)
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('says once what the call is for, as soon as the model has written it', async () => {
+    const input = { mode: 'write', path: 'docs/fox.md', content: 'A fox.' }
+    const provider = new ScriptedProvider([
+      {
+        stream: [{ kind: 'call', text: 'fs_write' }, ...['{"mode":"wri', 'te","path":"docs/f', 'ox.md","con', 'tent":"A fox."}'].map(text => ({ kind: 'input' as const, text }))],
+        content: [{ type: 'tool_use', id: 'call-1', name: 'fs_write', input }],
+      },
+      { content: [{ type: 'text', text: 'Done.' }] },
+    ])
+    const { agent, events } = await buildAgent('writing-target', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      expect(events.filter(e => e.type === 'tool_call_writing').map(e => e.payload)).toEqual([
+        { name: 'fs_write' },
+        { name: 'fs_write', input: { mode: 'write', path: 'docs/fox.md' } },
+      ])
     } finally { await agent.disposeAsync() }
   })
 

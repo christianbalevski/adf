@@ -124,7 +124,7 @@ describe('live step', () => {
 
   it('shows the latest call by its reason, falling back to the tool name', () => {
     expect(getLiveStep([user, reasoned])).toEqual({ text: 'Read the draft', running: true })
-    expect(getLiveStep([user, call])).toEqual({ text: 'loop_manage', running: true })
+    expect(getLiveStep([user, call])).toEqual({ text: 'Managing loops', running: true })
   })
 
   it('stops running once a result, thinking or prose follows the call', () => {
@@ -184,7 +184,7 @@ describe('compaction phase', () => {
   it('takes the live line of the title bar', () => {
     const started = notice('n', 'Compacting conversation history...')
     expect(getLiveStep([user, call, result, started])).toEqual({ text: 'Compacting…', running: true })
-    expect(getLiveStep([user, call, result, started, notice('f', 'Compaction failed: x')])).toEqual({ text: 'loop_manage', running: false })
+    expect(getLiveStep([user, call, result, started, notice('f', 'Compaction failed: x')])).toEqual({ text: 'Managed loops', running: false })
   })
 
   it('does not read the memory-flush grace notice as compacting', () => {

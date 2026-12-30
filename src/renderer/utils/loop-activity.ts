@@ -1,6 +1,7 @@
 import type { AgentLogEntry } from '../stores/agent.store'
 import { lacksSeq } from '../hooks/live-seq'
 import { isNoticeCategory } from '../../shared/utils/loop-parser'
+import { toolStepLabel } from '../../shared/utils/tool-step-label'
 
 export function isTurnCompleteMarker(entry: AgentLogEntry): boolean {
   return entry.type === 'system' && entry.content.trim().toLowerCase() === 'turn complete'
@@ -45,13 +46,15 @@ function compactingSince(log: AgentLogEntry[], index: number): number {
 export type LoopStep = { since?: number } & (
   | { kind: 'starting' | 'thinking' | 'writing' | 'compacting' }
   /** `call`: the model writes the input of a call. `tool`: the call runs. */
-  | { kind: 'call' | 'tool'; tool: string }
+  | { kind: 'call' | 'tool'; tool: string; input?: unknown }
 )
 
 /** The tool call the model writes now: its row comes only once the input is complete. */
 export interface WritingCall {
   tool: string
   since: number
+  /** The inputs that name what it is for, once written. */
+  input?: unknown
 }
 
 export interface LoopActivity {
@@ -77,7 +80,7 @@ export function getLoopActivity(
 
   const call: LoopStep | null = writingCall && (writingCall.tool === COMPACT_TOOL
     ? { kind: 'compacting', since: writingCall.since }
-    : { kind: 'call', tool: writingCall.tool, since: writingCall.since })
+    : { kind: 'call', ...writingCall })
   // The model decides since the newest row: a result, a message, a notice.
   const thinking: LoopStep = call ?? { kind: 'thinking', ...(last && { since: last.timestamp }) }
   let sawNotice = false
@@ -101,7 +104,7 @@ export function getLoopActivity(
       if (tool === 'say') return { entryId: null, step: thinking }
       // Once it returned, the notice says so: a compacted loop keeps this call as its last row.
       if (tool === COMPACT_TOOL && !answered) return { entryId: entry.id, step: { kind: 'compacting', since: entry.timestamp } }
-      return { entryId: entry.id, step: answered || !tool ? thinking : { kind: 'tool', tool, since: entry.timestamp } }
+      return { entryId: entry.id, step: answered || !tool ? thinking : { kind: 'tool', tool, input: entry.metadata?.input, since: entry.timestamp } }
     }
     // The latest notice decides: one after "Compacting" (it failed) ends it.
     if (isSystemNotice(entry)) {
@@ -115,7 +118,7 @@ export function getLoopActivity(
 }
 
 export interface LiveStep {
-  /** The call's `_reason`, or its tool name when it gave none. */
+  /** The call's `_reason`, or what it does when it gave none. */
   text: string
   /** False once anything (a result, thinking, prose) follows the call. */
   running: boolean
@@ -142,7 +145,7 @@ export function getLiveStep(log: AgentLogEntry[], writingCall: WritingCall | nul
       const reason = input && typeof input === 'object' ? (input as Record<string, unknown>)._reason : undefined
       const name = entry.metadata?.name
       if (name === COMPACT_TOOL && !settled) return { text: 'Compacting…', running: true }
-      const text = (typeof reason === 'string' && reason.trim()) || (typeof name === 'string' ? name : '')
+      const text = (typeof reason === 'string' && reason.trim()) || (typeof name === 'string' && name ? toolStepLabel(name, input, settled ? 'done' : 'running') : '')
       return text ? { text, running: !settled } : null
     }
     if (entry.type === 'text' || entry.type === 'thinking' || entry.type === 'tool_result') settled = true

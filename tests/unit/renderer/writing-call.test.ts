@@ -18,6 +18,9 @@ it('holds the call the model writes, per loop, until its row or anything else of
   handle(event('tool_call_writing', { name: 'fs_read' }, 'critic'))
   expect(writing()).toEqual({ tool: 'fs_write', since: 5 })
 
+  handle({ ...event('tool_call_writing', { name: 'fs_write', input: { path: 'fox.md' } }), timestamp: 9 })
+  expect(writing()).toEqual({ tool: 'fs_write', since: 5, input: { path: 'fox.md' } })
+
   handle(event('context_injected', { category: 'injected', content: 'x' }))
   expect(writing()).not.toBeNull()
   handle(event('tool_call_start', { name: 'fs_write', input: {}, id: 'c' }))

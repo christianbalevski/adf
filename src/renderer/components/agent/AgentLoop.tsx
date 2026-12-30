@@ -60,6 +60,7 @@ import { ApprovalReviewDialog, type ReviewCall } from './ApprovalReviewDialog'
 import { submitOwnerCommand } from '../../utils/owner-command-submit'
 import { approvalFits, approvalText, approvalView } from '../../../shared/utils/approval-text'
 import { writeOut } from '../../../shared/utils/review-text'
+import { toolStepLabel, type StepPhase } from '../../../shared/utils/tool-step-label'
 import { ApprovalText, useWholeOnScreen } from './ApprovalText'
 import { parseAuthorizeToken } from '../../../shared/utils/agent-commands'
 import { OwnerCommandRow } from './OwnerCommandRow'
@@ -72,9 +73,7 @@ import {
   ERROR_TOOL_STYLE,
   getToolFamily,
   getToolTarget,
-  humanizeToolName,
   isShellFailure,
-  formatShellCommand,
   formatActivityDuration,
   type ToolFamily,
 } from './tool-presentation'
@@ -303,40 +302,29 @@ const ARCHIVE_END_ITEM: DisplayItem = {
 
 const LOW_SIGNAL_ACTIVITY_TOOLS = new Set(['msg_update', 'sys_get_meta', 'sys_set_meta', 'sys_delete_meta'])
 
-function getActivitySummary(entries: AgentLogEntry[]): { label: string; family: ToolFamily } {
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]
-    if (entry.type !== 'tool_call') continue
-    const name = entry.metadata?.name as string | undefined
-    if (!name || LOW_SIGNAL_ACTIVITY_TOOLS.has(name)) continue
-    const reason = getToolReason(entry)
-    if (reason) return { label: reason, family: getToolFamily(name) }
-  }
+/** How a call ended; `running` without a result. */
+function stepPhase(isError: boolean | null | undefined, input: Record<string, unknown> | null): StepPhase {
+  if (isError === true) return 'failed'
+  // A background call returned only its task.
+  return isError === false && input?._async !== true ? 'done' : 'running'
+}
 
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index]
-    if (entry.type !== 'tool_call') continue
-    const reason = getToolReason(entry)
-    const name = (entry.metadata?.name as string | undefined) ?? ''
-    if (reason) return { label: reason, family: getToolFamily(name) }
-  }
-
-  const toolCalls = entries.filter((entry) => entry.type === 'tool_call')
-  const usefulFallback = [...toolCalls].reverse().find((entry) => {
+/** A step group's header: its last call that says something, and the reason the agent gave for it. */
+function getActivitySummary(entries: AgentLogEntry[], isError: (call: AgentLogEntry) => boolean | null): { label: string; reason: string; family: ToolFamily } {
+  const calls = entries.filter((entry) => entry.type === 'tool_call')
+  const call = [...calls].reverse().find((entry) => {
     const name = entry.metadata?.name as string | undefined
     return name && !LOW_SIGNAL_ACTIVITY_TOOLS.has(name)
-  }) ?? toolCalls.at(-1)
-  if (usefulFallback) {
-    const name = (usefulFallback.metadata?.name as string | undefined) ?? ''
-    return { label: humanizeToolName(name), family: getToolFamily(name) }
+  }) ?? calls.at(-1)
+  if (call) {
+    const name = (call.metadata?.name as string | undefined) ?? 'tool'
+    const input = getToolInputRecord(call)
+    return { label: toolStepLabel(name, input, stepPhase(isError(call), input)), reason: getToolReason(call), family: getToolFamily(name) }
   }
 
   const lastEntry = entries.at(-1)
-  if (lastEntry?.type === 'context') {
-    return { label: contextLabel(lastEntry), family: 'neutral' }
-  }
-  if (lastEntry?.type === 'thinking') return { label: 'Thinking', family: 'neutral' }
-  return { label: 'Working', family: 'neutral' }
+  if (lastEntry?.type === 'context') return { label: contextLabel(lastEntry), reason: '', family: 'neutral' }
+  return { label: lastEntry?.type === 'thinking' ? 'Thinking' : 'Working', reason: '', family: 'neutral' }
 }
 
 function getActivityDurationMs(entries: AgentLogEntry[], findPair: FindToolPair): number | null {
@@ -473,9 +461,6 @@ export const LogEntryRow = memo(({
   )
   const toolInputRecord = getToolInputRecord(entry)
   const toolReason = getToolReason(entry)
-  const shellCommand = toolName === 'adf_shell'
-    ? formatShellCommand(toolInputRecord?.command as string | undefined)
-    : ''
   // The call stands in full above the approval controls. A row without them
   // has the question as its title, which is one line.
   const pendingCall = useMemo(
@@ -487,9 +472,16 @@ export const LogEntryRow = memo(({
   // Approves only what is on screen at that moment; else it opens the whole call.
   const approveShown = (approve: () => void) => { if (shown.now()) approve(); else onToolClick(entry) }
   const approvalDescription = pendingApprovalRequestId && onApprovalRespond ? undefined : approvalText(pendingApprovalMeta)
-  const toolSummary = writeOut(approvalDescription || toolReason || shellCommand || summarizeToolInput(toolInput))
-  // Only shown alongside a reason — the no-reason fallback already surfaces the input.
-  const toolTarget = !approvalDescription && toolReason ? writeOut(getToolTarget(toolName, toolInputRecord)) : ''
+  const phase = stepPhase(toolResultIsError, toolInputRecord)
+  const inputTarget = getToolTarget(toolName, toolInputRecord)
+  const stepLabel = toolStepLabel(toolName, toolInput, phase, inputTarget)
+  // What the label leaves out: its target or, with neither target nor reason, the input itself.
+  const unnamedTarget = stepLabel === toolStepLabel(toolName, undefined, phase) ? inputTarget : ''
+  const hasInput = !!toolInputRecord && Object.keys(toolInputRecord).length > 0
+  const toolSummary = writeOut(approvalDescription || stepLabel)
+  const toolDetail = approvalDescription ? '' : writeOut(toolReason || unnamedTarget
+    || (hasInput && stepLabel === toolStepLabel(toolName, undefined, phase) ? summarizeToolInput(toolInput) : ''))
+  const toolTarget = !approvalDescription && toolReason ? writeOut(unnamedTarget) : ''
   const toolFamilyStyle = TOOL_FAMILY_STYLES[getToolFamily(toolName)]
   const toolAccent = toolResultIsError === true
     ? ERROR_TOOL_STYLE
@@ -511,14 +503,6 @@ export const LogEntryRow = memo(({
     ? toolInputRecord.value.trim()
     : ''
   const showStatusChange = entry.type === 'tool_call' && statusValue.length > 0 && toolResultIsError === false
-  // Only replace the JSON fallback for an ordinary, completed whole-file read.
-  // Keep the full path (two directories can contain a notes.md) and inspector.
-  const readPath = toolName === 'fs_read' && toolResultIsError === false && !continuing
-    && !pendingApprovalRequestId && !pendingApprovalMeta && !pendingAsk && !approvalStatus
-    && !entry.metadata?.outOfBand && !overrideOutcome && !approvalEndedBy && !entry.metadata?.interrupted
-    && typeof toolInputRecord?.path === 'string' && toolInputRecord.path.length <= 100 && toolInputRecord.path.trim()
-    && Object.keys(toolInputRecord).length === 1
-    ? writeOut(toolInputRecord.path) : null
   const message = entry.type === 'user' || entry.type === 'text' || (entry.type === 'tool_call' && toolName === 'say')
 
   return (
@@ -643,16 +627,7 @@ export const LogEntryRow = memo(({
       )}
       {entry.type === 'tool_call' && toolName !== 'say' && !showStatusChange && (
         <>
-          {readPath ? (
-            <button type="button" data-file-read aria-haspopup="dialog" title="Show call and result"
-              onClick={() => onToolClick(entry)}
-              className={`flex max-w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[13px] leading-5 text-[var(--ink-muted)] ${LOG_ROW_HOVER}`}>
-              <svg aria-hidden="true" className="shrink-0" width="10" height="10" viewBox="0 0 10 10" fill="none">
-                <path d="m3.5 2 3 3-3 3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              Read <bdi className="min-w-0 whitespace-pre-wrap font-mono text-xs text-[var(--ink)] [overflow-wrap:anywhere]">{readPath}</bdi>
-            </button>
-          ) : <div
+          <div
             className={`group cursor-pointer overflow-hidden ${
               compact ? `rounded border-l ${toolRail}` : `rounded-lg border ${toolRail === 'border-transparent' ? 'border-[var(--rule)]' : toolRail}`
             } transition-colors duration-[var(--dur-fast)] ease-[var(--ease)] ${
@@ -677,10 +652,11 @@ export const LogEntryRow = memo(({
             <div className="flex min-w-0 items-center gap-2 px-1.5 py-1">
               <span
                 className="min-w-0 flex-1 truncate font-mono text-xs leading-5 text-[var(--ink-muted)]"
-                title={toolSummary}
+                title={[toolName, toolSummary, toolDetail].filter(Boolean).join(' · ')}
               >
                 <span className={continuing ? 'inline-block max-w-full truncate align-bottom' : undefined}>
                   {toolSummary}
+                  {toolDetail && <span className="ml-2 text-[var(--ink-faint)]">{toolDetail}</span>}
                 </span>
               </span>
               {toolTarget && (
@@ -691,14 +667,12 @@ export const LogEntryRow = memo(({
                   {toolTarget}
                 </span>
               )}
-              <span
-                className={`max-w-[35%] shrink-0 truncate font-mono text-[11px] ${
-                  toolResultIsError === true || pendingApprovalRequestId ? toolAccent.name : 'text-[var(--ink-faint)]'
-                }`}
-                title={toolName}
-              >
-                {toolName}
-              </span>
+              {/* Named where the owner decides. */}
+              {(approvalDescription || pendingApprovalRequestId) && (
+                <span className={`max-w-[35%] shrink-0 truncate font-mono text-[11px] ${toolAccent.name}`} title={toolName}>
+                  {toolName}
+                </span>
+              )}
               {toolResultIsError === true && <span className="shrink-0 text-[var(--adf-ui-danger)]" title="Error">&#x2718;</span>}
             </div>
             {!pendingApprovalRequestId && overrideOutcome && (
@@ -747,7 +721,7 @@ export const LogEntryRow = memo(({
                 )}
               </div>
             )}
-          </div>}
+          </div>
           {entry.metadata?.name === 'ask' && askCard && <div className="mt-1">{askCard}</div>}
           {entry.metadata?.name !== 'ask' && toolResultImageUrl && (
             <div className="mt-1">
@@ -1193,22 +1167,23 @@ function LoopStream({ loop }: { loop: string }) {
     summary: ReturnType<typeof getActivitySummary>
     hasError: boolean
   }>())
+  /** Whether the call failed; null without a result. */
+  const callIsError = useCallback((call: AgentLogEntry): boolean | null => {
+    const result = findPair(call.id)?.result
+    return result ? result.metadata?.isError === true || isShellFailure((call.metadata?.name as string | undefined) ?? '', result) : null
+  }, [findPair])
   const getGroupFacts = useCallback((group: TranscriptActivity) => {
     const cached = groupFacts.current.get(group)
     if (cached?.revision === group.revision) return cached
     const facts = {
       revision: group.revision,
       duration: getActivityDurationMs(group.entries, findPair),
-      summary: getActivitySummary(group.entries),
-      hasError: group.entries.some((entry) => {
-        const result = findPair(entry.id)?.result
-        return result != null && (result.metadata?.isError === true
-          || isShellFailure((entry.metadata?.name as string | undefined) ?? '', result))
-      }),
+      summary: getActivitySummary(group.entries, callIsError),
+      hasError: group.entries.some((entry) => callIsError(entry) === true),
     }
     groupFacts.current.set(group, facts)
     return facts
-  }, [findPair])
+  }, [findPair, callIsError])
   const pendingGroups = useMemo(() => {
     const groups = new Set<TranscriptActivity>()
     for (const id of [...pendingApprovals.keys(), ...pendingAsks.keys()]) {
@@ -2372,7 +2347,7 @@ function LoopStream({ loop }: { loop: string }) {
               const hasPending = group !== undefined && pendingGroups.has(group)
               const isLiveTail = group !== undefined && group === activeGroup
               const currentStep = isLiveTail && !activityExpanded ? group?.entries.find(entry => entry.id === activity.entryId) : undefined
-              const activitySummary = currentStep ? getActivitySummary([currentStep]) : facts?.summary
+              const activitySummary = currentStep ? getActivitySummary([currentStep], callIsError) : facts?.summary
               const activityAccent = facts?.hasError ? ERROR_TOOL_STYLE
                 : hasPending ? ATTENTION_TOOL_STYLE : TOOL_FAMILY_STYLES[activitySummary?.family ?? 'neutral']
               return (
@@ -2420,10 +2395,11 @@ function LoopStream({ loop }: { loop: string }) {
                         {!activityExpanded && <span
                           data-agent-continuing={isLiveTail || undefined}
                           className="min-w-0 flex-1 truncate text-left"
-                          title={activitySummary?.label}
+                          title={[activitySummary?.label, activitySummary?.reason].filter(Boolean).join(' · ')}
                         >
                           <span className={isLiveTail ? 'inline-block max-w-full truncate align-bottom' : undefined}>
                             {activitySummary?.label}
+                            {activitySummary?.reason && <span className="ml-2 text-[var(--ink-faint)]">{activitySummary.reason}</span>}
                           </span>
                           {isLiveTail && <span className="sr-only"> — agent continuing</span>}
                         </span>}

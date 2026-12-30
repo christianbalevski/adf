@@ -403,8 +403,8 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
 .adf-web[data-web-keyboard] .phone-tabs { display: none; }
 .adf-web[data-compact-web] [data-transcript] .text-xs { font-size: 14px; line-height: 1.45; }
 .adf-web[data-compact-web] [data-transcript] :is(.text-sm, [data-chat-message]) { font-size: 16px; line-height: 1.5; }
-.adf-web[data-compact-web] :is([data-file-read], [data-queued-message], [data-queued-message] [role=status]) { font-size: 14px; }
-.adf-web[data-compact-web] :is([data-file-read], [data-queued-message] button) { min-height: 44px; min-width: 44px; }
+.adf-web[data-compact-web] :is([data-queued-message], [data-queued-message] [role=status]) { font-size: 14px; }
+.adf-web[data-compact-web] [data-queued-message] button { min-height: 44px; min-width: 44px; }
 .adf-web[data-compact-web] [data-transcript] .font-mono { font-size: 13px; }
 .adf-web[data-compact-web] [data-transcript] {
   overflow-x: hidden;

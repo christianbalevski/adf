@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from 'react'
 import type { LoopStep } from '../../utils/loop-activity'
+import { toolStepLabel } from '../../../shared/utils/tool-step-label'
 import { useAgentStore } from '../../stores/agent.store'
 import { useNow } from '../../hooks/useNow'
 import { TurnPhase } from '../local-models/TurnPhase'
@@ -13,8 +14,8 @@ export function stepLabel(step: LoopStep): string {
     case 'thinking': return 'Thinking…'
     case 'writing': return 'Writing…'
     case 'compacting': return 'Compacting…'
-    case 'call': return `Writing ${step.tool}…`
-    case 'tool': return `Running ${step.tool}…`
+    case 'call':
+    case 'tool': return `${toolStepLabel(step.tool, step.input, step.kind === 'call' ? 'writing' : 'running')}…`
   }
 }
 

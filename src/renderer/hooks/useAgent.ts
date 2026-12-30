@@ -271,8 +271,10 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
       }
 
       case 'tool_call_writing': {
-        const { name } = event.payload as { name: string }
-        agentStore.setWritingCall({ tool: name, since: event.timestamp }, loop)
+        // Sent again with `input` once the model has written what the call is for.
+        const { name, input } = event.payload as { name: string; input?: unknown }
+        const begun = input === undefined ? null : selectLoopSlice(agentStore, loop).writingCall
+        agentStore.setWritingCall({ tool: name, since: begun?.tool === name ? begun.since : event.timestamp, ...(input !== undefined && { input }) }, loop)
         break
       }
 
