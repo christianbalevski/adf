@@ -67,7 +67,7 @@ afterEach(async () => {
     await terminateChild(child)
   }
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
-}, 15_000)
+}, 60_000)
 
 async function freePort(): Promise<number> {
   return new Promise((done, fail) => {

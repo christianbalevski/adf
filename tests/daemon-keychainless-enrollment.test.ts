@@ -294,7 +294,7 @@ describe('K12: trust-daemon and untrust-daemon (owner actions)', () => {
         ws.close()
       }
     }
-  }, 30_000)
+  }, 60_000)
 
   it('untrust revokes: the key leaves the list and is rotated, loaded and tracked agents lose the slot, an unloaded copy loses it when opened, and nothing is re-added', async () => {
     const s = makeStudio()

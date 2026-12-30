@@ -9,7 +9,7 @@ import { useAppStore } from '../../../src/renderer/stores/app.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import { useEditorTabsStore } from '../../../src/renderer/stores/editor-tabs.store'
 import { flushEditorsBeforeNavigation, saveActiveEditorTab, saveFileNow } from '../../../src/renderer/utils/editor-save'
-import { mount, type Mounted } from './support/host-render'
+import { mount, settleFor, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -41,7 +41,7 @@ vi.mock('../../../src/renderer/components/editor/MarkdownEditor', async () => {
 
 import { EditorPanel } from '../../../src/renderer/components/editor/EditorPanel'
 
-const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms))
+const settle = (ms = 20) => settleFor(ms)
 let writes: Array<[string, string]>
 let panel: Mounted
 

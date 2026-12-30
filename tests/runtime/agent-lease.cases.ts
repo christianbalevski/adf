@@ -261,7 +261,47 @@ async function deadEndpoint(leases: string): Promise<{ runtimeId: string; endpoi
 
 // --- cross-process -------------------------------------------------------------
 
-describe('agent lease across processes', () => {
+/** The takeover race. Its 300 trials run as three files of 100, side by side. */
+export const takeoverRace = (trials: number) => describe('agent lease across processes', () => {
+  it(`five processes racing to take over one stale lease: exactly one wins, ${trials} trials in a row`, async () => {
+    const leases = shortTempDir('adf-l-race-')
+    const work = tempDir('adf-lease-takeover-race-work-')
+    const { filePath } = seedAgent(work, 'agent-1', false)
+    // The stale holder: its pid exited and its endpoint is dead. The endpoint
+    // decides even when Windows hands the pid to a new process mid-test.
+    const sleeper = spawnSleeper()
+    killTree(sleeper.pid!)
+    await waitForExit(sleeper)
+    const dead = await deadEndpoint(leases)
+    const canonical = await canonicalLeasePath(filePath)
+    const file = join(leases, `${leaseKeyForCanonicalPath(canonical)}.json`)
+    const takers = await Promise.all(Array.from({ length: 5 }, async () => {
+      const proc = spawn(process.execPath, [takerBundle, filePath], {
+        cwd: repoRoot, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ADF_LEASE_DIR: leases }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+      })
+      const child = new Child(proc)
+      await child.next('READY')
+      return child
+    }))
+    const failures: string[] = []
+    for (let trial = 0; trial < trials; trial++) {
+      writeFileSync(file, JSON.stringify({
+        v: 1, path: canonical, agentId: null, acquiredAt: trial,
+        holder: { kind: 'daemon', pid: sleeper.pid, runtimeId: dead.runtimeId, hostname: 'x', settingsPath: 's', startedAt: 1, version: null, endpoint: dead.endpoint },
+      }))
+      const at = Date.now() + 40 // every taker starts at this instant
+      for (const t of takers) t.send(`take ${trial} ${at}`)
+      const outcomes = await Promise.all(takers.map((t) => t.next(`TOOK ${trial} `)))
+      const wins = outcomes.filter((o) => o.endsWith(' ok')).length
+      if (wins !== 1) failures.push(`trial ${trial}: ${wins} winners: ${outcomes.map((o) => o.slice(0, 100)).join(' | ')}`)
+      for (const t of takers) t.send(`release ${trial}`)
+      await Promise.all(takers.map((t) => t.next(`RELEASED ${trial}`)))
+    }
+    expect(failures).toEqual([])
+  }, 300_000)
+})
+
+export const acrossProcesses = () => describe('agent lease across processes', () => {
   it('two hosts autostarting one agent: without the lease both run it; with it one runs, the other reports leased_elsewhere', async () => {
     const tracked = tempDir('adf-lease-tracked-')
     seedAgent(tracked, 'agent-1')
@@ -318,43 +358,6 @@ describe('agent lease across processes', () => {
     expect(existsSync(join(leases, 'hosts', `${loser.pid}.json`))).toBe(false)
   }, 120_000)
 
-  it('five processes racing to take over one stale lease: exactly one wins, 300 trials in a row', async () => {
-    const leases = shortTempDir('adf-l-race-')
-    const work = tempDir('adf-lease-takeover-race-work-')
-    const { filePath } = seedAgent(work, 'agent-1', false)
-    // The stale holder: its pid exited and its endpoint is dead. The endpoint
-    // decides even when Windows hands the pid to a new process mid-test.
-    const sleeper = spawnSleeper()
-    killTree(sleeper.pid!)
-    await waitForExit(sleeper)
-    const dead = await deadEndpoint(leases)
-    const canonical = await canonicalLeasePath(filePath)
-    const file = join(leases, `${leaseKeyForCanonicalPath(canonical)}.json`)
-    const takers = await Promise.all(Array.from({ length: 5 }, async () => {
-      const proc = spawn(process.execPath, [takerBundle, filePath], {
-        cwd: repoRoot, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ADF_LEASE_DIR: leases }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-      })
-      const child = new Child(proc)
-      await child.next('READY')
-      return child
-    }))
-    const failures: string[] = []
-    for (let trial = 0; trial < 300; trial++) {
-      writeFileSync(file, JSON.stringify({
-        v: 1, path: canonical, agentId: null, acquiredAt: trial,
-        holder: { kind: 'daemon', pid: sleeper.pid, runtimeId: dead.runtimeId, hostname: 'x', settingsPath: 's', startedAt: 1, version: null, endpoint: dead.endpoint },
-      }))
-      const at = Date.now() + 40 // every taker starts at this instant
-      for (const t of takers) t.send(`take ${trial} ${at}`)
-      const outcomes = await Promise.all(takers.map((t) => t.next(`TOOK ${trial} `)))
-      const wins = outcomes.filter((o) => o.endsWith(' ok')).length
-      if (wins !== 1) failures.push(`trial ${trial}: ${wins} winners: ${outcomes.map((o) => o.slice(0, 100)).join(' | ')}`)
-      for (const t of takers) t.send(`release ${trial}`)
-      await Promise.all(takers.map((t) => t.next(`RELEASED ${trial}`)))
-    }
-    expect(failures).toEqual([])
-  }, 300_000)
-
   it('a taker that stalls after reading the stale lease keeps its live takeover lock: one holder', async () => {
     const leases = shortTempDir('adf-l-stall-')
     const work = tempDir('adf-lease-stall-work-')
@@ -388,7 +391,7 @@ describe('agent lease across processes', () => {
     expect(ra.ok).toBe(true)
     expect(rb.ok).toBe(false)
     expect(readOnlyLease(leases).holder.runtimeId).toBe(a.runtimeId)
-  }, 30_000)
+  }, 60_000)
 
   it('a takeover lock without a readable pid expires after its TTL; a live pid\'s lock never does', async () => {
     const leases = tempDir('adf-lease-lock-ttl-')
@@ -422,7 +425,7 @@ describe('agent lease across processes', () => {
     vi.restoreAllMocks()
     expect(result.ok).toBe(true)
     expect(existsSync(`${file}.takeover`)).toBe(false)
-  }, 30_000)
+  }, 60_000)
 
   it('a takeover lock whose live holder dies during the wait is taken in that same wait', async () => {
     const leases = tempDir('adf-lease-lock-dies-')
@@ -455,7 +458,7 @@ describe('agent lease across processes', () => {
     expect(result.ok).toBe(true)
     // Within the first 2 s wait (TAKEOVER_LOCK_WAIT_MS), not after it ran out.
     expect(elapsed).toBeLessThan(1900)
-  }, 30_000)
+  }, 60_000)
 
   it('a taker whose event loop is blocked (not awaiting) keeps its takeover lock: one holder', async () => {
     const leases = shortTempDir('adf-l-blocked-')
@@ -528,7 +531,7 @@ describe('agent lease across processes', () => {
 
 // --- one process, several registries ---------------------------------------
 
-describe('agent lease semantics', () => {
+export const semantics = () => describe('agent lease semantics', () => {
   it('samePath folds paths as the lease key does: NFC and case on macOS, case on Windows, neither on Linux (W5-F)', () => {
     const composed = '/Users/agent-1/Caf\u00e9.adf'
     const decomposed = '/Users/agent-1/Cafe\u0301.adf'
@@ -774,7 +777,7 @@ describe('agent lease semantics', () => {
 
 // --- hosts ---------------------------------------------------------------------
 
-describe('RuntimeService lease hooks', () => {
+export const serviceHooks = () => describe('RuntimeService lease hooks', () => {
   function runtimeWith(leases: AgentLeaseRegistry, providerFactory: () => MockLLMProvider = () => new MockLLMProvider()) {
     const runtime = new RuntimeService({ networks: new AgentNetworks(), enforceReviewGate: false, providerFactory, agentLeases: leases })
     cleanups.push(async () => { for (const a of runtime.listAgents()) await runtime.unloadAgent(a.id, { mode: 'immediate' }) })
@@ -834,7 +837,7 @@ describe('RuntimeService lease hooks', () => {
   })
 })
 
-describe('runtime host registry and the adf daemon start check', () => {
+export const hostRegistry = () => describe('runtime host registry and the adf daemon start check', () => {
   it('a compute reader never deletes the host record of a running pid judged by heartbeat alone', async () => {
     const leases = tempDir('adf-lease-heartbeat-')
     const sleeper = spawnSleeper() // a live runtime that could not listen (no endpoint) and has no containers
@@ -912,7 +915,7 @@ describe('runtime host registry and the adf daemon start check', () => {
   })
 })
 
-describe('holder liveness: a missing endpoint', () => {
+export const missingEndpoint = () => describe('holder liveness: a missing endpoint', () => {
   // tracker §6 W0-C: tmp cleaners may delete the tmpdir() fallback socket
   // under a live holder, so only a missing pipe or hosts-dir socket is dead.
   const runtimeId = randomBytes(8).toString('hex')
@@ -939,7 +942,7 @@ describe('holder liveness: a missing endpoint', () => {
 // W5-D3: the lease was keyed by path only, so a copied or restored .adf (same
 // agent id, another file) in a tracked folder autostarted next to the
 // original and polled the same Telegram bot token twice.
-describe('a copy of a running agent (same agent id, another path) is refused', () => {
+export const copies = () => describe('a copy of a running agent (same agent id, another path) is refused', () => {
   /** agent-1.adf and a byte copy of it (same id) in another folder. */
   function original_and_copy(): { original: string; copy: string; config: AgentConfig } {
     const work = tempDir('adf-lease-id-')

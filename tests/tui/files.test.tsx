@@ -10,7 +10,7 @@ import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { startMockDaemon, AGENT_1_ID, type MockDaemon } from './fixtures/mock-daemon'
 import { createFilesFetch, type FilesFixture } from './fixtures/files-daemon'
 import { LIVE_RELOAD_MS } from '../../src/main/tui/views/files/state'
-import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, wrapped, type RenderedTui } from './fixtures/render'
 
 const KEY = { tab: '\t', enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', right: '\u001b[C', left: '\u001b[D', backspace: '\u007f', del: '\u001b[3~' }
 
@@ -253,7 +253,7 @@ describe('files view', () => {
       mock.emit({ event_type: 'file.written', agent_id: AGENT_1_ID, payload: { path: `notes/n${i}.md`, bytes: 1 } })
       await new Promise(r => setTimeout(r, 15))
     }
-    await new Promise(r => setTimeout(r, LIVE_RELOAD_MS + 150))
+    await settleFor(LIVE_RELOAD_MS + 150)
     // The first write reloads at once, then at most one reload per window. On a slow machine the
     // writes arrive later than they are sent, so the windows are counted until now.
     const windows = Math.ceil((Date.now() - start) / LIVE_RELOAD_MS)

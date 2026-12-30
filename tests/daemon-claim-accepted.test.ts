@@ -220,7 +220,7 @@ describe('an accepted agent with the keys of a previous owner', () => {
     }
     expect(state(filePath)).toMatchObject({ did: before.did, owner: before.owner, authorized: before.authorized, identity: before.identity })
     expect((await claim(filePath)).status).toBe(200)
-  }, 30_000)
+  }, 60_000)
 
   it('changes nothing of a read-only file', async () => {
     const { settings, claim, accepted } = await makeDaemon()

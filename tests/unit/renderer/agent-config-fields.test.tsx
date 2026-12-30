@@ -13,7 +13,7 @@ import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults
 import type { AgentConfig as Config } from '../../../src/shared/types/adf-v02.types'
 import { useFailureNoticesStore } from '../../../src/renderer/stores/failure-notices.store'
 import { agentFileMoved } from '../../../src/renderer/utils/agent-file-moved'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { mount, settleFor, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 // Vitest compiles JSX with the classic runtime (the renderer build uses the automatic one).
@@ -53,7 +53,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-const settle = () => new Promise((r) => setTimeout(r, 20))
+const settle = () => settleFor(20)
 /** As openFile: the outgoing agent's pending edit, then the new file and its config in one stretch. */
 async function open(file: string, next: Config) {
   beginAgentSwitch()

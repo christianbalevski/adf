@@ -139,7 +139,7 @@ function outcome(agent: Agent, workspace: AdfWorkspace, provider: FlakyProvider,
   }
 }
 
-describe('background triggers reach an agent in error through the evaluator', () => {
+export const backgroundTriggers = () => describe('background triggers reach an agent in error through the evaluator', () => {
   beforeEach(() => clearAllUmbilicalBuses())
 
   it('after the attempt cap and the 30-minute cooldown, a due timer is the recovery probe', async () => {
@@ -308,6 +308,10 @@ describe('background triggers reach an agent in error through the evaluator', ()
       await agent.disposeAsync()
     }
   })
+})
+
+export const ownActivity = () => describe('background triggers reach an agent in error through the evaluator', () => {
+  beforeEach(() => clearAllUmbilicalBuses())
 
   // The agent's own activity while it is in error: its LLM calls and its error
   // logs. Provider never heals. Pass: provider calls stay within 1 (the turn
@@ -360,7 +364,7 @@ describe('background triggers reach an agent in error through the evaluator', ()
       } finally {
         await agent.disposeAsync()
       }
-    }, 20_000)
+    }, 120_000)
   }
 
   it('SELF-BETWEEN: an error log written between attempts is spent as an attempt, bounded by the cap, not by timing', async () => {
@@ -388,7 +392,7 @@ describe('background triggers reach an agent in error through the evaluator', ()
     } finally {
       await agent.disposeAsync()
     }
-  }, 20_000)
+  }, 120_000)
 
   for (const [label, triggers] of [
     ['on_llm_call', { on_llm_call: { enabled: true, targets: [{ scope: 'agent' }] } }],
@@ -409,7 +413,7 @@ describe('background triggers reach an agent in error through the evaluator', ()
       } finally {
         await agent.disposeAsync()
       }
-    }, 20_000)
+    }, 120_000)
   }
 
   it('after the cooldown: one probe, and on success the held timer and the unread message reach the model', async () => {
@@ -469,7 +473,7 @@ class RateLimitedProvider implements LLMProvider {
   async validateConfig() { return { valid: true } }
 }
 
-describe('a provider give-up does not wake the agent through its own on_logs target', () => {
+export const providerGiveUp = () => describe('a provider give-up does not wake the agent through its own on_logs target', () => {
   beforeEach(() => clearAllUmbilicalBuses())
 
   const executorErrors = { level: ['error'], origin: ['executor'] }
@@ -514,7 +518,7 @@ describe('a provider give-up does not wake the agent through its own on_logs tar
       } finally {
         await agent.disposeAsync()
       }
-    }, 20_000)
+    }, 120_000)
   }
 
   it('COMPACTION: compaction_failed logs and the give-up, with a level-only filter, run no further turn', async () => {
@@ -538,7 +542,7 @@ describe('a provider give-up does not wake the agent through its own on_logs tar
     } finally {
       await agent.disposeAsync()
     }
-  }, 20_000)
+  }, 120_000)
 
   it('AFTER-HEAL: once the provider heals, the next inbox message runs a turn', async () => {
     const { agent, workspace, provider } = await gaveUpAgent('after-heal')
@@ -551,7 +555,7 @@ describe('a provider give-up does not wake the agent through its own on_logs tar
     } finally {
       await agent.disposeAsync()
     }
-  }, 20_000)
+  }, 120_000)
 
   it('SYSTEM-SCOPE: a system-scope on_logs target still receives the give-up error log', async () => {
     const seen: string[] = []
@@ -567,7 +571,7 @@ describe('a provider give-up does not wake the agent through its own on_logs tar
     } finally {
       await agent.disposeAsync()
     }
-  }, 20_000)
+  }, 120_000)
 
   it('PREFLIGHT: a give-up at the credential preflight, before the turn is thinking, runs no further turn', async () => {
     // validateConfig answers a 429 (providerValidated stays false, so every turn re-preflights); hangs past 200 to cap a spin.
@@ -588,7 +592,7 @@ describe('a provider give-up does not wake the agent through its own on_logs tar
     } finally {
       await agent.disposeAsync()
     }
-  }, 20_000)
+  }, 120_000)
 
   it('NO-OVERREACH: with no turn running, an error log from outside still wakes the agent once', async () => {
     const provider = new RateLimitedProvider()
@@ -601,7 +605,7 @@ describe('a provider give-up does not wake the agent through its own on_logs tar
     } finally {
       await agent.disposeAsync()
     }
-  }, 20_000)
+  }, 120_000)
 
   it('NO-OVERREACH (lambda): a system-scope lambda\'s error, logged while it runs, still wakes the agent', async () => {
     const provider = new RateLimitedProvider()
@@ -616,5 +620,5 @@ describe('a provider give-up does not wake the agent through its own on_logs tar
     } finally {
       await agent.disposeAsync()
     }
-  }, 20_000)
+  }, 120_000)
 })

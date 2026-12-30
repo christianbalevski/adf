@@ -88,7 +88,7 @@ describe('envelope status and share password', () => {
     } finally {
       fresh.close()
     }
-  }, 30_000) // password-slot KDF runs several times; slow under a loaded machine
+  }, 60_000) // password-slot KDF runs several times; slow under a loaded machine
 })
 
 describe('a share password that goes away', () => {
@@ -143,7 +143,7 @@ describe('a share password that goes away', () => {
     } finally {
       reopened.close()
     }
-  }, 30_000)
+  }, 60_000)
 
   it('says so when a slot of another install keeps the key as it is', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -161,7 +161,7 @@ describe('a share password that goes away', () => {
       warn.mockRestore()
       ws.close()
     }
-  }, 30_000)
+  }, 60_000)
 })
 
 describe('a shared copy with a share password', () => {
@@ -208,7 +208,7 @@ describe('a shared copy with a share password', () => {
     } finally {
       again.close()
     }
-  }, 30_000)
+  }, 60_000)
 
   it('opens for its owner without the password', async () => {
     const copy = await sharedCopy('agent-12')
@@ -221,7 +221,7 @@ describe('a shared copy with a share password', () => {
     } finally {
       ws.close()
     }
-  }, 30_000)
+  }, 60_000)
 })
 
 describe('attestations', () => {

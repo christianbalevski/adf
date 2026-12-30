@@ -8,7 +8,7 @@ import { setAuthFlowSeams } from '../../src/main/tui/auth/flow'
 import { authNeedOf, describeStatus, formatExpiry, spacedCode, subscriptionOfType } from '../../src/main/tui/auth/model'
 import { startMockDaemon, AGENT_2_ID, type MockDaemon } from './fixtures/mock-daemon'
 import { createAuthFetch, CHATGPT_AUTH_URL, CLAUDE_INSTALL_URL, CLAUDE_URL, GROK_CODE, GROK_URL, type AuthMock, type AuthMockOptions } from './fixtures/auth-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { tab: '\t', enter: '\r', esc: '\u001b', down: '\u001b[B' }
 
@@ -117,7 +117,7 @@ describe('provider sign-in', () => {
     await tui.press(KEY.esc)
     await tui.waitFor('Grok sign-in cancelled')
     const polls = auth.state.grok.polls
-    await new Promise(r => setTimeout(r, 120))
+    await settleFor(120)
     expect(auth.state.grok.polls).toBe(polls)
   })
 

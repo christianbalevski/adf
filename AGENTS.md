@@ -22,3 +22,15 @@ new built-in investigation tool or investigation-specific runtime injection.
 tables, the agent config schema, and every built-in tool's input schema. A
 failing snapshot there is a format change; update it only with that
 justification.
+
+# Running tests
+
+- After a change: `npm run test:changed`. It runs the tests that import a file
+  changed since the branch left `main`, committed or not.
+- One file: `npm test -- tests/unit/foo.test.ts`.
+- Once before pushing: `npm test`. Some tests read source files or docs without
+  importing them, and only the full suite runs those.
+
+Keep a test file under about 20 seconds. Split a slower one: put its tests in
+`foo.cases.ts` as exported functions, and call them from `foo.<part>.test.ts`
+files, which run in parallel.

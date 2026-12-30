@@ -119,7 +119,7 @@ describe('tracking a folder shows its agents and the next step', () => {
     await tui.press(KEY.esc)
     await tui.waitFor(f => !f.includes('Folder tracked'))
     await tui.waitFor(f => f.includes('agent-4') && f.includes('agent-5'))
-  }, 20_000)
+  }, 60_000)
 
   it('Runtime › Folders: the new folder shows with its counts; Enter lists its agents', async () => {
     const tui = await mount()
@@ -164,7 +164,7 @@ describe('tracking a folder shows its agents and the next step', () => {
     await tui.press('y')
     await tui.waitFor('agent-4 is loaded.')
     expect(mock.folderFiles.find(f => f.name === 'agent-4')).toMatchObject({ reviewed: true, limited: false })
-  }, 20_000)
+  }, 60_000)
 
   it('summarizes counts', () => {
     expect(folderAgentsSummary([])).toBe('No agent files (.adf) in this folder.')

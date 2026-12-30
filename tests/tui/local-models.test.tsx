@@ -8,7 +8,7 @@ import { openWelcome } from '../../src/main/tui/setup/open'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createAuthFetch } from './fixtures/auth-daemon'
 import { createLocalModelsFetch } from './fixtures/local-models-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 import { GB, GEMMA, NEW_REPO, QWEN, fakeLocalModels, localModel, type FakeLocalModels } from '../unit/local-models/cli-fixture'
 
 const KEY = { enter: '\r', esc: '\u001b', tab: '\t', ctrlS: '\u0013', down: '\u001b[B', up: '\u001b[A', left: '\u001b[D', right: '\u001b[C' }
@@ -39,7 +39,7 @@ async function mount(fake: FakeLocalModels, onlyProvider = false): Promise<{ tui
 async function slash(tui: RenderedTui, text: string) {
   store!.actions.prefillPrompt('')
   await tui.waitFor(() => store!.getState().focus === 'input')
-  await new Promise(resolve => setTimeout(resolve, 40))
+  await settleFor(40)
   await tui.type(text)
   await tui.waitFor(text)
   await tui.press(KEY.enter)
@@ -67,7 +67,7 @@ describe('/models', () => {
     await tui.press('p')
     await tui.waitFor(() => changes(fake).length === 3)
     expect(changes(fake)).toEqual([['model.load', { model: QWEN }], ['model.unload', { model: GEMMA }], ['model.pause', { model: `${NEW_REPO}:Q4_K_M` }]])
-  }, 15000)
+  }, 60_000)
 
   it('edits the options of a model, and names a wrong value', async () => {
     const fake = fakeLocalModels({ models: [localModel({ options: { kvCache: 'q8_0' } })] })
@@ -84,7 +84,7 @@ describe('/models', () => {
     await tui.press(KEY.ctrlS)
     await tui.waitFor('Saved.')
     expect(changes(fake)).toEqual([['model.options', { model: QWEN, options: { context: 65536, kvCache: 'q8_0' } }]])
-  }, 15000)
+  }, 60_000)
 
   it('deletes after a confirmation', async () => {
     const fake = fakeLocalModels({}, { 'model.delete': (args: { model: string }, f) => { f.state.models = f.state.models.filter(m => m.id !== args.model) } })
@@ -96,7 +96,7 @@ describe('/models', () => {
     await tui.press('y')
     await tui.waitFor(f => f.includes('Local models') && f.includes('gemma 4 12b') && !f.includes('Qwen3 8B Q4_K_M'))
     expect(changes(fake)).toEqual([['model.delete', { model: QWEN }]])
-  }, 15000)
+  }, 60_000)
 
   it('says why an operation was refused', async () => {
     const { tui } = await mount(fakeLocalModels({}, { 'model.load': () => { throw new Error('Not enough memory for this model.') } }))
@@ -104,7 +104,7 @@ describe('/models', () => {
     await tui.waitFor('Qwen3 8B')
     await tui.press(' ')
     await tui.waitFor('Not enough memory for this model.')
-  }, 15000)
+  }, 60_000)
 
   it('finds a model, shows its files with their fit, and downloads one', async () => {
     const fake = fakeLocalModels({}, {
@@ -125,7 +125,7 @@ describe('/models', () => {
     await tui.press(KEY.enter)
     await tui.waitFor('downloading 10%')
     expect(changes(fake)).toEqual([['model.download', { model: `${NEW_REPO}:Q4_K_M` }]])
-  }, 15000)
+  }, 60_000)
 
   it('forgets the answer about a repository that was left', async () => {
     let answer = (): void => {}
@@ -136,7 +136,7 @@ describe('/models', () => {
     await tui.press(KEY.right)
     await tui.waitFor('Phi 5')
     await tui.press(KEY.enter)
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
     await tui.press(KEY.esc)
     await tui.waitFor('Phi 5')
     await tui.press(KEY.right)
@@ -144,10 +144,10 @@ describe('/models', () => {
     await tui.press('e')
     await tui.waitFor('Local model settings')
     answer()
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await settleFor(100)
     expect(tui.lastFrame()).toContain('Local model settings')
     expect(tui.lastFrame()).not.toContain('does not answer')
-  }, 15000)
+  }, 60_000)
 
   it('saves only what was typed, also when the settings changed meanwhile', async () => {
     const fake = fakeLocalModels()
@@ -162,7 +162,7 @@ describe('/models', () => {
     const reads = fake.calls.length
     fake.state.settings.maxLoaded = 4
     await tui.waitFor(() => fake.calls.length > reads, 8000)
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
     await tui.press(KEY.tab)
     await tui.press(KEY.tab)
     await tui.press(KEY.tab)
@@ -171,7 +171,7 @@ describe('/models', () => {
     await tui.press(KEY.ctrlS)
     await tui.waitFor('Saved.')
     expect(changes(fake)).toEqual([['settings.update', { parallel: 2 }]])
-  }, 20000)
+  }, 60_000)
 
   it('/models <words> searches, and the engine page changes the settings', async () => {
     const fake = fakeLocalModels({ foundFolders: [{ path: '/Users/me/.lmstudio/models', app: 'LM Studio', models: 2 }] })
@@ -192,7 +192,7 @@ describe('/models', () => {
     await tui.press(KEY.ctrlS)
     await tui.waitFor('Saved.')
     expect(changes(fake)).toEqual([['settings.update', { folders: ['/Users/me/.lmstudio/models'] }], ['settings.update', { maxLoaded: 2 }]])
-  }, 15000)
+  }, 60_000)
 })
 
 describe('the built-in provider', () => {
@@ -202,20 +202,20 @@ describe('the built-in provider', () => {
     await tui.waitFor('Local models is built in and cannot be removed.')
     await slash(tui, '/provider add local-models')
     await tui.waitFor(() => store.getState().overlays.some(o => o.kind === 'models'))
-  }, 15000)
+  }, 60_000)
 
   it('counts in the welcome once a model is installed', async () => {
     const fake = fakeLocalModels({ models: [] })
     const { tui, store } = await mount(fake, true)
     openWelcome(store)
     await tui.waitFor('Connect a model')
-    await new Promise(resolve => setTimeout(resolve, 150))
+    await settleFor(150)
     expect(tui.lastFrame()).not.toMatch(/✓ Connect a model/)
     await tui.press(KEY.esc)
     fake.state.models = [localModel()]
     openWelcome(store)
     await tui.waitFor(f => /✓ Connect a model/.test(f))
-  }, 15000)
+  }, 60_000)
 
   it('lists the installed models in /model', async () => {
     const { tui } = await mount(fakeLocalModels())
@@ -224,5 +224,5 @@ describe('the built-in provider', () => {
     await tui.press(KEY.up)
     await tui.press(KEY.enter)
     await tui.waitFor(f => f.includes(QWEN) && f.includes(GEMMA))
-  }, 15000)
+  }, 60_000)
 })

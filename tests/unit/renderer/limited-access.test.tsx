@@ -11,7 +11,7 @@ import { AgentReviewDialog, ReviewContent } from '../../../src/renderer/componen
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import { useAppStore } from '../../../src/renderer/stores/app.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
-import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
+import { ELEMENT_METHODS, mount, settleFor, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 const FILE = '/agents/agent-1.adf'
-const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+const settle = () => settleFor(20)
 const textOf = (node: HostNode): string => (node.text ?? '') + node.children.map(textOf).join('')
 const buttons = (label: string) => ui.find(n => n.type === 'button' && textOf(n) === label)
 const click = async (label: string, detail = 1) => {

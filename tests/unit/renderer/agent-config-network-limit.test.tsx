@@ -4,7 +4,7 @@ import { AgentConfig } from '../../../src/renderer/components/agent/AgentConfig'
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
-import { mount, type Mounted } from './support/host-render'
+import { mount, settleFor, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -28,7 +28,7 @@ it.each([undefined, { mode: 'offline' }])('offers to run an MCP server on the ho
   useDocumentStore.getState().setFilePath('/agents/ada.adf', 'local')
   useAgentStore.getState().setConfig(config as never)
   form = mount(<AgentConfig />)
-  await new Promise(r => setTimeout(r, 50))
+  await settleFor(50)
   const allow = form.find(n => n.type === 'button' && n.children.some(c => c.text === 'Allow'))
   expect(allow).toHaveLength(activeNetwork ? 0 : 1)
   if (activeNetwork) expect(form.text()).toContain('MCP servers run in the agent’s private workspace only')

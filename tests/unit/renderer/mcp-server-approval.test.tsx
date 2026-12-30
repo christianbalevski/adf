@@ -6,7 +6,7 @@ import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
 import type { AgentConfig as Config } from '../../../src/shared/types/adf-v02.types'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { mount, settleFor, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 // Vitest compiles JSX with the classic runtime (the renderer build uses the automatic one).
@@ -27,7 +27,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-const settle = () => new Promise((r) => setTimeout(r, 20))
+const settle = () => settleFor(20)
 const text = (n: HostNode): string => n.text ?? n.children.map(text).join('')
 const buttons = (label: string) => form.find((n) => n.type === 'button' && (n.props['aria-label'] === label || text(n) === label))
 const press = async (n: HostNode) => { (n.props.onClick as () => void)(); await settle() }

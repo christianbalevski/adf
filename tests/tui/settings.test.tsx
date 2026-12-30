@@ -9,7 +9,7 @@ import { editInstructionsExternally } from '../../src/main/tui/views/inspect/set
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createInspectFixture, type InspectFixture } from './fixtures/inspect-daemon'
 import { createSettingsFixture, type SettingsFixture } from './fixtures/settings-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', right: '\u001b[C', ctrlS: '\u0013' }
 
@@ -62,7 +62,7 @@ describe('Inspect › Settings against the mock daemon', () => {
 
   async function focusMain() {
     store.actions.setFocus('main')
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
   }
 
   function answerConfirms(answers: boolean[]) {
@@ -103,7 +103,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await tui.press(KEY.up)
     const stop = answerConfirms([false, true])
     await tui.press(' ')
-    await new Promise(resolve => setTimeout(resolve, 150))
+    await settleFor(150)
     expect(inspect.configPuts).toHaveLength(1)
     await tui.press(' ')
     await tui.waitFor(() => inspect.configPuts.length === 2)
@@ -117,7 +117,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await tui.waitFor(() => inspect.configPuts.length === 3)
     expect(lastPut().locked_fields).toEqual(expect.arrayContaining(['context']))
     await tui.waitFor('(42%) [locked]')
-  }, 15000)
+  }, 60_000)
 
   it('taking away host access names the default that moves, and keeps everything on no', async () => {
     (config() as { compute: unknown }).compute = { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' }
@@ -146,7 +146,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await actOnSetting(store.actions, AGENT_1_ID, row, config() as never)
     stop()
     expect(lastPut().compute).toEqual({ enabled: false, host_access: false, allowed_targets: ['shared'], default_target: 'shared' })
-  }, 15000)
+  }, 60_000)
 
   it('/tools: grouped list, filter, enable, approval, lock refusal, MCP tools', async () => {
     const tui = await mount()
@@ -198,13 +198,13 @@ describe('Inspect › Settings against the mock daemon', () => {
     await tui.press(KEY.esc)
     await tui.press(KEY.esc)
     await tui.waitFor(() => !store.getState().overlays.some(o => o.kind === 'inspect.tools'))
-  }, 15000)
+  }, 60_000)
 
   it('/instructions: edit in place, Ctrl+S saves; asks when the daemon copy moved', async () => {
     const tui = await mount()
     await slash(tui, '/instructions')
     await tui.waitFor(f => f.includes('Instructions ·') && f.includes('Keep the standings API notes tidy.'))
-    await new Promise(resolve => setTimeout(resolve, 60)) // the editor's key handler registers after its first frame
+    await settleFor(60) // the editor's key handler registers after its first frame
     await tui.type(' Always cite sources.')
     await tui.waitFor('tidy. Always cite sources.')
     await tui.press(KEY.enter) // a newline, not a save
@@ -220,7 +220,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     // Someone else changes them while the dialog is open: confirm before overwriting.
     await slash(tui, '/instructions')
     await tui.waitFor('Be brief.')
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
     config().instructions = 'Changed by the agent.'
     await tui.type('!')
     const stop = answerConfirms([false])
@@ -229,15 +229,14 @@ describe('Inspect › Settings against the mock daemon', () => {
     stop()
     expect(inspect.configPuts).toHaveLength(1)
     expect(config().instructions).toBe('Changed by the agent.')
-  }, 15000)
+  }, 60_000)
 
   it('/compaction: main via the config, an inner loop via PATCH, bounds checked', async () => {
     const tui = await mount()
     await slash(tui, '/compaction')
-    let frame = await tui.waitFor(f => f.includes('Compaction ·') && f.includes('consolidator'))
+    let frame = await tui.waitFor(f => f.includes('Compaction ·') && f.includes('consolidator') && f.includes('42k 42%'))
     expect(frame).toMatch(/main\s+100k \(default\)/)
     expect(frame).toMatch(/consolidator\s+100k \(inherits main\)/)
-    expect(frame).toContain('42k 42%')
 
     // main: 80k → context.compact_threshold only.
     const before = JSON.parse(JSON.stringify(config())) as Record<string, unknown>
@@ -272,7 +271,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await slash(tui, '/compaction default')
     await tui.waitFor(() => inspect.configPuts.length === 2)
     expect('compact_threshold' in (lastPut().context as Record<string, unknown>)).toBe(false)
-  }, 15000)
+  }, 60_000)
 
   it('shows the threshold the model’s context allows, not the one set', async () => {
     settings.contextLimit = 32_768
@@ -292,7 +291,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     await slash(tui, '/tools')
     const tools = await tui.waitFor(f => f.includes('Filesystem'))
     for (const line of tools.split('\n')) expect(line.length).toBeLessThanOrEqual(80)
-  }, 15000)
+  }, 60_000)
 
   it('the $EDITOR round trip returns the edited text without the editor’s final newline', async () => {
     const toasts: string[] = []

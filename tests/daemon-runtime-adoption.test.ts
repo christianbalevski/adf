@@ -759,8 +759,8 @@ describe('POST /identity/import', () => {
       server.inject({ method: 'POST', url: '/identity/import', headers: withProof, payload: { mnemonic: s.phrase } }),
     ])
     expect([a.statusCode, b.statusCode]).toEqual([200, 200])
-    // The runtime lists an agent by its realpath (macOS: /var is /private/var).
-    expect(runtime.listAgents().map((x) => x.filePath)).toEqual([realpathSync(file)])
+    // The runtime lists an agent by its realpath (macOS: /var is /private/var; Windows: a short name like USER~1 is spelled out).
+    expect(runtime.listAgents().map((x) => x.filePath)).toEqual([realpathSync.native(file)])
     // Serialized: the second unload starts after the first reload.
     const steps = log.mock.calls.map((c) => String(c[0])).filter((l) => l.startsWith('[ADF Daemon] Owner import:'))
     expect(steps.map((l) => (l.includes('unloading') ? 'u' : 'r')).join('')).toBe('urur')

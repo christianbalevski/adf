@@ -15,7 +15,7 @@ import { agentFileMoved } from '../../../src/renderer/utils/agent-file-moved'
 import { changeAgentConfig } from '../../../src/renderer/utils/edit-conflict'
 import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { mount, settleFor, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 // Vitest compiles JSX with the classic runtime (the renderer build uses the automatic one).
@@ -25,7 +25,7 @@ const SECRET = 'sk-secret-of-a'
 let calls: unknown[][]
 let dock: Mounted
 
-const settle = () => new Promise((r) => setTimeout(r, 20))
+const settle = () => settleFor(20)
 const notices = () => useFailureNoticesStore.getState().notices.map((n) => n.text)
 const config = { ...(JSON.parse(JSON.stringify(DEFAULT_AGENT_CONFIG)) as AgentConfig), id: 'same-id' }
 const field = (placeholder: string): HostNode | undefined => dock.find((n) => n.type === 'input' && String(n.props.placeholder).includes(placeholder))[0]

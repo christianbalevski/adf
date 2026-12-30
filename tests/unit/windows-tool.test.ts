@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildDaemonEnv } from '../../src/main/backend/daemon-process'
@@ -29,7 +29,8 @@ describe('findOnPathCommand', () => {
   it.runIf(process.platform === 'win32')('finds a program on PATH, not one in the current folder', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-lookup-'))
     try {
-      copyFileSync(windowsTool('where'), join(dir, 'adf-probe.exe'))
+      // Only looked up, never run. A copy of a real program would be virus-scanned first, for up to 30 s.
+      writeFileSync(join(dir, 'adf-probe.exe'), '')
       const find = (PATH: string) => execFileSync(...findOnPathCommand('adf-probe'), { cwd: dir, env: { ...process.env, PATH }, encoding: 'utf-8', stdio: 'pipe', windowsHide: true }).trim()
       expect(find(dir).toLowerCase()).toContain('adf-probe.exe')
       expect(() => find(tmpdir())).toThrow()

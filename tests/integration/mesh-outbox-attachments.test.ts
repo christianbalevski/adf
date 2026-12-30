@@ -36,6 +36,12 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
+/**
+ * Where the next server looks for a port. No two servers here share one: fetch
+ * keeps connections per address, and a request on one of the server before is lost.
+ */
+let nextPort = 41_000 + Math.floor(Math.random() * 7_000)
+
 const text = (data?: string) => data === undefined ? undefined : Buffer.from(data, 'base64').toString()
 
 /**
@@ -84,7 +90,8 @@ async function setup(where: 'this runtime' | 'another runtime', opts: { outbox?:
   const to = add(peerMesh, 'agent-2')
   let address = 'http://agent-2.invalid/inbox'
   if (where === 'another runtime') {
-    const port = await findAvailablePort(41000 + Math.floor(Math.random() * 8000), '127.0.0.1')
+    const port = await findAvailablePort(nextPort, '127.0.0.1')
+    nextPort = port + 25
     const server = new MeshServer(sandbox, { get: (k: string) => (k === 'meshPort' ? port : undefined) })
     server.setMeshManager(peerMesh)
     await server.start()

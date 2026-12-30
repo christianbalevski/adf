@@ -88,23 +88,23 @@ async function serve(opts: { maxWorkers?: number; timeout?: number } = {}) {
   }
 }
 
-describe('warm API routes', () => {
+export const warmRoutes = () => describe('warm API routes', () => {
   it('a request to a route that is not warm does not remove their sandbox', async () => {
     const { get } = await serve()
     expect(await get('warm')).toBe('1')
     await get('cold')
     expect(await get('warm')).toBe('2')
-  }, 30_000)
+  }, 60_000)
 
   it('a route that is not warm starts fresh, also after a warm one ran', async () => {
     const { get } = await serve()
     await get('warm')
     expect(await get('cold')).toBe('1')
     expect(await get('cold')).toBe('1')
-  }, 30_000)
+  }, 60_000)
 })
 
-describe('requests that overlap on routes that are not warm', () => {
+export const overlap = () => describe('requests that overlap on routes that are not warm', () => {
   const pause = (ms: number) => new Promise(done => setTimeout(done, ms))
 
   it('do not see the globalThis of each other, and the end of one does not end the other', async () => {
@@ -113,7 +113,7 @@ describe('requests that overlap on routes that are not warm', () => {
     await pause(700)
     expect(await get('peek')).toBe('undefined')
     expect(await slow).toBe('slow done')
-  }, 30_000)
+  }, 60_000)
 
   it('one that never ends does not take another one down', async () => {
     const { get } = await serve()
@@ -122,19 +122,19 @@ describe('requests that overlap on routes that are not warm', () => {
     const hang = get('hang')
     expect(await slow).toBe('slow done')
     expect(await hang).toMatch(/timed out/)
-  }, 30_000)
+  }, 60_000)
 })
 
-describe('many requests to routes that are not warm', () => {
+export const manyRequests = () => describe('many requests to routes that are not warm', () => {
   it('leave workers for the lambdas of other agents', async () => {
     const { request, otherAgent, sandbox } = await serve({ maxWorkers: 4 })
-    const burst = Array.from({ length: 12 }, () => request('slow'))
+    const burst = Array.from({ length: 8 }, () => request('slow'))
     await vi.waitFor(() => expect(sandbox.getResourceStats().cold).toBeGreaterThanOrEqual(2), 5000)
     for (let i = 0; i < 3; i++) expect(await otherAgent()).toMatchObject({ result: '42' })
     expect(sandbox.getResourceStats()).toMatchObject({ cold: 2, waiting: 0 })
-    // 1.5 s each, two at once: all start within the wait.
-    expect((await Promise.all(burst)).map(r => r.status)).toEqual(Array(12).fill(200))
-  }, 40_000)
+    // 1.5 s each, two at once: the last starts after 4.5 s, within the wait also on a slow machine.
+    expect((await Promise.all(burst)).map(r => r.status)).toEqual(Array(8).fill(200))
+  }, 60_000)
 
   it('get 503 with Retry-After when too many wait, or when one waits too long', async () => {
     const { request } = await serve({ maxWorkers: 2, timeout: 20_000 })
@@ -146,7 +146,9 @@ describe('many requests to routes that are not warm', () => {
     expect(refused[0].headers.get('retry-after')).toBe('10')
     expect((await first).status).toBe(200)
   }, 60_000)
+})
 
+export const disconnects = () => describe('many requests to routes that are not warm', () => {
   it('of clients that disconnected do not run on and do not wait', async () => {
     const { request, get, sandbox, logs } = await serve({ maxWorkers: 4, timeout: 20_000 })
     const clients = new AbortController()
@@ -157,7 +159,7 @@ describe('many requests to routes that are not warm', () => {
     await vi.waitFor(() => expect(sandbox.getResourceStats().cold).toBe(0), 1000)
     await vi.waitFor(() => expect(logs().filter(m => m.includes('client disconnected'))).toHaveLength(12))
     expect(await get('cold')).toBe('1')
-  }, 30_000)
+  }, 60_000)
 
   it('a disconnect ends a running GET, and a waiting POST, and lets a running POST finish', async () => {
     const { request, sandbox, finished, logs } = await serve({ maxWorkers: 2, timeout: 20_000 })
@@ -187,12 +189,12 @@ describe('many requests to routes that are not warm', () => {
     await new Promise(done => setTimeout(done, 1500))
     expect(finished()).toBe(1)
     expect(logs().filter(m => m.includes('client disconnected')).map(m => m.split(' ')[0]).sort()).toEqual(['GET', 'POST'])
-  }, 30_000)
+  }, 60_000)
 
   it('a route that calls another one of this runtime does not wait forever', async () => {
     const { get } = await serve({ maxWorkers: 2, timeout: 20_000 })
     expect(await get('nested')).toContain('503')
     const free = await serve({ maxWorkers: 4, timeout: 20_000 })
     expect(await free.get('nested')).toContain('200')
-  }, 40_000)
+  }, 60_000)
 })

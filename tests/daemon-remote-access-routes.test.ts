@@ -67,10 +67,12 @@ function validate(schema: string, body: unknown): string[] {
 const dirs: string[] = []
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }) })
 
+// Counted up, so no two servers here share a port: fetch keeps connections per address.
+let nextPort = 20_000 + Math.floor(Math.random() * 9_000)
 /** The remote listener's port: below every OS's ephemeral range, so no listen(0) elsewhere takes it before the service binds it (cli-remote-access.test.ts). */
 async function freePort(): Promise<number> {
   for (let i = 0; i < 100; i++) {
-    const port = 20_000 + Math.floor(Math.random() * 10_000)
+    const port = nextPort++
     const probe = createServer()
     const ok = await new Promise<boolean>(resolve => {
       probe.once('error', () => resolve(false))

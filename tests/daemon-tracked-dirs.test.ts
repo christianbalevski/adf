@@ -114,7 +114,7 @@ describe('daemon tracked folders API', () => {
     const scanned = await runtime.scanAdfFilesAsync([root, root], 1)
     expect(scanned).toHaveLength(10000)
     expect(scanned.some(path => /ignored|too-deep/.test(path))).toBe(false)
-  })
+  }, 60_000) // Windows scans each of the 10,000 files as it is written.
 
   it('autostart: false (what Studio sends) tracks without starting its agents (W5-D2)', async () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-tracked-')))

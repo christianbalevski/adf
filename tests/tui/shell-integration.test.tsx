@@ -10,7 +10,7 @@ import { keyLabel } from '../../src/main/tui/app/keys'
 import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', tab: '\t', esc: '\u001b', ctrlC: '\u0003', ctrlRight: '\u001b[1;5C', ctrlLeft: '\u001b[1;5D', shiftRight: '\u001b[1;2C', shiftLeft: '\u001b[1;2D', altLeft: '\u001b[1;3D' }
 
@@ -44,7 +44,7 @@ async function mount(view?: string) {
 async function focusPrompt(tui: RenderedTui) {
   store.actions.setFocus('input')
   await tui.waitFor(() => store.getState().focus === 'input')
-  await new Promise(resolve => setTimeout(resolve, 80))
+  await settleFor(80)
 }
 
 const selectedLoop = () => store.getState().selectedLoop[AGENT_1_ID] ?? 'main'
@@ -165,7 +165,7 @@ describe('shell integration', () => {
     await tui.waitFor('wants to run msg_send')
     for (const [columns, rows] of [[60, 20], [220, 55], [80, 24]]) {
       tui.resize(columns, rows)
-      await new Promise(resolve => setTimeout(resolve, 400))
+      await settleFor(400)
     }
     const frame = await tui.waitFor(f => f.includes('wants to run msg_send'))
     const lines = frame.split('\n')

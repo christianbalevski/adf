@@ -6,7 +6,7 @@
 import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AgentConfigSummary } from '../../../src/shared/types/ipc.types'
-import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
+import { ELEMENT_METHODS, mount, settleFor, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -19,7 +19,7 @@ const summary: AgentConfigSummary = {
 }
 const COMMON = '../../../src/renderer/components/common'
 const NAMES = ['AgentReviewDialog', 'ProviderSetupDialog', 'ShareAgentDialog'] as const
-const settle = () => new Promise((r) => setTimeout(r, 20))
+const settle = () => settleFor(20)
 let asked: string[]
 let calls: string[]
 let accepted: unknown[]

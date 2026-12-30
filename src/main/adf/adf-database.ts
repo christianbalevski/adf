@@ -2573,7 +2573,8 @@ export class AdfDatabase {
     const db = new Database(filePath)
     let adfDb: AdfDatabase | null = null
     try {
-      db.exec(SCHEMA_SQL)
+      // One transaction: on its own, each statement is flushed to disk separately.
+      db.transaction(() => db.exec(SCHEMA_SQL))()
 
       adfDb = new AdfDatabase(db, filePath)
 

@@ -11,7 +11,7 @@ import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { readInspectState } from '../../src/main/tui/views/inspect/state'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', left: '\u001b[D', right: '\u001b[C', backspace: '\u007f', down: '\u001b[B' }
 
@@ -41,7 +41,7 @@ async function mount(view: string) {
   return ui
 }
 
-const esc = async (tui: RenderedTui) => { await tui.press(KEY.esc); await new Promise(r => setTimeout(r, 30)) }
+const esc = async (tui: RenderedTui) => { await tui.press(KEY.esc); await settleFor(30) }
 const loopsTab = () => (store.getState().viewState.loops as { tab?: string } | undefined)?.tab ?? 'loops'
 const runtimeTab = () => (store.getState().viewState.runtime as { tab?: string } | undefined)?.tab ?? 'status'
 

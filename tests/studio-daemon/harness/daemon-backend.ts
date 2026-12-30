@@ -213,7 +213,10 @@ export function daemonBackend(options: DaemonBackendOptions = {}): DaemonBackend
           if (links.length) leaks.push(`refusing to delete ${outside}; it contains links: ${links.join(', ')}`)
         },
         leaks: () => leaks,
-        usageOnDisk: () => daemonSettled(env, spec, proxy ? `http://127.0.0.1:${proxy.port}` : spec.url),
+        async usageOnDisk() {
+          await daemonSettled(env, spec, proxy ? `http://127.0.0.1:${proxy.port}` : spec.url)
+          await handle.clientSettings.flush()
+        },
         ...(proxy ? { remoteAddress: `127.0.0.1:${proxy.port}` } : {}),
       }
     },

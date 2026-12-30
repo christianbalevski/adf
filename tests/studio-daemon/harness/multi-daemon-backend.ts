@@ -344,6 +344,9 @@ async function boot(env: TestEnv, electron: FakeElectron, options: MultiDaemonOp
       keepLog(remoteSpec, `remote-${children[1].child.pid}`)
     },
     leaks: () => leaks,
-    usageOnDisk: () => daemonSettled(env, localSpec, localSpec.url),
+    async usageOnDisk() {
+      await daemonSettled(env, localSpec, localSpec.url)
+      await handle.clientSettings.flush()
+    },
   }
 }

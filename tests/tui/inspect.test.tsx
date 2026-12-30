@@ -17,7 +17,7 @@ import { identityLines, mcpLines, runtimeLines } from '../../src/main/tui/views/
 import type { UmbilicalEvent } from '../../src/main/tui/api/types'
 import { AGENT_1_ID, AGENT_2_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createInspectFixture, validConfig, type InspectFixture } from './fixtures/inspect-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { tab: '\t', enter: '\r', esc: '\u001b', right: '\u001b[C', left: '\u001b[D', down: '\u001b[B', up: '\u001b[A', end: '\u001b[F' }
 const text = (lines: ReturnType<typeof treeLines>) => lines.map(lineText).join('\n')
@@ -201,7 +201,7 @@ describe('inspect view against the mock daemon', () => {
   /** Move focus to the main pane and let the view re-render before keys arrive. */
   async function focusMain() {
     store.actions.setFocus('main')
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
   }
 
   /** Resolve the next confirm dialog with `answer` (drives actions.confirm without keys). */

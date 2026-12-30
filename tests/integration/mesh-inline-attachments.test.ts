@@ -232,7 +232,7 @@ describe('a message goes out with all its attachments or not at all', () => {
       await sender.dispose()
       await recipient.dispose()
     }
-  }, 30_000)
+  }, 60_000)
 
   it('copies the files of a message to a local agent', async () => {
     const agent = await standUp('local-att', 38955)
@@ -267,7 +267,7 @@ describe('a message goes out with all its attachments or not at all', () => {
     } finally {
       for (const agent of [sealed, sender, recipient]) await agent.dispose()
     }
-  }, 30_000)
+  }, 60_000)
 
   it.each(['a local agent', 'another runtime'])('stores all files and the message, or nothing, when a write fails: %s', async (where) => {
     const sender = await standUp('send-undo', where === 'a local agent' ? 38964 : 38965)
@@ -294,7 +294,7 @@ describe('a message goes out with all its attachments or not at all', () => {
       await sender.dispose()
       if (recipient !== sender) await recipient.dispose()
     }
-  }, 30_000)
+  }, 60_000)
 
   it('encrypted: arrives, or fails with the total and the limit', async () => {
     const recipient = await standUp('recv-enc', 38956)

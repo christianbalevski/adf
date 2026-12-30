@@ -14,7 +14,7 @@ import type { FolderAgent } from '../../src/main/tui/api/types'
 import { NOT_AUTOSTART_TEXT } from '../../src/shared/constants/autostart-text'
 import { openRuntime } from '../../src/main/tui/views/runtime/state'
 import { MOCK_AGENTS_DIR, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, wrapped, type RenderedTui } from './fixtures/render'
 
 const KEY = { tab: '\t', enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A' }
 
@@ -58,7 +58,7 @@ const until = (check: () => boolean, ms = 3000) => new Promise<void>((resolve, r
 
 async function runCommand(tui: RenderedTui, text: string) {
   store.actions.setFocus('input')
-  await new Promise(resolve => setTimeout(resolve, 50))
+  await settleFor(50)
   await tui.type(text)
   await tui.press(KEY.enter)
 }

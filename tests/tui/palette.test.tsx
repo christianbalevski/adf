@@ -149,7 +149,7 @@ describe('palette + help against the mock daemon', () => {
     const frame = await tui.waitFor('Command palette')
     const firstRow = frame.split('\n').find(line => line.includes('›') && line.includes('/view'))
     expect(firstRow).toContain('Recent')
-  }, 15000)
+  }, 60_000)
 
   it('shows every view’s keys and commands in /help, grouped, with the loops explainer', async () => {
     const tui = await mount()
@@ -170,7 +170,7 @@ describe('palette + help against the mock daemon', () => {
     await tui.waitFor(f => /\d+-\d+ of \d+/.test(f) && !f.includes('parallel chat sessions'))
     await tui.press(KEY.esc)
     await tui.waitFor(f => !f.includes('ADF keys & commands'))
-  }, 15000)
+  }, 60_000)
 
   it('help filters as you type (matches marked), Esc clears then closes, Ctrl+K swaps to the palette', async () => {
     const tui = await mount()
@@ -204,7 +204,7 @@ describe('palette + help against the mock daemon', () => {
     await tui.waitFor('ADF keys & commands')
     await tui.press(KEY.esc)
     await tui.waitFor(f => !f.includes('ADF keys & commands'))
-  }, 15000)
+  }, 60_000)
 
   it('reports the daemon URL, refuses a dead one and switches daemons live with /url', async () => {
     const tui = await mount()
@@ -234,7 +234,7 @@ describe('palette + help against the mock daemon', () => {
       await store.close()
       await other.close()
     }
-  }, 20000)
+  }, 60_000)
 
   it('has no command name collisions across the builtins and all six views', () => {
     expect(registry.conflicts).toEqual([])

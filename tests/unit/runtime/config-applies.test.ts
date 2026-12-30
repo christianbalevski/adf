@@ -67,7 +67,7 @@ const exception = (reason: string): Row => ({ kind: 'exception', reason })
 const IDENTITY = exception('Identity of the file. A save cannot change who the agent is; sys_update_config refuses it.')
 const METADATA = exception('Descriptive data about the file (created, author, tags). Nothing in the running agent uses it.')
 const COMPUTE = exception('Compute settings are read when the agent starts its compute environment. Stop and start the agent after changing them.')
-const STREAM_BIND_CASE = 'tests/unit/runtime/stream-binding-live-config.test.ts :: owner save removing host_process_bind closes the stream and ends the process; restoring reopens it'
+const STREAM_BIND_CASE = 'tests/unit/runtime/stream-binding-live-config.cases.ts :: owner save removing host_process_bind closes the stream and ends the process; restoring reopens it'
 const MODEL_CASE = 'tests/unit/runtime/agent-model-change.test.ts :: rebuild once for a model change and not at all for an unrelated change'
 
 export const CONFIG_APPLIES: Record<string, Row> = {
@@ -193,7 +193,7 @@ export const CONFIG_APPLIES: Record<string, Row> = {
   'stream_bind.container_isolated_bind': reapplied(STREAM_BIND_CASE),
   'stream_bind.allow_tcp_bind': reapplied(STREAM_BIND_CASE),
   'stream_bind.tcp_allowlist': reapplied(STREAM_BIND_CASE),
-  stream_bindings: reapplied('tests/unit/runtime/stream-binding-live-config.test.ts :: a save that does not change a stream leaves it open and loses no bytes'),
+  stream_bindings: reapplied('tests/unit/runtime/stream-binding-live-config.cases.ts :: a save that does not change a stream leaves it open and loses no bytes'),
   umbilical_taps: reapplied('umbilical_taps: add, edit, remove'),
   'umbilical.stream_deltas': live,
   'umbilical.log': reapplied('umbilical.log: on, max_events, off'),

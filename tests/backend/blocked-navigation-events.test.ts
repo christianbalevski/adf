@@ -31,5 +31,5 @@ describe.skipIf(headless || typeof electronPath !== 'string')('navigation events
     expect(of('blocked')).not.toContain('did-navigate')
     expect(of('in-page')).not.toContain('did-navigate')
     expect(of('reload')).toContain('did-navigate')
-  }, 60_000)
+  }, 120_000)
 })

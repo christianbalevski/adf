@@ -9,7 +9,7 @@ import { parseEnvPairs } from '../../src/main/tui/setup/McpDialog'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createIdentityFetch, type IdentityMockOptions } from './fixtures/identity-daemon'
 import { createSetupFetch, type SetupMock, type SetupMockOptions } from './fixtures/setup-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', ctrlS: '\u0013', down: '\u001b[B', space: ' ' }
 const SECRET = 'BSA-0123456789abcdefghijklmnop'
@@ -37,12 +37,12 @@ async function mount(options: { identity?: IdentityMockOptions; setup?: SetupMoc
   return { tui: ui, setup, store }
 }
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 60))
+const settle = () => settleFor(60)
 
 async function slash(tui: RenderedTui, text: string) {
   store!.actions.prefillPrompt('')
   await tui.waitFor(() => store!.getState().focus === 'input')
-  await new Promise(resolve => setTimeout(resolve, 40))
+  await settleFor(40)
   await tui.type(text)
   await tui.waitFor(text)
   await tui.press(KEY.enter)
@@ -225,7 +225,7 @@ describe('/mcp', () => {
     await slash(tui, '/inspect mcp')
     await tui.waitFor('a add · m manage')
     store.actions.setFocus('main')
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
     await tui.press('a')
     await tui.waitFor('Add an MCP server · agent-1')
   }, 15000)

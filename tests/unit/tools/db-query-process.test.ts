@@ -196,8 +196,10 @@ describe('db_query access checks hold for the reader', () => {
   it('checks again when the schema changes between the check and the run', async () => {
     ws.setIdentity('crypto:signing:private_key', 'TOP-SECRET')
     ws.executeSQL('CREATE TABLE local_swap (value TEXT)')
+    // A reader that already runs could answer before the change, with the empty table.
+    // A new one is sent the query in a later tick: after the change.
+    shutdownDbReaders()
     const pending = query('SELECT value FROM local_swap')
-    // Same tick as the check: the reader starts after this.
     ws.executeSQL('DROP TABLE local_swap')
     ws.executeSQL('CREATE VIEW local_swap AS SELECT value FROM adf_identity')
     const result = await pending

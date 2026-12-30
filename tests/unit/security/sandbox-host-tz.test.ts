@@ -26,6 +26,8 @@ import { shutdownSandboxHosts } from '../../../src/main/runtime/sandbox-host'
  */
 describe('sandbox host time zone', () => {
   const originalTz = process.env.TZ
+  const originalZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const isWindows = process.platform === 'win32'
   const agentId = '7d0f2b3a-9c41-4e8a-8b6e-2f1d4c5a6b70'
   let sandbox: CodeSandboxService
 
@@ -76,19 +78,21 @@ describe('sandbox host time zone', () => {
 
   it('adds no TZ key when TZ is unset in the parent (unchanged behaviour)', async () => {
     delete process.env.TZ
-    const parentZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    // On Windows a running process keeps its zone when TZ is deleted.
+    const parentZone = isWindows ? originalZone : Intl.DateTimeFormat().resolvedOptions().timeZone
     const out = await runProbe()
     expect(spawnCalls).toHaveLength(1)
     expect(spawnCalls[0].env).not.toHaveProperty('TZ')
     for (const k of Object.keys(spawnCalls[0].env ?? {})) expect(['ELECTRON_RUN_AS_NODE', ...WINDOWS_KEYS]).toContain(k)
     // Both fall back to the system zone (/etc/localtime on Linux).
-    expect(out.zone).toBe(parentZone)
+    if (!isWindows || originalTz === undefined) expect(out.zone).toBe(parentZone)
   }, 30_000)
 
   it('passes an empty TZ through, so both processes run in UTC', async () => {
     process.env.TZ = ''
     const out = await runProbe()
     expect(spawnCalls[0].env?.TZ).toBe('')
-    expect(out.offset).toBe(0)
+    // A process started on Windows with an empty TZ uses the system zone.
+    if (!isWindows) expect(out.offset).toBe(0)
   }, 30_000)
 })

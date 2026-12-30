@@ -9,7 +9,7 @@ npx electron-vite build      # the suite runs out/main/daemon.js
 ELECTRON_RUN_AS_NODE=1 node_modules/electron/dist/electron.exe node_modules/vitest/vitest.mjs run tests/studio-daemon --testTimeout=240000 --hookTimeout=120000
 ```
 
-`npm test` runs it too, under plain Node. CI leaves it out of the full suite (`STUDIO_DAEMON_EXCLUDE=1`, `vitest.config.ts`) and runs it in the `studio-daemon` job on Windows, Linux and macOS.
+`npm test` and CI leave it out of the full suite (`STUDIO_DAEMON_EXCLUDE=1`, `vitest.config.ts`). CI runs it in the `studio-daemon` job on Windows, Linux and macOS.
 
 Without `out/main/daemon.js` the tests that need it are skipped; a bundle older than the newest file under `src/main` fails (`daemon.test.ts`). Changes under `src/main/backend/daemon-mode` need no rebuild to take effect, changes to the daemon do.
 

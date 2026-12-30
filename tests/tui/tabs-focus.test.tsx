@@ -4,14 +4,14 @@
 // a view's own mode, chat's interrupt, the prompt's double-Esc clear).
 
 import React from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/main/tui/app/App'
 import { createTheme } from '../../src/main/tui/app/theme'
 import { tabsCursorOnAgent } from '../../src/main/tui/app/Header'
 import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', tab: '\t', shiftTab: '\u001b[Z', left: '\u001b[D', right: '\u001b[C', down: '\u001b[B', up: '\u001b[A' }
 
@@ -42,7 +42,7 @@ async function mount(size = { columns: 120, rows: 34 }) {
 const focus = () => store.getState().focus
 const view = () => store.getState().activeView
 /** Esc arrives alone, not glued to the next key. */
-const esc = async (tui: RenderedTui) => { await tui.press(KEY.esc); await new Promise(r => setTimeout(r, 30)) }
+const esc = async (tui: RenderedTui) => { await tui.press(KEY.esc); await settleFor(30) }
 
 describe('tab bar focus', () => {
   it('Esc from the main pane or the sidebar focuses the tab bar; ←/→ switch views live, Enter goes back in', async () => {
@@ -105,7 +105,7 @@ describe('tab bar focus', () => {
     await tui.press(KEY.esc)
     await tui.waitFor(f => !f.includes('draft text'))
     expect(focus()).toBe('input')
-    await new Promise(r => setTimeout(r, 650))
+    await settleFor(650)
     await esc(tui)
     expect(focus()).toBe('tabs')
   })
@@ -119,7 +119,7 @@ describe('tab bar focus', () => {
     await tui.waitFor('Esc interrupts')
     await esc(tui)
     expect(focus()).toBe('input')
-    expect(mock.requests.some(r => r.startsWith('POST /agents/') && r.includes('/interrupt'))).toBe(true)
+    await vi.waitFor(() => expect(mock.requests.some(r => r.startsWith('POST /agents/') && r.includes('/interrupt'))).toBe(true), 4000)
     // A dialog: Esc closes it and focus stays where it was.
     await tui.waitFor(f => !f.includes('Esc interrupts'), 4000)
     store.actions.pushOverlay({ kind: 'help' })

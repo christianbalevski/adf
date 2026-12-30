@@ -16,7 +16,7 @@ import { approveAll } from '../../src/main/tui/views/chat/approvals'
 import { applyEventToItems } from '../../src/main/tui/state/transcript'
 import type { TaskListEntry } from '../../src/main/tui/api/types'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
-import { renderTui, type RenderedTui } from './fixtures/render'
+import { renderTui, settleFor, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A' }
 const MIN = 60_000
@@ -147,7 +147,7 @@ describe('Inspect › Tasks against the mock daemon', () => {
     await slash(tui, `/tasks${arg ? ` ${arg}` : ''}`)
     await tui.waitFor(f => f.includes('Tasks ') && f.includes('msg_send'))
     store.actions.setFocus('main')
-    await new Promise(resolve => setTimeout(resolve, 60))
+    await settleFor(60)
   }
 
   it('the chat shows a stored override in full at 100 columns, with y to approve', async () => {
@@ -179,7 +179,7 @@ describe('Inspect › Tasks against the mock daemon', () => {
         await slash(tui, '/tasks')
         await tui.waitFor(f => f.includes('Tasks ') && f.includes('3/3'))
         store.actions.setFocus('main')
-        await new Promise(resolve => setTimeout(resolve, 60))
+        await settleFor(60)
         await tui.press('A')
       } else await slash(tui, how)
       const asked = flat(await tui.waitFor(f => f.includes('Approve all') && f.includes('must be approved')))
@@ -266,7 +266,7 @@ describe('Inspect › Tasks against the mock daemon', () => {
     // Top row is the running web_fetch: approval keys do nothing there.
     await tui.press('a')
     await tui.press('y')
-    await new Promise(resolve => setTimeout(resolve, 100))
+    await settleFor(100)
     expect(store.getState().overlays).toHaveLength(0)
     expect(mock.requests.some(r => r.includes('/resolve') || r.includes('always-approve'))).toBe(false)
     expect(pendingTask().status).toBe('pending_approval')

@@ -1,0 +1,33 @@
+name: Install dependencies
+description: >-
+  Node and node_modules. node_modules is cached per OS, architecture, Node
+  version and lockfile, so only the first run after a lockfile change installs.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v5
+      id: node
+      with:
+        node-version: '^22.23.4'
+
+    - name: Restore node_modules
+      id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: node_modules
+        key: node-modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ hashFiles('package-lock.json') }}
+
+    # better-sqlite3 ships a Node-API prebuild. Skip Electron's postinstall.
+    - name: Install dependencies
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm ci --ignore-scripts --no-audit --no-fund
+
+    # Saved here, before a job adds the Electron binary to node_modules.
+    - name: Save node_modules
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: node_modules
+        key: ${{ steps.cache.outputs.cache-primary-key }}

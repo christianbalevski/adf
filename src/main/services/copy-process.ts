@@ -102,6 +102,9 @@ async function receive(
     stdout.resume()
     return null
   }
+  // When a child exits, Node discards the output that nothing listens for yet,
+  // and `output` may create its folder before it reads.
+  stdout.on('readable', () => undefined)
   try {
     await output(stdout)
     return null

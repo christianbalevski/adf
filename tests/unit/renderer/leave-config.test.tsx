@@ -20,7 +20,7 @@ import { useFailureNoticesStore } from '../../../src/renderer/stores/failure-not
 import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ModelNotInEffect } from '../../../src/shared/utils/model-not-in-effect'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { mount, settleFor, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
 vi.mock('../../../src/renderer/components/layout/TitleBar', () => ({ TitleBar: () => null }))
@@ -63,14 +63,18 @@ let stored: AgentConfig
 let revision: number
 let confirm: ReturnType<typeof vi.fn<(message: string) => boolean>>
 
-const settle = () => new Promise((r) => setTimeout(r, 20))
+const settle = () => settleFor(20)
 const notices = () => useFailureNoticesStore.getState().notices.map((n) => n.text)
 const node = (match: (n: HostNode) => boolean): HostNode => shell.find(match)[0]
 const allowlist = () => node((n) => n.type === 'textarea' && String(n.props.placeholder).startsWith('127.0.0.1:9000'))
 const type = async (n: HostNode, value: string) => { (n.props.onChange as (e: unknown) => void)({ target: { value } }); await settle() }
 const section = async (title: string) => {
-  const header = node((n) => n.type === 'button' && n.props['aria-expanded'] !== undefined && n.children.some((c) => c.text === title))
-  if (!header.props['aria-expanded']) { (header.props.onClick as () => void)(); await settle() }
+  const header = () => node((n) => n.type === 'button' && n.props['aria-expanded'] !== undefined && n.children.some((c) => c.text === title))
+  if (!header().props['aria-expanded']) {
+    (header().props.onClick as () => void)()
+    await vi.waitFor(() => expect(header().props['aria-expanded']).toBe(true), 5000)
+    await settle()
+  }
 }
 
 function Files() { file = useAdfFile(); useAgentEvents(); return null }
@@ -129,7 +133,7 @@ beforeEach(async () => {
   }, 5000)
   for (const title of ['Stream Bindings', 'Hooks', 'Commands']) await section(title)
   expect(shell.errors).toEqual([])
-}, 30_000)
+}, 60_000)
 afterEach(() => {
   shell?.unmount()
   useAgentStore.getState().reset()
@@ -143,8 +147,9 @@ async function typeUnsavable() {
   await type(node((n) => n.props['data-testid'] === 'pre-llm-hook-source'), 'lib/a.ts')
   const add = node((n) => n.type === 'button' && n.children.some((c) => c.text === '+ Add command'))
   ;(add.props.onClick as () => void)()
-  await settle()
-  await type(node((n) => n.type === 'input' && String(n.props['aria-label']).startsWith('Command 1')), 'go')
+  const command = () => node((n) => n.type === 'input' && String(n.props['aria-label']).startsWith('Command 1'))
+  await vi.waitFor(() => expect(command()).toBeDefined(), 5000)
+  await type(command(), 'go')
 }
 /** A valid edit that main refused: the header says "Not saved" with Retry. */
 async function refuseSave() {
@@ -450,7 +455,7 @@ describe('a new file name', () => {
     ;(button().props.onClick as () => void)()
     await settle()
     await type(nameField(), 'notes.md')
-  }, 10_000)
+  }, 60_000)
 
   it('is created when a click on another agent leaves the field, and is not asked about', async () => {
     void (nameField().props.onBlur as () => unknown)()
