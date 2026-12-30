@@ -158,12 +158,15 @@ jobs:
           STUDIO_DAEMON_EXCLUDE: '1'
           SHARD: ${{ matrix.shard }}
         run: |
+          # Tests start processes of their own. With a worker for every core, the
+          # slow Intel runners stall for long enough to fail tests.
+          limits="--maxWorkers=2 --testTimeout=30000 --hookTimeout=30000"
           if [[ "$SHARD" == platform ]]; then
             # foo.cases.ts holds the tests that foo.*.test.ts run.
             files=$(grep -rlE "darwin|process\.platform|child_process|realpathSync|symlinkSync" tests --include='*.test.ts' --include='*.test.tsx' --include='*.cases.ts' | sed -E 's/\.cases\.ts$/./')
-            npm test -- --testTimeout=30000 --hookTimeout=30000 $files
+            npm test -- $limits $files
           else
-            npm test -- --testTimeout=30000 --hookTimeout=30000 --shard="$SHARD"
+            npm test -- $limits --shard="$SHARD"
           fi
 
   # Build on each target OS and drive Studio's main process against the bundled

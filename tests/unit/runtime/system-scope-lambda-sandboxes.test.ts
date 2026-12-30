@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 import { SystemScopeHandler } from '../../../src/main/runtime/system-scope-handler'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
@@ -230,7 +230,9 @@ describe('CodeSandboxService.destroyForAgent', () => {
         undefined,
         { agent: agentId }
       )
-      await sleep(150)
+      // While its worker still starts, destroyForAgent() cancels it instead.
+      const { workers } = sandbox as unknown as { workers: Map<string, { ready: boolean; inflight: number }> }
+      await vi.waitFor(() => expect([...workers.values()]).toMatchObject([{ ready: true, inflight: 1 }]), { timeout: 10_000, interval: 5 })
       sandbox.destroyForAgent(agentId)
 
       // destroy() defers while in-flight, so the execution still completes...
