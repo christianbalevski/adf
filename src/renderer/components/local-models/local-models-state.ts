@@ -191,7 +191,7 @@ export async function saveLocalModelsSettings(api: AdfApi, change: Partial<Omit<
   entry.text = ''
   const outcome = await runLocalModels(api, 'settings', 'settings.update', change)
   if (outcome.ok) {
-    if ('device' in change || 'parallel' in change) patch(entry, { catalog: {}, details: {} })
+    if ('device' in change || 'parallel' in change || 'memoryLimitGb' in change) patch(entry, { catalog: {}, details: {} })
     return { ok: true }
   }
   if (before) patch(entry, { state: before })

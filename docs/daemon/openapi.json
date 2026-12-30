@@ -19787,6 +19787,10 @@
                     "type": "integer",
                     "description": "Minutes without a request before a model leaves memory; 0 = never"
                   },
+                  "memoryLimitGb": {
+                    "type": "integer",
+                    "description": "GiB that all loaded models can take together, with their context and prompt cache; 0 = automatic"
+                  },
                   "port": {
                     "type": "integer",
                     "description": "Port of the engine's server. When it is in use, the engine takes a free one"
@@ -22874,6 +22878,7 @@
           "parallel",
           "maxLoaded",
           "idleMinutes",
+          "memoryLimitGb",
           "port",
           "models"
         ],
@@ -22912,6 +22917,10 @@
           "idleMinutes": {
             "type": "integer",
             "description": "Minutes without a request before a model leaves memory; 0 = never"
+          },
+          "memoryLimitGb": {
+            "type": "integer",
+            "description": "GiB that all loaded models can take together, with their context and prompt cache; 0 = automatic"
           },
           "port": {
             "type": "integer",
@@ -23013,7 +23022,8 @@
           "unifiedMemory",
           "gpus",
           "backend",
-          "usableBytes"
+          "usableBytes",
+          "maxBytes"
         ],
         "properties": {
           "platform": {
@@ -23077,7 +23087,15 @@
           },
           "usableBytes": {
             "type": "integer",
-            "description": "Memory a model can use on the fast device"
+            "description": "Memory a model can use on the fast device; never more than the memory limit"
+          },
+          "limitBytes": {
+            "type": "integer",
+            "description": "The memory limit of the settings. Absent: automatic"
+          },
+          "maxBytes": {
+            "type": "integer",
+            "description": "The most a memory limit can be on this machine"
           }
         }
       },
@@ -23165,6 +23183,14 @@
           "fit": {
             "$ref": "#/components/schemas/LocalModelFit"
           },
+          "memoryBytes": {
+            "type": "integer",
+            "description": "While in memory: what it takes. An estimate, or what macOS or Linux measures when that is more"
+          },
+          "waitsForMemory": {
+            "type": "boolean",
+            "description": "A request waits until other models leave memory"
+          },
           "context": {
             "type": "integer",
             "description": "Tokens each request can use"
@@ -23210,6 +23236,28 @@
           },
           "modelsDir": {
             "type": "string"
+          },
+          "memory": {
+            "type": "object",
+            "required": [
+              "usedBytes",
+              "totalBytes",
+              "high"
+            ],
+            "description": "Memory of the machine. Absent when the system does not tell",
+            "properties": {
+              "usedBytes": {
+                "type": "integer",
+                "description": "By all programs"
+              },
+              "totalBytes": {
+                "type": "integer"
+              },
+              "high": {
+                "type": "boolean",
+                "description": "The machine is short of memory"
+              }
+            }
           },
           "freeDiskBytes": {
             "type": "number"

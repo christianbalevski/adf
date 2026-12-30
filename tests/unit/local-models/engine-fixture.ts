@@ -14,6 +14,7 @@ export const MODEL = 'box/m-GGUF:Q8_0'
 export const COMMIT = 'a'.repeat(40)
 
 export class FakeEngine {
+  file = ''
   args: string[] = []
   env: NodeJS.ProcessEnv = {}
   /** The process id the next start gets; a real one is never used. */
@@ -60,7 +61,8 @@ export class FakeEngine {
     this.sections = texts
   }
 
-  spawn = (_file: string, args: string[], options: { env?: NodeJS.ProcessEnv }): ChildProcess => {
+  spawn = (file: string, args: string[], options: { env?: NodeJS.ProcessEnv }): ChildProcess => {
+    this.file = file
     this.args = args
     this.env = options.env ?? {}
     this.starts++

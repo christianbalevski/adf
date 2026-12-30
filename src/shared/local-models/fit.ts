@@ -3,7 +3,7 @@
  * the clients use the same numbers. The constants were checked against the
  * buffer sizes llama.cpp b13663 reports for 14 models of 10 architectures.
  */
-import type { GgufFacts, KvCacheType, LocalHardware, ModelFit } from '../types/local-models.types'
+import type { GgufFacts, KvCacheType, LocalHardware, LocalModelOptions, ModelFit } from '../types/local-models.types'
 
 const MIB = 1024 * 1024
 
@@ -30,6 +30,8 @@ export interface FitInput {
   kvCache: KvCacheType
   /** Requests at the same time; the engine's context is `context` times this. */
   parallel: number
+  /** The owner's `cache-ram` for this model, MiB. */
+  cacheRamMib?: number
   hardware: LocalHardware
 }
 
@@ -47,6 +49,22 @@ const COMPUTE_BYTES = 1280 * MIB
 const COMPUTE_BYTES_PER_TOKEN = 2 * BATCH * 2
 /** Compute buffers of a projector or a draft head. */
 const SIDECAR_COMPUTE_BYTES = 512 * MIB
+
+/** RAM the engine may keep finished prompts in, MiB. Its default of 8 GiB is too much for a small machine. */
+export function cacheRamMib(ramBytes: number): number {
+  return Math.round(Math.min(8192, Math.max(256, ramBytes / 16 / MIB)))
+}
+
+/** The owner's own `cache-ram`; undefined when there is none, or it has no bound (-1). */
+export function cacheRamOf(advanced: LocalModelOptions['advanced']): number | undefined {
+  const mib = Number(advanced?.find(({ key }) => key === 'cache-ram')?.value ?? -1)
+  return mib >= 0 ? mib : undefined
+}
+
+/** The prompt cache counts against the owner's limit only: the machine's own number leaves room for it. */
+function cacheBytes({ cacheRamMib: own, hardware: { limitBytes } }: Pick<FitInput, 'cacheRamMib' | 'hardware'>): number {
+  return limitBytes === undefined ? 0 : (own ?? cacheRamMib(limitBytes)) * MIB
+}
 
 const CONTEXTS = [131072, 65536, 32768]
 const DEFAULT_MAX_CONTEXT = 65536
@@ -74,21 +92,27 @@ export function estimateFit(input: FitInput): ModelFit {
   const bytes = Math.round(
     Math.max(sizeBytes - (facts.onDiskBytes ?? 0), 0) + kv
     + COMPUTE_BYTES + COMPUTE_BYTES_PER_TOKEN * context
-    + (sidecarBytes > 0 ? sidecarBytes + SIDECAR_COMPUTE_BYTES : 0),
+    + (sidecarBytes > 0 ? sidecarBytes + SIDECAR_COMPUTE_BYTES : 0)
+    + cacheBytes(input),
   )
-  return { verdict: verdictOf(bytes, hardware), bytes, context }
+  return { verdict: verdictOf(bytes, cacheBytes(input), hardware), bytes, context }
 }
 
-function verdictOf(bytes: number, hardware: LocalHardware): ModelFit['verdict'] {
-  const { usableBytes, backend, unifiedMemory, ramBytes } = hardware
-  if (bytes <= usableBytes) return backend === 'cpu' ? 'slow' : 'fits'
+/** On the fast device in full; `cache` of `bytes` is in RAM. */
+function isFast(bytes: number, cache: number, { usableBytes, limitBytes = Infinity }: LocalHardware): boolean {
+  return bytes - cache <= usableBytes && bytes <= limitBytes
+}
+
+function verdictOf(bytes: number, cache: number, hardware: LocalHardware): ModelFit['verdict'] {
+  const { usableBytes, backend, unifiedMemory, ramBytes, limitBytes = Infinity } = hardware
+  if (isFast(bytes, cache, hardware)) return backend === 'cpu' ? 'slow' : 'fits'
   // Unified memory and the CPU have no second pool to put the rest in.
   if (backend === 'cpu' || unifiedMemory) return 'too-large'
-  return bytes <= usableBytes + ramReserve(ramBytes) ? 'slow' : 'too-large'
+  return bytes <= Math.min(usableBytes + ramReserve(ramBytes), limitBytes) ? 'slow' : 'too-large'
 }
 
 /** RAM a model can use next to a GPU: a quarter, at least 4 GiB, stays for the system. */
-function ramReserve(ramBytes: number): number {
+export function ramReserve(ramBytes: number): number {
   return Math.max(0, ramBytes - Math.max(ramBytes / 4, 4 * 1024 * MIB))
 }
 
@@ -100,7 +124,8 @@ export function automaticContext(input: Omit<FitInput, 'context'>, max = DEFAULT
   const trained = input.facts.contextLength ?? MIN_CONTEXT
   const fits = CONTEXTS.find((context) => {
     if (context > max || context > trained) return false
-    return input.hardware.usableBytes >= (estimateFit({ ...input, context }).bytes || Infinity)
+    const { bytes } = estimateFit({ ...input, context })
+    return bytes > 0 && isFast(bytes, cacheBytes(input), input.hardware)
   })
   return Math.min(trained, Math.max(fits ?? 0, MIN_CONTEXT))
 }

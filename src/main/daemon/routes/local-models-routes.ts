@@ -89,6 +89,7 @@ const ARGS: { [Op in LocalModelsOp]: z.ZodType<unknown, z.ZodTypeDef, unknown> }
     parallel: whole(1, 64).optional(),
     maxLoaded: whole(1, 64).optional(),
     idleMinutes: whole(0, 525_600).optional(),
+    memoryLimitGb: whole(0, 65_536).optional(),
     port: whole(1, 65_535).optional(),
   }).strict(),
   'engine.install': z.object({ version: z.string().regex(/^b\d{1,9}$/, 'must be a llama.cpp build, for example b13663').optional() }).strict(),

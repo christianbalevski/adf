@@ -16233,6 +16233,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -16273,7 +16274,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -16315,6 +16318,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -16335,6 +16340,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -16368,6 +16378,7 @@ Operation `updateLocalModelsSettings` · bearer token
 | `parallel` | integer |  | Requests a model runs at the same time |
 | `maxLoaded` | integer |  | Models in memory at the same time |
 | `idleMinutes` | integer |  | Minutes without a request before a model leaves memory; 0 = never |
+| `memoryLimitGb` | integer |  | GiB that all loaded models can take together, with their context and prompt cache; 0 = automatic |
 | `port` | integer |  | Port of the engine's server. When it is in use, the engine takes a free one |
 
 ```json
@@ -16408,6 +16419,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -16448,7 +16460,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -16490,6 +16504,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -16510,6 +16526,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -16576,6 +16597,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -16616,7 +16638,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -16658,6 +16682,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -16678,6 +16704,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -16732,6 +16763,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -16772,7 +16804,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -16814,6 +16848,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -16834,6 +16870,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -16888,6 +16929,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -16928,7 +16970,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -16970,6 +17014,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -16990,6 +17036,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -17044,6 +17095,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -17084,7 +17136,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -17126,6 +17180,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -17146,6 +17202,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -17532,6 +17593,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -17572,7 +17634,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -17614,6 +17678,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -17634,6 +17700,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -17700,6 +17771,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -17740,7 +17812,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -17782,6 +17856,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -17802,6 +17878,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -17862,6 +17943,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -17902,7 +17984,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -17944,6 +18028,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -17964,6 +18050,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -18030,6 +18121,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -18070,7 +18162,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -18112,6 +18206,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -18132,6 +18228,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -18198,6 +18299,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -18238,7 +18340,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -18280,6 +18384,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -18300,6 +18406,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -18371,6 +18482,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -18411,7 +18523,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -18453,6 +18567,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -18473,6 +18589,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -18590,6 +18711,7 @@ Example 200 (`application/json`):
     "parallel": 0,
     "maxLoaded": 0,
     "idleMinutes": 0,
+    "memoryLimitGb": 0,
     "port": 0,
     "models": {}
   },
@@ -18630,7 +18752,9 @@ Example 200 (`application/json`):
       }
     ],
     "backend": "metal",
-    "usableBytes": 0
+    "usableBytes": 0,
+    "limitBytes": 0,
+    "maxBytes": 0
   },
   "models": [
     {
@@ -18672,6 +18796,8 @@ Example 200 (`application/json`):
         "bytes": 0,
         "context": 0
       },
+      "memoryBytes": 0,
+      "waitsForMemory": true,
       "context": 0,
       "options": {
         "context": 0,
@@ -18692,6 +18818,11 @@ Example 200 (`application/json`):
     }
   ],
   "modelsDir": "string",
+  "memory": {
+    "usedBytes": 0,
+    "totalBytes": 0,
+    "high": true
+  },
   "freeDiskBytes": 0,
   "foundFolders": [
     {
@@ -22714,6 +22845,7 @@ Options of one model. An absent field is automatic
 | `parallel` | integer | yes | Requests a model runs at the same time |
 | `maxLoaded` | integer | yes | Models in memory at the same time |
 | `idleMinutes` | integer | yes | Minutes without a request before a model leaves memory; 0 = never |
+| `memoryLimitGb` | integer | yes | GiB that all loaded models can take together, with their context and prompt cache; 0 = automatic |
 | `port` | integer | yes | Port of the engine's server. When it is in use, the engine takes a free one |
 | `models` | map<string, [LocalModelOptions](#schema-localmodeloptions)> | yes | Model id → options |
 
@@ -22759,7 +22891,9 @@ Options of one model. An absent field is automatic
 | `gpus[].freeBytes` | integer | yes |  |
 | `gpus[].integrated` | boolean | yes | Shares system memory and is not used in automatic mode |
 | `backend` | `"metal"` \| `"vulkan"` \| `"cpu"` | yes | What the engine runs on with the current settings |
-| `usableBytes` | integer | yes | Memory a model can use on the fast device |
+| `usableBytes` | integer | yes | Memory a model can use on the fast device; never more than the memory limit |
+| `limitBytes` | integer |  | The memory limit of the settings. Absent: automatic |
+| `maxBytes` | integer | yes | The most a memory limit can be on this machine |
 
 <a id="schema-localmodel"></a>
 
@@ -22783,6 +22917,8 @@ Options of one model. An absent field is automatic
 | `vision` | boolean | yes |  |
 | `draft` | `"mmproj"` \| `"mtp"` \| `"dflash"` \| `"eagle3"` \| `"dspark"` |  | A draft head is on disk |
 | `fit` | [LocalModelFit](#schema-localmodelfit) |  |  |
+| `memoryBytes` | integer |  | While in memory: what it takes. An estimate, or what macOS or Linux measures when that is more |
+| `waitsForMemory` | boolean |  | A request waits until other models leave memory |
 | `context` | integer |  | Tokens each request can use |
 | `options` | [LocalModelOptions](#schema-localmodeloptions) | yes |  |
 | `tokensPerSecond` | number |  | From the last request or benchmark in this daemon run |
@@ -22799,6 +22935,10 @@ Options of one model. An absent field is automatic
 | `hardware` | [LocalModelsHardware](#schema-localmodelshardware) | yes |  |
 | `models` | [LocalModel](#schema-localmodel)[] | yes |  |
 | `modelsDir` | string | yes |  |
+| `memory` | object |  | Memory of the machine. Absent when the system does not tell |
+| `memory.usedBytes` | integer | yes | By all programs |
+| `memory.totalBytes` | integer | yes |  |
+| `memory.high` | boolean | yes | The machine is short of memory |
 | `freeDiskBytes` | number |  |  |
 | `foundFolders` | object[] | yes | Model folders of other apps on this computer that are not in `settings.folders` |
 | `foundFolders[].path` | string | yes |  |

@@ -13,9 +13,9 @@ import {
   LOCAL_MODELS_SETTINGS_KEY,
   type BenchmarkResult, type EngineInfo, type GgufFacts, type LocalGpu, type LocalHardware, type LocalModel, type LocalModelOptions,
   type LocalModelsArgs, type LocalModelsOp, type LocalModelsOps, type LocalModelsResult, type LocalModelsSettings, type LocalModelsState,
-  type SidecarKind, type TransferProgress,
+  type SidecarKind, type SystemMemory, type TransferProgress,
 } from '../../shared/types/local-models.types'
-import { automaticContext, estimateFit } from '../../shared/local-models/fit'
+import { automaticContext, cacheRamOf, estimateFit } from '../../shared/local-models/fit'
 import { replaceFileStrictAsync } from '../utils/atomic-json'
 import { canonicalModelId, DRAFT_KINDS, readUnfinishedDownloads, scanCachedModels, type CachedModel, type UnfinishedDownload } from './cached-models'
 import { createCatalog, type Catalog, type CatalogContext } from './catalog'
@@ -33,6 +33,7 @@ import { describeHardware, deviceOption, isAppleSilicon, listDevices, type Syste
 import { buildPreset, checkModelOptions, speculativeActive, withoutModel, type Preset } from './model-options'
 import { downloadBytes, loadFraction, RouterClient, RouterError, type RouterEvent, type RouterModel } from './router-client'
 import { changeSettings, readSettings, unusableOptions } from './settings'
+import { readModelProcesses, readSystemMemory } from './system-memory'
 
 const DISK_TTL_MS = 5_000
 const ROUTER_TTL_MS = 900
@@ -42,6 +43,10 @@ const DEVICES_RETRY_MS = 60_000
 const DISK_RESERVE = 1024 ** 3
 /** A request that was just given the engine's address may not have reached it yet. */
 const HANDOVER_MS = 1_500
+const GIB = 1024 ** 3
+const MEMORY_TTL_MS = 5_000
+/** Between two looks whether there is memory for a model. */
+const WAIT_MS = 500
 const TESTED_REPOS = new Set(TESTED_MODELS.map((model) => model.repo))
 const BENCHMARK_TOKENS = 256
 const BENCHMARK_PROMPT = 'Local models run on the same computer as the agent that uses them. '.repeat(24) + '\n\nWrite a long, detailed explanation of how a computer keeps a program and its data in memory.\n'
@@ -136,6 +141,15 @@ function installedOf({ cached, folders }: Disk): Installed[] {
   ]
 }
 
+/** Memory; `gigabytes` is for files. */
+function gibibytes(bytes: number): string {
+  return `${(bytes / GIB).toFixed(1).replace(/\.0$/, '')} GB`
+}
+
+function isInMemory(model: RouterModel | undefined): boolean {
+  return model?.status === 'loaded' || model?.status === 'loading'
+}
+
 function gigabytes(bytes: number): string {
   return `${(bytes / 1e9).toFixed(1)} GB`
 }
@@ -194,6 +208,12 @@ class Service implements LocalModelsService {
   /** Full size of the downloads since the start of the daemon, for the paused ones. */
   private readonly downloadSizes = new Map<string, number>()
   private readonly handedOver = new Map<string, number>()
+  private readonly lastUsed = new Map<string, number>()
+  /** Requests that wait until there is memory for their model, in turn. */
+  private readonly waiting: { model: string }[] = []
+  /** Measured by the system, by model. */
+  private processes = new Map<string, number>()
+  private memoryRead: { at: number; value: Promise<SystemMemory | undefined> } | null = null
   private readonly facts = new Map<string, { value?: GgufFacts; read: Promise<GgufFacts> }>()
   /** Deleted while the engine was starting their download. */
   private readonly discarded = new Set<string>()
@@ -255,7 +275,8 @@ class Service implements LocalModelsService {
   }
 
   private get hardware(): LocalHardware {
-    return describeHardware(this.system, this.gpus, this.settings.device)
+    const { device, memoryLimitGb } = this.settings
+    return describeHardware(this.system, this.gpus, device, memoryLimitGb)
   }
 
   /** A locked store throws or gives nothing; only `token.set` removes a token. */
@@ -382,7 +403,8 @@ class Service implements LocalModelsService {
 
   private fitInput(model: Installed, facts: GgufFacts): Omit<Parameters<typeof estimateFit>[0], 'context'> {
     const { parallel } = this.settings
-    return { facts, sizeBytes: model.sizeBytes, sidecarBytes: model.sidecarBytes, kvCache: this.optionsOf(model.id).kvCache ?? 'f16', parallel, hardware: this.hardware }
+    const { kvCache = 'f16', advanced } = this.optionsOf(model.id)
+    return { facts, sizeBytes: model.sizeBytes, sidecarBytes: model.sidecarBytes, kvCache, parallel, cacheRamMib: cacheRamOf(advanced), hardware: this.hardware }
   }
 
   /** Tokens each request can use once the model loads. */
@@ -422,7 +444,7 @@ class Service implements LocalModelsService {
     const preset = buildPreset({
       parallel: settings.parallel,
       idleMinutes: settings.idleMinutes,
-      ramBytes: this.system.ramBytes,
+      ramBytes: this.hardware.limitBytes ?? this.system.ramBytes,
       device: deviceOption(this.system, this.gpus, settings.device),
     }, models.map((model, i) => ({
       id: model.id,
@@ -535,8 +557,8 @@ class Service implements LocalModelsService {
 
   /** What a model's load depends on, except the engine. */
   private loadSettings(id: string): string {
-    const { parallel, device, models } = this.settings
-    return JSON.stringify([parallel, device, models[id] ?? {}])
+    const { parallel, device, models, memoryLimitGb } = this.settings
+    return JSON.stringify([parallel, device, models[id] ?? {}, ...(memoryLimitGb > 0 ? [memoryLimitGb] : [])])
   }
 
   /** A model loaded: after an update the engine before it is not needed any more. */
@@ -687,6 +709,71 @@ class Service implements LocalModelsService {
     return (await Promise.all(models.map((model) => client.isBusy(model.id)))).includes(true)
   }
 
+  // ---- Memory -----------------------------------------------------------------
+
+  /** What a model takes with its context, or its files alone when the header does not say. */
+  private async memoryNeed(model: Installed): Promise<number> {
+    const facts = await this.readFacts(model.path, model.sizeBytes).read
+    await this.contextOf(model)
+    return estimateFit({ ...this.fitInput(model, facts), context: this.contexts.get(model.id)! }).bytes || model.sizeBytes + model.sidecarBytes
+  }
+
+  /**
+   * In `serial`. Whether `model` can load within the owner's limit; idle
+   * models leave memory for it, the one unused for longest first.
+   */
+  private async makeRoom(client: RouterClient, model: string): Promise<boolean> {
+    const { limitBytes } = this.hardware
+    if (limitBytes === undefined) return true
+    await this.readRouter(true)
+    if (isInMemory(this.router.get(model))) return true
+    const installed = (await this.installed()).find((m) => m.id === model)
+    const need = installed ? await this.memoryNeed(installed) : 0
+    if (need > limitBytes) {
+      throw new LocalModelsError('model_load_failed', `${model} needs about ${gibibytes(need)} with its context, and the memory limit is ${gibibytes(limitBytes)}. Choose a smaller context or quant, or raise the limit in Settings.`)
+    }
+    return this.freeMemory(client, limitBytes - need, model)
+  }
+
+  /** In `serial`. Unloads idle models until the others take `most` bytes; false when the rest answer requests. */
+  private async freeMemory(client: RouterClient, most: number, except?: string): Promise<boolean> {
+    await this.readMemory()
+    // One handed over a moment ago is about to load.
+    const starting = (id: string): boolean => Date.now() - (this.handedOver.get(id) ?? 0) < HANDOVER_MS
+    const models = (await this.installed()).filter((m) => m.id !== except && (isInMemory(this.router.get(m.id)) || starting(m.id)))
+    const sizes = new Map(await Promise.all(models.map(async (m) => [m.id, Math.max(await this.memoryNeed(m), this.processes.get(m.id) ?? 0)] as const)))
+    let total = [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0)
+    const order = (id: string): number => (this.settings.models[id]?.keepLoaded ? Number.MAX_SAFE_INTEGER / 2 : 0) + (this.lastUsed.get(id) ?? 0)
+    for (const id of [...sizes.keys()].sort((a, b) => order(a) - order(b))) {
+      if (total <= most) break
+      if (starting(id) || this.router.get(id)?.status !== 'loaded' || await client.isBusy(id)) continue
+      this.unloading.add(id)
+      try {
+        await client.unload(id)
+        total -= sizes.get(id)!
+      } catch (err) {
+        if (!(err instanceof RouterError)) throw err
+        if (/not running/.test(err.message)) total -= sizes.get(id)!
+      } finally {
+        this.unloading.delete(id)
+        this.routerAt = 0
+      }
+    }
+    return total <= most
+  }
+
+  private readMemory(): Promise<SystemMemory | undefined> {
+    if (!this.memoryRead || Date.now() - this.memoryRead.at > MEMORY_TTL_MS) {
+      const exe = this.active?.launch.exe
+      const value = Promise.all([
+        readSystemMemory(this.run, this.system.platform, this.system.ramBytes),
+        exe ? readModelProcesses(this.run, this.system.platform, exe) : new Map<string, number>(),
+      ]).then(([memory, processes]) => { this.processes = processes; return memory }).catch(() => undefined)
+      this.memoryRead = { at: Date.now(), value }
+    }
+    return this.memoryRead.value
+  }
+
   private applySoon(): void {
     void this.serial(() => this.apply()).catch((err: unknown) => {
       if (!this.failed) this.engineError = `The new settings could not be applied: ${err instanceof Error ? err.message : String(err)}`
@@ -823,6 +910,7 @@ class Service implements LocalModelsService {
     const error = status === 'failed' ? this.loadErrors.get(model.id) ?? this.loadFailure() : problem
     const promptProgress = this.promptProgress.get(model.id)
     const progress = this.loadProgress.get(model.id)
+    const fit = facts && context !== undefined ? estimateFit({ ...this.fitInput(model, facts), context }) : undefined
     return {
       id: model.id,
       name: cached ? cached.repo.split('/')[1].replace(/-GGUF$/i, '') : folder!.name,
@@ -839,7 +927,9 @@ class Service implements LocalModelsService {
       ...(facts && { facts }),
       vision: model.vision,
       ...(model.draft && { draft: model.draft }),
-      ...(facts && context !== undefined && { fit: estimateFit({ ...this.fitInput(model, facts), context }) }),
+      ...(fit && { fit }),
+      ...((status === 'loaded' || status === 'loading') && { memoryBytes: Math.max(fit?.bytes || model.sizeBytes, this.processes.get(model.id) ?? 0) }),
+      ...(this.waiting.some((w) => w.model === model.id) && { waitsForMemory: true }),
       ...(context !== undefined && { context }),
       options,
       ...(this.speeds.has(model.id) && { tokensPerSecond: this.speeds.get(model.id) }),
@@ -890,6 +980,7 @@ class Service implements LocalModelsService {
     await Promise.race([this.readRouter(), new Promise<void>((r) => { timer = setTimeout(r, 1500) })])
     clearTimeout(timer)
     this.reconcileDownloads()
+    const memory = await this.readMemory()
     const [models, freeDiskBytes, foundFolders] = await Promise.all([this.models(), this.readFreeDisk(), this.readFoundFolders()])
     return {
       settings: this.settings,
@@ -897,6 +988,7 @@ class Service implements LocalModelsService {
       hardware: this.hardware,
       models,
       modelsDir: this.modelsDir,
+      ...(memory && { memory }),
       ...(freeDiskBytes !== undefined && { freeDiskBytes }),
       foundFolders,
       hasHfToken: this.token !== undefined,
@@ -1161,16 +1253,51 @@ class Service implements LocalModelsService {
       : `${model} is not on this machine. Its folder may be missing or no longer in the model folders. Choose another model, or add the folder in Settings.`)
   }
 
+  /** Null: `model` has no room next to the models that answer requests. */
+  private prepareNow(model: string, mayLoad: () => boolean = () => true): Promise<RouterClient | null> {
+    return this.serial(async () => {
+      const started = await this.ensureStarted()
+      await this.apply()
+      const client = this.client ?? started
+      if (!mayLoad() || !(await this.makeRoom(client, model))) return null
+      this.handedOver.set(model, Date.now())
+      this.lastUsed.set(model, Date.now())
+      return client
+    })
+  }
+
   private async prepare(model: string): Promise<RouterClient> {
     this.requireUsable()
     await this.ready
     await this.requireModel(model)
-    return this.serial(async () => {
-      const client = await this.ensureStarted()
-      await this.apply()
-      this.handedOver.set(model, Date.now())
-      return this.client ?? client
-    })
+    const client = await this.prepareNow(model)
+    if (!client) throw new LocalModelsError('engine_busy', `${model} does not fit in the memory limit of ${gibibytes(this.hardware.limitBytes ?? 0)} next to the models that answer requests. Try again when they are done, or raise the limit in Settings.`)
+    return client
+  }
+
+  /** As `prepare`, for an agent: it waits for its turn. Without turns, a model in constant use would never leave. */
+  private async prepareInTurn(model: string, signal?: AbortSignal): Promise<RouterClient> {
+    this.requireUsable()
+    await this.ready
+    await this.requireModel(model)
+    const turn = { model }
+    const isFirst = (): boolean => {
+      const at = this.waiting.indexOf(turn)
+      return this.waiting.slice(0, at < 0 ? undefined : at).every((other) => other.model === model)
+    }
+    try {
+      for (;;) {
+        const client = await this.prepareNow(model, isFirst)
+        if (client) return client
+        if (!this.waiting.includes(turn)) this.waiting.push(turn)
+        await new Promise((r) => setTimeout(r, WAIT_MS))
+        signal?.throwIfAborted()
+        this.requireUsable()
+      }
+    } finally {
+      const at = this.waiting.indexOf(turn)
+      if (at >= 0) this.waiting.splice(at, 1)
+    }
   }
 
   private async load(model: string): Promise<void> {
@@ -1277,7 +1404,7 @@ class Service implements LocalModelsService {
 
   async ensureReady(model: string, signal?: AbortSignal): Promise<{ origin: string; apiKey: string }> {
     signal?.throwIfAborted()
-    const ready = this.prepare(model).then((client) => ({ origin: client.origin, apiKey: this.apiKey }))
+    const ready = this.prepareInTurn(model, signal).then((client) => ({ origin: client.origin, apiKey: this.apiKey }))
     if (!signal) return ready
     // The start goes on for the others that wait for it.
     return new Promise((resolve, reject) => {
@@ -1314,6 +1441,10 @@ class Service implements LocalModelsService {
     'state': () => this.state(),
     'settings.update': async (change) => {
       const next = changeSettings(this.settings, change)
+      const most = Math.floor(describeHardware(this.system, this.gpus, next.device).maxBytes / GIB)
+      if (change.memoryLimitGb && change.memoryLimitGb > most) {
+        throw new LocalModelsError('bad_request', `Memory limit must be from 1 to ${most} GB on this machine, or 0 for automatic.`)
+      }
       if (next.modelsDir && next.modelsDir !== this.settings.modelsDir) {
         await mkdir(next.modelsDir, { recursive: true }).catch((err: unknown) => {
           throw new LocalModelsError('bad_request', `The folder ${next.modelsDir} cannot be used: ${reason(err)}.`)
@@ -1329,7 +1460,15 @@ class Service implements LocalModelsService {
       this.found = null
       this.contexts.clear()
       if (!next.enabled) await this.stopNow()
-      else await this.serial(() => this.apply())
+      else {
+        await this.serial(async () => {
+          await this.apply()
+          const { limitBytes } = this.hardware
+          if (change.memoryLimitGb === undefined || limitBytes === undefined || !this.client) return
+          await this.readRouter(true)
+          await this.freeMemory(this.client, limitBytes)
+        })
+      }
       return this.state()
     },
     'engine.install': async ({ version } = {}) => {

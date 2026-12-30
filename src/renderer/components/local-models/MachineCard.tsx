@@ -1,3 +1,4 @@
+import { modelMemory } from '../../../shared/local-models/memory'
 import { Button } from '../ui'
 import { StateDot } from '../settings/page-section'
 import { runLocalModels, saveLocalModelsSettings } from './local-models-state'
@@ -10,8 +11,7 @@ export function MachineCard({ page, serverName }: { page: LocalModelsPageContext
   const { engine, hardware, settings } = state
   const status = engineStatus(engine, settings.enabled)
   const busy = view.busy.engine
-  const loaded = state.models.filter((m) => m.status === 'loaded')
-  const inUse = loaded.reduce((sum, m) => sum + (m.fit?.bytes ?? m.sizeBytes ?? 0), 0)
+  const { models: loaded, usedBytes } = modelMemory(state)
 
   const action = !settings.enabled
     ? <Button size="compact" onClick={() => void saveLocalModelsSettings(api, { enabled: true })}>Turn on</Button>
@@ -26,7 +26,7 @@ export function MachineCard({ page, serverName }: { page: LocalModelsPageContext
   const line = !settings.enabled ? 'Agents cannot use local models while this is off.'
     : engine.status === 'not-installed' ? `The first download installs it too${engine.downloadBytes ? `, ${formatSize(engine.downloadBytes)}` : ''}.`
     : engine.status === 'stopped' ? 'Starts when an agent uses a model.'
-    : engine.status === 'running' && loaded.length > 0 ? `${loaded.length} ${loaded.length === 1 ? 'model' : 'models'} loaded, about ${formatMemory(inUse)}.`
+    : engine.status === 'running' && loaded.length > 0 ? `${loaded.length} ${loaded.length === 1 ? 'model' : 'models'} loaded, about ${formatMemory(usedBytes)}.`
     : engine.status === 'running' && !state.models.some((m) => m.status === 'loading') ? 'A model loads when an agent uses it.'
     : null
 

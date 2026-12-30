@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildPreset, cacheRamMib, checkModelOptions } from '../../../src/main/local-models/model-options'
+import { cacheRamMib } from '../../../src/shared/local-models/fit'
+import { buildPreset, checkModelOptions } from '../../../src/main/local-models/model-options'
 import { ADVANCED_OPTIONS } from '../../../src/shared/local-models/advanced-options'
 
 const settings = { parallel: 2, idleMinutes: 30, ramBytes: 64 * 1024 ** 3 }

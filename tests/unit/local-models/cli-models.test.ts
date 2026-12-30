@@ -215,6 +215,20 @@ describe('changes', () => {
     expect(change(fake)).not.toContainEqual(['model.download', { model: other.id }])
   })
 
+  it('shows the memory in use, and sets its limit', async () => {
+    const hardware = { ...localState().hardware, usableBytes: 20 * 2 ** 30, limitBytes: 20 * 2 ** 30 }
+    const fake = fakeLocalModels({ hardware, memory: { usedBytes: 30 * 2 ** 30, totalBytes: 36 * 2 ** 30, high: false } })
+    fake.state.models[1].memoryBytes = 14 * 2 ** 30
+    const t = cli(fake)
+    await t.run('list')
+    expect(t.out()).toContain('Memory: models 14 GB of 20 GB, system 30 GB of 36 GB\n')
+    for (const [typed, saved] of [['64', 64], ['64gb', 64], ['auto', 0]] as const) {
+      await t.run('settings', `memoryLimitGb=${typed}`)
+      expect(change(fake).at(-1)).toEqual(['settings.update', { memoryLimitGb: saved }])
+    }
+    await expect(t.run('settings', 'memoryLimitGb=lots')).rejects.toThrow('use a whole number')
+  })
+
   it('use passes on what the agent routes say', async () => {
     const missing = Object.assign(new Error('Unknown agent "agent-9"'), { status: 404, body: { error: 'x' } })
     const t = cli(fakeLocalModels(), { setAgentModel: async () => { throw missing } })
@@ -229,7 +243,7 @@ describe('changes', () => {
     const t = cli(fake)
     expect(await t.run('load', 'qwen')).toBe(0)
     expect(t.lines[0]).toBe('Qwen3 8B  loading 40%')
-    expect(t.out()).toBe(`Loaded ${QWEN}, context 32k.\n${GEMMA} left memory (maxLoaded is 1).\n`)
+    expect(t.out()).toBe(`Loaded ${QWEN}, context 32k.\n${GEMMA} left memory to make room.\n`)
   })
 
   it('load fails with the engine’s reason', async () => {

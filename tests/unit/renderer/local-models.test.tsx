@@ -8,6 +8,7 @@ import {
   cleanOptions, contextSteps, formatContext, localDefaultModel, localModelLabel, localProviderDetail, optionsFit, progressText, searchText,
 } from '../../../src/renderer/components/local-models/local-models-view'
 import { waitingText } from '../../../src/shared/local-models/waiting'
+import { MemoryPill, memoryTip } from '../../../src/renderer/components/local-models/MemoryPill'
 import { readLocalModels, runLocalModels, saveLocalModelsSettings, useLocalModels } from '../../../src/renderer/components/local-models/local-models-state'
 import { LocalModelsPage } from '../../../src/renderer/components/local-models/LocalModelsPage'
 import { LocalProviderForm } from '../../../src/renderer/components/local-models/LocalProviderForm'
@@ -32,7 +33,7 @@ function machine(patch: Partial<LocalModelsState> = {}): LocalModelsState {
   return {
     settings: { ...DEFAULT_LOCAL_MODELS_SETTINGS },
     engine: { status: 'running', version: 'b1', pinnedVersion: 'b1', url: 'http://127.0.0.1:11535/v1' },
-    hardware: { platform: 'darwin', arch: 'arm64', cpu: 'Apple M4 Max', cores: 16, ramBytes: 64 * GIB, unifiedMemory: true, gpus: [], backend: 'metal', usableBytes: 48 * GIB },
+    hardware: { platform: 'darwin', arch: 'arm64', cpu: 'Apple M4 Max', cores: 16, ramBytes: 64 * GIB, unifiedMemory: true, gpus: [], backend: 'metal', usableBytes: 48 * GIB, maxBytes: 48 * GIB },
     models: [], modelsDir: '/Users/me/models', foundFolders: [], hasHfToken: false,
     ...patch,
   }
@@ -323,6 +324,41 @@ describe('first run', () => {
     await settle()
     await press('Done')
     expect(done).toHaveBeenCalledWith(QWEN)
+  })
+})
+
+describe('the memory ring', () => {
+  const hardware = { ...machine().hardware, usableBytes: 32 * GIB, limitBytes: 32 * GIB }
+  const loaded = (gb: number, high = false) => machine({
+    hardware, memory: { usedBytes: 40 * GIB, totalBytes: 64 * GIB, high }, models: [model({ status: 'loaded', memoryBytes: gb * GIB }), model({ id: 'b', name: 'Other' })],
+  })
+  const ring = () => ui!.find((n) => n.props['data-memory-pill'] !== undefined)[0]?.props
+
+  it('shows what the models take of what they can', async () => {
+    const { api } = fakeApi(loaded(24))
+    ui = mount(<MemoryPill runtimeId="local" api={api} />)
+    await settle()
+    expect(ring()).toMatchObject({ 'data-memory-pill': 'normal', 'aria-label': 'Model memory: 24 GB of 32 GB' })
+  })
+
+  it('says what each model takes, and why it is amber', () => {
+    expect(memoryTip(loaded(24))).toEqual(['Memory: 24 GB of 32 GB', 'Qwen4-35B-A3B: 24 GB', 'System: 40 GB of 64 GB'])
+    expect(memoryTip(loaded(33)).at(-1)).toBe('Models take more than the memory limit.')
+    expect(memoryTip(loaded(24, true)).at(-1)).toBe('The system is short of memory.')
+    expect(memoryTip(machine({ models: [model()] }))).toEqual([])
+    expect(memoryTip(null)).toEqual([])
+  })
+
+  it('Memory limit: empty is automatic, and a change asks for the catalog again', async () => {
+    const { api, calls } = fakeApi(machine({ models: [model()] }))
+    await openPage(api)
+    await press('Settings')
+    const input = ui!.find((n) => n.props['aria-label'] === 'Memory limit')[0]
+    expect(input.props).toMatchObject({ value: '', placeholder: 'Automatic' })
+    expect(ui!.text()).toContain('1 to 48 GB')
+    await saveLocalModelsSettings(api, { memoryLimitGb: 24 })
+    await settle()
+    expect(calls).toContainEqual(['settings.update', { memoryLimitGb: 24 }])
   })
 })
 

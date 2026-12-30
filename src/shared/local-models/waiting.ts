@@ -7,6 +7,7 @@ export function waitingText(state: LocalModelsState | null, model: string | unde
   if (state.engine.status === 'starting') return 'Starting the engine…'
   const found = state.models.find((m) => m.id === model)
   if (found?.promptProgress !== undefined) return `Reading the prompt… ${Math.round(found.promptProgress * 100)}%`
+  if (found?.waitsForMemory) return 'Waiting for memory…'
   if (found?.status !== 'loading') return null
   return `Loading ${found.name}…${found.loadProgress ? ` ${Math.round(found.loadProgress * 100)}%` : ''}`
 }

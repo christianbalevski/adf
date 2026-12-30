@@ -4,6 +4,7 @@
  * would override every preset.
  */
 import { ADVANCED_OPTIONS } from '../../shared/local-models/advanced-options'
+import { cacheRamMib } from '../../shared/local-models/fit'
 import type { KvCacheType, LocalModelOptions, SidecarKind } from '../../shared/types/local-models.types'
 import { LocalModelsError } from './contract'
 
@@ -111,11 +112,6 @@ function checkAdvanced(input: unknown): { key: string; value: string }[] {
   })
 }
 
-/** RAM the engine may keep finished prompts in, MiB. Its default of 8 GiB is too much for a small machine. */
-export function cacheRamMib(ramBytes: number): number {
-  return Math.round(Math.min(8192, Math.max(256, ramBytes / 16 / (1024 * 1024))))
-}
-
 export interface PresetModel {
   id: string
   options: LocalModelOptions
@@ -129,6 +125,7 @@ export interface PresetModel {
 export interface PresetSettings {
   parallel: number
   idleMinutes: number
+  /** What the prompt cache is a part of: the owner's limit, else the RAM. */
   ramBytes: number
   /** The engine's `device` value; undefined = its own choice. */
   device?: string
