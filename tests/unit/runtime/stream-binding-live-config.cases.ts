@@ -176,7 +176,7 @@ function pidProc(id: string, file: string): StreamBindingDeclaration {
 }
 const pids = (file: string) => existsSync(file) ? readFileSync(file, 'utf-8').trim().split('\n').filter(Boolean).map(Number) : []
 
-describe('stream bindings follow config saves', () => {
+export const saves = () => describe('stream bindings follow config saves', () => {
   it('a save that does not change a stream leaves it open and loses no bytes', async () => {
     const ws = wsManager()
     const left = await wsPeer()
@@ -219,30 +219,6 @@ describe('stream bindings follow config saves', () => {
     expect(right.messages).toEqual(Array.from({ length: sent }, (_, i) => `m${i}`))
     expect(env.binding('pipe')?.created_at).toBe(createdAt)
     expect(env.internal('pipe')).toBe(before)
-  })
-
-  it('owner save removing host_process_bind closes the stream and ends the process; restoring reopens it', async () => {
-    const sink = await tcpSink()
-    const env = await startAgent({
-      stream_bind: { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] },
-      stream_bindings: [hostProc('proc', sink.port, 'process.stdout.write(String(process.pid) + "\\n"); setInterval(() => {}, 1000)')],
-    })
-    await waitFor(() => env.binding('proc')?.status === 'active' && sink.data().includes('\n'))
-    const pid = Number(sink.data().trim())
-    expect(alive(pid)).toBe(true)
-
-    env.save({ stream_bind: { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] } })
-    expect(env.binding('proc')?.status).toBe('pending')
-    // The 0 ms retry fails on the permission check and records why.
-    await waitFor(() => /Host process stream binding is not enabled/.test(env.binding('proc')?.last_error ?? ''))
-    await waitFor(() => !alive(pid))
-
-    // Let a failed retry push the backoff out, then grant again: it reopens at once.
-    await sleep(1200)
-    const t0 = Date.now()
-    env.save({ stream_bind: { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] } })
-    await waitFor(() => env.binding('proc')?.status === 'active')
-    expect(Date.now() - t0).toBeLessThan(500)
   })
 
   it('sys_update_config removing a permission (owner-approved) closes the stream; another allowed TCP stream stays open', async () => {
@@ -667,5 +643,32 @@ describe('stream bindings follow config saves', () => {
       await sleep(400)
       expect(readFileSync(file, 'utf-8')).toBe('run\n')
     })
+  })
+})
+
+/** Has a latency budget, so it runs alone (scripts/timing-tests.mjs). */
+export const reopensAtOnce = () => describe('stream bindings follow config saves', () => {
+  it('owner save removing host_process_bind closes the stream and ends the process; restoring reopens it', async () => {
+    const sink = await tcpSink()
+    const env = await startAgent({
+      stream_bind: { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] },
+      stream_bindings: [hostProc('proc', sink.port, 'process.stdout.write(String(process.pid) + "\\n"); setInterval(() => {}, 1000)')],
+    })
+    await waitFor(() => env.binding('proc')?.status === 'active' && sink.data().includes('\n'))
+    const pid = Number(sink.data().trim())
+    expect(alive(pid)).toBe(true)
+
+    env.save({ stream_bind: { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] } })
+    expect(env.binding('proc')?.status).toBe('pending')
+    // The 0 ms retry fails on the permission check and records why.
+    await waitFor(() => /Host process stream binding is not enabled/.test(env.binding('proc')?.last_error ?? ''))
+    await waitFor(() => !alive(pid))
+
+    // Let a failed retry push the backoff out, then grant again: it reopens at once.
+    await sleep(1200)
+    const t0 = Date.now()
+    env.save({ stream_bind: { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] } })
+    await waitFor(() => env.binding('proc')?.status === 'active')
+    expect(Date.now() - t0).toBeLessThan(500)
   })
 })

@@ -10,5 +10,8 @@ export const timingTests = [
   'tests/perf/runtime.test.ts',
   'tests/unit/adapters/email-parse.test.ts',
   'tests/unit/runtime/event-expression.test.ts',
+  'tests/unit/runtime/stream-binding-live-config.reopen.test.ts',
+  'tests/unit/tools/db-execute-process.stop.test.ts',
+  'tests/unit/tools/db-query-process.test.ts',
   'tests/unit/utils/stall-monitor.test.ts',
 ]
