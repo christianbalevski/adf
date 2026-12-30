@@ -98,10 +98,10 @@ it.each([
   ['running', {}, { toolResultIsError: undefined }, 'Writing /drafts/notes.md'],
   ['done', {}, {}, 'Wrote /drafts/notes.md'],
   ['with a reason', { input: { path, _reason: 'Save the draft' } }, {}, 'Wrote /drafts/notes.md Save the draft'],
-  ['failed', {}, { toolResultIsError: true }, 'Writing /drafts/notes.md failed ✘'],
+  ['failed', {}, { toolResultIsError: true }, 'Failed to write /drafts/notes.md ✘'],
   ['in the background', { input: { path, _async: true } }, {}, 'Writing /drafts/notes.md'],
   ['naming no target', { name: 'db_query', input: { sql: 'SELECT 1' } }, {}, 'Read the database SELECT 1'],
-  ['of an MCP server', { name: 'mcp_shop_find', input: { q: 'fox' } }, {}, 'Used shop find {"q":"fox"}'],
+  ['of an MCP server', { name: 'mcp_shop_find', input: { q: 'fox' } }, {}, 'mcp_shop_find {"q":"fox"}'],
 ] as const)('a step %s', (_, meta, props, text) => {
   const entry = { ...call, metadata: { ...call.metadata, name: 'fs_write', ...meta } }
   const row = mount(<LogEntryRow {...rowProps} entry={entry} {...props} />)

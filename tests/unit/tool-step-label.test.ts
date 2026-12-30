@@ -19,8 +19,8 @@ it.each([
   ['mcp_install', { url: 'https://example.com/mcp?key=secret' }, 'Installing example.com'],
   ['sys_fetch', { url: 'nonsense' }, 'Fetching a page'],
   ['msg_send', { recipient: 'agent-2', content: 'hi' }, 'Messaging agent-2'],
-  ['mcp_github_create_issue', { title: 'x' }, 'Using github create issue'],
-  ['constructor', {}, 'Using constructor'],
+  ['mcp_github_create_issue', { title: 'x' }, 'mcp_github_create_issue'],
+  ['constructor', {}, 'constructor'],
 ])('%s %j reads "%s"', (tool, input, text) => {
   expect(toolStepLabel(tool, input)).toBe(text)
 })
@@ -35,17 +35,21 @@ it.each([
   ['fs_write', { mode: 'edit', path: 'fox.md' }, 'Edited fox.md'],
   ['compute_exec', { command: 'npm test' }, 'Ran npm test'],
   ['sys_code', {}, 'Ran code'],
-  ['mcp_github_create_issue', {}, 'Used github create issue'],
+  ['mcp_github_create_issue', {}, 'mcp_github_create_issue'],
 ])('%s %j is done as "%s"', (tool, input, text) => {
   expect(toolStepLabel(tool, input, 'done')).toBe(text)
 })
 
 it('says what failed, never that it was done', () => {
-  expect(toolStepLabel('fs_write', { path: 'fox.md' }, 'failed')).toBe('Writing fox.md failed')
+  expect(toolStepLabel('fs_write', { path: 'fox.md' }, 'failed')).toBe('Failed to write fox.md')
+  expect(toolStepLabel('fs_write', { mode: 'edit', path: 'fox.md' }, 'failed')).toBe('Failed to edit fox.md')
+  expect(toolStepLabel('sys_code', {}, 'failed')).toBe('Failed to run code')
+  expect(toolStepLabel('mcp_github_create_issue', {}, 'failed')).toBe('mcp_github_create_issue failed')
 })
 
-it('has a past form for every built-in tool', () => {
+it('has a past and a failed form for every built-in tool', () => {
   expect(tools.filter((tool) => toolStepLabel(tool, {}, 'done') === toolStepLabel(tool, {}))).toEqual([])
+  expect(tools.filter((tool) => !/^Failed to [a-z]/.test(toolStepLabel(tool, {}, 'failed')) || /^Failed to \w+ing\b/.test(toolStepLabel(tool, {}, 'failed')))).toEqual([])
 })
 
 it('writes the target as given', () => {

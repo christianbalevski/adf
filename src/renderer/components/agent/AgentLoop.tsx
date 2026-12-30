@@ -60,6 +60,7 @@ import { ApprovalReviewDialog, type ReviewCall } from './ApprovalReviewDialog'
 import { submitOwnerCommand } from '../../utils/owner-command-submit'
 import { approvalFits, approvalText, approvalView } from '../../../shared/utils/approval-text'
 import { writeOut } from '../../../shared/utils/review-text'
+import { formatWorked, longTurns } from '../../utils/turn-times'
 import { toolStepLabel, type StepPhase } from '../../../shared/utils/tool-step-label'
 import { ApprovalText, useWholeOnScreen } from './ApprovalText'
 import { parseAuthorizeToken } from '../../../shared/utils/agent-commands'
@@ -1134,6 +1135,16 @@ function LoopStream({ loop }: { loop: string }) {
   const isActive = state === 'active'
   // A turn that can be stopped: working, or waiting on the owner (approval, question, suspend).
   const turnRunning = state === 'active' || state === 'suspended'
+  /** How long a long turn worked, by the item it ended on. */
+  const workedFor = useMemo(() => {
+    const times = new Map<string, number>()
+    const add = (projection: TranscriptProjection, turns: Map<string, number>) => {
+      for (const [entryId, ms] of turns) times.set(projection.groupFor(entryId)?.id ?? projection.displayId(entryId), ms)
+    }
+    add(archivedProjection, longTurns(archive.entries, true))
+    add(liveProjection, longTurns(log, turnRunning || starting))
+    return times
+  }, [archivedProjection, archive.entries, liveProjection, log, structuralVersion, turnRunning, starting])
   // Side loops never inherit the host's autonomy (derive-loop-config).
   const autonomous = isMainLoop ? hostAutonomous : sideLoopConfig?.autonomous === true
   // The main process refuses a send to a disabled loop ("loop is disabled"),
@@ -2341,6 +2352,8 @@ function LoopStream({ loop }: { loop: string }) {
               const row = rows.rowAt(virtualItem.index)
               if (!row) return null
               const { item: displayItem, child, windowed } = row
+              const endsItem = displayItem.kind === 'entry' || (windowed ? false : child === undefined || child === displayItem.entries.length - 1)
+              const worked = endsItem ? workedFor.get(displayItem.id) : undefined
               const group = displayItem.kind === 'activity' && child === undefined ? displayItem : undefined
               const facts = group && getGroupFacts(group)
               const activityExpanded = group !== undefined && isGroupExpanded(group)
@@ -2410,6 +2423,13 @@ function LoopStream({ loop }: { loop: string }) {
                         )}
                       </button>
                      </div>
+                    </div>
+                  )}
+                  {worked !== undefined && (
+                    <div data-turn-worked className="flex items-center gap-2 px-4 pb-1 pt-2 text-[10px] text-[var(--ink-faint)]">
+                      <span className="h-px flex-1 bg-[var(--rule)]" />
+                      <span className="tabular-nums">Worked for {formatWorked(worked)}</span>
+                      <span className="h-px flex-1 bg-[var(--rule)]" />
                     </div>
                   )}
                 </div>

@@ -16,6 +16,7 @@ import { findApprovalTargetEntry } from './approval-target'
 import { interruptedBlockIndexes, lacksSeq, pendingBlockIndexes, pendingToolResultIndexes } from './live-seq'
 import { deliverAfterCompaction, deliverQueuedMessages } from '../utils/queued-delivery'
 import { compactsBetweenTurns } from '../utils/loop-activity'
+import type { WatchedTurn } from '../utils/turn-times'
 import { openAgentKey, openApi, useOpenRuntime } from '../utils/runtime-api'
 import { captureAgentView, isCurrentAgentView } from '../utils/agent-view'
 
@@ -165,6 +166,14 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
       case 'state_changed': {
         const payload = event.payload as { state: string; recovery_at?: number | null }
         const displayState = toDisplayState(payload.state)
+        const running = displayState === 'active' || displayState === 'suspended'
+        if (running && slice.workingSince === null) agentStore.setWorkingSince(event.timestamp, loop)
+        else if (!running && slice.workingSince !== null) {
+          // The rows alone lose the start of a turn whose history was compacted.
+          const turn: WatchedTurn = { startedAt: slice.workingSince, endedAt: event.timestamp }
+          agentStore.updateEntryAt(slice.log.length - 1, (entry) => { entry.metadata = { ...entry.metadata, turn } }, loop)
+          agentStore.setWorkingSince(null, loop)
+        }
         agentStore.setState(payload.state, loop, payload.recovery_at)
 
         // The executor stopped waiting on its ask (answered, stop, interrupt):

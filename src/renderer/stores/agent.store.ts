@@ -176,6 +176,8 @@ export interface LoopSlice {
   generationTiming: GenerationTiming | null
   /** The tool call the model writes now; its row comes with `tool_call_start`. */
   writingCall: WritingCall | null
+  /** When the running turn began; null between turns, and for one that began before the agent was opened. */
+  workingSince: number | null
 }
 
 function emptySlice(): LoopSlice {
@@ -195,7 +197,8 @@ function emptySlice(): LoopSlice {
     tokenUsage: { input: 0, output: 0 },
     tokenEstimate: null,
     generationTiming: null,
-    writingCall: null
+    writingCall: null,
+    workingSince: null
   }
 }
 
@@ -292,6 +295,7 @@ interface AgentStoreState extends LoopSlice {
   setTokenEstimate: (estimate: number | null, loop?: string) => void
   setGenerationTiming: (timing: GenerationTiming | null, loop?: string) => void
   setWritingCall: (call: WritingCall | null, loop?: string) => void
+  setWorkingSince: (at: number | null, loop?: string) => void
   /** Record which loop tab the user switched to. No-op guard elsewhere: a name
    *  that later stops existing falls back to main via `dropLoop`. */
   setViewedLoop: (loop: string) => void
@@ -378,6 +382,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     tokenUsage: { input: 0, output: 0 },
     tokenEstimate: null,
     generationTiming: null,
+    workingSince: null,
     writingCall: null,
     pendingApprovals: new Map(),
     pendingAsks: new Map(),
@@ -501,6 +506,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     setTokenUsage: (usage, loop) => patchSlice(loop, () => ({ tokenUsage: usage })),
     setTokenEstimate: (estimate, loop) => patchSlice(loop, () => ({ tokenEstimate: estimate })),
     setGenerationTiming: (timing, loop) => patchSlice(loop, () => ({ generationTiming: timing })),
+    setWorkingSince: (workingSince, loop) => patchSlice(loop, () => ({ workingSince })),
     setWritingCall: (writingCall, loop) => {
       if (selectLoopSlice(get(), loop).writingCall !== writingCall) patchSlice(loop, () => ({ writingCall }))
     },

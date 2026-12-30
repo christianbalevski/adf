@@ -87,18 +87,23 @@ const LABELS: Readonly<Record<string, Label>> = {
   ws_send: { verb: 'Sending', bare: 'Sending data' },
 }
 
-/** The first word of every label, once done. */
-const DONE: Readonly<Record<string, string>> = {
-  Asking: 'Asked', Changing: 'Changed', Checking: 'Checked', Clearing: 'Cleared', Compacting: 'Compacted',
-  Connecting: 'Connected', Copying: 'Copied', Creating: 'Created', Deleting: 'Deleted', Disconnecting: 'Disconnected',
-  Editing: 'Edited', Fetching: 'Fetched', Installing: 'Installed', Listing: 'Listed', Looking: 'Looked',
-  Managing: 'Managed', Messaging: 'Messaged', Reading: 'Read', Removing: 'Removed', Restarting: 'Restarted',
-  Running: 'Ran', Sending: 'Sent', Setting: 'Set', Updating: 'Updated', Using: 'Used', Writing: 'Wrote',
+/** The first word of every label: once done, and after "Failed to". */
+const FORMS: Readonly<Record<string, readonly [done: string, base: string]>> = {
+  Asking: ['Asked', 'ask'], Changing: ['Changed', 'change'], Checking: ['Checked', 'check'], Clearing: ['Cleared', 'clear'],
+  Compacting: ['Compacted', 'compact'], Connecting: ['Connected', 'connect'], Copying: ['Copied', 'copy'],
+  Creating: ['Created', 'create'], Deleting: ['Deleted', 'delete'], Disconnecting: ['Disconnected', 'disconnect'],
+  Editing: ['Edited', 'edit'], Fetching: ['Fetched', 'fetch'], Installing: ['Installed', 'install'], Listing: ['Listed', 'list'],
+  Looking: ['Looked', 'look'], Managing: ['Managed', 'manage'], Messaging: ['Messaged', 'message'], Reading: ['Read', 'read'],
+  Removing: ['Removed', 'remove'], Restarting: ['Restarted', 'restart'], Running: ['Ran', 'run'], Sending: ['Sent', 'send'],
+  Setting: ['Set', 'set'], Updating: ['Updated', 'update'], Writing: ['Wrote', 'write'],
 }
 
 function inPhase(text: string, phase: StepPhase): string {
-  if (phase === 'failed') return `${text} failed`
-  return phase === 'done' ? text.replace(/^\w+/, (word) => DONE[word] ?? word) : text
+  if (phase !== 'done' && phase !== 'failed') return text
+  return text.replace(/^\w+/, (word) => {
+    const [done, base] = FORMS[word] ?? [word, word]
+    return phase === 'done' ? done : `Failed to ${base}`
+  })
 }
 
 export function hasStepLabel(tool: string): boolean {
@@ -121,8 +126,8 @@ function targetOf({ target = [], show }: Label, input: unknown): string {
 /** `target`: how to write the target, when the call names one. Default: short, a file without its folder. */
 export function toolStepLabel(tool: string, input?: unknown, phase: StepPhase = 'running', target?: string): string {
   const label = labelOf(tool)
-  // An MCP server's tool, or one the owner added: its own name, as words.
-  if (!label) return inPhase(`Using ${tool.replace(/^mcp_/, '').replace(/_+/g, ' ').trim()}`, phase)
+  // An MCP server's tool, or one the owner added: what it does is not known here.
+  if (!label) return phase === 'failed' ? `${tool} failed` : tool
   if (phase === 'writing' && label.writing) return label.writing
   const named = targetOf(label, input)
   if (!named) return inPhase(label.bare, phase)
