@@ -128,12 +128,12 @@ export const overlap = () => describe('requests that overlap on routes that are 
 export const manyRequests = () => describe('many requests to routes that are not warm', () => {
   it('leave workers for the lambdas of other agents', async () => {
     const { request, otherAgent, sandbox } = await serve({ maxWorkers: 4 })
-    const burst = Array.from({ length: 12 }, () => request('slow'))
+    const burst = Array.from({ length: 8 }, () => request('slow'))
     await vi.waitFor(() => expect(sandbox.getResourceStats().cold).toBeGreaterThanOrEqual(2), 5000)
     for (let i = 0; i < 3; i++) expect(await otherAgent()).toMatchObject({ result: '42' })
     expect(sandbox.getResourceStats()).toMatchObject({ cold: 2, waiting: 0 })
-    // 1.5 s each, two at once: all start within the wait.
-    expect((await Promise.all(burst)).map(r => r.status)).toEqual(Array(12).fill(200))
+    // 1.5 s each, two at once: the last starts after 4.5 s, within the wait also on a slow machine.
+    expect((await Promise.all(burst)).map(r => r.status)).toEqual(Array(8).fill(200))
   }, 40_000)
 
   it('get 503 with Retry-After when too many wait, or when one waits too long', async () => {

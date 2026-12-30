@@ -69,8 +69,12 @@ const node = (match: (n: HostNode) => boolean): HostNode => shell.find(match)[0]
 const allowlist = () => node((n) => n.type === 'textarea' && String(n.props.placeholder).startsWith('127.0.0.1:9000'))
 const type = async (n: HostNode, value: string) => { (n.props.onChange as (e: unknown) => void)({ target: { value } }); await settle() }
 const section = async (title: string) => {
-  const header = node((n) => n.type === 'button' && n.props['aria-expanded'] !== undefined && n.children.some((c) => c.text === title))
-  if (!header.props['aria-expanded']) { (header.props.onClick as () => void)(); await settle() }
+  const header = () => node((n) => n.type === 'button' && n.props['aria-expanded'] !== undefined && n.children.some((c) => c.text === title))
+  if (!header().props['aria-expanded']) {
+    (header().props.onClick as () => void)()
+    await vi.waitFor(() => expect(header().props['aria-expanded']).toBe(true), 5000)
+    await settle()
+  }
 }
 
 function Files() { file = useAdfFile(); useAgentEvents(); return null }
@@ -143,8 +147,9 @@ async function typeUnsavable() {
   await type(node((n) => n.props['data-testid'] === 'pre-llm-hook-source'), 'lib/a.ts')
   const add = node((n) => n.type === 'button' && n.children.some((c) => c.text === '+ Add command'))
   ;(add.props.onClick as () => void)()
-  await settle()
-  await type(node((n) => n.type === 'input' && String(n.props['aria-label']).startsWith('Command 1')), 'go')
+  const command = () => node((n) => n.type === 'input' && String(n.props['aria-label']).startsWith('Command 1'))
+  await vi.waitFor(() => expect(command()).toBeDefined(), 5000)
+  await type(command(), 'go')
 }
 /** A valid edit that main refused: the header says "Not saved" with Retry. */
 async function refuseSave() {
