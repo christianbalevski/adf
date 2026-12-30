@@ -7,7 +7,7 @@ import { basename, resolve as resolvePath } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import type { AgentConfig, McpServerState } from '../../shared/types/adf-v02.types'
-import { LOCAL_MODELS_SETTINGS_KEY, LOCAL_PROVIDER_ID } from '../../shared/types/local-models.types'
+import { LOCAL_MODELS_SETTINGS_KEY, LOCAL_PROVIDER_ID, type LocalModelsCall } from '../../shared/types/local-models.types'
 import { availableProviders } from '../../shared/local-models/provider-availability'
 import { mcpStatusText } from '../../shared/utils/mcp-config'
 import { mcpServerApprovalText, withMcpServerRestricted } from '../../shared/utils/tool-declarations'
@@ -279,10 +279,13 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await withAgent(args, io, agent => showConfig(io, options, agent, args[1]))
       case 'models': {
         const [{ runModels }, { DaemonClient }] = await Promise.all([import('./models'), import('../tui/api/client')])
-        await options.ensureReady?.()
         const client = new DaemonClient({ baseUrl: options.daemonUrl, token: options.token, localToken: true, env: options.env, fetch: io.fetch })
         return await runModels(args, {
-          call: client.localModels,
+          // Help and a mistyped command need no daemon.
+          call: (async (...call: Parameters<LocalModelsCall>) => {
+            await options.ensureReady?.()
+            return await client.localModels(...call)
+          }) as LocalModelsCall,
           setAgentModel: (agent, model) => setAgentModel(io, options, agent, model),
           stdout: io.stdout,
           stderr: io.stderr,

@@ -55,7 +55,7 @@ const oneLine = (value: unknown, max: number): string => {
 const PLACES: Readonly<Record<string, string>> = { vfs: 'ADF', isolated: 'isolated container', shared: 'shared container', host: 'host' }
 const place = (value: unknown): string => {
   const name = oneLine(value, PLACE_MAX)
-  return Object.hasOwn(PLACES, name) ? PLACES[name] : name
+  return pick(PLACES, name) ?? name
 }
 
 /** The place comes first, here and for a transfer, so a long command or path cannot push it out of the row. */
@@ -70,6 +70,10 @@ function transferEnds({ from, to }: Record<string, unknown>): Variant {
   return source && destination ? { verb: `Transferring from ${source} to ${destination}:` } : {}
 }
 
+/** An input is whatever the model wrote, "constructor" and objects included. */
+const pick = (words: Readonly<Record<string, string>>, key: unknown): string | undefined =>
+  (typeof key === 'string' && Object.hasOwn(words, key) ? words[key] : undefined)
+
 const FILE_VERBS: Readonly<Record<string, string>> = { edit: 'Editing', append: 'Appending to' }
 const LOOP_VERBS: Readonly<Record<string, string>> = { create: 'Creating', get: 'Reading', update: 'Updating', delete: 'Deleting' }
 const MESSAGE_CHANGES: Readonly<Record<string, string>> = {
@@ -77,7 +81,7 @@ const MESSAGE_CHANGES: Readonly<Record<string, string>> = {
 }
 
 function loopAction({ action, config }: Record<string, unknown>): Variant {
-  const verb = LOOP_VERBS[String(action)]
+  const verb = pick(LOOP_VERBS, action)
   if (!verb) return {}
   return { verb: `${verb} loop`, bare: `${verb} a loop`, target: (config as { name?: unknown } | undefined)?.name }
 }
@@ -94,7 +98,7 @@ const LABELS: Readonly<Record<string, Label>> = {
   fs_list: { verb: 'Listing', target: ['prefix'], bare: 'Listing files' },
   fs_read: { verb: 'Reading', target: ['path'], show: fileName, bare: 'Reading a file' },
   fs_transfer: { verb: 'Transferring', target: ['path'], show: fileName, bare: 'Transferring files', also: ['from', 'to'], vary: transferEnds },
-  fs_write: { verb: 'Writing', target: ['path'], show: fileName, bare: 'Writing a file', also: ['mode'], vary: ({ mode }) => ({ verb: FILE_VERBS[String(mode)] }) },
+  fs_write: { verb: 'Writing', target: ['path'], show: fileName, bare: 'Writing a file', also: ['mode'], vary: ({ mode }) => ({ verb: pick(FILE_VERBS, mode) }) },
   loop_clear: { verb: 'Clearing', bare: 'Clearing the conversation' },
   loop_compact: { verb: 'Compacting', bare: 'Compacting' },
   loop_list: { verb: 'Listing', bare: 'Listing loops' },
@@ -107,7 +111,7 @@ const LABELS: Readonly<Record<string, Label>> = {
   msg_list: { verb: 'Checking', bare: 'Checking messages' },
   msg_read: { verb: 'Reading', bare: 'Reading messages' },
   msg_send: { verb: 'Messaging', target: ['recipient'], bare: 'Writing a message' },
-  msg_update: { verb: 'Updating', bare: 'Updating messages', vary: ({ status }) => ({ bare: MESSAGE_CHANGES[String(status)] }) },
+  msg_update: { verb: 'Updating', bare: 'Updating messages', vary: ({ status }) => ({ bare: pick(MESSAGE_CHANGES, status) }) },
   npm_install: { verb: 'Installing', target: ['name'], bare: 'Installing a package' },
   npm_uninstall: { verb: 'Removing', target: ['name'], bare: 'Removing a package' },
   say: { verb: 'Writing', bare: 'Writing' },
@@ -187,14 +191,13 @@ export function toolStepLabel(tool: string, input?: unknown, phase: StepPhase = 
 }
 
 /**
- * A finished call's input with what only its result tells: the place a command
- * ran in, which the agent leaves out to use its default.
+ * Where a finished command ran, which only its result tells when the agent
+ * left it out to use its default. Goes with the input as `target`.
  */
-export function ranInput(tool: string, input: unknown, result: string | undefined): unknown {
-  if (tool !== 'compute_exec' || !result || recordOf(input).target) return input
+export function ranOn(tool: string, input: unknown, result: string | undefined): string | undefined {
+  if (tool !== 'compute_exec' || !result || recordOf(input).target) return undefined
   // The result starts with it; the output that follows can be long or cut.
-  const target = /^\{"target":"([^"\\]+)"/.exec(result)?.[1]
-  return target ? { ...recordOf(input), target } : input
+  return /^\{"target":"([^"\\]+)"/.exec(result)?.[1]
 }
 
 const LEADING_VALUE = /\s*[{,]\s*("(?:[^"\\]|\\.)*")\s*:\s*("(?:[^"\\]|\\.)*"|(?:-?\d[\d.eE+-]*|true|false|null)(?=\s*[,}]))/y

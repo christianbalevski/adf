@@ -75,7 +75,7 @@ export async function scanCachedModels(modelsDir: string): Promise<CachedModel[]
 async function scanSnapshot(repo: string, snapshot: string): Promise<CachedModel[]> {
   const files: { path: string; name: string; size: number }[] = []
   for (const path of await readdir(snapshot, { recursive: true }).catch(() => [] as string[])) {
-    if (!path.endsWith('.gguf')) continue
+    if (!path.endsWith('.gguf') || basename(path).startsWith('.')) continue
     // A snapshot entry is a link to its blob; one without a blob is not downloaded.
     const info = await stat(join(snapshot, path)).catch(() => null)
     if (info?.isFile()) files.push({ path: join(snapshot, path), name: basename(path), size: info.size })

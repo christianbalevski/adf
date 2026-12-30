@@ -195,10 +195,24 @@ describe('changes', () => {
     const t = cli(fake)
     expect(await t.run('delete', 'gemma')).toBe(1)
     expect(change(fake)).toEqual([])
-    expect(await t.run('delete', 'gemma', '--yes')).toBe(0)
+    await expect(t.run('delete', 'gemma', '--yes')).rejects.toThrow('No model "gemma" here')
+    expect(change(fake)).toEqual([])
+    expect(await t.run('delete', 'gemma 4 12b', '--yes')).toBe(0)
     expect(change(fake)).toEqual([['model.delete', { model: GEMMA }]])
     const folder = cli(fakeLocalModels({ models: [localModel({ source: 'folder', path: '/Users/me/m.gguf' })] }))
-    await expect(folder.run('delete', 'qwen', '--yes')).rejects.toThrow('Delete the file yourself: /Users/me/m.gguf')
+    await expect(folder.run('delete', 'qwen3 8b', '--yes')).rejects.toThrow('Delete the file yourself: /Users/me/m.gguf')
+  })
+
+  it('never takes one model for another with a longer name', async () => {
+    const other = localModel({ id: 'org-1/X-GGUF:Q6_K_L', name: 'X', repo: 'org-1/X-GGUF', quant: 'Q6_K_L', status: 'paused' })
+    for (const args of [['org-1/X-GGUF:Q6_K', '--yes'], ['org-1/X-GGUF:Q6_K'], ['', '--yes'], [' ']]) {
+      const fake = fakeLocalModels({ models: [other] })
+      await expect(cli(fake).run('delete', ...args)).rejects.toThrow('No model')
+      expect(change(fake)).toEqual([])
+    }
+    const fake = fakeLocalModels({ models: [other] })
+    await cli(fake).run('download', 'org-1/X-GGUF:Q6_K').catch(() => {})
+    expect(change(fake)).not.toContainEqual(['model.download', { model: other.id }])
   })
 
   it('use passes on what the agent routes say', async () => {
@@ -307,12 +321,19 @@ describe('through adf', () => {
 
   it('uses the routes of the contract', async () => {
     const t = io(() => localState())
-    expect(await runCli(['models', 'delete', 'gemma', '--yes'], t.io)).toBe(0)
+    expect(await runCli(['models', 'delete', GEMMA, '--yes'], t.io)).toBe(0)
     expect(await runCli(['models', 'settings', 'port=1234', '--json'], t.io)).toBe(0)
     expect(t.seen).toEqual([
       'GET /local-models', `DELETE /local-models/models?model=${encodeURIComponent(GEMMA)}`, 'PATCH /local-models/settings {"port":1234}',
     ])
     expect(t.out()).toContain('"hasHfToken": false')
+  })
+
+  it('helps without a daemon', async () => {
+    const t = io(() => { throw new Error('asked the daemon') })
+    expect(await runCli(['models', 'help'], t.io)).toBe(0)
+    expect(await runCli(['models', 'dleete'], t.io)).toBe(2)
+    expect(t.seen).toEqual([])
   })
 
   it('puts an agent on a model, and says when it is not in effect', async () => {

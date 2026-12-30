@@ -122,10 +122,11 @@ export function SettingsForm({ state, save, ...rest }: { state: LocalModelsState
     { kind: 'text', key: 'token', label: 'Token', mask: true, placeholder: state.hasHfToken ? 'stored' : 'none', hint: 'Hugging Face, for models with a licence to accept' },
     { kind: 'text', key: 'folders', label: 'More folders', multiline: true, rows: 4, placeholder: 'none', hint: 'With GGUF files, one on each line' },
   ]
-  const initial: FormValues = {
+  // As the form opened: `state` goes on changing under it.
+  const [initial] = useState<FormValues>(() => ({
     enabled: s.enabled, device: s.device, maxLoaded: String(s.maxLoaded), parallel: String(s.parallel), idleMinutes: String(s.idleMinutes),
     port: String(s.port), modelsDir: state.modelsDir, token: '', folders: s.folders.join('\n'),
-  }
+  }))
   const isText = (key: string): key is TextSetting => key === 'modelsDir' || (NUMBERS as readonly string[]).includes(key)
   return (
     <FormDialog

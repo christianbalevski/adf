@@ -49,7 +49,7 @@ export const ADVANCED_OPTIONS: Readonly<Record<string, Check>> = {
   'override-kv': text(/^[\w.-]+=(int|float|bool|str):[^,]*(,[\w.-]+=(int|float|bool|str):[^,]*)*$/),
   // Sampling
   'seed': int(-1, 2 ** 32 - 1), 'temp': float(0, 100), 'top-k': int(0), 'top-p': float(0, 1), 'min-p': float(0, 1), 'top-n-sigma': float(-1, 100),
-  'xtc-probability': float(0, 1), 'xtc-threshold': float(0, 1), 'typical-p': float(0, 1), 'repeat-last-n': int(0), 'repeat-penalty': float(0, 100),
+  'xtc-probability': float(0, 1), 'xtc-threshold': float(0, 1), 'typical-p': float(0, 1), 'repeat-last-n': int(0), 'repeat-penalty': float(0.01, 100),
   'presence-penalty': float(-100, 100), 'frequency-penalty': float(-100, 100), 'dry-multiplier': float(0, 100), 'dry-base': float(0, 100),
   'dry-allowed-length': int(0), 'dry-penalty-last-n': int(0), 'adaptive-target': float(-1, 1), 'adaptive-decay': float(0, 0.99),
   'dynatemp-range': float(0, 100), 'dynatemp-exp': float(0, 100), 'mirostat': oneOf('0', '1', '2'), 'mirostat-lr': float(0, 100), 'mirostat-ent': float(0, 100),

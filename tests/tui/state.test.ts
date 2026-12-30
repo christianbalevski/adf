@@ -131,6 +131,11 @@ describe('reducer: loop-aware event ingestion', () => {
   })
 })
 
+it('keeps the view state on another daemon, without what was read from the one before', () => {
+  const before = { ...loaded(), viewState: { files: { pane: 'viewer' }, 'local-models.data': { models: [] }, 'fleet.data': { agents: {} } } }
+  expect(reduce(before, { type: 'daemon/switch', url: 'http://127.0.0.1:7386' }).viewState).toEqual({ files: { pane: 'viewer' } })
+})
+
 describe('event log', () => {
   it('logs a batch once, in order, bounded, without the app\'s own frames', () => {
     let state = loaded()

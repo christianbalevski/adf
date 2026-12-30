@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { hasStepLabel, ranInput, toolStepLabel, writtenTarget } from '../../src/shared/utils/tool-step-label'
+import { hasStepLabel, ranOn, toolStepLabel, writtenTarget } from '../../src/shared/utils/tool-step-label'
 
 const tools = Object.keys(JSON.parse(readFileSync('tests/unit/__snapshots__/adf-tools.contract.json', 'utf8')) as object)
 
@@ -80,10 +80,25 @@ it('never says the same for two tools', () => {
 })
 
 it('says where a command ran when the agent left it out', () => {
-  const ran = (input: object, result?: string) => toolStepLabel('compute_exec', ranInput('compute_exec', input, result), 'done')
-  expect(ran({ command: 'ls' }, '{"target":"shared","exit_code":0,"stdout":"cut')).toBe('Ran in shared container: ls')
-  expect(ran({ command: 'ls' }, 'compute_exec error: gone')).toBe('Ran in compute: ls')
-  expect(ran({ command: 'ls', target: 'host' }, '{"target":"shared"}')).toBe('Ran on host: ls')
+  const result = '{"target":"shared","exit_code":0,"stdout":"cut'
+  expect(ranOn('compute_exec', { command: 'ls' }, result)).toBe('shared')
+  expect(ranOn('compute_exec', { command: 'ls' }, 'compute_exec error: gone')).toBeUndefined()
+  expect(ranOn('compute_exec', { command: 'ls', target: 'host' }, result)).toBeUndefined()
+  expect(ranOn('sys_code', {}, result)).toBeUndefined()
+})
+
+it('stands any input a model can write', () => {
+  for (const odd of ['constructor', '__proto__', 'valueOf', { toString: null }, null, 7, ['x']]) {
+    const input = Object.fromEntries(['mode', 'status', 'action', 'target', 'from', 'to', 'path', 'name', 'command', 'config', 'key'].map((key) => [key, odd]))
+    for (const tool of tools) {
+      for (const phase of ['writing', 'running', 'done', 'failed'] as const) {
+        const text = toolStepLabel(tool, input, phase)
+        expect(typeof text).toBe('string')
+        expect(text).not.toContain('native code')
+      }
+    }
+  }
+  expect(toolStepLabel('msg_update', { status: 'constructor' })).toBe('Updating messages')
 })
 
 it('writes the target as given', () => {

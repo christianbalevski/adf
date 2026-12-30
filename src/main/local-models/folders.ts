@@ -59,7 +59,8 @@ async function collect(root: string): Promise<Map<string, GgufFile[]>> {
         if (depth < MAX_DEPTH && !entry.name.startsWith('.')) await walk(path, depth + 1)
         continue
       }
-      if (!entry.name.endsWith('.gguf')) continue
+      // macOS keeps a file's attributes in "._name" next to it on some drives.
+      if (!entry.name.endsWith('.gguf') || entry.name.startsWith('.')) continue
       if (entry.isSymbolicLink() && !isInside(base, await realpath(path).catch(() => sep))) continue
       const info = await stat(path).catch(() => null)
       if (info?.isFile()) found.set(dir, [...found.get(dir) ?? [], { path, name: entry.name, size: info.size }])

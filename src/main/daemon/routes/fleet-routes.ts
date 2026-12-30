@@ -32,6 +32,7 @@ import { buildMeshStatus, type MeshStatusSource } from '../../services/mesh-stat
 import { fetchPeerSharedFile, probePeerHealth } from '../../services/peer-fetch'
 import { readRecentToolsFromWorkspace } from '../../services/recent-tools'
 import { killAllTracked } from '../../utils/child-registry'
+import { withDeadline } from '../../utils/concurrency'
 import { canonicalizePath } from '../../utils/tracked-paths'
 import { stopIncompleteError, stopToolCalls, stoppedToolCallsRunning } from '../../tools/tool-registry'
 import { createDispatch, createEvent } from '../../../shared/types/adf-event.types'
@@ -327,7 +328,7 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
       else skipped.push('mesh server')
     })
     // Before the tracked children, the engine among them: it ends as stopped, not as crashed.
-    await step('local models', () => options.routes?.localModels?.stopEngine())
+    await step('local models', () => withDeadline(Promise.resolve(options.routes?.localModels?.stopEngine()), 5_000))
     await step('child processes', () => killAllTracked())
     await step('host execs', () => killAllHostExecs())
     await step('sandbox workers', () => {

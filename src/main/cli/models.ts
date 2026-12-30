@@ -109,10 +109,10 @@ async function dispatch(argv: string[], deps: ModelsDeps): Promise<number> {
     if (list.length !== 1) throw new UsageError(list.length ? `Name one ${what}.` : `Name the ${what}.`)
     return list[0]
   }
-  const model = async (list: string[]): Promise<{ state: LocalModelsState; model: LocalModel }> => {
+  const model = async (list: string[], whole = false): Promise<{ state: LocalModelsState; model: LocalModel }> => {
     const name = one(list, 'model')
     const state = await call('state')
-    return { state, model: findModel(state.models, name) }
+    return { state, model: findModel(state.models, name, whole) }
   }
 
   switch (op) {
@@ -139,7 +139,8 @@ async function dispatch(argv: string[], deps: ModelsDeps): Promise<number> {
     }
     case 'delete': {
       const { rest, on } = flags(args, [], ['--yes'])
-      const { model: m } = await model(rest)
+      // Nobody sees which model a part of a name meant when --yes skips the question.
+      const { model: m } = await model(rest, on.has('--yes'))
       if (m.source === 'folder') throw new Error(`${m.id} is in a folder ADF only reads. Delete the file yourself: ${m.path ?? ''}`)
       if (!on.has('--yes') && !await deps.confirm(`Delete ${m.id}${m.sizeBytes ? ` (${fileSize(m.sizeBytes)})` : ''}? [y/N] `)) {
         deps.stderr('Nothing was deleted. --yes deletes without this question.\n')

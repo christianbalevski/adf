@@ -78,22 +78,25 @@ const tail = (text: string | undefined): string => (text ?? '').split('/').pop()
 
 /**
  * The entries a typed name means: the exact id, else a whole name (id, name,
- * repository, either without the owner), else a part of one.
+ * repository, either without the owner), else a part of one. A part counts
+ * only for a short name, never for a full id: "…:Q6_K" is not "…:Q6_K_L".
+ * `whole`: no parts.
  */
-export function matching<T>(items: T[], wanted: string, id: (item: T) => string, names: (item: T) => Array<string | undefined>): T[] {
+export function matching<T>(items: T[], wanted: string, id: (item: T) => string, names: (item: T) => Array<string | undefined>, whole = false): T[] {
   const exact = items.filter(item => id(item) === wanted)
   if (exact.length) return exact
   const w = lower(wanted)
   const all = (item: T): string[] => [id(item), ...names(item)].filter((n): n is string => !!n).flatMap(n => [lower(n), lower(tail(n))])
-  const whole = items.filter(item => all(item).includes(w))
-  return whole.length ? whole : items.filter(item => all(item).some(n => n.includes(w)))
+  const named = items.filter(item => all(item).includes(w))
+  if (named.length || whole || !w.trim() || /[/:]/.test(w)) return named
+  return items.filter(item => all(item).some(n => n.includes(w)))
 }
 
-export const matchModels = (models: LocalModel[], wanted: string): LocalModel[] => matching(models, wanted, m => m.id, m => [m.name, m.repo])
+export const matchModels = (models: LocalModel[], wanted: string, whole = false): LocalModel[] => matching(models, wanted, m => m.id, m => [m.name, m.repo], whole)
 
-/** The one installed or downloading model `wanted` names; throws a sentence otherwise. */
-export function findModel(models: LocalModel[], wanted: string): LocalModel {
-  const found = matchModels(models, wanted)
+/** The one installed or downloading model `wanted` names (`whole`: by its whole name); throws a sentence otherwise. */
+export function findModel(models: LocalModel[], wanted: string, whole = false): LocalModel {
+  const found = matchModels(models, wanted, whole)
   if (found.length === 1) return found[0]
   if (found.length > 1) throw new Error(`"${wanted}" names more than one model:\n${found.map(m => `  ${m.id}`).join('\n')}`)
   throw new Error(`No model "${wanted}" here.${models.length ? `\nModels:\n${models.map(m => `  ${m.id}`).join('\n')}` : ' No model is installed yet.'}`)

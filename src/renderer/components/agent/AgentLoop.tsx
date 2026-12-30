@@ -61,7 +61,7 @@ import { submitOwnerCommand } from '../../utils/owner-command-submit'
 import { approvalFits, approvalText, approvalView } from '../../../shared/utils/approval-text'
 import { writeOut } from '../../../shared/utils/review-text'
 import { formatWorked, longTurns } from '../../utils/turn-times'
-import { ranInput, toolStepLabel, type StepPhase } from '../../../shared/utils/tool-step-label'
+import { ranOn, toolStepLabel, type StepPhase } from '../../../shared/utils/tool-step-label'
 import { ApprovalText, useWholeOnScreen } from './ApprovalText'
 import { parseAuthorizeToken } from '../../../shared/utils/agent-commands'
 import { OwnerCommandRow } from './OwnerCommandRow'
@@ -320,8 +320,8 @@ function getActivitySummary(entries: AgentLogEntry[], isError: (call: AgentLogEn
   if (call) {
     const name = (call.metadata?.name as string | undefined) ?? 'tool'
     const input = getToolInputRecord(call)
-    const ran = ranInput(name, input, findPair(call.id)?.result?.content)
-    return { label: toolStepLabel(name, ran, stepPhase(isError(call), input)), reason: getToolReason(call), family: getToolFamily(name) }
+    const target = ranOn(name, input, findPair(call.id)?.result?.content)
+    return { label: toolStepLabel(name, target ? { ...input, target } : input, stepPhase(isError(call), input)), reason: getToolReason(call), family: getToolFamily(name) }
   }
 
   const lastEntry = entries.at(-1)
@@ -399,7 +399,7 @@ export const LogEntryRow = memo(({
   isSuspendEntry,
   onSuspendRespond,
   toolResultIsError,
-  ranToolInput,
+  toolRanOn,
   toolResultImageUrl,
   toolResultAttachments,
   askAnswer,
@@ -431,8 +431,8 @@ export const LogEntryRow = memo(({
   isSuspendEntry?: boolean
   onSuspendRespond?: (resume: boolean) => void
   toolResultIsError?: boolean | null
-  /** The call's input with where it ran (ranInput). */
-  ranToolInput?: unknown
+  /** Where a command ran, when its input does not say (ranOn). */
+  toolRanOn?: string
   toolResultImageUrl?: string | null
   /** References the tool result carries (a deleted one shows `[deleted: name]`). */
   toolResultAttachments?: DisplayAttachment[] | null
@@ -479,7 +479,7 @@ export const LogEntryRow = memo(({
   const approvalDescription = pendingApprovalRequestId && onApprovalRespond ? undefined : approvalText(pendingApprovalMeta)
   const phase = stepPhase(toolResultIsError, toolInputRecord)
   const inputTarget = getToolTarget(toolName, toolInputRecord)
-  const stepLabel = toolStepLabel(toolName, ranToolInput ?? toolInput, phase, inputTarget)
+  const stepLabel = toolStepLabel(toolName, toolRanOn ? { ...toolInputRecord, target: toolRanOn } : toolInput, phase, inputTarget)
   // What the label leaves out: its target or, with neither target nor reason, the input itself.
   const unnamedTarget = stepLabel === toolStepLabel(toolName, undefined, phase) ? inputTarget : ''
   const hasInput = !!toolInputRecord && Object.keys(toolInputRecord).length > 0
@@ -2248,7 +2248,7 @@ function LoopStream({ loop }: { loop: string }) {
         isSuspendEntry={pendingSuspend === entry.id}
         onSuspendRespond={handleSuspendRespond}
         toolResultIsError={toolResultIsError}
-        ranToolInput={ranInput((entry.metadata?.name as string | undefined) ?? '', entry.metadata?.input, pairedResult?.content)}
+        toolRanOn={ranOn((entry.metadata?.name as string | undefined) ?? '', entry.metadata?.input, pairedResult?.content)}
         toolResultImageUrl={entry.type === 'tool_call' ? (toolPair?.result?.metadata?.imageUrl as string | undefined) ?? null : null}
         toolResultAttachments={entry.type === 'tool_call' ? (toolPair?.result?.metadata?.attachments as DisplayAttachment[] | undefined) ?? null : null}
         askAnswer={askAnswer ?? pairedAskAnswer}

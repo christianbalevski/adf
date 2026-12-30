@@ -146,6 +146,16 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
     store.stampSeq(pendingBlockIndexes(log), seq, loop)
   }
 
+  /** Notes on the turn's last row when it ran: the rows alone lose the start of a turn whose history was compacted. */
+  const endWatchedTurn = (endedAt: number, loop: string): void => {
+    const store = useAgentStore.getState()
+    const { workingSince, log } = selectLoopSlice(store, loop)
+    if (workingSince === null) return
+    const turn: WatchedTurn = { ...(workingSince && { startedAt: workingSince }), endedAt }
+    store.updateEntryAt(log.length - 1, (entry) => { entry.metadata = { ...entry.metadata, turn } }, loop)
+    store.setWorkingSince(null, loop)
+  }
+
   /** `metadata.seq` for an entry whose row was persisted before the event. */
   const seqMeta = (payload: { seq?: unknown }): { seq: number } | undefined =>
     typeof payload.seq === 'number' ? { seq: payload.seq } : undefined
@@ -168,12 +178,7 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         const displayState = toDisplayState(payload.state)
         const running = displayState === 'active' || displayState === 'suspended'
         if (running && slice.workingSince === null) agentStore.setWorkingSince(event.timestamp, loop)
-        else if (!running && slice.workingSince !== null) {
-          // The rows alone lose the start of a turn whose history was compacted.
-          const turn: WatchedTurn = { startedAt: slice.workingSince, endedAt: event.timestamp }
-          agentStore.updateEntryAt(slice.log.length - 1, (entry) => { entry.metadata = { ...entry.metadata, turn } }, loop)
-          agentStore.setWorkingSince(null, loop)
-        }
+        else if (!running) endWatchedTurn(event.timestamp, loop)
         agentStore.setState(payload.state, loop, payload.recovery_at)
 
         // The executor stopped waiting on its ask (answered, stop, interrupt):
@@ -480,6 +485,8 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         if (turnPayload.targetState) {
           const target = turnPayload.targetState as AgentState
           if ([...AGENT_STATES, 'error'].includes(target)) {
+            // Before the state: off forgets the turn's start.
+            if (target === 'off') endWatchedTurn(event.timestamp, loop)
             agentStore.setState(target, loop)
           }
         }

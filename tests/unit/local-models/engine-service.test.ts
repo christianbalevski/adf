@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocalModelsError } from '../../../src/main/local-models/contract'
 import { engineEnv } from '../../../src/main/local-models/engine-process'
+import { PINNED_ENGINE_VERSION } from '../../../src/main/local-models/engine-manifest'
 import { harness, installFakeEngine, keyFile, MODEL, type Harness } from './engine-fixture'
 
 let dir: string
@@ -285,6 +286,38 @@ describe('downloads', () => {
     expect((await h.state()).models[0]).toMatchObject({ status: 'downloading' })
   })
 
+  it('stay in the list while the engine still reads the repository', async () => {
+    const { service, engine } = start({}, [])
+    let answer = (): void => {}
+    engine.hold = new Promise((r) => { answer = r })
+    const downloading = service.call('model.download', { model: MODEL })
+    await vi.waitFor(() => expect(engine.posts).toHaveLength(1))
+    await h.state()
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now + 15_000)
+    try {
+      await h.state()
+      expect((await h.state()).models).toMatchObject([{ id: MODEL, status: 'downloading' }])
+      answer()
+      await downloading
+      expect((await h.state()).models).toMatchObject([{ id: MODEL, status: 'downloading' }])
+    } finally {
+      clock.mockRestore()
+    }
+    expect(engine.posts.map((post) => post.path)).toEqual(['POST /models'])
+  })
+
+  it('stop with the reason when a restart fails, and can continue', async () => {
+    const { service, engine } = start({}, [])
+    await service.call('model.download', { model: MODEL })
+    engine.broken = true
+    await service.call('settings.update', { maxLoaded: 3 }).catch(() => {})
+    await vi.waitFor(async () => expect((await h.state()).models).toMatchObject([{ id: MODEL, error: expect.stringContaining('missing library x') }]))
+    engine.broken = false
+    await service.call('engine.start', undefined as never)
+    expect((await service.call('model.download', { model: MODEL })).models).toMatchObject([{ id: MODEL, status: 'downloading' }])
+  })
+
   it('go on after a restart for a new setting', async () => {
     const { service, engine } = start({}, [])
     await service.call('model.download', { model: MODEL })
@@ -302,6 +335,19 @@ describe('models', () => {
     engine.finishDownload()
     await vi.waitFor(() => expect(engine.preset).toContain(`[${MODEL}]`))
     expect((await service.call('model.delete', { model: MODEL })).models).toEqual([])
+  })
+
+  it('are not deleted while the engine still uses the folder before', async () => {
+    const { service, engine } = start()
+    await service.ensureReady(MODEL)
+    engine.loaded.add(MODEL)
+    engine.busy.add(MODEL)
+    const next = join(dir, 'next')
+    cpSync(engine.modelsDir, next, { recursive: true })
+    await service.call('settings.update', { modelsDir: next })
+    await expect(service.call('model.delete', { model: MODEL })).rejects.toMatchObject({ code: 'engine_busy', message: expect.stringContaining(next) })
+    expect(readdirSync(engine.modelsDir)).toContain('models--box--m-GGUF')
+    engine.busy.clear()
   })
 
   it('are deleted from the preset first, then by the engine', async () => {
@@ -466,6 +512,33 @@ describe('the token', () => {
   })
 })
 
+describe('stopping', () => {
+  it('ends a start that hangs, without going back to an older version', async () => {
+    installFakeEngine(dir, 'b99999', 'b13663')
+    h = harness(dir, { fetch: (async () => { throw new TypeError('fetch failed') }) as never })
+    h.engine.store()
+    const { service, engine } = h
+    const asked = service.ensureReady(MODEL).catch((err: unknown) => err)
+    const queued = service.ensureReady(MODEL).catch((err: unknown) => err)
+    await vi.waitFor(() => expect(engine.starts).toBe(1))
+    const { engine: after } = await service.call('engine.stop', undefined as never)
+    expect(after).toMatchObject({ status: 'stopped', version: 'b99999' })
+    expect(await asked).toMatchObject({ code: 'engine_failed' })
+    expect(await queued).toMatchObject({ code: 'engine_failed' })
+    expect(engine.starts).toBe(1)
+    expect(engine.child).toBeNull()
+  })
+})
+
+describe('the key', () => {
+  it('is the same for everybody who asks first', async () => {
+    const { service } = start()
+    const [ready, shown] = await Promise.all([service.ensureReady(MODEL), service.call('engine.key', undefined as never)])
+    expect(shown.key).toBe(ready.apiKey)
+    expect(shown.key).toBe(keyFile(dir))
+  })
+})
+
 describe('shutdown', () => {
   it('or a crash at the end of a start leaves no event stream behind', async () => {
     let reloads = 0
@@ -541,6 +614,28 @@ describe('engine updates', () => {
     h.engine.store()
     return h
   }
+
+  it('go back when the new version refuses the options of a model', async () => {
+    const { service } = updated({}, {
+      fetch: (async (url: string, init?: RequestInit) => (String(url).endsWith('?reload=1') && h.engine.version === 'b99999'
+        ? Response.json({ error: { message: 'option \'mlock\' is not recognized' } }, { status: 500 })
+        : h.engine.fetch(url, init))) as never,
+      spawn: ((file: string, args: string[], options: object) => {
+        h.engine.version = file.includes('b99999') ? 'b99999' : 'b13663'
+        return h.engine.spawn(file, args, options)
+      }) as never,
+    })
+    await service.ensureReady(MODEL)
+    expect((await h.state()).engine).toMatchObject({ version: 'b13663', status: 'running', error: expect.stringMatching(/b99999 did not start.*not recognized/) })
+  })
+
+  it('do not install the version before while it still runs', async () => {
+    const { service } = start()
+    await service.ensureReady(MODEL)
+    // As after an update that waits for a request.
+    ;(service as unknown as { current: object }).current = { version: 'b99999', previous: PINNED_ENGINE_VERSION }
+    await expect(service.call('engine.install', {})).rejects.toMatchObject({ code: 'engine_busy' })
+  })
 
   it('keep the engine before until a model loaded', async () => {
     const { service, engine } = updated({ [MODEL]: SAME })

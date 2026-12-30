@@ -20,6 +20,8 @@ export class FakeEngine {
   pid: number | undefined
   starts = 0
   child: (ChildProcess & EventEmitter) | null = null
+  /** For a test that runs two versions. */
+  version = ''
   /** Ends every start at once. */
   broken = false
   loaded = new Set<string>()

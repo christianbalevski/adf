@@ -415,6 +415,8 @@ export function timerTriggerText(timer: { payload?: string | null }): string {
 }
 
 export function isTransientProviderError(error: unknown, message: string): boolean {
+  // Its message holds token counts, which can read as a status: "12,503".
+  if (isContextOverflow(error)) return false
   const msg = message.toLowerCase()
 
   // A known HTTP status is authoritative: 408/429/5xx are transient, anything
@@ -2782,7 +2784,8 @@ export class AgentExecutor extends EventEmitter {
         this.flushOwnerCommandRecords()
         // Owner chats that arrived while the agent worked join here, at the
         // same safe boundary, as their own user rows after the tool results.
-        if (!opts?.nested && this.deliverQueuedChats('next_step') > 0) {
+        // A nested retry is the rest of its turn, so it takes them too.
+        if (this.deliverQueuedChats('next_step') > 0) {
           // New owner input starts a fresh response/recovery window. Delivery
           // drains pendingChats, so the post-response queue check cannot see it.
           consecutiveTextOnly = 0
@@ -3024,6 +3027,8 @@ export class AgentExecutor extends EventEmitter {
         this._recoveryAttempts = 0
         this._recoveryFirstFailureAt = null
         this._recoveryGaveUp = false
+        // The compacted request fit: a later one that does not may compact again.
+        this._inOverflowRecovery = false
         // A turn that got a real answer clears the cooldown anchor too: the
         // next outage starts from a full attempt budget with no waiting period.
         this._lastRecoveryAttemptAt = null
@@ -3879,8 +3884,10 @@ export class AgentExecutor extends EventEmitter {
         if (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped') return
         this._inOverflowRecovery = true
         try {
+          // Lets the nested turn in without announcing idle: the turn goes on, and
+          // clients send what waits for its end when they see one.
+          this.state = 'idle'
           // History already contains the original trigger message — don't re-add it.
-          this.setState('idle')
           await this.executeTurn(dispatch, { skipTriggerMessage: true, nested: true })
           return
         } finally {
@@ -5955,7 +5962,10 @@ export class AgentExecutor extends EventEmitter {
     this.emitToolResultSeq(msg, toolResults)
   }
 
-  /** The engine refused a request that does not fit its context. True when the history is now compacted. */
+  /**
+   * The engine refused a request that does not fit its context. True when the
+   * history is now compacted, or the turn was ended while it compacted.
+   */
   private async compactAfterOverflow(detail: string): Promise<boolean> {
     if (!this.provider || this.compactionFailedThisTurn) return false
     this.emitEvent({
@@ -5964,7 +5974,8 @@ export class AgentExecutor extends EventEmitter {
       timestamp: Date.now()
     })
     await this.forceCompact(`overflow: ${detail}`)
-    return !this.compactionFailedThisTurn
+    // Ending the turn aborts the summary, which then counts as failed.
+    return !this.compactionFailedThisTurn || this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped'
   }
 
   /**

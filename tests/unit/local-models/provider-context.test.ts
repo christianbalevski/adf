@@ -7,6 +7,7 @@ import { buildAgentContext } from '../../../src/main/daemon/context-routes'
 import { ContextOverflowError } from '../../../src/main/providers/context-overflow'
 import type { CreateMessageOptions, LLMProvider } from '../../../src/main/providers/provider.interface'
 import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
+import { isTransientProviderError } from '../../../src/main/runtime/agent-executor'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
@@ -44,6 +45,7 @@ class LimitedProvider implements LLMProvider {
   readonly modelId = 'model-1'
   readonly turns: CreateMessageOptions[] = []
   readonly summaries: CreateMessageOptions[] = []
+  onTurn: (call: number) => void = () => {}
 
   constructor(
     private readonly limit: number | undefined,
@@ -60,6 +62,7 @@ class LimitedProvider implements LLMProvider {
       return this.answer('The summary.', 100)
     }
     this.turns.push(options)
+    this.onTurn(this.turns.length)
     const { text, input } = this.reply(this.turns.length)
     return this.answer(text, input)
   }
@@ -126,13 +129,38 @@ describe('an agent on a model with a small context', () => {
     const provider = new LimitedProvider(undefined, call => { if (call === 2) throw overflow(); return { text: 'ok', input: 100 } })
     const { agent, events } = await agentWith(provider)
     await agent.executor.executeTurn(chat('one'))
+    const before = events.length
+    let atRetry = 0
+    provider.onTurn = call => { if (call === 3) atRetry = events.length }
     await agent.executor.executeTurn(chat('two'))
+    // Idle in between would send the messages that wait for the end of the turn.
+    const states = events.slice(before, atRetry).filter(e => e.type === 'state_changed').map(e => (e.payload as { state: string }).state)
+    expect(states).toContain('thinking')
+    expect(states).not.toContain('idle')
     expect(provider.summaries).toHaveLength(1)
     expect(provider.turns).toHaveLength(3)
     expect(JSON.stringify(provider.turns[2].messages)).toContain('The summary.')
     expect(agent.executor.getState()).toBe('idle')
     expect(errors(events)).toEqual([])
     expect(status(events).join()).toContain('trying again')
+  })
+
+  it.each(['interrupt', 'stop'] as const)('ends the turn without an error on %s while it compacts', async how => {
+    let act = () => {}
+    const provider = new LimitedProvider(undefined,
+      call => { if (call === 2) throw overflow(); return { text: 'ok', input: 100 } },
+      () => { act(); throw new DOMException('This operation was aborted', 'AbortError') })
+    const { agent, events } = await agentWith(provider)
+    await agent.executor.executeTurn(chat('one'))
+    act = () => {
+      if (how === 'interrupt') agent.executor.endTurnAndSetState('idle', { reason: 'interrupt' })
+      else agent.executor.abort()
+    }
+    await agent.executor.executeTurn(chat('two'))
+    const states = events.filter(e => e.type === 'state_changed').map(e => (e.payload as { state: string }).state)
+    expect({ errors: errors(events), failed: states.includes('error'), state: agent.executor.getState() })
+      .toEqual({ errors: [], failed: false, state: how === 'stop' ? 'stopped' : 'idle' })
+    expect(provider.turns).toHaveLength(2)
   })
 
   it('does so once, then shows the error', async () => {
@@ -142,6 +170,29 @@ describe('an agent on a model with a small context', () => {
     expect(provider.turns).toHaveLength(2)
     expect(agent.executor.getState()).toBe('error')
     expect(errors(events).join()).toContain('the context of model-1 is 4,096')
+  })
+
+  it('compacts again when a later request of the same turn does not fit', async () => {
+    const provider = new LimitedProvider(undefined, call => { if (call === 1 || call === 3) throw overflow(); return { text: 'ok', input: 100 } })
+    const { agent, events } = await agentWith(provider, c => ({ ...c, autonomous: true }))
+    await agent.executor.executeTurn(chat('one'))
+    expect(provider.summaries).toHaveLength(2)
+    expect(agent.executor.getState()).toBe('idle')
+    expect(errors(events)).toEqual([])
+  })
+
+  it('gives an autonomous agent the message sent while it goes on after compacting', async () => {
+    const provider = new LimitedProvider(undefined, call => {
+      if (call === 1) throw overflow()
+      if (call > 12) throw new Error('goes on without end')
+      return { text: 'ok', input: 100 }
+    })
+    const { agent, events } = await agentWith(provider, c => ({ ...c, autonomous: true }))
+    provider.onTurn = call => { if (call === 2) void agent.executor.executeTurn(chat('hold on')) }
+    await agent.executor.executeTurn(chat('one'))
+    expect(JSON.stringify(provider.turns[2].messages)).toContain('hold on')
+    expect(errors(events)).toEqual([])
+    expect(agent.executor.getState()).toBe('idle')
   })
 
   it('sends less of the history when the summary request does not fit', async () => {
@@ -155,6 +206,11 @@ describe('an agent on a model with a small context', () => {
     expect(sizes).toHaveLength(2)
     expect(sizes[1]).toBeLessThan(sizes[0] * 0.9)
     expect(agent.executor.getState()).toBe('idle')
+  })
+
+  it('never takes a token count for a status to retry', () => {
+    const message = 'The instructions and tools take 12,503 tokens.'
+    expect(isTransientProviderError(new ContextOverflowError(message, false), message)).toBe(false)
   })
 
   it('says so when the instructions and tools alone do not fit', async () => {

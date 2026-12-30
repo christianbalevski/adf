@@ -115,15 +115,23 @@ export function ModelsDialog({ close, width, height }: OverlayProps) {
     return () => { live = false; clearTimeout(timer) }
   }, [store, tab, query])
 
+  // The files of the repository that is open. An answer after it was left changes nothing.
+  const opening = step?.kind === 'repo' && !step.detail ? step.entry : null
+  useEffect(() => {
+    if (!opening) return
+    let live = true
+    store.client.localModels('catalog.detail', { repo: opening.repo }).then(
+      detail => { if (live) { setStep({ kind: 'repo', entry: opening, detail }); setIndex(Math.max(0, detail.files.findIndex(f => f.recommended))) } },
+      err => { if (live) { setStep(null); setNote({ text: modelsProblem(err), failed: true }) } },
+    )
+    return () => { live = false }
+  }, [store, opening])
+
   const show = (next: Partial<ModelsViewState>) => { setView({ ...view, ...next }); setIndex(0); setNote(null) }
 
   const openRepo = (entry: CatalogEntry) => {
     setStep({ kind: 'repo', entry, detail: null })
     setNote(null)
-    store.client.localModels('catalog.detail', { repo: entry.repo }).then(
-      detail => { if (alive.current) { setStep(s => (s?.kind === 'repo' && s.entry.repo === entry.repo ? { ...s, detail } : s)); setIndex(Math.max(0, detail.files.findIndex(f => f.recommended))) } },
-      err => { if (alive.current) { setStep(null); setNote({ text: modelsProblem(err), failed: true }) } },
-    )
   }
 
   const download = async (model: string) => {

@@ -12,7 +12,7 @@ export const LOOP_ERROR_ACTION_LABELS: Record<LoopErrorAction, string> = {
 }
 
 /** The daemon's sentence for a local model the machine does not have (local-models/service.ts, request-fetch.ts). */
-const MISSING_LOCAL_MODEL = /(\S+) is not on this (?:computer|machine)\. Download it\b/
+const MISSING_LOCAL_MODEL = /(\S{1,200}) is not on this (?:computer|machine)\. Download it\b/
 /** Its other sentences about local models name the page, or the command, that settles them. */
 const LOCAL_MODELS = /\bin Local models\b|\badf models \b|\bmore loaded models in Settings\b/
 const CONTEXT_OVERFLOW = /context[_ ]length|context window|maximum context|prompt is too long|input is too long|too many (input )?tokens|exceeds? the (model's )?context/i

@@ -16,9 +16,9 @@ export function isSystemNotice(entry: AgentLogEntry): boolean {
   return entry.type === 'context' && isNoticeCategory(entry.metadata?.category)
 }
 
-/** The notice the executor emits when a compaction begins. */
+/** The notice the executor emits when a compaction begins. `cutOff`: the agent was turned off during it. */
 export function isCompactingNotice(entry: AgentLogEntry): boolean {
-  return entry.type === 'context' && entry.metadata?.category === 'status' && /^(auto-)?compacting\b/i.test(entry.content.trim())
+  return entry.type === 'context' && entry.metadata?.category === 'status' && entry.metadata.cutOff !== true && /^(auto-)?compacting\b/i.test(entry.content.trim())
 }
 
 /** Whether the loop is compacted with no turn running (/compact): the notice is its last row until the end. */

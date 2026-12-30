@@ -168,13 +168,14 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       return { ...state, connection: action.info, daemonReachable: action.info.state === 'open' ? true : state.daemonReachable }
     case 'daemon/switch':
       // A different daemon: its agents, transcripts and event cursor are not
-      // ours. Shell state (view, focus, overlays, toasts, view state) stays.
+      // ours. Shell state (view, focus, overlays, toasts, view state) stays,
+      // except what a view read from the old daemon (`….data`).
       return {
         ...initialState(action.url, state.activeView),
         focus: state.focus,
         overlays: state.overlays,
         toasts: state.toasts,
-        viewState: state.viewState,
+        viewState: Object.fromEntries(Object.entries(state.viewState).filter(([key]) => !key.endsWith('.data'))),
       }
     case 'identity/set':
       return { ...state, identity: action.identity }

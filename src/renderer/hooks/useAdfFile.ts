@@ -129,6 +129,9 @@ function applyReattach(startResult: Awaited<ReturnType<typeof window.adfApi.reat
       loopStates[loop] = displayState
       useAgentStore.getState().setState(state, loop, startResult.loopRecoveryAt?.[loop])
     }
+    for (const [loop, state] of Object.entries(loopStates)) {
+      useAgentStore.getState().setWorkingSince(state === 'active' || state === 'suspended' ? 0 : null, loop)
+    }
     // A turn that ended during the switch reported its idle to neither
     // the background list nor this view: send what was queued for
     // every loop that is idle now.

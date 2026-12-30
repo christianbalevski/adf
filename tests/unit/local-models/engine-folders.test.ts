@@ -29,6 +29,14 @@ describe('folder models', () => {
     }])
   })
 
+  it('leaves out the files macOS puts next to others on some drives', async () => {
+    file('pub/V-GGUF/V-Q4_K_M.gguf', 100)
+    file('pub/V-GGUF/._V-Q4_K_M.gguf', 4)
+    const mmproj = file('pub/V-GGUF/mmproj-V-f16.gguf', 20)
+    file('pub/V-GGUF/._mmproj-V-f16.gguf', 4)
+    expect(await scanFolders([root])).toMatchObject([{ id: 'pub/V-GGUF/V-Q4_K_M', mmproj }])
+  })
+
   it('reads shards as one model and says when some are missing', async () => {
     file('a/b/big-Q8_0-00001-of-00002.gguf', 5)
     file('a/b/big-Q8_0-00002-of-00002.gguf', 6)

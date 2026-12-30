@@ -127,6 +127,52 @@ describe('/models', () => {
     expect(changes(fake)).toEqual([['model.download', { model: `${NEW_REPO}:Q4_K_M` }]])
   }, 15000)
 
+  it('forgets the answer about a repository that was left', async () => {
+    let answer = (): void => {}
+    const late = new Promise<void>((_resolve, reject) => { answer = () => reject(new Error('Hugging Face does not answer.')) })
+    const { tui } = await mount(fakeLocalModels({}, { 'catalog.detail': () => late }))
+    await slash(tui, '/models')
+    await tui.waitFor('Qwen3 8B')
+    await tui.press(KEY.right)
+    await tui.waitFor('Phi 5')
+    await tui.press(KEY.enter)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    await tui.press(KEY.esc)
+    await tui.waitFor('Phi 5')
+    await tui.press(KEY.right)
+    await tui.waitFor('Apple M3 Pro')
+    await tui.press('e')
+    await tui.waitFor('Local model settings')
+    answer()
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(tui.lastFrame()).toContain('Local model settings')
+    expect(tui.lastFrame()).not.toContain('does not answer')
+  }, 15000)
+
+  it('saves only what was typed, also when the settings changed meanwhile', async () => {
+    const fake = fakeLocalModels()
+    const { tui } = await mount(fake)
+    await slash(tui, '/models')
+    await tui.waitFor('Qwen3 8B')
+    await tui.press(KEY.right)
+    await tui.press(KEY.right)
+    await tui.waitFor('Apple M3 Pro')
+    await tui.press('e')
+    await tui.waitFor('Local model settings')
+    const reads = fake.calls.length
+    fake.state.settings.maxLoaded = 4
+    await tui.waitFor(() => fake.calls.length > reads, 8000)
+    await new Promise(resolve => setTimeout(resolve, 60))
+    await tui.press(KEY.tab)
+    await tui.press(KEY.tab)
+    await tui.press(KEY.tab)
+    await tui.press('\u0015')
+    await tui.type('2')
+    await tui.press(KEY.ctrlS)
+    await tui.waitFor('Saved.')
+    expect(changes(fake)).toEqual([['settings.update', { parallel: 2 }]])
+  }, 20000)
+
   it('/models <words> searches, and the engine page changes the settings', async () => {
     const fake = fakeLocalModels({ foundFolders: [{ path: '/Users/me/.lmstudio/models', app: 'LM Studio', models: 2 }] })
     const { tui } = await mount(fake)

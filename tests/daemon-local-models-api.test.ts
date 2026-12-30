@@ -278,6 +278,14 @@ it('an emergency stop stops the engine', async () => {
   expect(stopEngine).toHaveBeenCalledTimes(1)
 })
 
+it('an emergency stop does not wait for an engine that hangs', async () => {
+  stopEngine.mockClear()
+  stopEngine.mockImplementationOnce(() => new Promise(() => {}))
+  const d = await daemon(vi.fn<Call>())
+  await d.client().request('POST', '/runtime/emergency-stop')
+  expect(stopEngine).toHaveBeenCalledTimes(1)
+}, 15_000)
+
 describe('Studio', () => {
   const handler = LOCAL_MODELS_HANDLERS[IPC.LOCAL_MODELS_CALL]!
   const api = (invoke: (channel: string, ...args: unknown[]) => Promise<unknown>) =>

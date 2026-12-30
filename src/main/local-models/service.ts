@@ -177,6 +177,9 @@ class Service implements LocalModelsService {
   private routerAt = 0
   private routerRead: Promise<void> | null = null
   private apiKey = ''
+  private keyRead: Promise<string> | null = null
+  /** Stops that wait for their turn in `serial`: no start goes on, or begins, before they had it. */
+  private stops = 0
 
   private readonly downloads = new Map<string, Download>()
   private readonly loadProgress = new Map<string, number>()
@@ -446,6 +449,7 @@ class Service implements LocalModelsService {
   private async ensureStarted(): Promise<RouterClient> {
     this.requireEngine()
     if (this.client && this.process.running) return this.client
+    if (this.stops > 0) throw new LocalModelsError('engine_failed', 'The engine was stopped.')
     this.process.assertMayStart(this.engineError)
     this.starting = true
     try {
@@ -459,24 +463,32 @@ class Service implements LocalModelsService {
     }
   }
 
+  /** One read for everybody: two at the same time would each make a key. */
+  private async readKey(): Promise<string> {
+    this.keyRead ??= loadEngineKey(join(this.folder, 'engine-key'))
+    try {
+      this.apiKey = await this.keyRead
+    } catch (err) {
+      this.keyRead = null
+      throw err
+    }
+    return this.apiKey
+  }
+
   private async launch(): Promise<RouterClient> {
-    this.apiKey ||= await loadEngineKey(join(this.folder, 'engine-key'))
+    await this.readKey()
     await this.retryDevices()
     await mkdir(this.modelsDir, { recursive: true }).catch((err: unknown) => {
       throw new LocalModelsError('engine_failed', `The models folder ${this.modelsDir} cannot be used: ${reason(err)}. Choose another one in Settings.`)
     })
     const plan = await this.plan(true)
     await replaceFileStrictAsync(plan.launch.presetPath, plan.preset.text)
+    if (this.stops > 0) throw new LocalModelsError('engine_failed', 'The engine was stopped.')
     let origin: string
     try {
       origin = await this.process.start(plan.launch)
     } catch (err) {
-      const { version, previous } = this.current!
-      if (!previous || this.closing.signal.aborted) throw err
-      await this.useEngineBefore()
-      const client = await this.launch()
-      this.engineError = `Engine ${version} did not start, so ADF uses ${previous} again. ${err instanceof Error ? err.message : String(err)}`
-      return client
+      return await this.launchBefore(err)
     }
     if (this.closing.signal.aborted) {
       await this.process.stop()
@@ -492,6 +504,8 @@ class Service implements LocalModelsService {
     } catch (err) {
       this.disconnect()
       await this.process.stop()
+      // It refused the preset, for example an option that this version does not have.
+      if (err instanceof RouterError && err.status !== 0) return await this.launchBefore(engineError(err))
       throw engineError(err)
     }
     this.failed = false
@@ -499,6 +513,16 @@ class Service implements LocalModelsService {
     this.pending = false
     this.follow = new AbortController()
     void client.follow((event) => this.onEvent(event), this.follow.signal)
+    return client
+  }
+
+  /** Starts the engine from before the update, when there is one; else `err` stands. */
+  private async launchBefore(err: unknown): Promise<RouterClient> {
+    const { version, previous } = this.current!
+    if (!previous || this.stops > 0 || this.closing.signal.aborted) throw err
+    await this.useEngineBefore()
+    const client = await this.launch()
+    this.engineError = `Engine ${version} did not start, so ADF uses ${previous} again. ${err instanceof Error ? err.message : String(err)}`
     return client
   }
 
@@ -538,16 +562,22 @@ class Service implements LocalModelsService {
     if (!current?.previous || active?.launch.exe !== this.exe() || current.loaded?.[id] !== this.loadSettings(id) || this.goingBack || this.closing.signal.aborted) return
     this.goingBack = this.serial(async () => {
       const { version, previous } = this.current!
-      const downloads = await this.stopEngine(true)
-      await this.useEngineBefore()
-      await this.ensureStarted()
+      await this.restart(() => this.useEngineBefore())
       this.engineError = `Engine ${version} could not load ${id}, which loaded with ${previous}, so ADF uses ${previous} again. ${why}`
-      this.continueDownloads(downloads)
     }).catch(() => {}).finally(() => { this.goingBack = null })
   }
 
-  private continueDownloads(ids: string[]): void {
-    for (const id of ids) void this.beginDownload(id).catch((err: unknown) => this.stopDownload(id, err))
+  /** In `serial`. Downloads that run go on after it, or stop with the reason when the engine does not start. */
+  private async restart(between?: () => Promise<void>): Promise<void> {
+    const downloads = await this.stopEngine(true)
+    try {
+      await between?.()
+      await this.ensureStarted()
+    } catch (err) {
+      for (const id of downloads) this.stopDownload(id, err)
+      throw err
+    }
+    for (const id of downloads) void this.beginDownload(id).catch((err: unknown) => this.stopDownload(id, err))
   }
 
   /**
@@ -601,6 +631,24 @@ class Service implements LocalModelsService {
     return running
   }
 
+  /** Stops the engine, also one that still starts: that can take more than a minute. */
+  private async stopNow(): Promise<void> {
+    this.stops++
+    const { starting } = this
+    if (starting) await this.process.stop().catch(() => {})
+    await this.serial(async () => {
+      try {
+        await this.stopEngine()
+        // The start that was cut off counted as one.
+        if (starting) this.process.forgetCrashes()
+        this.failed = false
+        this.engineError = undefined
+      } finally {
+        this.stops--
+      }
+    })
+  }
+
   /** In `serial`. Brings the engine in line with settings and disk. A model that answers a request is never cut off: the change waits. */
   private async apply(): Promise<void> {
     clearTimeout(this.applyTimer)
@@ -625,9 +673,7 @@ class Service implements LocalModelsService {
       return
     }
     if (restart) {
-      const downloads = await this.stopEngine(true)
-      await this.ensureStarted()
-      this.continueDownloads(downloads)
+      await this.restart()
       return
     }
     await this.writePreset(this.client, next)
@@ -861,7 +907,8 @@ class Service implements LocalModelsService {
   private reconcileDownloads(): void {
     if (!this.client || this.routerAt === 0) return
     for (const [id, download] of this.downloads) {
-      if (download.phase !== 'active' || !download.mark || Date.now() - download.mark.at < 10_000) continue
+      // The engine lists a download only once it has read the repository.
+      if (download.phase !== 'active' || download.starting || !download.mark || Date.now() - download.mark.at < 10_000) continue
       if (this.router.get(id)?.status === 'downloading') continue
       this.downloads.delete(id)
       this.forgetDisk()
@@ -882,6 +929,10 @@ class Service implements LocalModelsService {
     if (!asset) throw new LocalModelsError('bad_request', `Engine ${version} is not offered. Check for updates first, or install ${PINNED_ENGINE_VERSION}.`)
     if (this.installing) return this.installing.done
     if (this.current?.version === asset.version) return Promise.resolve()
+    // After an update the engine before it runs until its requests are done.
+    if (this.active && basename(dirname(this.active.launch.exe)) === asset.version) {
+      throw new LocalModelsError('engine_busy', `Engine ${asset.version} still answers a request. Install it again when that is done.`)
+    }
     const work = async (): Promise<void> => {
       try {
         // The engine's own folder: the models can be on another disk.
@@ -987,6 +1038,7 @@ class Service implements LocalModelsService {
     download.starting = true
     try {
       await client.download(id, ['mmproj', ...(draft ? [draft] : [])])
+      download.mark.at = Date.now()
     } catch (err) {
       const running = err instanceof RouterError && /already downloading/.test(err.message)
       // Nobody waits for it any more, or a new start has its own result.
@@ -1043,6 +1095,10 @@ class Service implements LocalModelsService {
             throw err instanceof LocalModelsError ? err : new LocalModelsError('engine_failed', `${id} could not be deleted: ${reason(err)}. Another program may use its files in ${this.modelsDir}.`)
           }).finally(() => this.forgetDisk())
           return
+        }
+        // It would delete the file in the folder it still uses.
+        if (this.active!.launch.modelsDir !== this.modelsDir) {
+          throw new LocalModelsError('engine_busy', `The engine changes to ${this.modelsDir} when its request is done. Delete ${id} after that.`)
         }
         await this.readRouter(true)
         const live = this.router.get(id)
@@ -1272,7 +1328,7 @@ class Service implements LocalModelsService {
       this.forgetDisk()
       this.found = null
       this.contexts.clear()
-      if (!next.enabled) await this.serial(() => this.stopEngine())
+      if (!next.enabled) await this.stopNow()
       else await this.serial(() => this.apply())
       return this.state()
     },
@@ -1291,15 +1347,13 @@ class Service implements LocalModelsService {
       return this.state()
     },
     'engine.stop': async () => {
-      await this.serial(() => this.stopEngine())
-      this.failed = false
-      this.engineError = undefined
+      await this.stopNow()
       return this.state()
     },
     'engine.log': async () => ({ lines: this.process.lines() }),
     'engine.key': async () => {
-      this.apiKey ||= await loadEngineKey(join(this.folder, 'engine-key'))
-      return { url: `${this.process.origin ?? `http://127.0.0.1:${this.settings.port}`}/v1`, key: this.apiKey }
+      const key = await this.readKey()
+      return { url: `${this.process.origin ?? `http://127.0.0.1:${this.settings.port}`}/v1`, key }
     },
     'catalog.tested': async () => this.catalog.tested(await this.catalogContext()),
     'catalog.search': async (args) => this.catalog.search(args ?? {}, await this.catalogContext()),
