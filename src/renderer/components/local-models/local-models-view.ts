@@ -1,5 +1,6 @@
 import { estimateFit, automaticContext, cacheRamOf, type FitInput } from '../../../shared/local-models/fit'
 import { memoryForModels } from '../../../shared/local-models/memory'
+import { draftsTokens, type DraftHeads } from '../../../shared/local-models/speculative'
 import type {
   CatalogEntry, CatalogFile, EngineInfo, FitVerdict, GgufFacts, KvCacheType, LocalHardware, LocalModel, LocalModelOptions, LocalModelsState, ModelFit, SidecarKind, TransferProgress,
 } from '../../../shared/types/local-models.types'
@@ -199,12 +200,22 @@ export function contextSteps(trained: number | undefined, extra?: number): numbe
   return steps.sort((a, b) => a - b)
 }
 
+export function draftHeads(model: LocalModel): DraftHeads {
+  return { file: !!model.draft && model.draft !== 'mmproj', builtIn: model.facts?.draftHead === true }
+}
+
+function draftsBuiltIn(model: LocalModel, options: LocalModelOptions): boolean {
+  const heads = draftHeads(model)
+  return !heads.file && draftsTokens(options, heads)
+}
+
 /** The memory of `model` with `options` on this machine; null without the file's facts. */
 export function optionsFit(model: LocalModel, options: LocalModelOptions, state: LocalModelsState): ModelFit | null {
   if (!model.facts || !model.sizeBytes) return null
   const base = {
     facts: model.facts,
     sizeBytes: model.sizeBytes,
+    builtInDraft: draftsBuiltIn(model, options),
     kvCache: options.kvCache ?? AUTOMATIC_KV_CACHE,
     parallel: state.settings.parallel,
     cacheRamMib: cacheRamOf(options.advanced),
@@ -218,7 +229,7 @@ export function optionsFit(model: LocalModel, options: LocalModelOptions, state:
 /** The size of the projector and draft head: what the server's own estimate, for the saved options, has over the model alone. */
 function sidecarBytes(model: LocalModel, base: Omit<FitInput, 'context'>): number {
   if (!model.fit || model.fit.bytes <= 0) return 0
-  const saved = { ...base, kvCache: model.options.kvCache ?? AUTOMATIC_KV_CACHE, cacheRamMib: cacheRamOf(model.options.advanced), context: model.fit.context }
+  const saved = { ...base, builtInDraft: draftsBuiltIn(model, model.options), kvCache: model.options.kvCache ?? AUTOMATIC_KV_CACHE, cacheRamMib: cacheRamOf(model.options.advanced), context: model.fit.context }
   const smallest = estimateFit({ ...saved, sidecarBytes: 1 }).bytes
   return Math.max(0, model.fit.bytes - smallest)
 }

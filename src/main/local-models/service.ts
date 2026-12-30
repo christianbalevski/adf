@@ -16,6 +16,7 @@ import {
   type SidecarKind, type SystemMemory, type TransferProgress,
 } from '../../shared/types/local-models.types'
 import { automaticContext, cacheRamOf, estimateFit } from '../../shared/local-models/fit'
+import { draftsTokens } from '../../shared/local-models/speculative'
 import { replaceFileStrictAsync } from '../utils/atomic-json'
 import { canonicalModelId, DRAFT_KINDS, readUnfinishedDownloads, scanCachedModels, type CachedModel, type UnfinishedDownload } from './cached-models'
 import { createCatalog, type Catalog, type CatalogContext } from './catalog'
@@ -402,6 +403,11 @@ class Service implements LocalModelsService {
     return entry
   }
 
+  /** Known once the facts of the model are read. */
+  private hasDraftHead(model: Installed): boolean {
+    return this.readFacts(model.path, model.sizeBytes).value?.draftHead === true
+  }
+
   private optionsOf(id: string): LocalModelOptions {
     const options = this.settings.models[id] ?? {}
     return this.benchmarking?.id === id && this.benchmarking.plain ? { ...options, speculative: false } : options
@@ -409,8 +415,10 @@ class Service implements LocalModelsService {
 
   private fitInput(model: Installed, facts: GgufFacts): Omit<Parameters<typeof estimateFit>[0], 'context'> {
     const { parallel } = this.settings
-    const { kvCache = 'f16', advanced } = this.optionsOf(model.id)
-    return { facts, sizeBytes: model.sizeBytes, sidecarBytes: model.sidecarBytes, kvCache, parallel, cacheRamMib: cacheRamOf(advanced), hardware: this.hardware }
+    const options = this.optionsOf(model.id)
+    const { kvCache = 'f16', advanced } = options
+    const builtInDraft = !model.draft && draftsTokens(options, { file: false, builtIn: facts.draftHead === true })
+    return { facts, sizeBytes: model.sizeBytes, sidecarBytes: model.sidecarBytes, builtInDraft, kvCache, parallel, cacheRamMib: cacheRamOf(advanced), hardware: this.hardware }
   }
 
   /** Tokens each request can use once the model loads. */
@@ -458,6 +466,7 @@ class Service implements LocalModelsService {
       context: contexts[i],
       ...(model.folder && { files: { model: model.folder.path, mmproj: model.folder.mmproj } }),
       ...(model.draft && { draft: { kind: model.draft, path: model.folder?.draft?.path } }),
+      draftHead: this.hasDraftHead(model),
     })))
     const launch: EngineLaunch = {
       exe: this.exe(),
@@ -950,7 +959,7 @@ class Service implements LocalModelsService {
       id: model.id,
       name: cached ? cached.repo.split('/')[1].replace(/-GGUF$/i, '') : folder!.name,
       source: cached ? 'download' : 'folder',
-      ...(folder && { path: folder.path }),
+      path: model.path,
       ...(repo && { repo }),
       ...(quant && { quant }),
       status,
@@ -1422,7 +1431,7 @@ class Service implements LocalModelsService {
       this.recordSpeed(model, first.predictedPerSecond)
       const result: BenchmarkResult = { model, promptPerSecond: first.promptPerSecond, tokensPerSecond: first.predictedPerSecond }
       const installed = await this.requireModel(model)
-      if (speculativeActive({ options: this.settings.models[model] ?? {}, draft: installed.draft && { kind: installed.draft } })) {
+      if (speculativeActive({ options: this.settings.models[model] ?? {}, draft: installed.draft && { kind: installed.draft }, draftHead: this.hasDraftHead(installed) })) {
         this.benchmarking.plain = true
         this.handedOver.delete(model)
         await this.serial(() => this.apply())

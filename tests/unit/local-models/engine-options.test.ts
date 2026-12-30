@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { cacheRamMib } from '../../../src/shared/local-models/fit'
 import { buildPreset, checkModelOptions } from '../../../src/main/local-models/model-options'
-import { ADVANCED_OPTIONS } from '../../../src/shared/local-models/advanced-options'
+import { ADVANCED_OPTIONS, COMMON_OPTIONS } from '../../../src/shared/local-models/advanced-options'
+import type { LocalModelOptions } from '../../../src/shared/types/local-models.types'
 
 const settings = { parallel: 2, idleMinutes: 30, ramBytes: 64 * 1024 ** 3 }
 const ID = 'box/model-GGUF:Q4_K_M'
@@ -34,6 +35,24 @@ describe('preset', () => {
   })
 })
 
+describe('a draft head inside the model', () => {
+  const own = (options: LocalModelOptions) => section({ draftHead: true, options })
+  const typed = (value: string) => ({ advanced: [{ key: 'spec-type', value }] })
+
+  it('is used when Speculative is on', () => {
+    expect(own({})).not.toContain('spec-')
+    expect(own({ speculative: true })).toContain('spec-type = draft-mtp\n')
+    expect(own({ speculative: true, ...typed('ngram-mod') })).toContain('spec-type = draft-mtp,ngram-mod\n')
+    expect(section({ options: { speculative: true } })).not.toContain('spec-')
+  })
+
+  it('follows a spec-type of the owner, until Speculative is off', () => {
+    expect(own(typed('draft-mtp'))).toContain('spec-type = draft-mtp\n')
+    expect(own({ speculative: false, ...typed('draft-mtp') })).not.toContain('spec-')
+    expect(own({ speculative: false, ...typed('draft-mtp,ngram-mod') })).toContain('spec-type = ngram-mod\n')
+  })
+})
+
 describe('model options', () => {
   it.each(['a\nhost = 0.0.0.0', 'a;b', 'a#b', '[*]', 'a\rb', ''])('refuses the value %j', (value) => {
     expect(advanced('reasoning-budget-message', value)).toThrow(/cannot be used/)
@@ -45,6 +64,10 @@ describe('model options', () => {
     'tools', 'agent', 'webui', 'ui', 'ui-mcp-proxy', 'log-file', 'slot-save-path', 'media-path', 'path', 'rpc', 'LLAMA_ARG_HOST', 'llama_api_key', 'constructor', '__proto__', 'x]\n[y',
   ])('refuses %s', (key) => {
     expect(advanced(key, '1')).toThrow(/not an option ADF accepts|is set by ADF/)
+  })
+
+  it('accepts every option the clients show', () => {
+    for (const { key } of COMMON_OPTIONS) expect(advanced(key, '1')).not.toThrow()
   })
 
   it('names the setting of an option ADF sets', () => {

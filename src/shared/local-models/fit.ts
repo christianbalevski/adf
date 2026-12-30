@@ -25,6 +25,8 @@ export interface FitInput {
   sizeBytes: number
   /** The files loaded with it: vision projector and draft head. */
   sidecarBytes?: number
+  /** The model drafts with the head inside its own file. */
+  builtInDraft?: boolean
   /** Tokens each request can use. */
   context: number
   kvCache: KvCacheType
@@ -93,6 +95,7 @@ export function estimateFit(input: FitInput): ModelFit {
     Math.max(sizeBytes - (facts.onDiskBytes ?? 0), 0) + kv
     + COMPUTE_BYTES + COMPUTE_BYTES_PER_TOKEN * context
     + (sidecarBytes > 0 ? sidecarBytes + SIDECAR_COMPUTE_BYTES : 0)
+    + (input.builtInDraft ? SIDECAR_COMPUTE_BYTES : 0)
     + cacheBytes(input),
   )
   return { verdict: verdictOf(bytes, cacheBytes(input), hardware), bytes, context }

@@ -1,13 +1,14 @@
 import { useState } from 'react'
-import { ADVANCED_OPTIONS } from '../../../shared/local-models/advanced-options'
+import { ADVANCED_OPTIONS, COMMON_OPTIONS, optionDocsUrl } from '../../../shared/local-models/advanced-options'
 import { memoryForModels } from '../../../shared/local-models/memory'
+import { automaticSpeculative } from '../../../shared/local-models/speculative'
 import type { KvCacheType, LocalModel, LocalModelOptions } from '../../../shared/types/local-models.types'
 import { Dialog } from '../common/Dialog'
-import { InfoHint } from '../common/DocsLink'
+import { DocsLink, InfoHint } from '../common/DocsLink'
 import { Button, IconButton, Select, TextInput } from '../ui'
 import { CommitInput, checkWholeNumber } from '../settings/settings-inputs'
 import { runLocalModels } from './local-models-state'
-import { AUTOMATIC_KV_CACHE, DRAFT_NAMES, FIT_LABELS, KV_CACHE_NAMES, cleanOptions, contextSteps, formatContext, formatMemory, idleText, optionsFit } from './local-models-view'
+import { AUTOMATIC_KV_CACHE, DRAFT_NAMES, FIT_LABELS, KV_CACHE_NAMES, cleanOptions, contextSteps, draftHeads, formatContext, formatMemory, idleText, optionsFit } from './local-models-view'
 import { Failure, FitLabel, type LocalModelsPageContext } from './parts'
 
 const AUTOMATIC = 'automatic'
@@ -29,7 +30,7 @@ export function ModelOptionsDialog({ page, model, onClose }: { page: LocalModels
   const fit = optionsFit(model, options, state)
   const automatic = optionsFit(model, { ...options, context: undefined }, state)
   const layers = model.facts?.blockCount
-  const draft = model.draft && model.draft !== 'mmproj' ? DRAFT_NAMES[model.draft] : null
+  const heads = draftHeads(model)
   const idle = state.settings.idleMinutes
 
   const save = async (change: LocalModelOptions): Promise<boolean> => {
@@ -69,9 +70,11 @@ export function ModelOptionsDialog({ page, model, onClose }: { page: LocalModels
               {(Object.keys(KV_CACHE_NAMES) as KvCacheType[]).map((type) => <option key={type} value={type}>{KV_CACHE_NAMES[type]}</option>)}
             </Select>
           </Row>
-          {draft && (
-            <Row label="Speculative decoding" tip={`A small ${draft} head drafts tokens and the model checks them: faster, with the same answers. Benchmark shows the difference.`}>
-              <OnOff label="Speculative decoding" automatic="on" value={options.speculative} onChange={(speculative) => void save({ speculative })} />
+          {(heads.file || model.facts) && (
+            <Row label="Speculative decoding" tip={speculativeTip(model)}>
+              {heads.file || heads.builtIn
+                ? <OnOff label="Speculative decoding" automatic={automaticSpeculative(options.advanced, heads) ? 'on' : 'off'} value={options.speculative} onChange={(speculative) => void save({ speculative })} />
+                : <Select aria-label="Speculative decoding" disabled value="none"><option value="none">No draft head</option></Select>}
             </Row>
           )}
           <Row label="GPU layers" tip="Layers of the model on the GPU; the rest run on the CPU. Automatic puts as many there as free memory allows.">
@@ -89,7 +92,7 @@ export function ModelOptionsDialog({ page, model, onClose }: { page: LocalModels
             </Select>
           </Row>
         </div>
-        <Advanced rows={options.advanced ?? []} onSave={(advanced) => save({ advanced })} />
+        <Advanced rows={options.advanced ?? []} docs={optionDocsUrl(state.engine.version ?? state.engine.pinnedVersion)} onSave={(advanced) => save({ advanced })} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--adf-ui-separator)] pt-3">
           <Button variant="ghost" size="compact" disabled={Object.keys(options).length === 0} onClick={reset}>Reset</Button>
           {model.status === 'loaded' && <span className="flex-1 text-right text-[12px] text-[var(--adf-ui-text-subtle)] max-sm:order-first max-sm:basis-full max-sm:text-left">A change reloads the model on its next request.</span>}
@@ -99,6 +102,14 @@ export function ModelOptionsDialog({ page, model, onClose }: { page: LocalModels
       </div>
     </Dialog>
   )
+}
+
+function speculativeTip(model: LocalModel): string {
+  const heads = draftHeads(model)
+  const does = (head: string) => `A small ${head} head drafts tokens and the model checks them: often faster. Benchmark shows the difference.`
+  if (heads.file) return does(DRAFT_NAMES[model.draft as keyof typeof DRAFT_NAMES])
+  if (heads.builtIn) return `${does('MTP')} This one is inside the model's file. Automatic leaves it off, because the engine can stop or hang with some models.`
+  return 'Needs a model with a draft head, in its own file or inside the model.'
 }
 
 function Row({ label, tip, note, children }: { label: string; tip: string; note?: string; children: React.ReactNode }) {
@@ -180,33 +191,58 @@ function Memory({ fit, page }: { fit: ReturnType<typeof optionsFit>; page: Local
 }
 
 type AdvancedRow = { key: string; value: string }
+/** What is typed and not saved yet: the common options by name, and the rows below them. */
+interface AdvancedDraft { common: Record<string, string>; others: AdvancedRow[] }
 
-/** Any other llama-server option. A row is saved when the field is left, once it has a name; a refused one stays in its fields. */
-function Advanced({ rows, onSave }: { rows: AdvancedRow[]; onSave: (rows: AdvancedRow[]) => Promise<boolean> }) {
-  const [draft, setDraft] = useState<AdvancedRow[] | null>(null)
-  const shown = draft ?? rows
-  const store = async (from: AdvancedRow[]) => {
-    const next = from.map((r) => ({ key: r.key.trim().replace(/^-+/, ''), value: r.value.trim() })).filter((r) => r.key)
-    const saved = JSON.stringify(next) === JSON.stringify(rows) || await onSave(next)
+const isCommon = (key: string) => COMMON_OPTIONS.some((option) => option.key === key)
+
+/** Any other llama-server option: the common ones as fields, empty for the engine's default, and rows for the rest. Saved when a field is left; what the server refuses stays in the fields. */
+function Advanced({ rows, docs, onSave }: { rows: AdvancedRow[]; docs: string; onSave: (rows: AdvancedRow[]) => Promise<boolean> }) {
+  const [draft, setDraft] = useState<AdvancedDraft | null>(null)
+  // As it was when the dialog opened: emptying the last field does not close it.
+  const [open] = useState(rows.length > 0)
+  const saved: AdvancedDraft = {
+    common: Object.fromEntries(rows.filter((r) => isCommon(r.key)).map((r) => [r.key, r.value])),
+    others: rows.filter((r) => !isCommon(r.key)),
+  }
+  const { common, others } = draft ?? saved
+  const store = async (from: AdvancedDraft) => {
+    const named = from.others.map((r) => ({ key: r.key.trim().replace(/^-+/, ''), value: r.value.trim() })).filter((r) => r.key)
+    const set = COMMON_OPTIONS.map(({ key }) => ({ key, value: (from.common[key] ?? '').trim() })).filter((r) => r.value)
+    const inOrder = (list: AdvancedRow[]) => JSON.stringify([...list].sort((a, b) => a.key.localeCompare(b.key)))
+    const next = [...set, ...named]
+    const done = inOrder(next) === inOrder(rows) || await onSave(next)
     // A row without a name yet stays on screen too.
-    if (saved && next.length === from.length) setDraft((now) => (now === from ? null : now))
+    if (done && named.length === from.others.length) setDraft((now) => (now === from ? null : now))
   }
   const commit = () => { if (draft) void store(draft) }
-  const edit = (index: number, change: Partial<AdvancedRow>) => setDraft(shown.map((r, i) => (i === index ? { ...r, ...change } : r)))
+  const onKeyDown = (e: React.KeyboardEvent) => { if (e.key === 'Enter') commit() }
+  const edit = (index: number, change: Partial<AdvancedRow>) => setDraft({ common, others: others.map((r, i) => (i === index ? { ...r, ...change } : r)) })
   return (
-    <details className="group" open={rows.length > 0 || undefined}>
+    <details className="group" open={open}>
       <summary className="cursor-pointer select-none text-[13px] font-medium text-[var(--adf-ui-text)]">Advanced</summary>
       <div className="mt-2 space-y-2">
-        <p className="text-[12px] leading-5 text-[var(--adf-ui-text-muted)]">llama-server options by their long name, for example <code>batch-size</code>.</p>
-        {shown.map((row, i) => (
+        <div className="flex items-baseline justify-between gap-3 text-[12px] leading-5 text-[var(--adf-ui-text-muted)]">
+          <span>llama-server options by their long name.</span>
+          <DocsLink href={docs} label="Documentation" className="!text-[12px]" />
+        </div>
+        <div className="grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
+          {COMMON_OPTIONS.map(({ key, tip }) => (
+            <div key={key} className="flex items-center justify-between gap-2">
+              <span className="whitespace-nowrap font-mono text-[12px] text-[var(--adf-ui-text)]">{key}<InfoHint tip={tip} /></span>
+              <TextInput aria-label={key} placeholder="Default" value={common[key] ?? ''} onChange={(e) => setDraft({ common: { ...common, [key]: e.target.value }, others })} onBlur={commit} onKeyDown={onKeyDown} className="!w-28 font-mono !text-[12px]" />
+            </div>
+          ))}
+        </div>
+        {others.map((row, i) => (
           <div key={i} className="flex items-center gap-1.5">
-            <TextInput aria-label={`Option ${i + 1}`} placeholder="Option" list="adf-llama-options" value={row.key} onChange={(e) => edit(i, { key: e.target.value })} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit() }} className="font-mono !text-[12px]" />
-            <TextInput aria-label={`Value ${i + 1}`} placeholder="Value" value={row.value} onChange={(e) => edit(i, { value: e.target.value })} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') commit() }} className="font-mono !text-[12px]" />
-            <IconButton aria-label={`Remove option ${i + 1}`} size="default" onClick={() => { const next = shown.filter((_, at) => at !== i); setDraft(next); void store(next) }}>&times;</IconButton>
+            <TextInput aria-label={`Option ${i + 1}`} placeholder="Option" list="adf-llama-options" value={row.key} onChange={(e) => edit(i, { key: e.target.value })} onBlur={commit} onKeyDown={onKeyDown} className="font-mono !text-[12px]" />
+            <TextInput aria-label={`Value ${i + 1}`} placeholder="Value" value={row.value} onChange={(e) => edit(i, { value: e.target.value })} onBlur={commit} onKeyDown={onKeyDown} className="font-mono !text-[12px]" />
+            <IconButton aria-label={`Remove option ${i + 1}`} size="default" onClick={() => { const next = { common, others: others.filter((_, at) => at !== i) }; setDraft(next); void store(next) }}>&times;</IconButton>
           </div>
         ))}
-        <datalist id="adf-llama-options">{Object.keys(ADVANCED_OPTIONS).map((name) => <option key={name} value={name} />)}</datalist>
-        <Button size="compact" onClick={() => setDraft([...shown, { key: '', value: '' }])}>Add</Button>
+        <datalist id="adf-llama-options">{Object.keys(ADVANCED_OPTIONS).filter((name) => !isCommon(name)).map((name) => <option key={name} value={name} />)}</datalist>
+        <Button size="compact" onClick={() => setDraft({ common, others: [...others, { key: '', value: '' }] })}>Add</Button>
       </div>
     </details>
   )
