@@ -1,7 +1,8 @@
 name: Compute VM smoke
 
 on:
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - .github/workflows/vm-smoke.yml
       - scripts/firecracker/**
@@ -29,6 +30,32 @@ on:
       - src/renderer/components/settings/Compute*.tsx
       - src/renderer/components/settings/SettingsPage.tsx
       - src/renderer/components/agent/AgentComputeEnvironments.tsx
+  # Without the general files that only touch compute in passing: main checks those.
+  pull_request:
+    paths:
+      - .github/workflows/vm-smoke.yml
+      - scripts/firecracker/**
+      - src/main/services/firecracker.ts
+      - src/main/services/agent-network.ts
+      - src/main/services/network-rules.ts
+      - src/main/services/network-relay.ts
+      - src/main/services/network-guest.ts
+      - src/main/services/container-*.ts
+      - src/main/services/tls-server-name.ts
+      - src/main/utils/ssrf-guard.ts
+      - src/main/utils/guarded-fetch.ts
+      - src/main/services/podman-image.ts
+      - src/main/services/isolated-compute.ts
+      - src/shared/utils/agent-network.ts
+      - src/renderer/components/settings/AgentNetworkEditor.tsx
+      - src/main/services/compute-*.ts
+      - src/main/services/external-execution.service.ts
+      - src/main/services/podman.service.ts
+      - src/main/cli/compute.ts
+      - src/main/tools/built-in/compute-*.ts
+      - src/shared/utils/compute-*.ts
+      - src/renderer/components/settings/Compute*.tsx
+      - src/renderer/components/agent/AgentComputeEnvironments.tsx
   workflow_dispatch:
     inputs:
       live_oauth:
@@ -41,20 +68,22 @@ permissions:
 
 concurrency:
   group: vm-smoke-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   windows-vm:
     if: ${{ !inputs.live_oauth }}
-    # The 2025 runner includes WSL2. The guest runs under TCG, without KVM.
+    # The 2025 runner includes WSL2. The guest runs under TCG, without KVM, which
+    # takes about ten minutes: a pull request tests the container only.
+    env:
+      GUEST: ${{ github.event_name != 'pull_request' }}
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '^22.23.4'
-      - name: Prepare Podman and the x86_64 guest kernel
+      - uses: ./.github/actions/install
+        id: install
+      - name: Prepare Podman, and the x86_64 guest kernel if a guest boots
         shell: pwsh
         run: |
           function Get-VerifiedFile($Url, $Path, $Sha256) {
@@ -63,21 +92,24 @@ jobs:
           }
           Set-Location $env:RUNNER_TEMP
           Get-VerifiedFile 'https://github.com/containers/podman/releases/download/v6.2.1/podman-remote-release-windows_amd64.zip' podman.zip 'a42468966997bade4e161b8a5aac96f757f4f88e5d5aa8a4ccaa4e3c089bd55d'
-          Get-VerifiedFile 'https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261216-389b9d58e0cc-0/x86_64/vmlinux-6.18.65' kernel '7f8ba4d0787cdd4167530c686a041943b999afc1157eaf558240541a679f1030'
+          if ($env:GUEST -eq 'true') {
+            Get-VerifiedFile 'https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261216-389b9d58e0cc-0/x86_64/vmlinux-6.18.65' kernel '7f8ba4d0787cdd4167530c686a041943b999afc1157eaf558240541a679f1030'
+          }
           Expand-Archive podman.zip -DestinationPath .
           "$env:RUNNER_TEMP\podman-6.2.1\usr\bin" >> $env:GITHUB_PATH
       - run: podman machine init --rootful --now
       - run: podman info
-      - run: npm ci --ignore-scripts
-        id: install
       - run: node node_modules/electron/install.js
       - name: Drive Studio against a real Podman container
         run: |
           npm run build
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/firecracker/studio.mjs
+      - name: Route commands to a real container
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.GUEST != 'true' }}
+        run: npx tsx scripts/firecracker/targets.ts
       - name: Build the local supervisor and boot a disposable guest
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && env.GUEST == 'true' }}
         shell: pwsh
         run: |
           node scripts/firecracker/build.mjs --qemu "$env:RUNNER_TEMP\kernel"
@@ -101,10 +133,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '^22.23.4'
-      - run: npm ci --ignore-scripts
+      - uses: ./.github/actions/install
       - name: Prepare KVM and verified Firecracker binaries
         working-directory: ${{ runner.temp }}
         run: |
@@ -142,10 +171,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '^22.23.4'
-      - run: npm ci --ignore-scripts
+      - uses: ./.github/actions/install
       - name: Prepare the runner user bus for rootless build scopes
         run: |
           uid=$(id -u)
