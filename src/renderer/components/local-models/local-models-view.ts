@@ -1,4 +1,5 @@
 import { estimateFit, automaticContext, cacheRamOf, type FitInput } from '../../../shared/local-models/fit'
+import { memoryForModels } from '../../../shared/local-models/memory'
 import type {
   CatalogEntry, CatalogFile, EngineInfo, FitVerdict, GgufFacts, KvCacheType, LocalHardware, LocalModel, LocalModelOptions, LocalModelsState, ModelFit, SidecarKind, TransferProgress,
 } from '../../../shared/types/local-models.types'
@@ -148,10 +149,10 @@ export const FIT_LABELS: Record<FitVerdict, string> = { fits: 'Fits', slow: 'Slo
 /** What a verdict means on this machine. */
 export function fitTip(fit: ModelFit, hardware: LocalHardware): string {
   const needs = `Needs about ${formatMemory(fit.bytes)} at ${formatContext(fit.context)} context.`
-  const have = formatMemory(hardware.usableBytes)
+  const have = formatMemory(memoryForModels(hardware))
   switch (fit.verdict) {
     case 'fits': return `${needs} ${have} is available for models.`
-    case 'slow': return hardware.backend === 'cpu' ? `${needs} It runs on the CPU.` : `${needs} ${have} is available on the GPU, so part of it runs on the CPU.`
+    case 'slow': return hardware.backend === 'cpu' ? `${needs} It runs on the CPU.` : `${needs} ${formatMemory(hardware.usableBytes)} is available on the GPU, so part of it runs on the CPU.`
     case 'too-large': return `${needs} ${have} is available for models.`
     case 'unknown': return 'The file has no size data.'
   }

@@ -65,6 +65,8 @@ describe('hardware', () => {
     expect(deviceOption(mac(64), parseDevices(METAL), 'auto')).toBeUndefined()
     expect(deviceOption(pc, parseDevices(INTEL), 'auto')).toBe('none')
     expect(deviceOption(pc, parseDevices(INTEL), 'gpu')).toBeUndefined()
+    // It has no memory beside the RAM.
+    expect(describeHardware(pc, parseDevices(INTEL), 'gpu').maxBytes).toBe(16250 * 1024 ** 2)
     expect(deviceOption(pc, parseDevices(TWO), 'auto')).toBe('Vulkan0')
     expect(deviceOption(pc, parseDevices(TWO), 'cpu')).toBe('none')
     expect(describeHardware(pc, parseDevices(INTEL), 'auto')).toMatchObject({ backend: 'cpu', usableBytes: 24 * GIB })

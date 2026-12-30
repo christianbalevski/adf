@@ -532,6 +532,38 @@ describe('the memory limit', () => {
     expect(h.engine.preset).toContain('cache-ram = 256')
   })
 
+  it('counts the time without use from the end of an answer', async () => {
+    const { service } = limited(4)
+    for (const model of [A, B]) await service.call('model.load', { model })
+    service.recordSpeed(A, 40)
+    await service.call('model.load', { model: C })
+    expect(unloads()).toEqual([B])
+  })
+
+  it('unloads nothing when the idle models do not free enough', async () => {
+    const { service, engine } = limited(4)
+    for (const model of [A, B]) await service.call('model.load', { model })
+    engine.busy.add(A)
+    // C needs more with this context than A leaves.
+    await service.call('model.options', { model: C, options: { advanced: [{ key: 'cache-ram', value: '2048' }] } })
+    await expect(service.call('model.load', { model: C })).rejects.toMatchObject({ code: 'engine_busy' })
+    expect(unloads()).toEqual([])
+  })
+
+  it('keeps a model that has just loaded for a request', async () => {
+    const { service, engine } = limited(2)
+    await service.ensureReady(A)
+    await later()
+    engine.loaded.add(A)
+    engine.emit(A, 'status_change', { status: 'loaded' })
+    await new Promise((r) => setTimeout(r, 50))
+    await expect(service.call('model.load', { model: B })).rejects.toMatchObject({ code: 'engine_busy' })
+    expect(unloads()).toEqual([])
+    await later()
+    await service.call('model.load', { model: B })
+    expect(unloads()).toEqual([A])
+  }, 15_000)
+
   it('leaves the number of models alone without a limit', async () => {
     const { service } = limited(0)
     for (const model of [A, B, C]) await service.call('model.load', { model })

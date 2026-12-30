@@ -5,7 +5,7 @@
  */
 
 import type {
-  CatalogDetail, CatalogEntry, CatalogSort, LocalModel, LocalModelOptions, LocalModelsCall, LocalModelsSettings, LocalModelsState,
+  CatalogDetail, CatalogEntry, CatalogSort, LocalHardware, LocalModel, LocalModelOptions, LocalModelsCall, LocalModelsSettings, LocalModelsState,
 } from '../../shared/types/local-models.types'
 import {
   PENDING_TEXT, SETTING_KEYS, FIT_TEXT, engineText, features, fileSize, findModel, isInstalled, machineText, matching, memorySize, memoryText, modelStatus, optionRows,
@@ -311,10 +311,14 @@ async function downloadTarget(wanted: string, state: LocalModelsState, deps: Mod
     id: file.model,
     notes: [
       quant ? `${file.quant}, ${fileSize(file.sizeBytes)}.` : `${file.quant} is recommended for this computer, ${fileSize(file.sizeBytes)}. Others: adf models show ${detail.repo}`,
-      ...(file.fit.verdict === 'too-large' ? [`It needs about ${memorySize(file.fit.bytes)}, and this computer has ${memorySize(state.hardware.usableBytes)} for models: it may not load.`] : []),
+      ...(file.fit.verdict === 'too-large' ? [`It needs about ${memorySize(file.fit.bytes)}, and ${tooLittle(state.hardware)}: it may not load.`] : []),
       ...(file.fit.verdict === 'slow' ? [state.hardware.backend === 'cpu' ? 'It runs on the CPU, so answers are slow.' : 'Answers are slow: it does not fit the graphics card, and part of it runs on the CPU.'] : []),
     ],
   }
+}
+
+function tooLittle({ limitBytes, usableBytes }: LocalHardware): string {
+  return limitBytes === undefined ? `this computer has ${memorySize(usableBytes)} for models` : `the memory limit is ${memorySize(limitBytes)}`
 }
 
 async function download(args: string[], deps: ModelsDeps): Promise<number> {

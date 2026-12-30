@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ADVANCED_OPTIONS } from '../../../shared/local-models/advanced-options'
+import { memoryForModels } from '../../../shared/local-models/memory'
 import type { KvCacheType, LocalModel, LocalModelOptions } from '../../../shared/types/local-models.types'
 import { Dialog } from '../common/Dialog'
 import { InfoHint } from '../common/DocsLink'
@@ -81,7 +82,7 @@ export function ModelOptionsDialog({ page, model, onClose }: { page: LocalModels
               <OnOff label="Vision" automatic="on" value={options.vision} onChange={(vision) => void save({ vision })} />
             </Row>
           )}
-          <Row label="Keep loaded" tip="The model stays in memory whatever the idle time.">
+          <Row label="Keep loaded" tip="The model stays in memory whatever the idle time. When the memory limit needs room, it leaves after the others.">
             <Select aria-label="Keep loaded" value={options.keepLoaded ? 'on' : AUTOMATIC} onChange={(e) => void save({ keepLoaded: e.target.value === 'on' ? true : undefined })}>
               <option value={AUTOMATIC}>Automatic ({idle === 0 ? 'always' : `unloads after ${idleText(idle)}`})</option>
               <option value="on">On</option>
@@ -160,13 +161,14 @@ function GpuLayers({ layers, value, cpu, onChange }: { layers: number | undefine
 function Memory({ fit, page }: { fit: ReturnType<typeof optionsFit>; page: LocalModelsPageContext }) {
   const { hardware } = page.state
   if (!fit || fit.bytes <= 0) return <p className="text-[12px] text-[var(--adf-ui-text-muted)]">Memory: not known for this file.</p>
-  const share = Math.min(1, fit.bytes / hardware.usableBytes)
+  const most = memoryForModels(hardware)
+  const share = Math.min(1, fit.bytes / most)
   const tone = fit.verdict === 'fits' ? 'bg-[var(--adf-ui-success)]' : fit.verdict === 'slow' ? 'bg-[var(--adf-ui-warning)]' : 'bg-[var(--adf-ui-danger)]'
   return (
     <div className="space-y-1.5" aria-live="polite" data-memory={fit.bytes}>
       <div className="flex items-baseline justify-between gap-3 text-[12px]">
         <span className="text-[var(--adf-ui-text-muted)]">
-          <strong className="text-[13px] font-semibold tabular-nums text-[var(--adf-ui-text)]">{formatMemory(fit.bytes)}</strong> of {formatMemory(hardware.usableBytes)}, estimated
+          <strong className="text-[13px] font-semibold tabular-nums text-[var(--adf-ui-text)]">{formatMemory(fit.bytes)}</strong> of {formatMemory(most)}, estimated
         </span>
         <FitLabel fit={fit} hardware={hardware} />
       </div>

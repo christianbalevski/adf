@@ -141,6 +141,12 @@ function installedOf({ cached, folders }: Disk): Installed[] {
   ]
 }
 
+/** Free memory changes all the time: in small steps, most answers to clients stay the same. */
+function inSteps(bytes: number): number {
+  const step = GIB / 8
+  return Math.round(bytes / step) * step
+}
+
 /** Memory; `gigabytes` is for files. */
 function gibibytes(bytes: number): string {
   return `${(bytes / GIB).toFixed(1).replace(/\.0$/, '')} GB`
@@ -561,6 +567,11 @@ class Service implements LocalModelsService {
     return JSON.stringify([parallel, device, models[id] ?? {}, ...(memoryLimitGb > 0 ? [memoryLimitGb] : [])])
   }
 
+  /** A model that a request waits for loaded: until the engine begins with the request, it looks idle. */
+  private noteStarting(id: string): void {
+    if (this.handedOver.has(id)) this.handedOver.set(id, Date.now())
+  }
+
   /** A model loaded: after an update the engine before it is not needed any more. */
   private noteLoaded(id: string): void {
     if (!this.current || !this.active) return
@@ -735,7 +746,7 @@ class Service implements LocalModelsService {
     return this.freeMemory(client, limitBytes - need, model)
   }
 
-  /** In `serial`. Unloads idle models until the others take `most` bytes; false when the rest answer requests. */
+  /** In `serial`. Unloads idle models until the others take `most` bytes. False, and none leaves, when those that answer requests take more. */
   private async freeMemory(client: RouterClient, most: number, except?: string): Promise<boolean> {
     await this.readMemory()
     // One handed over a moment ago is about to load.
@@ -743,10 +754,20 @@ class Service implements LocalModelsService {
     const models = (await this.installed()).filter((m) => m.id !== except && (isInMemory(this.router.get(m.id)) || starting(m.id)))
     const sizes = new Map(await Promise.all(models.map(async (m) => [m.id, Math.max(await this.memoryNeed(m), this.processes.get(m.id) ?? 0)] as const)))
     let total = [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0)
+    const isIdle = async (id: string): Promise<boolean> => {
+      if (starting(id) || this.router.get(id)?.status !== 'loaded') return false
+      if (!await client.isBusy(id)) return true
+      this.lastUsed.set(id, Date.now())
+      return false
+    }
+    const states = await Promise.all([...sizes.keys()].map(async (id) => [id, await isIdle(id)] as const))
+    const idle = states.filter(([, is]) => is).map(([id]) => id)
+    if (total - idle.reduce((sum, id) => sum + sizes.get(id)!, 0) > most) return false
     const order = (id: string): number => (this.settings.models[id]?.keepLoaded ? Number.MAX_SAFE_INTEGER / 2 : 0) + (this.lastUsed.get(id) ?? 0)
-    for (const id of [...sizes.keys()].sort((a, b) => order(a) - order(b))) {
+    for (const id of idle.sort((a, b) => order(a) - order(b))) {
       if (total <= most) break
-      if (starting(id) || this.router.get(id)?.status !== 'loaded' || await client.isBusy(id)) continue
+      // Another app can have sent it a request meanwhile.
+      if (!await isIdle(id)) continue
       this.unloading.add(id)
       try {
         await client.unload(id)
@@ -768,7 +789,10 @@ class Service implements LocalModelsService {
       const value = Promise.all([
         readSystemMemory(this.run, this.system.platform, this.system.ramBytes),
         exe ? readModelProcesses(this.run, this.system.platform, exe) : new Map<string, number>(),
-      ]).then(([memory, processes]) => { this.processes = processes; return memory }).catch(() => undefined)
+      ]).then(([memory, processes]) => {
+        this.processes = processes
+        return memory && { ...memory, usedBytes: inSteps(memory.usedBytes) }
+      }).catch(() => undefined)
       this.memoryRead = { at: Date.now(), value }
     }
     return this.memoryRead.value
@@ -783,6 +807,7 @@ class Service implements LocalModelsService {
   // ---- What the running engine reports ---------------------------------------
 
   private setRouter(models: RouterModel[]): void {
+    for (const { id, status } of models) if (status === 'loaded' && this.router.get(id)?.status === 'loading') this.noteStarting(id)
     this.router = new Map(models.map((model) => [model.id, model]))
     this.routerAt = Date.now()
     this.loadedContexts.clear()
@@ -823,7 +848,10 @@ class Service implements LocalModelsService {
       this.routerAt = 0
       const fraction = loadFraction(data)
       if (data.status === 'loading' && fraction !== undefined) this.loadProgress.set(model, fraction)
-      if (data.status === 'loaded') this.noteLoaded(model)
+      if (data.status === 'loaded') {
+        this.noteLoaded(model)
+        this.noteStarting(model)
+      }
       if (data.status === 'unloaded' && typeof data.exit_code === 'number' && data.exit_code !== 0 && !this.unloading.has(model)) {
         const why = this.loadFailure()
         this.loadErrors.set(model, why)
@@ -1253,13 +1281,14 @@ class Service implements LocalModelsService {
       : `${model} is not on this machine. Its folder may be missing or no longer in the model folders. Choose another model, or add the folder in Settings.`)
   }
 
-  /** Null: `model` has no room next to the models that answer requests. */
+  /** Null: it is not its turn, or `model` has no room next to the models that answer requests. */
   private prepareNow(model: string, mayLoad: () => boolean = () => true): Promise<RouterClient | null> {
     return this.serial(async () => {
+      if (!mayLoad()) return null
       const started = await this.ensureStarted()
       await this.apply()
       const client = this.client ?? started
-      if (!mayLoad() || !(await this.makeRoom(client, model))) return null
+      if (!(await this.makeRoom(client, model))) return null
       this.handedOver.set(model, Date.now())
       this.lastUsed.set(model, Date.now())
       return client
@@ -1281,13 +1310,14 @@ class Service implements LocalModelsService {
     await this.ready
     await this.requireModel(model)
     const turn = { model }
-    const isFirst = (): boolean => {
+    const isNext = (): boolean => {
+      signal?.throwIfAborted()
       const at = this.waiting.indexOf(turn)
       return this.waiting.slice(0, at < 0 ? undefined : at).every((other) => other.model === model)
     }
     try {
       for (;;) {
-        const client = await this.prepareNow(model, isFirst)
+        const client = await this.prepareNow(model, isNext)
         if (client) return client
         if (!this.waiting.includes(turn)) this.waiting.push(turn)
         await new Promise((r) => setTimeout(r, WAIT_MS))
@@ -1424,6 +1454,7 @@ class Service implements LocalModelsService {
   }
 
   recordSpeed(model: string, tokensPerSecond: number): void {
+    this.lastUsed.set(model, Date.now())
     if (Number.isFinite(tokensPerSecond) && tokensPerSecond > 0) this.speeds.set(model, Math.round(tokensPerSecond * 10) / 10)
   }
 

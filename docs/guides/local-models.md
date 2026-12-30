@@ -169,8 +169,9 @@ their prompt cache. It can only lower what ADF uses by itself: on a Mac with 128
 that is about 96 GB.
 
 - The fit labels, the recommended files and the automatic context follow the limit.
-- Before a model loads, idle models leave memory until it fits. The one unused for longest leaves first.
+- Before a model loads, idle models leave memory until it fits. The one unused for longest leaves first, and those with **Keep loaded** last. When that does not free enough, none leaves.
 - A model that answers a request stays. An agent that needs another model waits until it is done, and its chat says `Waiting for memory…`. `adf models load` does not wait: it says that the memory is in use.
+- Agents that wait get their turn in order. An agent that asks later waits too, also when its model is in memory.
 - A model that needs more than the limit by itself does not load. Choose a smaller context or quant.
 
 The engine has no limit of its own, so ADF estimates what a model needs before it loads.

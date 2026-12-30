@@ -89,7 +89,8 @@ export function describeHardware(system: SystemInfo, gpus: LocalGpu[] | undefine
   const estimated = apple && gpus === undefined && mode !== 'cpu'
   const deviceBytes = Math.floor(estimated ? appleBytes : used.length > 0 ? used.reduce((sum, gpu) => sum + gpu.totalBytes, 0) : cpuBytes)
   // A graphics card has the RAM beside it; the others share one memory.
-  const maxBytes = deviceBytes + (used.length > 0 && !apple ? ramReserve(system.ramBytes) : 0)
+  const isCard = !apple && used.some((gpu) => !gpu.integrated)
+  const maxBytes = deviceBytes + (isCard ? ramReserve(system.ramBytes) : 0)
   const limitBytes = limitGb > 0 ? Math.min(limitGb * GIB, maxBytes) : undefined
   return {
     platform: system.platform,

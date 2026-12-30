@@ -241,7 +241,8 @@ async function readLocalHeader(path: string): Promise<GgufHeader> {
 
 /** The best quant that fits: the largest up to 8 bits, since more bits cost memory and speed and add nothing. */
 function recommend(files: CatalogFile[], hardware: LocalHardware, tested?: TestedModel): CatalogFile | undefined {
-  const fits = (file: CatalogFile): boolean => file.fit.verdict !== 'unknown' && file.fit.bytes <= hardware.usableBytes
+  // On the fast device in full. Without a GPU that is the CPU, and nothing is better than `slow`.
+  const fits = ({ fit }: CatalogFile): boolean => fit.verdict === 'fits' || (hardware.backend === 'cpu' && fit.verdict === 'slow')
   if (tested) {
     for (const quant of tested.quants) {
       const file = files.find((entry) => entry.quant === quant)

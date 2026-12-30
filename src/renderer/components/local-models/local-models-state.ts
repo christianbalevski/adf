@@ -85,7 +85,7 @@ export function failureText(err: unknown): string {
 /** Something is on its way: the state is read again after a second. */
 export function isChanging(state: LocalModelsState): boolean {
   return state.engine.status === 'installing' || state.engine.status === 'starting'
-    || state.models.some((m) => m.status === 'downloading' || m.status === 'loading' || m.promptProgress !== undefined)
+    || state.models.some((m) => m.status === 'downloading' || m.status === 'loading' || m.waitsForMemory || m.promptProgress !== undefined)
 }
 
 /** The ids agents can use now. */

@@ -51,6 +51,15 @@ describe('catalog.detail', () => {
     expect(await recommended(4)).toBeUndefined()
   })
 
+  it('recommends the same next to a graphics card when a memory limit leaves room for the prompt cache', async () => {
+    const card = { backend: 'vulkan', unifiedMemory: false, ramBytes: 64 * GIB } as const
+    for (const limitGib of [undefined, 30, 60]) {
+      const machine = hardware(12, { ...card, ...(limitGib && { limitBytes: limitGib * GIB }) })
+      const { files } = await catalog(answers).detail('org/M-GGUF', { ...ctx(12), hardware: machine })
+      expect(files.find((entry) => entry.recommended)?.quant, String(limitGib)).toBe('Q4_K_M')
+    }
+  })
+
   it('does not count a table that stays on disk, for a model in one file', async () => {
     const header = gguf({
       'general.architecture': text('qwen4exp'), 'qwen4exp.block_count': u32(32), 'qwen4exp.embedding_length': u32(4096),
