@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useState, type CSSProperties } from 'react'
 import type { LoopStep } from '../../utils/loop-activity'
 import { useAgentStore } from '../../stores/agent.store'
 import { useNow } from '../../hooks/useNow'
 import { TurnPhase } from '../local-models/TurnPhase'
 import { OrbitalAvatar, useOpenAgentOrbitalSeed } from '../orbital'
 import { formatElapsed } from './overview/overview-tasks-model'
+import { playNext } from './step-moves'
 
 export function stepLabel(step: LoopStep): string {
   switch (step.kind) {
@@ -22,9 +23,17 @@ export function StepLine({ step, model }: { step: LoopStep; model: { provider: s
   const seed = useOpenAgentOrbitalSeed()
   const icon = useAgentStore((s) => s.config?.icon)
   const iconSeed = useAgentStore((s) => s.config?.id)
+  // A new step lets the running move finish: the next one is picked when it ends.
+  const [played, setPlayed] = useState(() => playNext(step.kind))
+  const { move, seconds } = played[played.length - 1]
   return (
     <div className="flex items-center gap-2 px-4 py-2 font-mono text-xs text-[var(--ink-muted)]">
-      <span className="adf-step-avatar flex shrink-0" data-step={step.kind} aria-hidden="true">
+      <span
+        className="adf-step-avatar flex shrink-0"
+        style={{ '--step-move': `adf-step-${move}`, '--step-time': `${seconds}s` } as CSSProperties}
+        onAnimationEnd={() => setPlayed(playNext(step.kind, played))}
+        aria-hidden="true"
+      >
         <OrbitalAvatar seed={seed} icon={icon} iconSeed={iconSeed} size={20} emojiSize={16} animated />
       </span>
       <span className="min-w-0 truncate" role="status">
