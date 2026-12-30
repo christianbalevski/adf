@@ -26,6 +26,7 @@ export class FakeEngine {
   /** Ends every start at once. */
   broken = false
   loaded = new Set<string>()
+  loading = new Set<string>()
   busy = new Set<string>()
   downloading = new Set<string>()
   posts: { path: string; body: Record<string, unknown> }[] = []
@@ -127,7 +128,7 @@ export class FakeEngine {
     switch (`${method} ${url.pathname}`) {
       case 'GET /models':
         if (url.searchParams.has('reload')) this.readSources()
-        return Response.json({ data: [...[...this.failed].map((id) => ({ id, status: { value: 'unloaded', failed: true, exit_code: 1 } })), ...[...new Set([...this.loaded, ...this.downloading])].map((id) => ({ id, status: { value: this.loaded.has(id) ? 'loaded' : 'downloading' }, ...(this.loaded.has(id) && { context_length: 4096 }) }))] })
+        return Response.json({ data: [...[...this.failed].map((id) => ({ id, status: { value: 'unloaded', failed: true, exit_code: 1 } })), ...[...this.loading].map((id) => ({ id, status: { value: 'loading' } })), ...[...new Set([...this.loaded, ...this.downloading])].map((id) => ({ id, status: { value: this.loaded.has(id) ? 'loaded' : 'downloading' }, ...(this.loaded.has(id) && { context_length: 4096 }) }))] })
       case 'GET /slots': return Response.json([{ id: 0, is_processing: this.busy.has(model) }])
       case 'POST /models/load':
         if (this.unloadable.has(model)) {

@@ -746,12 +746,16 @@ class Service implements LocalModelsService {
     return this.freeMemory(client, limitBytes - need, model)
   }
 
-  /** In `serial`. Unloads idle models until the others take `most` bytes. False, and none leaves, when those that answer requests take more. */
-  private async freeMemory(client: RouterClient, most: number, except?: string): Promise<boolean> {
+  /**
+   * In `serial`. Unloads idle models until the others take `most` bytes; false
+   * when those that answer requests take more. To make room for `forModel`,
+   * none leaves in that case.
+   */
+  private async freeMemory(client: RouterClient, most: number, forModel?: string): Promise<boolean> {
     await this.readMemory()
     // One handed over a moment ago is about to load.
     const starting = (id: string): boolean => Date.now() - (this.handedOver.get(id) ?? 0) < HANDOVER_MS
-    const models = (await this.installed()).filter((m) => m.id !== except && (isInMemory(this.router.get(m.id)) || starting(m.id)))
+    const models = (await this.installed()).filter((m) => m.id !== forModel && (isInMemory(this.router.get(m.id)) || starting(m.id)))
     const sizes = new Map(await Promise.all(models.map(async (m) => [m.id, Math.max(await this.memoryNeed(m), this.processes.get(m.id) ?? 0)] as const)))
     let total = [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0)
     const isIdle = async (id: string): Promise<boolean> => {
@@ -762,7 +766,7 @@ class Service implements LocalModelsService {
     }
     const states = await Promise.all([...sizes.keys()].map(async (id) => [id, await isIdle(id)] as const))
     const idle = states.filter(([, is]) => is).map(([id]) => id)
-    if (total - idle.reduce((sum, id) => sum + sizes.get(id)!, 0) > most) return false
+    if (forModel !== undefined && total - idle.reduce((sum, id) => sum + sizes.get(id)!, 0) > most) return false
     const order = (id: string): number => (this.settings.models[id]?.keepLoaded ? Number.MAX_SAFE_INTEGER / 2 : 0) + (this.lastUsed.get(id) ?? 0)
     for (const id of idle.sort((a, b) => order(a) - order(b))) {
       if (total <= most) break
@@ -851,6 +855,9 @@ class Service implements LocalModelsService {
       if (data.status === 'loaded') {
         this.noteLoaded(model)
         this.noteStarting(model)
+        // The next read must not count it as loaded a second time.
+        const known = this.router.get(model)
+        if (known) this.router.set(model, { ...known, status: 'loaded' })
       }
       if (data.status === 'unloaded' && typeof data.exit_code === 'number' && data.exit_code !== 0 && !this.unloading.has(model)) {
         const why = this.loadFailure()

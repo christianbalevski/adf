@@ -564,6 +564,27 @@ describe('the memory limit', () => {
     expect(unloads()).toEqual([A])
   }, 15_000)
 
+  it('does not count a load a second time when the state is read later', async () => {
+    const { service, engine } = limited(2)
+    await service.ensureReady(A)
+    engine.loading.add(A)
+    await vi.waitFor(async () => expect((await h.state()).models.find((m) => m.id === A)?.status).toBe('loading'), { timeout: 5000 })
+    engine.loading.clear()
+    engine.loaded.add(A)
+    engine.emit(A, 'status_change', { status: 'loaded' })
+    await later()
+    await service.call('model.load', { model: B })
+    expect(unloads()).toEqual([A])
+  }, 15_000)
+
+  it('unloads the idle models when the limit gets lower than what a busy one takes', async () => {
+    const { service, engine } = limited(4)
+    for (const model of [A, B]) await service.call('model.load', { model })
+    engine.busy.add(A)
+    await service.call('settings.update', { memoryLimitGb: 1 })
+    await vi.waitFor(() => expect(unloads()).toEqual([B]), { timeout: 3000 })
+  })
+
   it('leaves the number of models alone without a limit', async () => {
     const { service } = limited(0)
     for (const model of [A, B, C]) await service.call('model.load', { model })
