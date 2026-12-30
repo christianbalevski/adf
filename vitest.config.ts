@@ -1,4 +1,5 @@
 import { defineConfig, configDefaults } from 'vitest/config'
+import { timingTests } from './scripts/timing-tests.mjs'
 import { HeaviestFirstSequencer } from './vitest.sequencer'
 
 // .claude/ can hold session worktrees (full repo copies) — scanning them
@@ -11,15 +12,6 @@ import { HeaviestFirstSequencer } from './vitest.sequencer'
 const exclude = [
   ...configDefaults.exclude, '.claude/**', 'skills/*/tests/**',
   ...(process.env.STUDIO_DAEMON_EXCLUDE === '1' ? ['tests/studio-daemon/**'] : []),
-]
-
-// These assert latency budgets of 50-100 ms, which other test files on the same
-// machine use up. They run last, one file at a time.
-const timing = [
-  'tests/daemon-client-routes.test.ts',
-  'tests/daemon-file-batch.test.ts',
-  'tests/daemon-scan-blocking.test.ts',
-  'tests/unit/utils/stall-monitor.test.ts',
 ]
 
 export default defineConfig({
@@ -35,8 +27,8 @@ export default defineConfig({
       { extends: true, test: { name: 'tui', include: ['tests/tui/**/*.test.{ts,tsx}'], setupFiles: ['tests/isolate-user-data.setup.ts', 'tests/tui/theme-env.setup.ts', 'tests/tui/no-browser.setup.ts', 'tests/tui/no-console-window.setup.ts'], pool: 'threads', testTimeout: 15_000 } },
       // 15s, not 5s: many tests open databases or start processes, and share the
       // machine with every other worker. A limit a test sets itself still applies.
-      { extends: true, test: { name: 'unit', exclude: [...exclude, 'tests/tui/**', ...timing], setupFiles: ['tests/isolate-user-data.setup.ts'], testTimeout: 15_000, hookTimeout: 30_000 } },
-      { extends: true, test: { name: 'timing', include: timing, setupFiles: ['tests/isolate-user-data.setup.ts'], testTimeout: 15_000, hookTimeout: 30_000, maxWorkers: 1, sequence: { groupOrder: 1 } } },
+      { extends: true, test: { name: 'unit', exclude: [...exclude, 'tests/tui/**', ...timingTests], setupFiles: ['tests/isolate-user-data.setup.ts'], testTimeout: 15_000, hookTimeout: 30_000 } },
+      { extends: true, test: { name: 'timing', include: timingTests, setupFiles: ['tests/isolate-user-data.setup.ts'], testTimeout: 15_000, hookTimeout: 30_000, maxWorkers: 1, sequence: { groupOrder: 1 } } },
     ],
   },
 })
