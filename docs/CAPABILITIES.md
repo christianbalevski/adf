@@ -38,7 +38,7 @@ Items marked *(planned)* are designed but not shipped yet.
 - **Message a working agent** — a message sent during a turn is delivered at the agent's next safe step. You can also queue it until the turn ends, or end the turn with **Stop**.
 - **Ask and answer** — an agent can pause to ask you a few questions as a form (pick from its options or write your own, skip any) and wait for the reply.
 - **Slash commands** — `/compact`, `/clear`, `/skills`, `/idle`, `/hibernate`, `/stop`, `/off`, one command per installed skill, and [commands that run the agent's lambdas](guides/commands.md) without a model turn.
-- **Use an agent in other apps** — `adf connect` opens an agent in Claude Code, Codex, Cursor and other MCP apps, with the same instructions, memory and files ([guide](cli/connect.md)).
+- **Use an agent in other apps** — `adf connect` opens an agent in Claude Code, Codex, Cursor and other MCP apps, with the same instructions, memory and files. The app can also use the agent's own tools (`--tools`), and Claude Code can save the conversation in the agent's history (`--record`) ([guide](cli/connect.md)).
 - **Telegram** — connect a bot; the agent receives texts, photos, and documents, replies with formatting, and can send real polls and button-based forms.
 - **Discord** — DMs and server channels, slash command, threaded replies, attachments.
 - **Slack** — threads, file upload/download, DMs, no public URL needed.

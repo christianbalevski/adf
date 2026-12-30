@@ -64,7 +64,7 @@ Studio and the CLI share the same settings file and owner identity (OS keychain)
 
 - **One file per agent.** Copy or move the file to copy or move the agent ([what's inside](ADF_SPEC_v0.2.md#13-one-file-one-agent)).
 - **ADF Studio:** a shared desktop and browser interface for agents. Author them, follow their turns, configure their tools and approve restricted tool calls.
-- **Use an agent in other apps:** `adf connect` opens it in Claude Code, Codex, Cursor and other MCP apps, with the same instructions, memory and files ([guide](docs/cli/connect.md)).
+- **Use an agent in other apps:** `adf connect` opens it in Claude Code, Codex, Cursor and other MCP apps, with the same instructions, memory and files. The app can also use the agent's own tools (`--tools`), and Claude Code can save the conversation in the agent's history (`--record`) ([guide](docs/cli/connect.md)).
 - **Browser Studio:** the same interface in a browser, on this computer or on a paired device. Each device chooses its own push alerts for approvals, questions and finished turns ([guide](docs/guides/studio-web.md)).
 - **Mesh view:** every agent is a tile on a hex map. Select groups of agents, send them messages and change their state with buttons or hotkeys.
 - **Local models:** ADF downloads and runs open-weight models on your own computer with llama.cpp, with no other program ([guide](docs/guides/local-models.md)).
