@@ -18,7 +18,7 @@ it.each([
   ['compute_exec', { command: 'npm test', target: 'host' }, 'Running on host: npm test'],
   ['compute_exec', { command: 'npm test', target: 'isolated' }, 'Running in isolated container: npm test'],
   ['compute_exec', { command: 'npm test', target: 'build-box' }, 'Running on build-box: npm test'],
-  ['adf_shell', { command: 'ls' }, 'Running in shell: ls'],
+  ['adf_shell', { command: 'ls' }, 'Running in ADF shell: ls'],
   ['sys_code', { code: '1' }, 'Running code in sandbox'],
   ['sys_lambda', { source: 'lib/utils.ts:parse' }, 'Calling utils.ts:parse'],
   ['fs_transfer', { from: 'vfs', to: 'host', path: 'a/fox.md' }, 'Transferring from ADF to host: fox.md'],

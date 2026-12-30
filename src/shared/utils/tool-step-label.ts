@@ -83,7 +83,7 @@ function loopAction({ action, config }: Record<string, unknown>): Variant {
 }
 
 const LABELS: Readonly<Record<string, Label>> = {
-  adf_shell: { verb: 'Running in shell:', target: ['command'], show: firstLine, bare: 'Running a shell command', writing: 'Writing a shell command' },
+  adf_shell: { verb: 'Running in ADF shell:', target: ['command'], show: firstLine, bare: 'Running an ADF shell command', writing: 'Writing an ADF shell command' },
   compute_exec: { verb: 'Running in compute:', target: ['command'], show: firstLine, bare: 'Running a compute command', writing: 'Writing a compute command', vary: runningIn },
   agent_discover: { verb: 'Looking for', bare: 'Looking for agents' },
   ask: { verb: 'Asking', bare: 'Asking a question', writing: 'Writing a question' },
