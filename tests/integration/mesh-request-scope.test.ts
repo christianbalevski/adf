@@ -30,6 +30,9 @@ afterEach(async () => {
 
 type Execute = (sandboxId: string, call: { arg?: { headers: Record<string, string> } } | undefined) => unknown
 
+// Counted up, so no two servers here share a port: fetch keeps connections per address.
+let nextPort = 39_000 + Math.floor(Math.random() * 1_900)
+
 /** One runtime with a `localhost` agent (agent-1) and a `lan` agent (agent-2), served on loopback. */
 async function standUp(opts: { config?: Partial<AgentConfig>; execute?: Execute } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-scope-'))
@@ -61,7 +64,7 @@ async function standUp(opts: { config?: Partial<AgentConfig>; execute?: Execute 
     mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor, handler, sandbox, null)
     cleanups.push(() => { mesh.unregisterAgent(filePath); agent.dispose() })
   }
-  const port = 39000 + Math.floor(Math.random() * 2000)
+  const port = nextPort++
   const server = new MeshServer(sandbox, { get: (k: string) => (k === 'meshPort' ? port : undefined) })
   server.setMeshManager(mesh)
   server.setWsConnectionManager({ handleInboundUpgrade: (_f: string, socket: { close(): void }) => socket.close() } as unknown as WsConnectionManager)
