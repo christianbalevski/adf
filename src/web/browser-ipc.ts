@@ -1,3 +1,4 @@
+import { browserAppearance } from './browser-appearance'
 import { browserId, readStored } from './browser-storage'
 import { splitRuntimeTag } from '../shared/runtime-tag'
 import { IPC } from '../shared/constants/ipc-channels'
@@ -68,6 +69,7 @@ export function browserIpc(transport: WebTransport, storageScope: string, recove
   // Separate pending messages and unsaved edits across browser sign-ins. The
   // server supplies a non-authenticating identifier, never the session cookie.
   if (![storageScope, recoveryScope].every(scope => /^[a-zA-Z0-9_-]{16,128}$/.test(scope))) throw new Error('Invalid browser storage scope. Sign in again.')
+  const appearance = browserAppearance(recoveryScope)
   const prefix = `adf.web.session.${storageScope}.`
   const RECOVERY_KEY = `adf.web.recovery.${recoveryScope}`
   const TAB_PREFIX = prefix + 'tab.'
@@ -156,7 +158,10 @@ export function browserIpc(transport: WebTransport, storageScope: string, recove
     if (!isAgent && storedTabs().some(([, tab]) => tab.closed && tab.queue.length > 0 && Date.now() - tab.seen >= TAB_STALE_MS)) transport.emit(IPC.QUEUE_HANDOVER_READY)
   }
   const timer = window.setInterval(() => { try { heartbeat(); notifyTabs() } catch (error) { console.error('[Studio Web storage]', error) } }, 4000)
-  window.addEventListener('storage', (event) => { if (event.key?.startsWith(TAB_PREFIX)) notifyTabs() })
+  window.addEventListener('storage', (event) => {
+    if (event.key?.startsWith(TAB_PREFIX)) notifyTabs()
+    if (event.key === appearance.key) transport.emit(IPC.APPEARANCE_CHANGED, appearance.read())
+  })
   window.addEventListener('pagehide', () => {
     window.clearInterval(timer)
     if (isAgent) {
@@ -173,6 +178,10 @@ export function browserIpc(transport: WebTransport, storageScope: string, recove
       const { runtimeId, args } = splitRuntimeTag(rawArgs)
       if (runtimeId && runtimeId !== 'local') throw new Error('Open the other daemon’s Studio URL to use that runtime.')
       switch (channel) {
+        case IPC.SETTINGS_GET:
+          return { ...await transport.invoke(channel, ...args), ...appearance.read() }
+        case IPC.SETTINGS_SET:
+          return appearance.set(args[0], other => transport.invoke(channel, other))
         case IPC.APP_GET_FULLSCREEN: return !!document.fullscreenElement
         case IPC.APP_SET_FULLSCREEN:
           if (args[0] && !document.fullscreenElement) await document.documentElement.requestFullscreen()

@@ -62,6 +62,77 @@ describe('browser IPC session storage isolation', () => {
   function ipc(scope: string, recoveryScope = scope, clientId = 'same-browser-tab') {
     return browserIpc(new WebTransport(clientId, scope, () => {}, vi.fn(), class {} as typeof EventSource), scope, recoveryScope)
   }
+  function settings(scope = 'first-session-scope', identity = 'same-device-identity') {
+    const transport = new WebTransport('tab', scope, () => {}, vi.fn(), class {} as typeof EventSource)
+    const invoke = vi.spyOn(transport, 'invoke').mockImplementation(async channel =>
+      channel === IPC.SETTINGS_GET ? { theme: 'light', uiScale: 1, providers: ['remote'] } : { success: true })
+    const api = browserIpc(transport, scope, identity)
+    return { invoke, api, read: () => api.invoke(IPC.SETTINGS_GET), write: (patch: object) => api.invoke(IPC.SETTINGS_SET, patch) }
+  }
+
+  it('defaults installed Studio to System and restores explicit choices after session replacement', async () => {
+    setup()
+    expect((await settings().read()).theme).toBe('light')
+    const persist = vi.fn().mockResolvedValue(false)
+    vi.stubGlobal('navigator', { standalone: true, storage: { persist } })
+    const first = settings()
+    expect((await first.read()).theme).toBe('system')
+    const prefs = { theme: 'light', uiFont: 'custom', uiFontCustom: 'Demo Sans', agentAvatars: 'emoji' }
+    await first.write(prefs)
+    await first.write({ inAppNotificationsEnabled: false })
+    expect(persist).toHaveBeenCalledOnce()
+    expect(first.invoke).toHaveBeenCalledTimes(1) // only GET, even if the phone suspends immediately
+    const next = settings('second-session-scope')
+    expect(await next.read()).toMatchObject({ ...prefs, inAppNotificationsEnabled: false })
+    expect((await settings('second-session-scope', 'other-device-identity').read()).theme).toBe('system')
+    await next.write({ theme: 'dark' })
+    expect((await settings('third-session-scope').read()).theme).toBe('dark')
+    await next.write({ theme: 'system' })
+    expect((await settings('fourth-session-scope').read()).theme).toBe('system')
+  })
+
+  it('keeps runtime settings and push choices on the host and refuses a failed mixed save', async () => {
+    const local = setup()
+    const first = settings()
+    const remote = { providers: [{ apiKey: 'secret' }], finishedNotificationsEnabled: false }
+    await first.write({ ...remote, theme: 'dark', uiScale: 1.25 })
+    expect(first.invoke).toHaveBeenCalledWith(IPC.SETTINGS_SET, remote)
+    expect(local.length).toBe(1)
+    const key = local.key(0)!
+    expect(JSON.parse(local.getItem(key)!)).toEqual({ theme: 'dark', uiScale: 1.25 })
+    first.invoke.mockResolvedValueOnce({ success: false })
+    expect(await first.write({ ...remote, theme: 'light' })).toEqual({ success: false })
+    expect(await first.read()).toMatchObject({ theme: 'dark', uiScale: 1.25, providers: ['remote'] })
+    local.setItem(key, JSON.stringify({ theme: 'invalid', providers: ['stale'], finishedNotificationsEnabled: false }))
+    expect(await first.read()).toEqual({ theme: 'light', uiScale: 1, providers: ['remote'] })
+  })
+
+  it('shares changes with open tabs of the same identity and keeps unrelated preferences', async () => {
+    const local = setup()
+    const first = settings()
+    const second = settings('second-session-scope')
+    const changed = vi.fn()
+    first.api.on(IPC.APPEARANCE_CHANGED, changed)
+    await first.write({ uiFont: 'inter' })
+    await second.write({ agentAvatars: 'emoji' })
+    const listener = vi.mocked(window.addEventListener).mock.calls.find(([name]) => name === 'storage')![1] as EventListener
+    listener({ key: 'adf.web.appearance.someone-else' } as StorageEvent)
+    expect(changed).not.toHaveBeenCalled()
+    listener({ key: local.key(0) } as StorageEvent)
+    expect(changed).toHaveBeenCalledWith(undefined, { uiFont: 'inter', agentAvatars: 'emoji' })
+  })
+
+  it('opens with System if saved data is corrupt and reports a refused save', async () => {
+    const local = setup()
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(display-mode: standalone)' }))
+    const first = settings()
+    await first.write({ theme: 'dark' })
+    local.setItem(local.key(0)!, '{bad')
+    expect((await first.read()).theme).toBe('system')
+    vi.spyOn(local, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    await expect(first.write({ theme: 'light' })).rejects.toThrow('could not save your appearance')
+  })
+
   it('does not silently perform a browser-local operation for another runtime', async () => {
     setup()
     await expect(ipc('first-session-scope').invoke(IPC.FILE_REVEAL, { $runtime: 'another-daemon' }, { filePath: '/agent.adf' })).rejects.toThrow('other daemon')

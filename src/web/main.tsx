@@ -3,6 +3,7 @@ import { installWebViewport } from './viewport'
 import { appleMobile, installed, clearPush, configurePush, connectNotificationLinks, connectPwa, pushAvailability, reloadStudio, watchTouchIcon } from './pwa'
 import { useCompactSignIn } from '../renderer/hooks/useCompactWebLayout'
 import { takeLaunchTicket, readBrowserSession, redeemLaunchTicket, startBrowserPairing, pollBrowserPairing, type BrowserSession, type BrowserPairing, BrowserSessionRenewal } from './login'
+import { browserAppearance } from './browser-appearance'
 import { browserMediaUrl } from './media-url'
 import { claimBrowserClient, readStored } from './browser-storage'
 import { setMediaUrlResolver } from '../renderer/utils/media-url'
@@ -110,6 +111,11 @@ async function mountStudio(storageScope: string, recoveryScope: string, onState:
   // Renderer modules read adfApi during initialization: load only after the
   // shared facade exists, exactly as Electron's preload runs before the page.
   scheme.removeEventListener('change', syncLaunchTheme)
+  // Resolve the local choice before the first Studio render, even on a
+  // slow connection. The normal settings load reads the same preference.
+  const { useAppStore } = await import('../renderer/stores/app.store')
+  const { theme } = browserAppearance(recoveryScope).read()
+  if (theme === 'system' || theme === 'light' || theme === 'dark') useAppStore.getState().setTheme(theme)
   await import('../renderer/main')
   await connectPwa()
 }
