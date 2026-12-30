@@ -110,7 +110,7 @@ const LABELS: Readonly<Record<string, Label>> = {
   msg_delete: { verb: 'Deleting', bare: 'Deleting messages' },
   msg_list: { verb: 'Checking', bare: 'Checking messages' },
   msg_read: { verb: 'Reading', bare: 'Reading messages' },
-  msg_send: { verb: 'Messaging', target: ['recipient'], bare: 'Writing a message' },
+  msg_send: { verb: 'Sending message to', target: ['recipient'], bare: 'Sending message', writing: 'Writing a message' },
   msg_update: { verb: 'Updating', bare: 'Updating messages', vary: ({ status }) => ({ bare: pick(MESSAGE_CHANGES, status) }) },
   npm_install: { verb: 'Installing', target: ['name'], bare: 'Installing a package' },
   npm_uninstall: { verb: 'Removing', target: ['name'], bare: 'Removing a package' },

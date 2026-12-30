@@ -31,7 +31,8 @@ it.each([
   ['sys_fetch', { url: 'https://example.com/a?key=secret' }, 'Fetching example.com'],
   ['mcp_install', { url: 'https://example.com/mcp?key=secret' }, 'Installing example.com'],
   ['sys_fetch', { url: 'nonsense' }, 'Fetching a page'],
-  ['msg_send', { recipient: 'agent-2', content: 'hi' }, 'Messaging agent-2'],
+  ['msg_send', { recipient: 'agent-2', content: 'hi' }, 'Sending message to agent-2'],
+  ['msg_send', { parent_id: 'm', content: 'hi' }, 'Sending message'],
   ['mcp_github_create_issue', { title: 'x' }, 'mcp_github_create_issue'],
   ['constructor', {}, 'constructor'],
 ])('%s %j reads "%s"', (tool, input, text) => {
@@ -41,6 +42,7 @@ it.each([
 it('never says a command or code runs while the model still writes it', () => {
   expect(toolStepLabel('compute_exec', { command: 'npm test' }, 'writing')).toBe('Writing a compute command')
   expect(toolStepLabel('sys_code', undefined, 'writing')).toBe('Writing code')
+  expect(toolStepLabel('msg_send', { recipient: 'agent-2' }, 'writing')).toBe('Writing a message')
 })
 
 it.each([
@@ -50,6 +52,8 @@ it.each([
   ['sys_code', {}, 'Ran code in sandbox'],
   ['sys_set_state', { state: 'idle' }, 'Set state to idle'],
   ['fs_transfer', { from: 'shared', to: 'vfs', path: 'fox.md' }, 'Transferred from shared container to ADF: fox.md'],
+  ['msg_send', { recipient: 'agent-2', content: 'hi' }, 'Sent message to agent-2'],
+  ['msg_send', { parent_id: 'm', content: 'hi' }, 'Sent message'],
   ['mcp_github_create_issue', {}, 'mcp_github_create_issue'],
 ])('%s %j is done as "%s"', (tool, input, text) => {
   expect(toolStepLabel(tool, input, 'done')).toBe(text)
