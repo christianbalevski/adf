@@ -1940,7 +1940,7 @@ Commands:
                                   repository name takes the recommended file.
                                   Ctrl-C stops watching, not the download
   models pause|delete <model>    Pause a download, or delete a model (asks;
-                                  --yes)
+                                  --yes does not, and needs the whole name)
   models use <agent> <model>     Put an agent on a local model
   models load|unload|benchmark <model>
                                   Put a model in memory, take it out, or measure

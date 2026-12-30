@@ -40,7 +40,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf models search [query]` | The recommended models, or a search of Hugging Face |
 | `adf models show <repo>` | A repository's files, and how each fits this computer |
 | `adf models download <model> [--wait]` | Download a model, or continue a download; a repository name takes the recommended file. Ctrl-C stops watching, not the download |
-| `adf models pause\|delete <model>` | Pause a download, or delete a model (asks; `--yes` does not, and needs the whole name) |
+| `adf models pause\|delete <model>` | Pause a download, or delete a model (asks; --yes does not, and needs the whole name) |
 | `adf models use <agent> <model>` | Put an agent on a local model |
 | `adf models load\|unload\|benchmark <model>` | Put a model in memory, take it out, or measure its speed |
 | `adf models options <model> [--context 32k] [--kv-cache <type>] [--speculative on\|off]` | Show or change how a model runs (every option: adf models help) |
