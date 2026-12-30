@@ -59,6 +59,12 @@ Tool-level logging includes:
 - **adf_call** — Sandbox-to-tool call routing with error categories (`EXCLUDED_TOOL`, `NOT_FOUND`, `DISABLED`, `REQUIRES_AUTHORIZED_CODE`, etc.)
 - **model_invoke** — One `llm_call` entry per `adf.model_invoke` call, with the model and token counts in `data`
 
+### Other Apps
+
+Apps connected with [`adf connect`](../cli/connect.md) log with origin `harness`:
+- **tool_call** — The app called one of the agent's tools (`--tools`). `target` is the tool; `data` has the app's name, `is_error` and any `error_code`, not the input or the result. A failed call has level `warn`.
+- **turn_recorded** — A turn from the app was added to the agent's history (`--record`). `target` is the turn's key; `data` has the app, `first_seq` and `last_seq`. This entry does not fire `on_logs`. It is how a turn that is sent twice is recognized, so keep level `info` for this origin.
+
 ### Mesh Delivery
 
 Mesh message delivery logs:

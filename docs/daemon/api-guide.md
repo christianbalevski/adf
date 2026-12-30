@@ -17,6 +17,7 @@ is a complete typed client, shared by the terminal app and Studio).
 - [Agents and files](#agents-and-files)
 - [Loops](#loops)
 - [Chat turns and reading results](#chat-turns-and-reading-results)
+- [Agents in other apps](#agents-in-other-apps)
 - [The event stream](#the-event-stream)
 - [Approvals, questions and suspends (HIL)](#approvals-questions-and-suspends-hil)
 - [Owner identity](#owner-identity)
@@ -410,6 +411,48 @@ export async function chat(agent: string, text: string, loop = 'main'): Promise<
 and may not claim the owner's voice (`data.message.source: "user"` is `400`):
 use `/chat` to send a message as the owner. See
 [the reference](api-reference.md) before using it.
+
+## Agents in other apps
+
+An app with its own model, for example Claude Code, can call an agent's tools
+and add its own turns to the agent's history. Neither call runs a model turn in
+ADF. [`adf connect`](../cli/connect.md) uses both routes with `--tools` and
+`--record`: use it when the app supports MCP. Both routes are marked
+`x-adf-stability: experimental` in `openapi.json`.
+
+| Goal | Call |
+|------|------|
+| List the tools, with their input schemas | `GET /agents/:id/tools` |
+| Call a tool as the agent | `POST /agents/:id/tools/:name/call {input, harness: {name, version?}}`: `{content, isError, errorCode?}` |
+| Add a turn to the history | `POST /agents/:id/turns/record {key, harness, messages: [{role, text}], loop?, model?}`: `201 {duplicate: false, firstSeq, lastSeq}` |
+
+`harness.name` is the name of the app. It is in the agent's log, and in the
+approval request for a protected file.
+
+**Tool calls**
+
+- The agent MUST be running: the call does not start it (`409`
+  `agent_not_running`).
+- The rules for the agent's
+  [unauthorized code](../guides/authorized-code.md) apply. A tool that is off
+  or restricted is refused.
+- A refused or failed call answers `200` with `isError: true`. Read `isError`,
+  not only the status.
+- A write to a protected file waits for the owner's approval. If your client
+  stops waiting, the call continues: do not send it again before you check its
+  effect.
+
+**Recorded turns**
+
+- Send a turn when it is complete: 1 to 200 messages, each with the role `user`
+  or `assistant` and a text.
+- `key` identifies the turn. Use the same key when you send a turn again: a key
+  that is in the agent's log adds nothing and answers `200 {duplicate: true}`.
+  This does not work if the log was cleared or the agent's logging settings
+  drop the entry.
+- `loop` is `main` by default. While that loop runs a turn of its own, the call
+  waits up to 30 seconds, then answers `409` `loop_busy`. Send it again later.
+- No trigger fires.
 
 ## The event stream
 
@@ -926,7 +969,7 @@ from Fastify as `{statusCode, code, error, message}`.
 | `403` | Refused by a guard or policy | `host_not_allowed`, `cross_origin`, `loopback_only`, `device_token_refused`, `setting_not_writable`, `wrong_passphrase`, `wrong_password`, `AGENT_REVIEW_REQUIRED` |
 | `404` | Unknown agent (or not loaded), loop, task, file, template, ask | `not_found`, `ask_not_found`, `template_missing` |
 | `405` | Read-only settings store, operation not available | `read_only`, `not_supported` |
-| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `keychain_unavailable`, `nothing_to_unlock`, `claim_required`, `agent_running`, `access_changed`, `binding_changed`, `not_checkable`, `agent_leased` (another runtime on this machine runs the file), `agent_file_busy` (another program writes the file), `agent_file_read_only`, `read_only` (a review cannot be recorded in a read-only settings store), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, `owner_locked` (the agent waits for the owner identity: unlock it), `review_changed` (the file is not the one whose review was shown), `file_damaged` (no review of a damaged file), and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
+| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `keychain_unavailable`, `nothing_to_unlock`, `claim_required`, `agent_running`, `loop_busy`, `access_changed`, `binding_changed`, `not_checkable`, `agent_leased` (another runtime on this machine runs the file), `agent_file_busy` (another program writes the file), `agent_file_read_only`, `read_only` (a review cannot be recorded in a read-only settings store), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, `owner_locked` (the agent waits for the owner identity: unlock it), `review_changed` (the file is not the one whose review was shown), `file_damaged` (no review of a damaged file), and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
 | `422` | Accepted input, but the result could not be produced | `schema_altered` (an agent file whose database structure is not one that ADF makes), `config_unreadable` (an agent file whose config is not a JSON object, is nested too deep, or has an id or a name that is not text), `template_unreviewed`, `load_failed`, `saved_not_in_effect` (a config save, also by adding or removing an agent's provider: saved, but the provider of its new model can't be built, so requests still go to the old model; see [Saved models that are not in effect](#saved-models-that-are-not-in-effect)) |
 | `502` | An upstream model call failed | (compaction) |
 | `503` | That service is not configured on this daemon | `unavailable` |

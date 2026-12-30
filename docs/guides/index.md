@@ -38,7 +38,7 @@ Most guides have YAML frontmatter (`type`, `description`, `see_also`) in the age
 - **inner-loops.md** — the main loop plus up to 16 inner loops (side loops) in one agent, the loop_* tools, and per-loop pacing
 - **compute.md** — shared/isolated containers, private VMs, your own containers and SSH servers, host command execution, and network limits
 - **mcp-integration.md** — connecting external MCP tool servers and allowing them per agent
-- **../cli/connect.md** — use an agent in Claude Code, Codex, Cursor or another MCP app with `adf connect`: setup, what the app can do, limits
+- **../cli/connect.md** — use an agent in Claude Code, Codex, Cursor or another MCP app with `adf connect`: setup, the agent's tools (`--tools`), saved conversations (`--record`), limits
 - **other-harnesses.md** — continue a text conversation from an `.adf` file in another harness (your own loop or an agent SDK), then return the file to ADF: limits, read access, write rules, close, check
 
 ## Knowledge Base

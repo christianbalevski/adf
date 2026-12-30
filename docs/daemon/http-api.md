@@ -80,6 +80,7 @@ Paths write a parameter as `:id` (the reference writes `{id}`); `{a,b}` lists al
 | Agents and files | `/agents`, `/agents/load`, `/agents/:id/{start,stop,unload,interrupt,abort,state,status,vitals,activity}`, `/agents/autostart`, `/agents/review[/accept]`, `/agents/limit-access`, `/agents/claim`, `/tracked-dirs` | [Agents and files](api-guide.md#agents-and-files) |
 | Loops | `/agents/:id/loops[/:name]`, `loop` on chat, history, abort, interrupt, compact and timers | [Loops](api-guide.md#loops) |
 | Chat and history | `POST /agents/:id/chat`, `GET\|DELETE /agents/:id/chat`, `GET /agents/:id/loop`, `POST /agents/:id/trigger` | [Chat turns](api-guide.md#chat-turns-and-reading-results) |
+| Agents in other apps | `POST /agents/:id/tools/:name/call`, `POST /agents/:id/turns/record` | [Agents in other apps](api-guide.md#agents-in-other-apps) |
 | Approvals, asks, suspends | `/agents/:id/tasks[...]`, `/agents/:id/asks[...]`, `/agents/:id/suspend/respond` | [HIL](api-guide.md#approvals-questions-and-suspends-hil) |
 | Owner identity | `/identity`, `/identity/{create,restore,import,unlock,lock,confirm-backup,trust-daemon,untrust-daemon}` | [Owner identity](api-guide.md#owner-identity) |
 | Credentials | `/agents/:id/identity[...]`, `/agents/:id/{adapters,mcp}/credentials`, `/agents/:id/providers/:providerId/credential[s]` | [Credentials](api-guide.md#credentials) |

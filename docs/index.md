@@ -29,7 +29,7 @@ ADF Studio is the graphical interface for working with these files. The daemon s
 - [Daemon HTTP API Overview](daemon/http-api.md) — The API at a glance, by area
 - [ADF CLI](cli/index.md) — Command-line client for agent control, resources, diagnostics, events, and chat
 - [Terminal app](cli/terminal-app.md) — `adf` with no command: your agents, their loops and transcripts, approvals, files and live events
-- [Use an Agent in Other Apps](cli/connect.md) — `adf connect`: an agent in Claude Code, Codex, Cursor and other MCP apps
+- [Use an Agent in Other Apps](cli/connect.md) — `adf connect`: an agent in Claude Code, Codex, Cursor and other MCP apps, with its tools and saved conversations as options
 - [Daemon Runtime Settings](daemon/runtime-settings.md) — The settings file, providers, MCP, channels, compute, mesh, and the settings API
 - [Daemon Runtime Architecture](daemon/runtime-architecture.md) — RuntimeService, AgentRuntimeBuilder, the request guard, triggers, MCP, channels, compute, and mesh
 - [Daemon Operations](daemon/operations.md) — Running and stopping the daemon, data directory, ports, access token, compatibility, and troubleshooting
