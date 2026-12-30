@@ -21,6 +21,8 @@ import { RemoteMark } from '../common/RemoteMark'
 import { LOCAL_LABEL } from '../../../shared/runtime-name'
 import { loopColor } from '../../utils/loop-color'
 import { useCompactThreshold } from '../local-models/useCompactThreshold'
+import { MemoryPill } from '../local-models/MemoryPill'
+import { LOCAL_PROVIDER_ID } from '../../../shared/types/local-models.types'
 import { ContextBreakdownModal, formatTokens, resolveLoopThreshold } from './ContextBreakdownModal'
 import { SubscriptionPill } from './SubscriptionPill'
 import { onlyToolCallsLeft, type AppUpdateState, type EmergencyStopResult, type GenerationTiming } from '../../../shared/types/ipc.types'
@@ -367,7 +369,10 @@ export function StatusBar({ studioOnly = false, onNavigate }: { studioOnly?: boo
         onOpenBreakdown={() => setBreakdownOpen(true)}
       />
       {/* The subscription the model draws on, when it is one: its tightest quota window. */}
-      {!compact && <SubscriptionPill providerId={viewedProvider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />}
+      {/* A local model has no subscription: the memory of the loaded models is in its place. */}
+      {!compact && (viewedProvider === LOCAL_PROVIDER_ID
+        ? <MemoryPill runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />
+        : <SubscriptionPill providerId={viewedProvider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />)}
       <ContextBreakdownModal
         open={breakdownOpen}
         onClose={() => setBreakdownOpen(false)}

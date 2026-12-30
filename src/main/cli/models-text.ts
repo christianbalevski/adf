@@ -1,8 +1,9 @@
 /** Words, numbers and options of local models, as `adf models` and the terminal app's /models show and read them. */
 
+import { modelMemory } from '../../shared/local-models/memory'
 import type {
   EngineInfo, FitVerdict, GgufFacts, KvCacheType, LocalDeviceMode, LocalHardware, LocalModel, LocalModelOptions,
-  LocalModelsSettings, TransferProgress,
+  LocalModelsSettings, LocalModelsState, TransferProgress,
 } from '../../shared/types/local-models.types'
 
 export const KV_CACHE_TYPES: KvCacheType[] = ['f16', 'q8_0', 'q4_0']
@@ -57,6 +58,17 @@ export const features = (facts: GgufFacts, vision: boolean): string =>
 export function machineText(hw: LocalHardware): string {
   const gpus = hw.unifiedMemory ? [] : hw.gpus.filter(g => !g.integrated).map(g => `${g.name} ${memorySize(g.totalBytes)}`)
   return [hw.cpu, `${memorySize(hw.ramBytes)} memory`, ...gpus, BACKEND_TEXT[hw.backend], `${memorySize(hw.usableBytes)} for models`].join(', ')
+}
+
+/** `models 24 GB of 64 GB, system 40 GB of 128 GB` */
+export function memoryText(state: LocalModelsState): string {
+  const { usedBytes, mostBytes, short } = modelMemory(state)
+  const { memory } = state
+  return [
+    `models ${usedBytes ? memorySize(usedBytes) : '0 GB'} of ${memorySize(mostBytes)}`,
+    memory ? `system ${memorySize(memory.usedBytes)} of ${memorySize(memory.totalBytes)}` : '',
+    short ? (memory?.high ? 'the system is short of memory' : 'over the limit') : '',
+  ].filter(Boolean).join(', ')
 }
 
 export const PENDING_TEXT = 'The new settings apply when the current request ends.'
@@ -182,6 +194,7 @@ const READ_SETTING: { [K in SettingKey]: (value: string) => LocalModelsSettings[
   parallel: v => readWhole('parallel', v, 1),
   maxLoaded: v => readWhole('maxLoaded', v, 1),
   idleMinutes: v => readWhole('idleMinutes', v),
+  memoryLimitGb: v => (isAuto(v) ? 0 : readWhole('memoryLimitGb', v.replace(/\s*gb$/i, ''))),
   port: v => {
     const port = readWhole('port', v, 1)
     if (port > 65535) throw new Error('port: use a number up to 65535.')

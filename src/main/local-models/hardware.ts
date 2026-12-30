@@ -1,5 +1,6 @@
 /** What a model can run on: the engine's own device list, plus RAM and CPU. */
 import type { LocalDeviceMode, LocalGpu, LocalHardware } from '../../shared/types/local-models.types'
+import { ramReserve } from '../../shared/local-models/fit'
 import type { RunCommand } from './engine-install'
 
 const MIB = 1024 * 1024
@@ -78,7 +79,7 @@ export function deviceOption(system: Pick<SystemInfo, 'platform' | 'arch'>, gpus
 }
 
 /** `gpus`: the engine's device list; undefined before the engine is installed, or when it could not be read. */
-export function describeHardware(system: SystemInfo, gpus: LocalGpu[] | undefined, mode: LocalDeviceMode): LocalHardware {
+export function describeHardware(system: SystemInfo, gpus: LocalGpu[] | undefined, mode: LocalDeviceMode, limitGb = 0): LocalHardware {
   const apple = isAppleSilicon(system)
   const used = selectDevices(gpus ?? [], mode)
   // What the system and other programs keep.
@@ -86,6 +87,11 @@ export function describeHardware(system: SystemInfo, gpus: LocalGpu[] | undefine
   // An estimate of Metal's working set limit. Metal's own number replaces it once the engine is installed.
   const appleBytes = system.ramBytes * (system.ramBytes <= 36 * GIB ? 2 / 3 : 3 / 4)
   const estimated = apple && gpus === undefined && mode !== 'cpu'
+  const deviceBytes = Math.floor(estimated ? appleBytes : used.length > 0 ? used.reduce((sum, gpu) => sum + gpu.totalBytes, 0) : cpuBytes)
+  // A graphics card has the RAM beside it; the others share one memory.
+  const isCard = !apple && used.some((gpu) => !gpu.integrated)
+  const maxBytes = deviceBytes + (isCard ? ramReserve(system.ramBytes) : 0)
+  const limitBytes = limitGb > 0 ? Math.min(limitGb * GIB, maxBytes) : undefined
   return {
     platform: system.platform,
     arch: system.arch,
@@ -95,7 +101,9 @@ export function describeHardware(system: SystemInfo, gpus: LocalGpu[] | undefine
     unifiedMemory: apple,
     gpus: gpus ?? [],
     backend: estimated ? 'metal' : used.length === 0 ? 'cpu' : used[0].device.startsWith('MTL') ? 'metal' : 'vulkan',
-    usableBytes: Math.floor(estimated ? appleBytes : used.length > 0 ? used.reduce((sum, gpu) => sum + gpu.totalBytes, 0) : cpuBytes),
+    usableBytes: Math.min(deviceBytes, limitBytes ?? Infinity),
+    ...(limitBytes !== undefined && { limitBytes }),
+    maxBytes,
   }
 }
 

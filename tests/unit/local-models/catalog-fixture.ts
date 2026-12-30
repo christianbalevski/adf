@@ -5,7 +5,7 @@ export const GIB = 1024 ** 3
 export function hardware(usableGib: number, extra: Partial<LocalHardware> = {}): LocalHardware {
   return {
     platform: 'darwin', arch: 'arm64', cpu: 'Test CPU', cores: 8, ramBytes: usableGib * GIB * 1.5,
-    unifiedMemory: true, gpus: [], backend: 'metal', usableBytes: usableGib * GIB, ...extra,
+    unifiedMemory: true, gpus: [], backend: 'metal', usableBytes: usableGib * GIB, maxBytes: usableGib * GIB, ...extra,
   } as LocalHardware
 }
 

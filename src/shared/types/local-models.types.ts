@@ -59,6 +59,8 @@ export interface LocalModelsSettings {
   maxLoaded: number
   /** Minutes without a request before a model leaves memory; 0 = never. */
   idleMinutes: number
+  /** GiB that all loaded models can take together, with their context and prompt cache; 0 = automatic. */
+  memoryLimitGb: number
   /** Port of the engine's server. When it is in use, the engine takes a free one. */
   port: number
   models: Record<string, LocalModelOptions>
@@ -71,6 +73,7 @@ export const DEFAULT_LOCAL_MODELS_SETTINGS: LocalModelsSettings = {
   parallel: 1,
   maxLoaded: 1,
   idleMinutes: 30,
+  memoryLimitGb: 0,
   port: LOCAL_SERVER_DEFAULT_PORT,
   models: {},
 }
@@ -98,8 +101,20 @@ export interface LocalHardware {
   gpus: LocalGpu[]
   /** What the engine runs on with the current settings. */
   backend: 'metal' | 'vulkan' | 'cpu'
-  /** Memory a model can use on the fast device: the GPU's, or RAM less a reserve on CPU. */
+  /** Memory a model can use on the fast device: the GPU's, or RAM less a reserve on CPU; never more than the owner's limit. */
   usableBytes: number
+  /** The owner's limit for all loaded models together. */
+  limitBytes?: number
+  /** The most a limit can be on this machine. */
+  maxBytes: number
+}
+
+export interface SystemMemory {
+  /** By all programs. */
+  usedBytes: number
+  totalBytes: number
+  /** The machine is short of memory. */
+  high: boolean
 }
 
 /** `fits`: runs on the fast device. `slow`: runs, partly or fully on the CPU. `too-large`: not enough memory. `unknown`: no size data. */
@@ -203,6 +218,10 @@ export interface LocalModel {
   /** A draft head is on disk. */
   draft?: SidecarKind
   fit?: ModelFit
+  /** While in memory: what it takes, measured where the system tells, else estimated. */
+  memoryBytes?: number
+  /** A request waits until other models leave memory. */
+  waitsForMemory?: boolean
   /** Tokens each request can use, as the engine reports it or as it will load. */
   context?: number
   options: LocalModelOptions
@@ -218,6 +237,7 @@ export interface LocalModelsState {
   hardware: LocalHardware
   models: LocalModel[]
   modelsDir: string
+  memory?: SystemMemory
   freeDiskBytes?: number
   /** Model folders of other apps found on this machine and not in `settings.folders`. */
   foundFolders: { path: string; app: string; models: number }[]

@@ -85,7 +85,7 @@ export function failureText(err: unknown): string {
 /** Something is on its way: the state is read again after a second. */
 export function isChanging(state: LocalModelsState): boolean {
   return state.engine.status === 'installing' || state.engine.status === 'starting'
-    || state.models.some((m) => m.status === 'downloading' || m.status === 'loading' || m.promptProgress !== undefined)
+    || state.models.some((m) => m.status === 'downloading' || m.status === 'loading' || m.waitsForMemory || m.promptProgress !== undefined)
 }
 
 /** The ids agents can use now. */
@@ -191,7 +191,7 @@ export async function saveLocalModelsSettings(api: AdfApi, change: Partial<Omit<
   entry.text = ''
   const outcome = await runLocalModels(api, 'settings', 'settings.update', change)
   if (outcome.ok) {
-    if ('device' in change || 'parallel' in change) patch(entry, { catalog: {}, details: {} })
+    if ('device' in change || 'parallel' in change || 'memoryLimitGb' in change) patch(entry, { catalog: {}, details: {} })
     return { ok: true }
   }
   if (before) patch(entry, { state: before })

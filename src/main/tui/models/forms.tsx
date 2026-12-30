@@ -100,7 +100,7 @@ export function OptionsForm({ model, save, ...rest }: { model: LocalModel; save(
   )
 }
 
-const NUMBERS = ['parallel', 'maxLoaded', 'idleMinutes', 'port'] as const
+const NUMBERS = ['parallel', 'maxLoaded', 'memoryLimitGb', 'idleMinutes', 'port'] as const
 type TextSetting = typeof NUMBERS[number] | 'modelsDir'
 
 export interface SettingsChange {
@@ -115,7 +115,8 @@ export function SettingsForm({ state, save, ...rest }: { state: LocalModelsState
     { kind: 'bool', key: 'enabled', label: 'Local models' },
     { kind: 'choice', key: 'device', label: 'Device', options: DEVICE_MODES.map(d => ({ value: d, label: d === 'auto' ? 'automatic' : d.toUpperCase() })) },
     { kind: 'text', key: 'maxLoaded', label: 'Loaded models', hint: 'In memory at the same time' },
-    { kind: 'text', key: 'parallel', label: 'Requests', hint: 'A model runs at the same time; each one takes memory' },
+    { kind: 'text', key: 'parallel', label: 'Parallel', hint: 'Requests a model runs at the same time; each one takes memory' },
+    { kind: 'text', key: 'memoryLimitGb', label: 'Memory limit', placeholder: 'automatic', hint: 'GB for all loaded models together' },
     { kind: 'text', key: 'idleMinutes', label: 'Idle minutes', hint: 'Without a request, before a model leaves memory; 0 is never' },
     { kind: 'text', key: 'port', label: 'Port' },
     { kind: 'text', key: 'modelsDir', label: 'Folder', hint: 'Where downloads are stored' },
@@ -125,6 +126,7 @@ export function SettingsForm({ state, save, ...rest }: { state: LocalModelsState
   // As the form opened: `state` goes on changing under it.
   const [initial] = useState<FormValues>(() => ({
     enabled: s.enabled, device: s.device, maxLoaded: String(s.maxLoaded), parallel: String(s.parallel), idleMinutes: String(s.idleMinutes),
+    memoryLimitGb: s.memoryLimitGb ? String(s.memoryLimitGb) : '',
     port: String(s.port), modelsDir: state.modelsDir, token: '', folders: s.folders.join('\n'),
   }))
   const isText = (key: string): key is TextSetting => key === 'modelsDir' || (NUMBERS as readonly string[]).includes(key)

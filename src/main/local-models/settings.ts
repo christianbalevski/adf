@@ -10,8 +10,8 @@ function whole(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 }
 
-const LIMITS = { parallel: [1, 64], maxLoaded: [1, 64], idleMinutes: [0, 525_600], port: [1, 65_535] } as const
-const LABELS = { parallel: 'Parallel', maxLoaded: 'Loaded models', idleMinutes: 'Idle', port: 'Port' } as const
+const LIMITS = { parallel: [1, 64], maxLoaded: [1, 64], idleMinutes: [0, 525_600], memoryLimitGb: [0, 65_536], port: [1, 65_535] } as const
+const LABELS = { parallel: 'Parallel', maxLoaded: 'Loaded models', idleMinutes: 'Idle', memoryLimitGb: 'Memory limit', port: 'Port' } as const
 const DEVICES = ['auto', 'gpu', 'cpu'] as const
 
 function storedModels(raw: Record<string, unknown>): [string, unknown][] {
@@ -45,6 +45,7 @@ export function readSettings(stored: unknown): LocalModelsSettings {
     parallel: number('parallel'),
     maxLoaded: number('maxLoaded'),
     idleMinutes: number('idleMinutes'),
+    memoryLimitGb: number('memoryLimitGb'),
     port: number('port'),
     models,
   }
@@ -75,7 +76,7 @@ export function changeSettings(settings: LocalModelsSettings, change: LocalModel
         if (!DEVICES.some((d) => d === value)) refuse(`Device must be one of ${DEVICES.join(', ')}.`)
         next.device = value as LocalModelsSettings['device']
         break
-      case 'parallel': case 'maxLoaded': case 'idleMinutes': case 'port': {
+      case 'parallel': case 'maxLoaded': case 'idleMinutes': case 'memoryLimitGb': case 'port': {
         const [min, max] = LIMITS[key]
         if (!whole(value, min, max)) refuse(`${LABELS[key]} must be a whole number from ${min} to ${max}.`)
         next[key] = value as number

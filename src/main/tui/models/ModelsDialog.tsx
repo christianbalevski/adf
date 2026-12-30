@@ -28,7 +28,7 @@ import { cjs } from '../interop'
 import { MODELS_DATA, MODELS_STATE, MODELS_TABS, type ModelsViewState } from './open'
 import { OptionsForm, SettingsForm, type SettingsChange } from './forms'
 
-const { FIT_TEXT, PENDING_TEXT, engineText, features, fileSize, isInstalled, machineText, memorySize, modelStatus, modelsProblem, speedText, tokenCount, transferText } = cjs(textNs)
+const { FIT_TEXT, PENDING_TEXT, engineText, features, fileSize, isInstalled, machineText, memorySize, memoryText, modelStatus, modelsProblem, speedText, tokenCount, transferText } = cjs(textNs)
 const { LOCAL_PROVIDER_ID } = cjs(typesNs)
 
 const BUSY_POLL_MS = 1000
@@ -373,6 +373,7 @@ export function ModelsDialog({ close, width, height }: OverlayProps) {
           {([
             ['Engine', engineText(state.engine) + (state.engine.portTaken ? ` (port ${state.settings.port} was in use)` : '')],
             ...(state.engine.update ? [['Update', `${state.engine.update.version}${state.engine.update.tested ? '' : ', not tested with this ADF release'}`]] : []),
+            ['Memory', memoryText(state)],
             ['Machine', machineText(state.hardware)],
             ['Folder', `${state.modelsDir}${state.freeDiskBytes === undefined ? '' : ` (${fileSize(state.freeDiskBytes)} free)`}`],
             ...state.settings.folders.map(f => ['More', f]),

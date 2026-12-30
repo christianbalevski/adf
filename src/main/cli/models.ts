@@ -5,10 +5,10 @@
  */
 
 import type {
-  CatalogDetail, CatalogEntry, CatalogSort, LocalModel, LocalModelOptions, LocalModelsCall, LocalModelsSettings, LocalModelsState,
+  CatalogDetail, CatalogEntry, CatalogSort, LocalHardware, LocalModel, LocalModelOptions, LocalModelsCall, LocalModelsSettings, LocalModelsState,
 } from '../../shared/types/local-models.types'
 import {
-  PENDING_TEXT, SETTING_KEYS, FIT_TEXT, engineText, features, fileSize, findModel, isInstalled, machineText, matching, memorySize, modelStatus, optionRows,
+  PENDING_TEXT, SETTING_KEYS, FIT_TEXT, engineText, features, fileSize, findModel, isInstalled, machineText, matching, memorySize, memoryText, modelStatus, optionRows,
   modelsProblem, percent, readSetting, repoAndQuant, speedText, tokenCount, transferText, withOption, type OptionKey, type SettingKey,
 } from './models-text'
 
@@ -167,7 +167,7 @@ async function dispatch(argv: string[], deps: ModelsDeps): Promise<number> {
       const left = loadedBefore.filter(id => end.state.models.find(x => x.id === id)?.status !== 'loaded')
       return done(end.state, [
         `Loaded ${m.id}${now.context ? `, context ${tokenCount(now.context)}` : ''}.`,
-        ...left.map(id => `${id} left memory (maxLoaded is ${end.state.settings.maxLoaded}).`),
+        ...left.map(id => `${id} left memory to make room.`),
       ].join('\n'))
     }
     case 'unload': {
@@ -227,6 +227,7 @@ function listText(state: LocalModelsState, { table }: ModelsDeps): string {
     ...(engine.error ? [`  ${engine.error}`] : []),
     ...(engine.pending ? [`  ${PENDING_TEXT}`] : []),
     ...(engine.update ? [`Engine update: ${engine.update.version}${engine.update.tested ? '' : ' (not tested with this ADF release)'}. Install it with: adf models engine update`] : []),
+    `Memory: ${memoryText(state)}`,
     `Machine: ${machineText(hardware)}`,
     ...foundFolders.map(f => `${f.app} has ${f.models} ${f.models === 1 ? 'model' : 'models'} here. Use them with: ${command('adf models folders add', f.path)}`),
   ].join('\n')
@@ -310,10 +311,14 @@ async function downloadTarget(wanted: string, state: LocalModelsState, deps: Mod
     id: file.model,
     notes: [
       quant ? `${file.quant}, ${fileSize(file.sizeBytes)}.` : `${file.quant} is recommended for this computer, ${fileSize(file.sizeBytes)}. Others: adf models show ${detail.repo}`,
-      ...(file.fit.verdict === 'too-large' ? [`It needs about ${memorySize(file.fit.bytes)}, and this computer has ${memorySize(state.hardware.usableBytes)} for models: it may not load.`] : []),
+      ...(file.fit.verdict === 'too-large' ? [`It needs about ${memorySize(file.fit.bytes)}, and ${tooLittle(state.hardware)}: it may not load.`] : []),
       ...(file.fit.verdict === 'slow' ? [state.hardware.backend === 'cpu' ? 'It runs on the CPU, so answers are slow.' : 'Answers are slow: it does not fit the graphics card, and part of it runs on the CPU.'] : []),
     ],
   }
+}
+
+function tooLittle({ limitBytes, usableBytes }: LocalHardware): string {
+  return limitBytes === undefined ? `this computer has ${memorySize(usableBytes)} for models` : `the memory limit is ${memorySize(limitBytes)}`
 }
 
 async function download(args: string[], deps: ModelsDeps): Promise<number> {
@@ -445,11 +450,12 @@ function settingsText(state: LocalModelsState, { table }: ModelsDeps): string {
   const s = state.settings
   const shown: Record<SettingKey, string> = {
     enabled: s.enabled ? 'on' : 'off', modelsDir: state.modelsDir, device: s.device, parallel: String(s.parallel),
-    maxLoaded: String(s.maxLoaded), idleMinutes: s.idleMinutes ? String(s.idleMinutes) : '0 (never)', port: String(s.port),
+    maxLoaded: String(s.maxLoaded), idleMinutes: s.idleMinutes ? String(s.idleMinutes) : '0 (never)', memoryLimitGb: s.memoryLimitGb ? String(s.memoryLimitGb) : 'auto', port: String(s.port),
   }
   const effect: Record<SettingKey, string> = {
     enabled: 'local models', modelsDir: 'where downloads are stored', device: 'auto, gpu or cpu', parallel: 'requests a model runs at the same time',
-    maxLoaded: 'models in memory at the same time', idleMinutes: 'minutes without a request before a model leaves memory', port: 'port of the engine’s server',
+    maxLoaded: 'models in memory at the same time', idleMinutes: 'minutes without a request before a model leaves memory',
+    memoryLimitGb: 'GB for all loaded models together, or auto', port: 'port of the engine’s server',
   }
   return [
     table(['setting', 'value', 'effect'], SETTING_KEYS.map(k => [k, shown[k], effect[k]])).trimEnd(),

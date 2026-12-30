@@ -20,6 +20,7 @@ export function LocalModelsSettings({ page, serverName, logOpen }: { page: Local
   const save = (change: Partial<Omit<Settings, 'models'>>) => void track(saveLocalModelsSettings(api, change))
   const pick = async (): Promise<string | undefined> => (await api.pickDirectory())?.path ?? undefined
   const whole = (raw: string, min: number, max: number) => { const r = checkWholeNumber(raw, min, max); return r.ok ? null : r.error }
+  const mostGb = Math.floor(hardware.maxBytes / 2 ** 30)
   const idle = IDLE_CHOICES.includes(settings.idleMinutes) ? IDLE_CHOICES : [settings.idleMinutes, ...IDLE_CHOICES]
 
   return (
@@ -58,6 +59,22 @@ export function LocalModelsSettings({ page, serverName, logOpen }: { page: Local
         <SettingsRow separator label={<>Loaded models<InfoHint tip="Models in memory at the same time. When one more is needed, the one unused for longest is unloaded." /></>}>
           <CommitInput aria-label="Loaded models" inputMode="numeric" value={String(settings.maxLoaded)} check={(raw) => whole(raw, 1, 16)} onCommit={(raw) => save({ maxLoaded: Number(raw) })} className="!w-20" />
         </SettingsRow>
+        {settings.memoryLimitGb !== undefined && (
+          <SettingsRow separator label={<>Memory limit<InfoHint tip="For all loaded models together, with their context and prompt cache. Idle models are unloaded to stay within it. Empty is automatic." /></>} description={`1 to ${mostGb} GB`}>
+            <span className="flex items-center gap-1.5 text-[12px] text-[var(--adf-ui-text-muted)]">
+              <CommitInput
+                aria-label="Memory limit"
+                inputMode="numeric"
+                placeholder="Automatic"
+                value={settings.memoryLimitGb ? String(settings.memoryLimitGb) : ''}
+                check={(raw) => (raw.trim() === '' ? null : whole(raw, 1, mostGb))}
+                onCommit={(raw) => save({ memoryLimitGb: Number(raw) })}
+                className="!w-24"
+              />
+              GB
+            </span>
+          </SettingsRow>
+        )}
         <SettingsRow separator label={<>Idle time<InfoHint tip="A model without requests for this long leaves memory. Keep loaded in its options overrides it." /></>}>
           <Select aria-label="Idle time" value={settings.idleMinutes} onChange={(e) => save({ idleMinutes: Number(e.target.value) })} className="!w-36">
             {idle.map((minutes) => <option key={minutes} value={minutes}>{idleText(minutes)}</option>)}

@@ -512,6 +512,140 @@ describe('the token', () => {
   })
 })
 
+describe('the memory limit', () => {
+  const [A, B, C] = ['box/a-GGUF:Q8_0', 'box/b-GGUF:Q8_0', 'box/c-GGUF:Q8_0']
+  const unloads = () => h.engine.posts.filter((post) => post.path === 'POST /models/unload').map((post) => post.body.model)
+  /** Each model takes about 1.5 GB. */
+  const limited = (memoryLimitGb: number, deps: Parameters<typeof harness>[1] = {}) => start({ stored: { memoryLimitGb, maxLoaded: 4 }, ...deps }, [A, B, C])
+  const waits = async (model: string) => (await h.state()).models.find((m) => m.id === model)?.waitsForMemory === true
+  /** A model handed over counts as in use for a moment. */
+  const later = () => new Promise((r) => setTimeout(r, 1600))
+
+  it('makes the idle model leave that was unused for longest', async () => {
+    const { service } = limited(4)
+    for (const model of [A, B, A]) await service.call('model.load', { model })
+    expect(unloads()).toEqual([])
+    const state = await service.call('model.load', { model: C })
+    expect(unloads()).toEqual([B])
+    expect(state.models.filter((m) => m.status === 'loaded').map((m) => m.id)).toEqual([A, C])
+    expect(state.hardware).toMatchObject({ limitBytes: 4 * 1024 ** 3, usableBytes: 4 * 1024 ** 3, maxBytes: 49152 * 1024 ** 2 })
+    expect(h.engine.preset).toContain('cache-ram = 256')
+  })
+
+  it('counts the time without use from the end of an answer', async () => {
+    const { service } = limited(4)
+    for (const model of [A, B]) await service.call('model.load', { model })
+    service.recordSpeed(A, 40)
+    await service.call('model.load', { model: C })
+    expect(unloads()).toEqual([B])
+  })
+
+  it('unloads nothing when the idle models do not free enough', async () => {
+    const { service, engine } = limited(4)
+    for (const model of [A, B]) await service.call('model.load', { model })
+    engine.busy.add(A)
+    // C needs more with this context than A leaves.
+    await service.call('model.options', { model: C, options: { advanced: [{ key: 'cache-ram', value: '2048' }] } })
+    await expect(service.call('model.load', { model: C })).rejects.toMatchObject({ code: 'engine_busy' })
+    expect(unloads()).toEqual([])
+  })
+
+  it('keeps a model that has just loaded for a request', async () => {
+    const { service, engine } = limited(2)
+    await service.ensureReady(A)
+    await later()
+    engine.loaded.add(A)
+    engine.emit(A, 'status_change', { status: 'loaded' })
+    await new Promise((r) => setTimeout(r, 50))
+    await expect(service.call('model.load', { model: B })).rejects.toMatchObject({ code: 'engine_busy' })
+    expect(unloads()).toEqual([])
+    await later()
+    await service.call('model.load', { model: B })
+    expect(unloads()).toEqual([A])
+  }, 15_000)
+
+  it('does not count a load a second time when the state is read later', async () => {
+    const { service, engine } = limited(2)
+    await service.ensureReady(A)
+    engine.loading.add(A)
+    await vi.waitFor(async () => expect((await h.state()).models.find((m) => m.id === A)?.status).toBe('loading'), { timeout: 5000 })
+    engine.loading.clear()
+    engine.loaded.add(A)
+    engine.emit(A, 'status_change', { status: 'loaded' })
+    await later()
+    await service.call('model.load', { model: B })
+    expect(unloads()).toEqual([A])
+  }, 15_000)
+
+  it('unloads the idle models when the limit gets lower than what a busy one takes', async () => {
+    const { service, engine } = limited(4)
+    for (const model of [A, B]) await service.call('model.load', { model })
+    engine.busy.add(A)
+    await service.call('settings.update', { memoryLimitGb: 1 })
+    await vi.waitFor(() => expect(unloads()).toEqual([B]), { timeout: 3000 })
+  })
+
+  it('leaves the number of models alone without a limit', async () => {
+    const { service } = limited(0)
+    for (const model of [A, B, C]) await service.call('model.load', { model })
+    expect(unloads()).toEqual([])
+    expect((await h.state()).hardware.limitBytes).toBeUndefined()
+  })
+
+  it('never cuts off an answer: agents take turns, and a person is told', async () => {
+    const { service, engine } = limited(2)
+    await service.call('model.load', { model: A })
+    engine.busy.add(A)
+    await expect(service.call('model.load', { model: B })).rejects.toMatchObject({ code: 'engine_busy', message: expect.stringContaining('memory limit of 2 GB') })
+    const order: string[] = []
+    const second = service.ensureReady(B).then(() => { order.push(B); engine.loaded.add(B) })
+    await vi.waitFor(async () => expect(await waits(B)).toBe(true), { timeout: 3000 })
+    // The model in use gets no new request in front of the one that waits.
+    const third = service.ensureReady(A).then(() => { order.push(A) })
+    await later()
+    expect([order, unloads()]).toEqual([[], []])
+    engine.busy.clear()
+    await second
+    await third
+    expect([order, unloads()]).toEqual([[B, A], [A, B]])
+    expect(await waits(A) || await waits(B)).toBe(false)
+  }, 15_000)
+
+  it('is not waited for after an abort', async () => {
+    const { service, engine } = limited(2)
+    await service.call('model.load', { model: A })
+    engine.busy.add(A)
+    const abort = new AbortController()
+    const waiting = service.ensureReady(B, abort.signal)
+    await vi.waitFor(async () => expect(await waits(B)).toBe(true), { timeout: 3000 })
+    abort.abort(new Error('stopped'))
+    await expect(waiting).rejects.toThrow('stopped')
+    await vi.waitFor(async () => expect(await waits(B)).toBe(false), { timeout: 3000 })
+    await service.ensureReady(A)
+  })
+
+  it('refuses a model that needs more by itself, and a limit above the machine', async () => {
+    const { service, engine } = limited(1)
+    await expect(service.ensureReady(A)).rejects.toMatchObject({ code: 'model_load_failed', message: expect.stringMatching(/needs about 1\.5 GB with its context, and the memory limit is 1 GB/) })
+    expect(engine.loaded.size).toBe(0)
+    await expect(service.call('settings.update', { memoryLimitGb: 49 })).rejects.toMatchObject({ code: 'bad_request', message: expect.stringContaining('from 1 to 48 GB') })
+  })
+
+  it('counts what the system measures when that is more', async () => {
+    const run = async (file: string, args: string[]) => ({
+      code: 0, stderr: '',
+      stdout: args[0] === '--list-devices' ? 'Available devices:\n  MTL0: Apple M3 Max (49152 MiB, 49152 MiB free)\n'
+        : file === '/bin/ps' ? `${3 * 1024 ** 2} ${h.engine.file} --port 5 --alias ${A} --cache-ram 256\n` : '',
+    })
+    const { service } = limited(4, { run })
+    await service.call('engine.start', undefined as never)
+    const state = await service.call('model.load', { model: A })
+    expect(state.models[0]).toMatchObject({ id: A, memoryBytes: 3 * 1024 ** 3 })
+    await service.call('model.load', { model: B })
+    expect(unloads()).toEqual([A])
+  })
+})
+
 describe('stopping', () => {
   it('ends a start that hangs, without going back to an older version', async () => {
     installFakeEngine(dir, 'b99999', 'b13663')

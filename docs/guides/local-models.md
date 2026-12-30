@@ -151,10 +151,35 @@ in Settings › Local models › Settings.
 | `parallel` | 1 | Requests a model runs at the same time |
 | `maxLoaded` | 1 | Models in memory at the same time. When one more is needed, the one unused for longest leaves |
 | `idleMinutes` | 30 | Minutes without a request before a model leaves memory. 0 is never |
+| `memoryLimitGb` | auto | GB that all loaded models can take together. See [Memory limit](#memory-limit) |
 | `port` | 11535 | Port of the engine's server. When it is in use, the engine takes a free one, and agents still find it |
 
 A change that needs the engine to start again, or a model to load again, waits until the
 running request has ended. `adf models` says so while it waits.
+
+### Memory limit
+
+```bash
+adf models settings memoryLimitGb=64
+adf models settings memoryLimitGb=auto     # no limit of your own
+```
+
+The limit covers all loaded models with their context, for every parallel request, and
+their prompt cache. It can only lower what ADF uses by itself: on a Mac with 128 GB
+that is about 96 GB.
+
+- The fit labels, the recommended files and the automatic context follow the limit.
+- Before a model loads, idle models leave memory until it fits. The one unused for longest leaves first, and those with **Keep loaded** last. When that does not free enough, none leaves.
+- A model that answers a request stays. An agent that needs another model waits until it is done, and its chat says `Waiting for memory…`. `adf models load` does not wait: it says that the memory is in use.
+- Agents that wait get their turn in order. An agent that asks later waits too, also when its model is in memory.
+- A model that needs more than the limit by itself does not load. Choose a smaller context or quant.
+
+The engine has no limit of its own, so ADF estimates what a model needs before it loads.
+On macOS and Linux it then reads what the engine's processes take and counts the larger number.
+`adf models` shows the memory in use. The following is not covered:
+
+- A model that another app loads through the engine's server. It counts once it is loaded.
+- A prompt cache without a bound (`--set cache-ram=-1`).
 
 ### Options of one model
 
@@ -240,8 +265,12 @@ With the defaults, one request runs at a time and the others wait. Two settings 
 
 - `parallel=2` lets one model answer two requests at the same time. Each request
   has its complete context, so the KV cache takes twice the memory.
+  The model does not need to be downloaded again.
 - `maxLoaded=2` keeps two models in memory. With a GPU, the engine still
   unloads a model when less than 1 GB would stay free.
+
+`memoryLimitGb` covers both: more parallel requests or models leave less for the
+context ([Memory limit](#memory-limit)).
 
 Agents that share a computer work best on the same model: with
 `maxLoaded` at 1, two agents on two models load their model again at every change of

@@ -16,7 +16,7 @@ export const localModel = (over: Partial<LocalModel> = {}): LocalModel => ({
 export const localState = (over: Partial<LocalModelsState> = {}): LocalModelsState => ({
   settings: { ...DEFAULT_LOCAL_MODELS_SETTINGS },
   engine: { status: 'running', version: 'b13663', pinnedVersion: 'b13663', url: 'http://127.0.0.1:11535/v1' },
-  hardware: { platform: 'darwin', arch: 'arm64', cpu: 'Apple M3 Pro', cores: 12, ramBytes: 36 * 2 ** 30, unifiedMemory: true, gpus: [], backend: 'metal', usableBytes: 27 * 2 ** 30 },
+  hardware: { platform: 'darwin', arch: 'arm64', cpu: 'Apple M3 Pro', cores: 12, ramBytes: 36 * 2 ** 30, unifiedMemory: true, gpus: [], backend: 'metal', usableBytes: 27 * 2 ** 30, maxBytes: 27 * 2 ** 30 },
   models: [localModel(), localModel({ id: GEMMA, name: 'gemma 4 12b', repo: 'org-2/gemma-4-12b-GGUF', quant: 'Q8_0', status: 'loaded', sizeBytes: 12.7 * GB, tokensPerSecond: 31.4 })],
   modelsDir: '/Users/me/models',
   foundFolders: [],
