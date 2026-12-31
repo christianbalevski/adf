@@ -293,23 +293,30 @@ session automatically while its 30-day credential remains valid. After that
 credential expires, is revoked, or is cleared by signing out, repeat pairing
 and host approval. Local launch links do not create remembered credentials:
 run `adf web` or use **Open in browser** again to renew a local sign-in.
-Browser appearance and other client preferences are stored
-in that session: they are kept across page reloads, reset with a new session, and
-do not update desktop Studio's preferences. The daemon keeps the notification
-choices of a paired device across sessions. Daemon settings and saved agent
-files remain persistent. Browser recovery copies of unsaved text are stored
-separately in that browser's local storage, under the signed-in identity. They
-remain available after signing in again with the same identity. Queued messages
-and tab records belong to one sign-in session and are not copied to another
-automatically. Before an open tab renews its session or signs out, it
-keeps pending message text and attachments as `queued-messages.json` recovery
-copies. Use **Download copies** in the recovery notice to review them and send
-any still-needed messages manually; check the conversation first because an
-interrupted request may already have been accepted. Local recovery storage is not encrypted; anyone with access
-to that browser profile can inspect it.
 
-Changing appearance updates the other tabs in the same browser session. A tab
-left open across a replacement sign-in must reload before it can write again.
+The installed app starts with **System** and follows the device's light or dark
+appearance until you choose a theme. Browser Studio saves the theme, font,
+agent avatars, browser UI scale and in-app notice preference in local storage
+for this site and signed-in identity. They survive closing the app, updates
+and session renewal. Clearing site data or pairing as a new device starts
+fresh. Desktop Studio keeps its own preferences.
+
+The daemon keeps the notification choices of a paired device across sessions.
+Daemon settings and saved agent files remain persistent. Browser recovery
+copies of unsaved text are stored separately in that browser's local storage,
+under the signed-in identity. They remain available after signing in again
+with the same identity. Queued messages and tab records belong to one sign-in
+session and are not copied to another automatically. Before an open tab renews
+its session or signs out, it keeps pending message text and attachments as
+`queued-messages.json` recovery copies. Use **Download copies** in the recovery
+notice to review them and send any still-needed messages manually. Check the
+conversation first because an interrupted request may already have been
+accepted. Anyone with access to that browser profile can inspect the
+unencrypted recovery copies.
+
+Changing appearance updates other tabs sharing the same local preferences. A tab
+left open across a replacement sign-in must reload before it can write to the
+daemon again.
 
 Signing out closes the browser session immediately. A disconnected tab is
 released after five minutes without activity. Neither action shuts down the
